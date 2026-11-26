@@ -10,6 +10,7 @@ const PDFDocument = require('pdfkit');
 // 原报告靠 pdf-lib 的 copyPages 按序拼接（纯 JS、无原生依赖）。
 const { PDFDocument: PdfLibDocument, StandardFonts, rgb } = require('pdf-lib');
 const pathGuard = require('../services/path-guard');
+const gestationalCalculator = require('../services/gestational-calculator');
 const { requireAdmin } = require('../middleware/auth');
 
 // ============================================================================
@@ -2201,15 +2202,21 @@ router.post('/restore-latest', requireAdmin, async (req, res) => {
 // ============================================================================
 // 检查单 PDF 合集 —— 把全部产检上传的检查报告单汇总成一本
 //
-// 与日记 / 相册 PDF 的关键差别：报告里既有图片，也有**用户上传的 PDF 原文件**。
-// pdfkit 只能生成新页、没有导入已有页的能力，所以分两步：
-//   ① pdfkit 生成 base.pdf：封面 + 目录 + 每份报告一页（图片页 / PDF 占位页）
-//   ② pdf-lib 按目标顺序重新拼页：图片页取 base.pdf，PDF 报告直接 copyPages 原页；
-//      某份 PDF 读不出来 / 加密 / 损坏 ⇒ 退回它的占位页，**绝不整本失败**。
+// 生成顺序是「先规划页序 → 再生成 → 最后拼接」，三步不能颠倒：
+//   ⓪ 预探测：逐份确认文件是否可读、PDF 原件有几页，据此算出每份在整本里的起始页码
+//      与总页数。目录页码、封面统计都由这份规划表来；事后再补必然对不上。
+//   ① pdfkit 生成 base.pdf：封面 + 目录 + 「图片页 / 降级占位页」。
+//      🔴 成功并入的 PDF 原件**不生成占位页** —— 否则 copyPages 会把这些最终被丢弃
+//         的页对象一并复制进 context，白白膨胀文件（pdf-lib 会序列化 context 里
+//         所有间接对象，哪怕没挂到页面树上）。
+//   ② pdf-lib 按规划顺序拼页：图片/占位页取 base.pdf，PDF 报告直接 copyPages 原页。
+//      读不出来 / 加密 / 损坏 ⇒ 用提示页代替，**绝不整本失败**。
+//   ③ 拼接后核对实际页数 === 规划页数，不一致直接报错，避免目录页码骗人。
 // 中文（封面、目录、标题）全部由 pdfkit + findChineseFont 画；pdf-lib 只画纯数字页码，
 // 避免再引 fontkit 和一套中文字体嵌入逻辑。
 //
 // 路径安全：file_path 可能被 import/restore 投毒，读取前一律 pathGuard.isAllowed()。
+// 体积安全：老数据 file_size 可能是 0，一律用「DB 值与磁盘 stat 取大者」兜底。
 // 流安全：pdfkit 用 Promise 包住 data / error / end，排版里的同步抛错也会被 reject，
 //         不会像早期日记·相册 PDF 那样在 try/catch 之外变成 uncaughtException 打死进程。
 // ============================================================================
@@ -2325,10 +2332,135 @@ function _ckImageCandidates(r) {
   return out;
 }
 
-/** 画「一份报告一页」的标题 + 图片；PDF 类报告画的是占位页（合并成功时会被丢弃）。 */
-function _ckDrawReportPage(doc, F, it, i, placeholderText) {
+/**
+ * 老数据 file_size 可能是 0（早期版本没写、或导入时没带），磁盘 stat 才是真相。
+ * 取两者较大值：既不低估总量防护，也不会因为 DB 值虚高把正常导出拦掉。
+ * 纯函数，护栏可直接注入调用。
+ */
+function _ckBookTotalSize(items) {
+  return items.reduce((n, it) => n + Math.max(
+    Number(it.file_size) || 0,
+    Number(it._size) || 0,
+  ), 0);
+}
+
+/** 把「路径 + 磁盘体积」一次性挂到 items 上，后面预探测与预检共用，避免反复 stat。 */
+function _ckPrepareSizes(items) {
+  for (const it of items) {
+    const p = _ckSafePath(it);
+    it._path = p;
+    try { it._size = p ? fs.statSync(p).size : 0; } catch { it._size = 0; }
+  }
+  return items;
+}
+
+/**
+ * 目录页码规划：spans[i] 是第 i 份报告在整本里占几页（PDF 原件可能多页）。
+ * 纯函数 —— 页码错了用户按目录翻不到报告，所以这一小段必须能被护栏直接跑。
+ */
+function _ckPlanPageNumbers(spans, coverPages) {
+  let page = coverPages + 1;
+  return spans.map(span => {
+    const n = Math.max(1, Number(span) || 1);
+    const start = page;
+    page += n;
+    return { start, span: n, label: n > 1 ? `P.${start}–${page - 1}` : `P.${start}` };
+  });
+}
+
+/** 封面孕期信息：口径复用 dashboard 的 gestationalCalculator，不另写一套推算。 */
+function _ckPregnancyInfo() {
+  try {
+    const rows = _ckQueryAll(
+      'SELECT last_period_date, due_date, baby_name FROM pregnancy WHERE is_active = 1 ORDER BY created_at ASC LIMIT 1');
+    const p = rows[0];
+    if (!p || !p.last_period_date) return { text: '' };
+    const lmp = String(p.last_period_date).slice(0, 10);
+    const due = p.due_date ? String(p.due_date).slice(0, 10) : '';
+    const parts = [`末次月经 ${lmp}`];
+    if (due) parts.push(`预产期 ${due}`);
+    const age = gestationalCalculator.calculateGestationalAge(lmp, config.localToday());
+    if (age && isFinite(age.weeks) && age.totalDays >= 0 && age.weeks <= 45) {
+      parts.push(`当前孕 ${age.weeks} 周${age.days ? ` ${age.days} 天` : ''}`);
+    }
+    if (p.baby_name) parts.push(`小名 ${String(p.baby_name).slice(0, 20)}`);
+    return { text: parts.join(' · ') };
+  } catch (e) {
+    log.warn('检查单合集', `孕期信息读取失败，封面略过：${e.message}`);
+    return { text: '' };
+  }
+}
+
+/**
+ * ⓪ 预探测 + 页序规划。
+ * 同时把能读的 PDF 原件解析后缓存在 it._pdfDoc：② 直接用它 copyPages，
+ * 不再二次读盘 —— 否则两次读到不同版本时，页数会与目录里写好的页码对不上。
+ */
+async function _ckPlanBook(items) {
+  _ckPrepareSizes(items);
+  const tocPages = Math.max(1, Math.ceil(items.length / CK_TOC_PER_PAGE));
+  const coverPages = 1 + tocPages;
+  let basePage = coverPages;          // base.pdf 里下一张可用页（0-based）
+  const entries = [];
+  let pdfOriginals = 0, pdfPages = 0, degraded = 0;
+
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    let kind = 'image', span = 1, placeholder = '';
+
+    if (it._isPdf) {
+      kind = 'pdf';
+      let ok = false;
+      if (it._path && it._size > 0 && it._size <= CK_MAX_SINGLE) {
+        try {
+          const bytes = fs.readFileSync(it._path);
+          if (bytes.slice(0, 5).toString('latin1') === '%PDF-') {
+            const doc = await PdfLibDocument.load(bytes);
+            const n = doc.getPageCount();
+            if (n > 0) {
+              it._pdfDoc = doc;
+              span = n;
+              ok = true;
+              pdfOriginals++;
+              pdfPages += n;
+            }
+          }
+        } catch (e) {
+          log.warn('检查单合集', `PDF 原件预读失败，改用提示页：${it.filename} (${e.message})`);
+        }
+      }
+      if (!ok) {
+        kind = 'fallback';
+        degraded++;
+        placeholder = '这份 PDF 检查报告的原文件无法读取（可能损坏、加密或已被移动）。\n请在应用内单独下载查看原文件。';
+      }
+    }
+
+    // 成功并入的 PDF 原件不占 base.pdf 的页；其余（图片 / 降级）各占一页。
+    const needsBase = kind !== 'pdf';
+    entries.push({ index: i, kind, span, placeholder, basePage: needsBase ? basePage++ : null });
+  }
+
+  const pageNums = _ckPlanPageNumbers(entries.map(e => e.span), coverPages);
+  entries.forEach((e, i) => Object.assign(e, pageNums[i]));
+  const totalPages = coverPages + entries.reduce((n, e) => n + e.span, 0);
+
+  return {
+    entries, coverPages, tocPages, totalPages, basePageCount: basePage,
+    stats: {
+      total: items.length,
+      image: items.filter(i => !i._isPdf).length,
+      pdfOriginals, pdfPages, degraded,
+      totalBytes: _ckBookTotalSize(items),
+    },
+    pregnancy: _ckPregnancyInfo(),
+  };
+}
+
+/** 画「一份报告一页」的标题 + 图片；降级报告画提示页。 */
+function _ckDrawReportPage(doc, F, it, entry, placeholderText) {
   doc.font(F).fontSize(14).fillColor('#7b1fa2')
-    .text(`${String(i + 1).padStart(2, '0')}  ${it._title}`, CK_L, CK_T, { width: CK_CW });
+    .text(`${String(entry.index + 1).padStart(2, '0')}  ${it._title}`, CK_L, CK_T, { width: CK_CW });
   const meta = [it._weekLabel, it._date, it.report_category, it.sub_item].filter(Boolean).join(' · ');
   doc.font(F).fontSize(10).fillColor('#888')
     .text(meta || ' ', CK_L, CK_T + 24, { width: CK_CW });
@@ -2370,61 +2502,72 @@ function _ckDrawReportPage(doc, F, it, i, placeholderText) {
   }
 }
 
-/** ① pdfkit 生成 base.pdf，返回每份报告在该 PDF 里的页号。 */
-function _buildCheckupBasePdf(items, font, coverPages) {
+/** ① pdfkit 生成 base.pdf：封面 + 目录 + 图片页/降级提示页。 */
+function _buildCheckupBasePdf(items, font, plan) {
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({
       size: 'A4', bufferPages: true,
       margins: { top: CK_T, bottom: CK_B, left: CK_L, right: CK_R },
     });
     const chunks = [];
-    const basePageOf = {};
     doc.on('data', c => chunks.push(c));
     doc.on('error', reject);
-    doc.on('end', () => resolve({ buf: Buffer.concat(chunks), basePageOf }));
+    doc.on('end', () => resolve({ buf: Buffer.concat(chunks) }));
     try {
       const F = registerChineseFont(doc, font) ? 'Chinese' : 'Helvetica';
+      const s = plan.stats;
       // ---- 封面（固定坐标，避免 doc.text 自动翻页打乱页号）----
       doc.font(F).fontSize(28).fillColor('#7b1fa2')
-        .text('孕程记 · 产检检查单合集', 0, 230, { align: 'center', width: CK_PW });
-      doc.moveDown(1.2);
+        .text('孕程记 · 产检检查单合集', 0, 200, { align: 'center', width: CK_PW });
       doc.font(F).fontSize(13).fillColor('#666')
-        .text(`共 ${items.length} 份检查报告`, 0, 300, { align: 'center', width: CK_PW });
-      doc.font(F).fontSize(11).fillColor('#999')
+        .text(`共 ${s.total} 份检查报告 · 合计 ${plan.totalPages} 页`, 0, 250, { align: 'center', width: CK_PW });
+      if (plan.pregnancy.text) {
+        doc.font(F).fontSize(11).fillColor('#777')
+          .text(plan.pregnancy.text, 0, 280, { align: 'center', width: CK_PW, height: 18, ellipsis: true });
+      }
+      doc.font(F).fontSize(10).fillColor('#999')
+        .text(`PDF 原件 ${s.pdfOriginals} 份（并入 ${s.pdfPages} 页） · 图片 ${s.image} 份`,
+          0, 308, { align: 'center', width: CK_PW });
+      doc.font(F).fontSize(10).fillColor('#999')
         .text(`生成时间：${new Date().toLocaleString('zh-CN')}`, 0, 330, { align: 'center', width: CK_PW });
+      if (s.degraded) {
+        doc.font(F).fontSize(11).fillColor('#c0392b')
+          .text(`有 ${s.degraded} 份 PDF 原件无法并入，已用提示页代替；请在应用内单独下载原文件。`,
+            CK_L, 372, { width: CK_CW, align: 'center' });
+      }
 
-      // ---- 目录（固定行数手动分页，页号可精确预测）----
-      const tocPages = coverPages - 1;
-      for (let p = 0; p < tocPages; p++) {
+      // ---- 目录（固定行数手动分页，页码直接取规划表）----
+      for (let p = 0; p < plan.tocPages; p++) {
         doc.addPage();
         doc.font(F).fontSize(18).fillColor('#7b1fa2')
-          .text(`目录（${p + 1} / ${tocPages}）`, CK_L, CK_T, { width: CK_CW });
-        const slice = items.slice(p * CK_TOC_PER_PAGE, (p + 1) * CK_TOC_PER_PAGE);
-        slice.forEach((it, j) => {
+          .text(`目录（${p + 1} / ${plan.tocPages}）`, CK_L, CK_T, { width: CK_CW });
+        const slice = plan.entries.slice(p * CK_TOC_PER_PAGE, (p + 1) * CK_TOC_PER_PAGE);
+        slice.forEach((e, j) => {
           const y = CK_T + 44 + j * 26;
+          const it = items[e.index];
           const line = [
-            String(p * CK_TOC_PER_PAGE + j + 1).padStart(2, '0'),
+            String(e.index + 1).padStart(2, '0'),
             it._weekLabel || it._date || '—',
             it._title,
             [it.report_category, it.sub_item].filter(Boolean).join('/') || '其他',
-            it._isPdf ? 'PDF原页' : '图片',
+            e.kind === 'pdf' ? 'PDF原页' : (e.kind === 'fallback' ? '提示页' : '图片'),
           ].join('  ·  ');
+          // 右侧留出页码列，主行不能占满整宽，否则页码会被盖住
           doc.font(F).fontSize(10).fillColor('#444')
-            .text(line.slice(0, 110), CK_L, y, { width: CK_CW });
+            .text(line.slice(0, 92), CK_L, y, { width: CK_CW - 66, height: 13, ellipsis: true });
+          doc.font(F).fontSize(9).fillColor('#7b1fa2')
+            .text(e.label, CK_PW - CK_R - 62, y + 1, { width: 62, align: 'right' });
           doc.font(F).fontSize(8).fillColor('#aaa')
-            .text(String(it.filename || '').slice(0, 70), CK_L + 14, y + 13, { width: CK_CW - 14 });
+            .text(String(it.filename || '').slice(0, 70), CK_L + 14, y + 13,
+              { width: CK_CW - 80, height: 11, ellipsis: true });
         });
       }
 
-      // ---- 每份报告一页（PDF 类先占位，② 里成功合并就丢掉这页）----
-      let seq = coverPages;
-      for (let i = 0; i < items.length; i++) {
+      // ---- 报告页：成功并入的 PDF 原件在这里不生成任何页 ----
+      for (const e of plan.entries) {
+        if (e.basePage == null) continue;
         doc.addPage();
-        basePageOf[i] = seq++;
-        const it = items[i];
-        _ckDrawReportPage(doc, F, it, i, it._isPdf
-          ? '这份检查报告是 PDF 原文件，原始页面已按顺序并入合集。\n若仍看到本提示，说明原文件无法读取，请在应用内单独下载。'
-          : '');
+        _ckDrawReportPage(doc, F, items[e.index], e, e.placeholder);
       }
       doc.end();
     } catch (e) {
@@ -2433,44 +2576,47 @@ function _buildCheckupBasePdf(items, font, coverPages) {
   });
 }
 
-/** ② pdf-lib 按目标顺序拼页：图片页来自 base.pdf，PDF 报告直接复制原页。 */
-async function _mergeCheckupParts(baseBuf, items, basePageOf, coverPages) {
+/** ② pdf-lib 按规划顺序拼页：图片/提示页来自 base.pdf，PDF 报告直接复制原页。 */
+async function _mergeCheckupParts(baseBuf, items, plan) {
   const baseDoc = await PdfLibDocument.load(baseBuf);
+  if (baseDoc.getPageCount() !== plan.basePageCount) {
+    throw new Error(`检查单合集页序不一致：base.pdf ${baseDoc.getPageCount()} 页，规划 ${plan.basePageCount} 页`);
+  }
   const out = await PdfLibDocument.create();
+  // base.pdf 里的每一页最终都会用到（封面 / 目录 / 图片页 / 降级提示页），
+  // 没有「成功 PDF 的废弃占位页」混进 context 变成孤立对象。
   const basePages = await out.copyPages(baseDoc, baseDoc.getPageIndices());
-  for (let p = 0; p < coverPages && p < basePages.length; p++) out.addPage(basePages[p]);
+  for (let p = 0; p < plan.coverPages; p++) out.addPage(basePages[p]);
 
   let merged = 0, failed = 0;
-  const addBase = (i) => {
-    const bp = basePageOf[i];
-    if (bp != null && basePages[bp]) out.addPage(basePages[bp]);
-  };
-  for (let i = 0; i < items.length; i++) {
-    const it = items[i];
-    if (!it._isPdf) { addBase(i); continue; }
-    let ok = false;
-    const p = _ckSafePath(it);
-    if (p) {
-      try {
-        if (fs.statSync(p).size <= CK_MAX_SINGLE) {
-          const bytes = fs.readFileSync(p);
-          if (bytes.slice(0, 5).toString('latin1') === '%PDF-') {
-            const src = await PdfLibDocument.load(bytes);
-            const pages = await out.copyPages(src, src.getPageIndices());
-            if (pages.length) { pages.forEach(pg => out.addPage(pg)); ok = true; }
-          }
-        }
-      } catch (e) {
-        log.warn('检查单合集', `PDF 原页并入失败，退回占位页：${it.filename} (${e.message})`);
-      }
+  for (const e of plan.entries) {
+    const it = items[e.index];
+    if (e.kind === 'pdf' && it._pdfDoc) {
+      const pages = await out.copyPages(it._pdfDoc, it._pdfDoc.getPageIndices());
+      pages.forEach(pg => out.addPage(pg));
+      merged++;
+    } else {
+      out.addPage(basePages[e.basePage]);
+      if (e.kind === 'fallback') failed++;
     }
-    if (ok) merged++;
-    else { failed++; addBase(i); }
   }
+
+  const n = out.getPageCount();
+  if (n !== plan.totalPages) {
+    throw new Error(`检查单合集页数不一致：实际 ${n} 页，目录规划 ${plan.totalPages} 页`);
+  }
+
+  const s = plan.stats;
+  // 文档元数据：既是 PDF 阅读器里给用户看的属性，也是护栏能机读的规划结果。
+  out.setTitle('孕程记 · 产检检查单合集');
+  out.setAuthor('孕程记');
+  out.setSubject(`共 ${s.total} 份 · 合计 ${n} 页 · PDF 原件 ${s.pdfOriginals} 份(${s.pdfPages} 页)`
+    + ` · 图片 ${s.image} 份 · 降级 ${failed} 份`);
+  out.setCreationDate(new Date());
+  out.setModificationDate(new Date());
 
   // 页码只画纯数字，避开 pdf-lib 标准字体不支持中文的问题
   const helv = await out.embedFont(StandardFonts.Helvetica);
-  const n = out.getPageCount();
   out.getPages().forEach((pg, i) => {
     pg.drawText(`${i + 1} / ${n}`, {
       x: Math.max(10, pg.getWidth() / 2 - 24), y: 20, size: 9,
@@ -2488,13 +2634,19 @@ async function _mergeCheckupParts(baseBuf, items, basePageOf, coverPages) {
 router.get('/export/checkup-reports-pdf', verifyAuth, async (req, res) => {
   try {
     const items = _collectCheckupReports();
+    // 🔴 体积防护必须早于 _ckPlanBook：预探测会把所有 PDF 原件读进内存并解析，
+    //    等规划完再判「超限」时，300MB+ 早就吃进来了。这里只 stat，不读文件内容。
+    const totalSize = _ckBookTotalSize(_ckPrepareSizes(items));
     if (req.query.check === '1') {
+      // 手机端预检保持轻量：不解析 PDF、不生成文件，只统计条数与磁盘体积
       return res.json({
         code: 0,
         data: {
           count: items.length,
           pdf_count: items.filter(i => i._isPdf).length,
           image_count: items.filter(i => !i._isPdf).length,
+          total_bytes: totalSize,
+          over_limit: totalSize > CK_MAX_TOTAL,
         },
         message: 'success',
       });
@@ -2502,7 +2654,6 @@ router.get('/export/checkup-reports-pdf', verifyAuth, async (req, res) => {
     if (!items.length) {
       return res.json({ code: 1001, data: null, message: '还没有上传检查单，先去产检页上传几份再导出' });
     }
-    const totalSize = items.reduce((n, i) => n + (Number(i.file_size) || 0), 0);
     if (totalSize > CK_MAX_TOTAL) {
       return res.json({
         code: 1001, data: null,
@@ -2510,10 +2661,11 @@ router.get('/export/checkup-reports-pdf', verifyAuth, async (req, res) => {
       });
     }
 
+    const plan = await _ckPlanBook(items);
+
     const font = findChineseFont();
-    const coverPages = 1 + Math.max(1, Math.ceil(items.length / CK_TOC_PER_PAGE));
-    const { buf: baseBuf, basePageOf } = await _buildCheckupBasePdf(items, font, coverPages);
-    const { buf, merged, failed, pages } = await _mergeCheckupParts(baseBuf, items, basePageOf, coverPages);
+    const { buf: baseBuf } = await _buildCheckupBasePdf(items, font, plan);
+    const { buf, merged, failed, pages } = await _mergeCheckupParts(baseBuf, items, plan);
 
     const filename = `孕程记_检查单合集_${config.localToday()}.pdf`;
     res.setHeader('Content-Type', 'application/pdf');
@@ -2521,7 +2673,10 @@ router.get('/export/checkup-reports-pdf', verifyAuth, async (req, res) => {
       `attachment; filename="pregnancyjournal-checkups-${config.localToday()}.pdf"; filename*=UTF-8''${encodeURIComponent(filename)}`);
     res.setHeader('Content-Length', buf.length);
     res.send(buf);
-    log.api('检查单合集导出', '成功', { count: items.length, merged, failed, pages, size: buf.length });
+    log.api('检查单合集导出', '成功', {
+      count: items.length, merged, failed, pages, size: buf.length,
+      planned_pages: plan.totalPages, degraded: plan.stats.degraded,
+    });
   } catch (error) {
     log.error('检查单合集导出', '失败', { error: error.message });
     if (!res.headersSent) res.json({ code: 1001, data: null, message: error.message });

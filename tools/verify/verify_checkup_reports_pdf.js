@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 检查单 PDF 合集 —— 静态契约 + 真后端端到端
+ * 检查单 PDF 合集 —— 静态契约 + 纯函数 + 真后端端到端
  *
  * 跑法：node tools/verify/verify_checkup_reports_pdf.js
  *
@@ -8,9 +8,13 @@
  * PDF 原文件（pdf-lib copyPages 拼接）。只看源码断言证明不了「拼出来的还是合法 PDF」、
  * 「PDF 原页真的在合集里」、「某份坏了不会让整本失败」。
  *
- * 夹具：2 张正常图片 + 1 张嵌不进的坏图 + 1 份 2 页 PDF。
- * 期望页数 = 封面 1 + 目录 1 + 图片/占位页 3 + PDF 原页 2 = 7。
- * 反例：把 PDF 原文件改成垃圾字节 ⇒ 退回 1 页占位页，总页数 6，导出仍然 200。
+ * 夹具：2 张正常图片 + 1 张嵌不进的坏图 + 1 份 2 页 PDF（前两份 file_size 故意写 0，
+ * 模拟老数据）。期望页数 = 封面 1 + 目录 1 + 图片/占位页 3 + PDF 原页 2 = 7。
+ * 换页场景：把原件换成 3 页 ⇒ 8 页；改成垃圾字节 ⇒ 退回 1 页提示页，共 6 页。
+ *
+ * 孤立页检测：copyPages 复制进 context 却没 addPage 的页，pdf-lib save() 仍会序列化。
+ * 页面树里看不到，但遍历 context 的 /Type /Page 字典能数出来 —— 这是「成功并入的
+ * PDF 不该再生成占位页」最硬的产物级判据。
  */
 const { spawn } = require('child_process');
 const http = require('http');
@@ -25,6 +29,8 @@ const SHIM = path.join(ENV.VERIFY_DIR, 'tcp_shim.js');
 const PORT = Number(process.env.PJ_TCP_PORT || 38476);
 const T = path.join(os.tmpdir(), 'pj-checkup-reports-pdf-e2e');
 const REPORTS_DIR = path.join(T, 'photos', 'checkup_reports');
+const PDFLIB = require(path.join(NODE_DIR, 'node_modules/pdf-lib'));
+const { PDFDocument: PdfLibDoc, PDFName, PDFDict } = PDFLIB;
 
 let pass = 0, fail = 0;
 function check(name, ok, detail) {
@@ -62,6 +68,18 @@ function audit(src, pkg) {
   if (!/filename\*=UTF-8/.test(src)) codes.push('no-rfc5987');
   if (!/failed\+\+/.test(src)) codes.push('no-fallback');
   if (!pkg.dependencies || !pkg.dependencies['pdf-lib']) codes.push('no-dep');
+  // 先规划页序：目录页码、封面统计、体积防护都由同一份规划表得出
+  if (!/_ckPlanPageNumbers\(/.test(src)) codes.push('no-page-plan');
+  if (!/e\.label/.test(src)) codes.push('no-toc-page');
+  if (!/gestationalCalculator\.calculateGestationalAge/.test(src)) codes.push('no-pregnancy');
+  if (!/statSync\(p\)\.size/.test(src) || !/_ckBookTotalSize\(/.test(src)) codes.push('no-real-size');
+  if (!/n !== plan\.totalPages/.test(src)) codes.push('no-page-assert');
+  if (!/basePageCount/.test(src)) codes.push('no-base-count');
+  if (!/if \(e\.basePage == null\) continue;/.test(src)) codes.push('no-skip-placeholder');
+  // 体积防护必须在预探测之前：_ckPlanBook 会把所有 PDF 原件读进内存并解析。
+  const limitPos = src.indexOf('const totalSize = _ckBookTotalSize(_ckPrepareSizes(items));');
+  const planPos = src.indexOf('const plan = await _ckPlanBook(items);');
+  if (limitPos < 0 || planPos < 0 || limitPos > planPos) codes.push('late-size-guard');
   return codes;
 }
 
@@ -89,18 +107,97 @@ function staticChecks() {
     audit(src.replace(/req\.query\.check === '1'/g, 'false'), pkg).includes('no-check-mode'));
   check('[反例] 依赖没登记 ⇒ no-dep',
     audit(src, { dependencies: {} }).includes('no-dep'));
-  check('[正向] 合规源码不因这几条反例变红', audit(src, pkg).length === 0);
+  check('[反例] 摘掉页序规划 ⇒ no-page-plan',
+    audit(src.replace(/_ckPlanPageNumbers\(/g, 'noSuchPlan('), pkg).includes('no-page-plan'));
+  check('[反例] 目录不画页码 ⇒ no-toc-page',
+    audit(src.replace(/e\.label/g, "''"), pkg).includes('no-toc-page'));
+  check('[反例] 封面不算孕周 ⇒ no-pregnancy',
+    audit(src.replace(/gestationalCalculator\.calculateGestationalAge/g, 'noSuchCalc'), pkg)
+      .includes('no-pregnancy'));
+  check('[反例] 体积只看 DB 字段 ⇒ no-real-size',
+    audit(src.replace(/statSync\(p\)\.size/g, '0'), pkg).includes('no-real-size'));
+  check('[反例] 去掉页数一致性校验 ⇒ no-page-assert',
+    audit(src.replace(/n !== plan\.totalPages/g, 'false'), pkg).includes('no-page-assert'));
+  check('[反例] 去掉 base 页序校验 ⇒ no-base-count',
+    audit(src.replace(/basePageCount/g, 'noSuchField'), pkg).includes('no-base-count'));
+  check('[反例] 成功 PDF 也生成占位页 ⇒ no-skip-placeholder',
+    audit(src.replace(/if \(e\.basePage == null\) continue;/g, ''), pkg).includes('no-skip-placeholder'));
+  // 把防护行整体挪到 _ckPlanBook 之后：看起来仍在拦，其实 300MB+ 已经读进内存了
+  const lateGuard = src
+    .replace('const totalSize = _ckBookTotalSize(_ckPrepareSizes(items));', '')
+    .replace('const plan = await _ckPlanBook(items);',
+      'const plan = await _ckPlanBook(items);\n    const totalSize = _ckBookTotalSize(_ckPrepareSizes(items));');
+  check('[反例] 体积防护挪到预探测之后 ⇒ late-size-guard',
+    !audit(src, pkg).includes('late-size-guard')
+    && audit(lateGuard, pkg).includes('late-size-guard'));
+  check('[正向] 合规源码不因这批反例变红', audit(src, pkg).length === 0);
 }
 
 // ---------------------------------------------------------------------------
-// 二、离线建库（独立子进程，避免与服务端抢 sql.js 实例）
+// 二、纯函数真跑：目录页码错了，用户按目录就翻不到报告；体积兜底失效，总量防护形同虚设。
+//     \n} 只匹配列 0 的右花括号，函数体里的缩进 } 和模板串 ${...} 都不会误截断。
+// ---------------------------------------------------------------------------
+function extractTopLevelFn(src, name) {
+  const m = src.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n\\}`));
+  return m ? m[0] : '';
+}
+
+async function pureFunctionChecks() {
+  console.log('\n=== A2. 页序规划 / 体积兜底（纯函数真跑） ===');
+  const src = fs.readFileSync(path.join(NODE_DIR, 'routes/export.js'), 'utf8');
+  const planSrc = extractTopLevelFn(src, '_ckPlanPageNumbers');
+  const sizeSrc = extractTopLevelFn(src, '_ckBookTotalSize');
+  check('能从源码抠出两个纯函数', !!planSrc && !!sizeSrc);
+  if (!planSrc || !sizeSrc) return;
+
+  const planFn = new Function(`${planSrc}\nreturn _ckPlanPageNumbers;`)();
+  const sizeFn = new Function(`${sizeSrc}\nreturn _ckBookTotalSize;`)();
+
+  const labels = planFn([1, 1, 1, 2], 2).map(e => e.label);
+  check('目录页码：封面目录 2 页后，2 页 PDF 标 P.6–7',
+    JSON.stringify(labels) === JSON.stringify(['P.3', 'P.4', 'P.5', 'P.6–7']), JSON.stringify(labels));
+  check('多页原件占满区间后下一份页码顺延',
+    JSON.stringify(planFn([2, 1, 1], 2).map(e => e.label)) === JSON.stringify(['P.3–4', 'P.5', 'P.6']));
+  check('span=0 / NaN 兜底为 1 页',
+    planFn([0, NaN], 1).every(e => e.span === 1));
+  check('规划总页数 = 封面目录 + 各份页数之和',
+    planFn([2, 1, 3], 2).reduce((n, e) => n + e.span, 2) === 8);
+  const badPlan = planSrc.replace('page += n;', 'page += 1;');
+  check('[反例] 页序累加写成 +1 ⇒ 后续页码全错',
+    badPlan !== planSrc &&
+    JSON.stringify(new Function(`${badPlan}\nreturn _ckPlanPageNumbers;`)()([2, 1, 1], 2)
+      .map(e => e.label)) !== JSON.stringify(planFn([2, 1, 1], 2).map(e => e.label)));
+
+  check('体积：file_size 正常时按 DB 值', sizeFn([{ file_size: 10, _size: 0 }]) === 10);
+  check('体积：老数据 file_size=0 ⇒ 用磁盘 stat 兜底',
+    sizeFn([{ file_size: 0, _size: 2048 }]) === 2048);
+  check('体积：DB 值与 stat 取大者', sizeFn([{ file_size: 999, _size: 2048 }]) === 2048);
+  check('体积：脏值不产生 NaN', sizeFn([{}, { file_size: 'abc' }]) === 0);
+  const badSize = sizeSrc.replace('Number(it._size) || 0,', '0,');
+  check('[反例] 摘掉 stat 兜底 ⇒ 老数据算成 0',
+    badSize !== sizeSrc &&
+    new Function(`${badSize}\nreturn _ckBookTotalSize;`)()([{ file_size: 0, _size: 2048 }]) === 0);
+
+  // 孤立页检测器自己也要被反例验证，否则「dictPages === pages」可能只是恒绿
+  const srcDoc = await PdfLibDoc.create();
+  srcDoc.addPage([595, 842]); srcDoc.addPage([595, 842]);
+  const srcBuf = Buffer.from(await srcDoc.save());
+  const out = await PdfLibDoc.create();
+  const copied = await out.copyPages(await PdfLibDoc.load(srcBuf), [0, 1]);
+  out.addPage(copied[0]);                 // 第 2 页故意不挂到页面树
+  const meta = await bookMeta(Buffer.from(await out.save()));
+  check('[反例] 检测器能识出「复制了却没挂载」的孤立页',
+    meta.dictPages > meta.pages, `dictPages=${meta.dictPages} pages=${meta.pages}`);
+}
+
+// ---------------------------------------------------------------------------
+// 三、离线建库（独立子进程，避免与服务端抢 sql.js 实例）
 // ---------------------------------------------------------------------------
 async function setup() {
   fs.rmSync(T, { recursive: true, force: true });
   fs.mkdirSync(REPORTS_DIR, { recursive: true });
 
   const jpegLib = require(path.join(NODE_DIR, 'node_modules/jpeg-js'));
-  const { PDFDocument: PdfLibDoc } = require(path.join(NODE_DIR, 'node_modules/pdf-lib'));
 
   // 一张真 JPEG
   const W = 120, H = 80;
@@ -147,14 +244,19 @@ async function setup() {
     [customId, 'custom', '复查报告.pdf', pdfPath, 'pdf', 'application/pdf', '其他'],
     ['cs_001', 'standard', '损坏图.jpg', broken, 'jpg', 'image/jpeg', '其他'],
   ];
-  for (const [cid, ctype, fname, fpath, ftype, mime, cat] of rows) {
+  for (let i = 0; i < rows.length; i++) {
+    const [cid, ctype, fname, fpath, ftype, mime, cat] = rows[i];
+    // 前两份模拟老数据：file_size 是 0。总量防护与预检必须靠磁盘 stat 兜底。
+    const dbSize = i < 2 ? 0 : fs.statSync(fpath).size;
     db.run(
       "INSERT INTO checkup_report (id, checkup_id, checkup_type, filename, file_path, file_type, mime_type, file_size, report_category, sub_item, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, datetime('now'))",
-      [db.generateId(), cid, ctype, fname, fpath, ftype, mime, fs.statSync(fpath).size, cat]);
+      [db.generateId(), cid, ctype, fname, fpath, ftype, mime, dbSize, cat]);
   }
   db.saveDb();
   fs.writeFileSync(path.join(T, 'pdf_path.txt'), pdfPath);
-  console.log('建库完成：4 份报告（2 图 + 1 坏图 + 1 份 2 页 PDF）');
+  fs.writeFileSync(path.join(T, 'expected_bytes.txt'),
+    String(rows.reduce((n, r) => n + fs.statSync(r[3]).size, 0)));
+  console.log('建库完成：4 份报告（2 图 + 1 坏图 + 1 份 2 页 PDF），其中 2 份 file_size=0');
 }
 
 function req(method, urlPath, timeoutMs = 25000) {
@@ -172,17 +274,30 @@ function req(method, urlPath, timeoutMs = 25000) {
   });
 }
 
-async function pageCount(buf) {
-  const { PDFDocument: PdfLibDoc } = require(path.join(NODE_DIR, 'node_modules/pdf-lib'));
-  return (await PdfLibDoc.load(buf)).getPageCount();
+async function bookMeta(buf) {
+  const doc = await PdfLibDoc.load(buf);
+  let dictPages = 0;
+  for (const [, obj] of doc.context.enumerateIndirectObjects()) {
+    if (obj instanceof PDFDict) {
+      const t = obj.get(PDFName.of('Type'));
+      if (t && String(t) === '/Page') dictPages++;
+    }
+  }
+  return {
+    pages: doc.getPageCount(),
+    dictPages,
+    title: doc.getTitle() || '',
+    subject: doc.getSubject() || '',
+  };
 }
 const imageObjects = buf => (buf.toString('latin1').match(/\/Subtype\s*\/Image/g) || []).length;
 
 // ---------------------------------------------------------------------------
-// 三、起真服务导出
+// 四、起真服务导出
 // ---------------------------------------------------------------------------
 async function run() {
   const pdfPath = fs.readFileSync(path.join(T, 'pdf_path.txt'), 'utf8').trim();
+  const expectedBytes = Number(fs.readFileSync(path.join(T, 'expected_bytes.txt'), 'utf8'));
   let srvLog = '';
   const child = spawn(process.execPath, ['-r', SHIM, 'server.js'],
     { cwd: NODE_DIR, env: ENV_VARS, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -203,7 +318,7 @@ async function run() {
     check('服务启动', true);
     console.log('  · 请求 ?check=1');
 
-    // 手机端预检：只数条数、不生成文件
+    // 手机端预检：只数条数与体积、不解析 PDF、不生成文件
     const chk = await req('GET', '/api/v1/export/checkup-reports-pdf?check=1');
     let chkJson = null;
     try { chkJson = JSON.parse(chk.buf.toString('utf8')); } catch { /* ignore */ }
@@ -212,8 +327,12 @@ async function run() {
     check('预检条数：4 份 / PDF 1 / 图片 3',
       chkJson?.data?.count === 4 && chkJson?.data?.pdf_count === 1 && chkJson?.data?.image_count === 3,
       JSON.stringify(chkJson?.data));
+    check('预检总量用磁盘 stat 兜底：file_size=0 的老数据也算进去了',
+      chkJson?.data?.total_bytes === expectedBytes,
+      `${chkJson?.data?.total_bytes} vs ${expectedBytes}`);
+    check('预检回报 over_limit=false', chkJson?.data?.over_limit === false);
 
-    console.log('  · 请求正式导出（生成 + 拼接）');
+    console.log('  · 请求正式导出（规划 + 生成 + 拼接）');
     const out = await req('GET', '/api/v1/export/checkup-reports-pdf');
     check('导出返回 200', out.status === 200, String(out.status));
     check('返回的是合法 PDF', out.buf.slice(0, 5).toString('latin1') === '%PDF-',
@@ -223,24 +342,51 @@ async function run() {
     check('响应带 Content-Length 且与实际一致',
       Number(out.headers['content-length']) === out.buf.length);
 
-    let pages = -1;
-    try { pages = await pageCount(out.buf); } catch (e) { check('pdf-lib 能重新加载导出结果', false, e.message); }
-    if (pages >= 0) check('pdf-lib 能重新加载导出结果', true);
+    let meta = null;
+    try { meta = await bookMeta(out.buf); } catch (e) { check('pdf-lib 能重新加载导出结果', false, e.message); }
+    if (meta) check('pdf-lib 能重新加载导出结果', true);
     // 封面 1 + 目录 1 + 图片/占位页 3 + PDF 原页 2 = 7
-    check('页数 = 2 封面目录 + 3 图片页 + 2 页 PDF 原件 = 7', pages === 7, `实际 ${pages}`);
+    check('页数 = 2 封面目录 + 3 图片页 + 2 页 PDF 原件 = 7', meta?.pages === 7, `实际 ${meta?.pages}`);
     check('两张好图被嵌入，坏图只留占位框', imageObjects(out.buf) === 2,
       `/Subtype /Image 出现 ${imageObjects(out.buf)} 次`);
+    check('PDF 元数据带中文标题', meta?.title === '孕程记 · 产检检查单合集', meta?.title);
+    check('元数据统计 = 合计 7 页 / PDF 原件 1 份(2 页) / 降级 0 份',
+      /合计 7 页/.test(meta?.subject || '') && /PDF 原件 1 份\(2 页\)/.test(meta?.subject || '')
+      && /降级 0 份/.test(meta?.subject || ''), meta?.subject);
+    // ⚠️ 不能写 meta?.a === meta?.b：导出失败时 meta 为 null，两边都是 undefined 会假绿。
+    check('context 里没有「复制了却没挂载」的孤立页对象',
+      !!meta && meta.dictPages === meta.pages, `dictPages=${meta?.dictPages} pages=${meta?.pages}`);
     check('导出后进程存活', (await req('GET', '/api/v1/health')).status === 200);
 
-    // ---- 反例：把 PDF 原件改成垃圾字节，必须退回占位页而不是整本失败 ----
-    console.log('\n=== C. 反例：PDF 原件损坏时的降级 ===');
+    // ---- 换页场景：原件变 3 页，规划表与目录页码必须跟着变 ----
+    console.log('\n=== C. 换页场景：PDF 原件 2 页 → 3 页 ===');
+    const three = await PdfLibDoc.create();
+    three.addPage([595, 842]); three.addPage([595, 842]); three.addPage([595, 842]);
+    fs.writeFileSync(pdfPath, Buffer.from(await three.save()));
+    const grown = await req('GET', '/api/v1/export/checkup-reports-pdf');
+    let gMeta = null;
+    try { gMeta = await bookMeta(grown.buf); } catch { /* ignore */ }
+    check('原件 3 页 ⇒ 整本 8 页（目录页码随规划表顺延）', gMeta?.pages === 8, `实际 ${gMeta?.pages}`);
+    check('元数据同步改成 合计 8 页 / 3 页',
+      /合计 8 页/.test(gMeta?.subject || '') && /PDF 原件 1 份\(3 页\)/.test(gMeta?.subject || ''),
+      gMeta?.subject);
+    check('换页后仍无孤立页对象', !!gMeta && gMeta.dictPages === gMeta.pages,
+      `dictPages=${gMeta?.dictPages} pages=${gMeta?.pages}`);
+
+    // ---- 反例：把 PDF 原件改成垃圾字节，必须退回 1 页提示页而不是整本失败 ----
+    console.log('\n=== D. 反例：PDF 原件损坏时的降级 ===');
     fs.writeFileSync(pdfPath, Buffer.from('this-is-not-a-pdf'));
     const degraded = await req('GET', '/api/v1/export/checkup-reports-pdf');
     check('原件损坏时导出仍然 200', degraded.status === 200, String(degraded.status));
     check('返回的仍然是 PDF', degraded.buf.slice(0, 5).toString('latin1') === '%PDF-');
-    let dPages = -1;
-    try { dPages = await pageCount(degraded.buf); } catch { /* ignore */ }
-    check('损坏那份退回 1 页占位页 ⇒ 总页数 6', dPages === 6, `实际 ${dPages}`);
+    let dMeta = null;
+    try { dMeta = await bookMeta(degraded.buf); } catch { /* ignore */ }
+    check('损坏那份退回 1 页提示页 ⇒ 总页数 6', dMeta?.pages === 6, `实际 ${dMeta?.pages}`);
+    check('元数据标注降级 1 份 / 合计 6 页',
+      /降级 1 份/.test(dMeta?.subject || '') && /合计 6 页/.test(dMeta?.subject || ''),
+      dMeta?.subject);
+    check('降级后仍无孤立页对象', !!dMeta && dMeta.dictPages === dMeta.pages,
+      `dictPages=${dMeta?.dictPages} pages=${dMeta?.pages}`);
     check('降级后进程仍存活', (await req('GET', '/api/v1/health')).status === 200);
   } finally {
     child.kill();
@@ -254,6 +400,7 @@ async function run() {
   // 必须显式结束，否则主流程会一直等一个「干完活却活着」的子进程。
   if (process.argv[2] === 'setup') { await setup(); process.exit(0); } // pj-harness-ok 建库子进程要杀掉 30s 落盘定时器
   staticChecks();
+  await pureFunctionChecks();
   if (process.argv[2] !== 'run') {
     fs.rmSync(T, { recursive: true, force: true });
     const st = spawn(process.execPath, [__filename, 'setup'], { stdio: 'inherit' });
