@@ -11,6 +11,7 @@ const PDFDocument = require('pdfkit');
 const { PDFDocument: PdfLibDocument, StandardFonts, rgb } = require('pdf-lib');
 const pathGuard = require('../services/path-guard');
 const gestationalCalculator = require('../services/gestational-calculator');
+const reportMeta = require('../services/report-meta');
 const { requireAdmin } = require('../middleware/auth');
 
 // ============================================================================
@@ -2248,9 +2249,9 @@ function _ckQueryAll(sql) {
 }
 
 function _ckIsPdf(r) {
-  return String(r.file_type || '').toLowerCase() === 'pdf'
-    || /\.pdf$/i.test(String(r.filename || ''))
-    || /pdf/i.test(String(r.mime_type || ''));
+  // 唯一真源：与列表接口 / 下载接口共用 services/report-meta，避免这里再长出一
+  // 套「只看 file_type 或只看 mime」的判定（两份口径漂移过一次就够疼了）。
+  return reportMeta.classifyReport(r).isPdf;
 }
 
 function _ckWeekFromDate(dateStr, lmp) {

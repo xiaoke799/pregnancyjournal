@@ -137,11 +137,11 @@
             </div>
             <div v-if="!isSubItemCollapsed(item, subItem) && getSubItemReports(item, subItemName(item, subItem)).length" class="sub-item-reports">
               <div v-for="r in getSubItemReports(item, subItemName(item, subItem))" :key="r.id" class="report-thumb-sm" @click="openReport(r)">
-                <template v-if="r.file_type === 'image'">
+                <template v-if="isImageReport(r)">
                   <img :src="getReportUrl(r.id)" class="report-img-sm" />
                 </template>
                 <template v-else>
-                  <div class="report-pdf-sm"><span class="pdf-label-sm">{{ r.filename }}</span></div>
+                  <div class="report-pdf-sm"><span class="pdf-label-sm pdf-badge-sm">PDF</span><span class="pdf-label-sm">{{ r.filename }}</span></div>
                 </template>
                 <button class="report-del-sm" @click.stop="deleteReport(r, item)"><AppIcon name="close" :size="12" /></button>
               </div>
@@ -157,11 +157,11 @@
             </div>
             <div v-if="!isSubItemCollapsed(item, '__uncategorized__')" class="sub-item-reports">
               <div v-for="r in getUncategorizedReports(item)" :key="r.id" class="report-thumb-sm" @click="openReport(r)">
-                <template v-if="r.file_type === 'image'">
+                <template v-if="isImageReport(r)">
                   <img :src="getReportUrl(r.id)" class="report-img-sm" />
                 </template>
                 <template v-else>
-                  <div class="report-pdf-sm"><span class="pdf-label-sm">{{ r.filename }}</span></div>
+                  <div class="report-pdf-sm"><span class="pdf-label-sm pdf-badge-sm">PDF</span><span class="pdf-label-sm">{{ r.filename }}</span></div>
                 </template>
                 <button class="report-del-sm" @click.stop="deleteReport(r, item)"><AppIcon name="close" :size="12" /></button>
               </div>
@@ -192,11 +192,15 @@
           <div class="report-grid" v-if="filteredReports(item).length">
             <div v-for="r in filteredReports(item)" :key="r.id" class="report-thumb" @click="openReport(r)">
               <span class="thumb-cat-tag">{{ r.report_category || '其他' }}</span>
-              <template v-if="r.file_type === 'image'">
+              <template v-if="isImageReport(r)">
                 <img :src="getReportUrl(r.id)" :alt="r.filename" class="report-img" />
               </template>
               <template v-else>
-                <div class="report-pdf-icon"><span class="pdf-name">{{ r.filename }}</span></div>
+                <div class="report-pdf-icon">
+                  <span class="pdf-badge">PDF</span>
+                  <span class="pdf-name">{{ r.filename }}</span>
+                  <span class="pdf-size">{{ formatSize(r.file_size || 0) }}</span>
+                </div>
               </template>
               <button class="report-delete-btn" @click.stop="deleteReport(r, item)"><AppIcon name="close" :size="12" /></button>
             </div>
@@ -336,6 +340,35 @@
         <n-button @click="showNasBrowser = false">取消</n-button>
       </template>
     </n-modal>
+
+    <!-- 检查单预览：PDF 交给浏览器内置阅读器（同源 iframe），图片放大看。
+         ⚠️ 不再 window.open 下载直链 —— 后端对 PDF 是 attachment，点开只会下载，
+            手机 WebView 里还常常「点了没反应」。预览与下载走同一接口的两个参数。 -->
+    <n-modal
+      v-model:show="showReportPreview"
+      preset="card"
+      :title="previewReport?.filename || '检查单预览'"
+      style="width: min(94vw, 1000px)"
+    >
+      <div v-if="previewUrl" class="report-preview-body">
+        <iframe
+          v-if="previewReport && isPdfReport(previewReport)"
+          :src="previewUrl"
+          class="report-preview-frame"
+          title="检查单 PDF 预览"
+        />
+        <img v-else :src="previewUrl" :alt="previewReport?.filename || ''" class="report-preview-image" />
+      </div>
+      <template #action>
+        <div class="report-preview-actions">
+          <span class="report-preview-hint">
+            {{ previewReport ? (isPdfReport(previewReport) ? 'PDF 文档 · ' : '图片 · ') + formatSize(previewReport.file_size || 0) : '' }}
+          </span>
+          <a v-if="previewReport" :href="previewDownloadUrl" class="report-preview-download" :download="previewReport.filename">下载原件</a>
+          <n-button size="small" @click="showReportPreview = false">关闭</n-button>
+        </div>
+      </template>
+    </n-modal>
   </div>
 </template>
 
@@ -383,6 +416,8 @@ interface ReportItem {
   id: string; checkup_id: string; checkup_type: string; filename: string
   file_path: string; file_type: string; file_size: number; report_category: string
   sub_item?: string; created_at: string
+  /** 后端读时归一字段：旧版后端没有，所以全部 optional，前端要能自己兜底 */
+  mime_type?: string; is_pdf?: boolean; is_image?: boolean; kind?: string
 }
 
 interface NasEntry { name: string; path: string; type: 'dir' | 'file'; size: number; mtime: number }
@@ -667,7 +702,35 @@ const summaryStyle = computed(() => {
 })
 
 // ========== 工具函数 ==========
-function getReportUrl(reportId: string) { return checkupApi.getReportDownloadUrl(reportId) }
+/** 缩略图用「不带下载参数」的直链：图片默认 inline；PDF 的预览另走 ?preview=1 */
+function getReportUrl(reportId: string) { return checkupApi.getReportFileUrl(reportId) }
+
+/**
+ * 🔴 不能写死 `r.file_type === 'image'`：库里 file_type 一直存的是**扩展名**（jpg/pdf…），
+ *    那个判定恒为假 —— 历史上所有图片报告都只显示文件名，一张缩略图都不出。
+ * 新版后端列表会返回归一字段 is_image / is_pdf；连到旧版后端时按文件名 / file_type / mime 兜底。
+ */
+function isImageReport(r: ReportItem): boolean {
+  if (typeof r.is_image === 'boolean') return r.is_image
+  if (isPdfReport(r)) return false
+  return /\.(jpe?g|png|webp|gif|bmp|heic|heif|avif|tiff?)$/i.test(r.filename || '')
+    || /^(jpe?g|png|webp|gif|bmp|heic|heif|avif|tiff?|image)$/i.test(r.file_type || '')
+    || /^image\//i.test(r.mime_type || '')
+}
+
+function isPdfReport(r: ReportItem): boolean {
+  if (typeof r.is_pdf === 'boolean') return r.is_pdf
+  return /\.pdf$/i.test(r.filename || '')
+    || String(r.file_type || '').toLowerCase() === 'pdf'
+    || /pdf/i.test(r.mime_type || '')
+}
+
+// 预览弹窗：关闭时清掉 src，避免 iframe 在后台继续持有 PDF 流
+const showReportPreview = ref(false)
+const previewReport = ref<ReportItem | null>(null)
+const previewUrl = computed(() => previewReport.value ? checkupApi.getReportPreviewUrl(previewReport.value.id) : '')
+const previewDownloadUrl = computed(() => previewReport.value ? checkupApi.getReportDownloadUrl(previewReport.value.id) : '')
+watch(showReportPreview, (open) => { if (!open) previewReport.value = null })
 
 /** 计算距离预计日期还有多少天 */
 function daysUntilExpected(dateStr: string): number {
@@ -971,7 +1034,11 @@ async function handleExportReportsPdf() {
   }
 }
 
-function openReport(report: ReportItem) { window.open(checkupApi.getReportDownloadUrl(report.id), '_blank') }
+/** 点缩略图 → 应用内预览；「下载原件」才走 ?download=1。 */
+function openReport(report: ReportItem) {
+  previewReport.value = report
+  showReportPreview.value = true
+}
 
 async function deleteReport(report: ReportItem, item: MergedItem) {
   try { await checkupApi.deleteReport(report.id); message.success('已删除'); await loadReportsForItem(item) } catch { message.error('删除失败') }
@@ -1465,6 +1532,18 @@ watch(() => pregnancyStore.currentPregnancy?.id, (pid) => { if (pid) loadAll() }
 .report-img { width: 100%; height: 100%; object-fit: cover; }
 .report-pdf-icon { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; gap: 2px; padding: 4px; }
 .pdf-name { font-size: 9px; color: var(--ck-ink-3); text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 74px; }
+.pdf-badge { font-size: 10px; font-weight: 700; color: var(--ck-accent); letter-spacing: .5px; }
+.pdf-badge-sm { font-weight: 700; color: var(--ck-accent); }
+.pdf-size { font-size: 8px; color: var(--ck-ink-3); }
+
+/* 检查单预览弹窗：n-modal 会 teleport 到 body 之外，颜色只能用挂在 :global(:root) 上的令牌 */
+.report-preview-body { height: min(70vh, 700px); display: flex; align-items: center; justify-content: center; background: var(--ck-surface-2); border-radius: 8px; overflow: hidden; }
+.report-preview-frame { width: 100%; height: 100%; border: 0; background: var(--ck-surface); }
+.report-preview-image { max-width: 100%; max-height: 100%; object-fit: contain; }
+.report-preview-actions { display: flex; align-items: center; gap: 12px; width: 100%; flex-wrap: wrap; }
+.report-preview-hint { font-size: 12px; color: var(--ck-ink-3); margin-right: auto; }
+.report-preview-download { font-size: 13px; color: var(--ck-accent); text-decoration: none; }
+.report-preview-download:hover { text-decoration: underline; }
 .thumb-cat-tag {
   position: absolute; top: 0; left: 0; right: 0;
   background: linear-gradient(transparent, rgba(0,0,0,.55));
@@ -1556,6 +1635,7 @@ watch(() => pregnancyStore.currentPregnancy?.id, (pid) => { if (pid) loadAll() }
   .cat-tab { padding: 3px 8px; font-size: 10px; }
   .upload-bar { justify-content: center; }
   .report-thumb { width: 56px; height: 56px; }
+  .report-preview-body { height: 62vh; }
   /* 窄屏下标题与两个按钮换行，别互相挤压 */
   .action-bar { flex-wrap: wrap; gap: 6px; }
   .action-bar-btns { gap: 6px; }

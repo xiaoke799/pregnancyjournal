@@ -1,0 +1,155 @@
+/**
+ * 检查单附件元数据的**唯一真源**。
+ *
+ * 为什么抽这一层（2026-11-27）：
+ *   · 前端模板用 `file_type === 'image'` 判缩略图，但库里写的是扩展名（jpg/png/pdf）
+ *     ⇒ 条件恒为假，所有图片检查单都不出缩略图；
+ *   · 下载接口把库里的 `mime_type` 直接当 Content-Type 发，而该列可被
+ *     import/restore 投毒 ⇒ inline 文档可能变成 text/html；
+ *   · 检查单合集导出里另有一份 `_ckIsPdf` 三选一判定，两份口径迟早会漂。
+ *   现在只认这一处：从「文件名 / 磁盘路径 / file_type / mime_type」四个信号
+ *   定出 kind，并给出**收敛到白名单**的 MIME。
+ *
+ * ⚠️ 有意**不改数据库写入口径**：file_type 仍然是扩展名（jpg/pdf…）。
+ *   多个迁移护栏直接查表断言 `file_type === 'jpg'`，写时归一会把它们全打红；
+ *   归一放在读接口，老数据、备份/恢复（整表读写）也都不受影响。
+ *   因此接口同时**新增** is_pdf / is_image / kind 三个字段，不覆盖 file_type。
+ */
+const fs = require('fs');
+const path = require('path');
+const { MIME_BY_EXT } = require('./media-types');
+const pathGuard = require('./path-guard');
+
+const IMAGE_EXTS = new Set([
+  '.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.webp', '.gif', '.bmp',
+  '.heic', '.heif', '.avif', '.tif', '.tiff',
+]);
+
+/** 允许 inline 展示的 MIME —— 其它一律 attachment + octet-stream。 */
+const INLINE_MIMES = new Set([
+  'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp',
+  'image/heic', 'image/heif', 'image/avif', 'application/pdf',
+]);
+
+/**
+ * 判定一份检查单到底是什么。纯函数、无 I/O，便于护栏直接注入真跑。
+ * @returns {{kind:'pdf'|'image'|'other', isPdf:boolean, isImage:boolean, mime:string, ext:string, filename:string}}
+ */
+function classifyReport(row) {
+  const r = row || {};
+  const filename = String(r.filename || '');
+  const filePath = String(r.file_path || '');
+  const ext = (path.extname(filename) || path.extname(filePath) || '').toLowerCase();
+  const fileType = String(r.file_type || '').toLowerCase();
+  const declared = String(r.mime_type || '').toLowerCase();
+
+  // 四个信号任一命中即可：老数据可能只填了其中一个（历史上 file_type 是扩展名，
+  // 也有导入数据只带 mime_type），所以不能改成「只看 filename」。
+  const isPdf = ext === '.pdf' || fileType === 'pdf'
+    || declared === 'application/pdf' || /\.pdf$/i.test(filePath);
+  const isImage = !isPdf && (IMAGE_EXTS.has(ext) || IMAGE_EXTS.has('.' + fileType)
+    || fileType === 'image' || declared.startsWith('image/'));
+  const kind = isPdf ? 'pdf' : isImage ? 'image' : 'other';
+
+  // Content-Type 绝不直接信任 declared：它来自上传时的客户端声明，也可能来自恢复包。
+  let mime = 'application/octet-stream';
+  if (kind === 'pdf') mime = 'application/pdf';
+  else if (kind === 'image') {
+    const byExt = MIME_BY_EXT[ext];
+    if (byExt && INLINE_MIMES.has(byExt)) mime = byExt;
+    else if (INLINE_MIMES.has(declared)) mime = declared;
+    else mime = 'image/jpeg';
+  }
+  // inline SVG 文档可以携带脚本；即便历史数据 / 恢复包塞进来也不给它 inline 的机会
+  if (ext === '.svg' || declared === 'image/svg+xml') mime = 'application/octet-stream';
+
+  return { kind, isPdf, isImage, mime, ext, filename };
+}
+
+/** 只有白名单里的种类 + MIME 才能 inline，防止被投毒的 Content-Type 直接变成可渲染文档。 */
+function canInline(meta) {
+  const m = meta || {};
+  return (m.kind === 'pdf' || m.kind === 'image') && INLINE_MIMES.has(m.mime);
+}
+
+/**
+ * 体积兜底：老数据 / 早期导入可能写 file_size=0，此时用磁盘真实大小。
+ * 越界路径不 stat（pathGuard 同一份白名单），避免借归一去探测任意文件。
+ */
+function reportFileSize(row) {
+  const db = Number(row && row.file_size);
+  if (Number.isFinite(db) && db > 0) return db;
+  const p = row && row.file_path ? String(row.file_path) : '';
+  if (!p || !pathGuard.isAllowed(p)) return 0;
+  try { return fs.statSync(p).size; } catch (e) { return 0; }
+}
+
+/**
+ * 修正 multipart 上传的中文文件名。
+ *
+ * multer/busboy 按 latin1 解析 Content-Disposition 的 filename，浏览器发的 UTF-8
+ * 字节会被拆成 `åæ¥å告.pdf` 这种乱码并直接入库 ⇒ 列表、下载名、检查单合集
+ * 目录全是乱码。只有「按 latin1 重新收字节再解 UTF-8 能得到中文」时才替换，
+ * 纯 ASCII 名和本来就已经正确的名字原样返回，避免二次破坏。
+ */
+function decodeUploadFilename(name) {
+  const s = String(name || '');
+  if (!/[^\x00-\x7f]/.test(s)) return s;
+  try {
+    const restored = Buffer.from(s, 'latin1').toString('utf8');
+    if (!restored.includes('\uFFFD') && /[\u3400-\u9fff]/.test(restored)) return restored;
+  } catch (e) { /* 原样返回 */ }
+  return s;
+}
+
+/** 读接口归一：保留 file_type 原值，只补展示/判定字段并收敛 mime 与 size。 */
+function normalizeReportRow(row) {
+  if (!row || typeof row !== 'object') return row;
+  const meta = classifyReport(row);
+  row.kind = meta.kind;
+  row.is_pdf = meta.isPdf;
+  row.is_image = meta.isImage;
+  row.mime_type = meta.mime;
+  row.file_size = reportFileSize(row);
+  return row;
+}
+
+/**
+ * 校验文件真的是 PDF（不是「扩展名叫 .pdf」）。
+ * 规范允许 %PDF- 出现在文件头 1024 字节内（前面可有 BOM / 空白），所以不能只比前 5 字节。
+ */
+function isRealPdf(filePath) {
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const buf = Buffer.alloc(1024);
+      const n = fs.readSync(fd, buf, 0, buf.length, 0);
+      return buf.slice(0, n).indexOf('%PDF-') >= 0;
+    } finally { fs.closeSync(fd); }
+  } catch (e) { return false; }
+}
+
+/** 去掉 CR/LF / 引号 / 控制字符，防止响应头注入；同时不让路径混进文件名。 */
+function safeFilename(name) {
+  const base = path.basename(String(name || ''))
+    .replace(/[\r\n"\\\x00-\x1f\x7f]/g, '_').trim();
+  return base || 'report';
+}
+
+function rfc5987(s) {
+  return encodeURIComponent(s).replace(/['()*]/g,
+    c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+}
+
+/** RFC 5987 中文名：ASCII 兜底给老浏览器，filename* 给现代浏览器。 */
+function contentDisposition(name, inline) {
+  const clean = safeFilename(name);
+  const ascii = clean.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
+  return `${inline ? 'inline' : 'attachment'}; filename="${ascii}"; filename*=UTF-8''${rfc5987(clean)}`;
+}
+
+module.exports = {
+  IMAGE_EXTS, INLINE_MIMES,
+  classifyReport, canInline, reportFileSize, normalizeReportRow,
+  isRealPdf, safeFilename, contentDisposition, decodeUploadFilename,
+};

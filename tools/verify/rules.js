@@ -40,6 +40,12 @@ const RULES = [
     why: '检查单合集：图片页 + 用户 PDF 原页拼接，任一步退化都会让整本缺页或打不开（真后端导出验证）',
   },
   {
+    id: 'checkup-report-view',
+    match: /^(app\/server\/node\/(routes\/checkup\.js|services\/report-meta\.js)|frontend\/src\/(api\/checkup\.ts|views\/CheckupScheduleView\.vue))$/i,
+    suites: ['verify_checkup_report_view'],
+    why: '单份检查单的存储与查看：file_type 归一（写死 === image 恒假）、PDF 文件头校验、写库失败回滚、inline 白名单与投毒 MIME、预览/下载两种口径',
+  },
+  {
     id: 'routes',
     match: /^app\/server\/node\/routes\/[^/]+\.js$/i,
     suites: ['verify_api_contracts'],

@@ -9,7 +9,7 @@
 ## 快速开始
 
 ```bash
-# 全套（86 套，跑完约 9–14 分钟；项数以运行器末尾汇总为准）
+# 全套（87 套，跑完约 9–14 分钟；项数以运行器末尾汇总为准）
 node tools/verify/run_all_suites.js
 
 # 日常：按本次改动自动选套件（闸门，红则非零退出）—— 改完代码就跑这个
@@ -214,6 +214,7 @@ tools/verify/
 | 改时间 / 日期显示、`utils/format.ts`、`logger.js`、日记·相册·推送记录的 `_at` 展示 | `probe_timezone_display.js`（**48 项**：`parseServerTime` 三分支 + 三个视图**真实函数**运行时 + 静态断言 + 旧实现反例自检）。SQLite `datetime('now')` 存的是**无时区标记的 UTC**，裸 `dayjs()` 在东八区早 8 小时；⚠️ **`push_log` 的 `pushed_at` 与 `created_at` 都是 `localStamp()` 写的本地时间**（`created_at` 由 `recordPushLog()` 显式传值，从不落到表的 UTC `DEFAULT`），两列都**不能**用 `parseServerTime`；0.0.35 曾误判 `created_at` 为 UTC，让「待推送 / 失败」记录快 8 小时（KI-002） |
 | 改 `tools/verify/` / `tools/ci/` 下的检查脚本 | `verify_harness_discipline.js`（护栏自身纪律 8 条规则 + 每条单独反例）：bash 真源、跨平台路径归一、总控 `exitCode`、同步子进程必须消费 `status`、写操作断言落在结果上。`gate.js` 会自动跑；R4「汇总后 `process.exit(`」是**增量规则**，由 `pre-commit --staged` 拦新增，本地可用 `--worktree` 自检，CI static 层再用 `--range=<base>..HEAD` 兜底（钩子可被 `--no-verify` 绕过，CS-19） |
 | 改检查单合集导出（`export.js` 的 `/export/checkup-reports-pdf`、产检页导出按钮、后端 PDF 依赖） | `verify_checkup_reports_pdf.js`（静态契约 + 两个纯函数真跑 + **真后端导出**）。生成顺序是**先规划页序 → 再生成 → 后拼接**：目录页码、封面孕期信息与统计、总体积防护都出自同一张规划表；老数据 `file_size=0` 靠磁盘 stat 兜底；成功并入的 PDF 原件**不生成占位页**（否则 `copyPages` 会把废弃页对象留在 context，产物级判据是遍历 `/Type /Page` 字典数 === 页面树页数，检测器自带孤立页反例）；PDF 元数据带中文统计串供机读；换页 2→3 页、原件损坏降级各跑一遍。🔴 断言**不能**写 `meta?.a === meta?.b`：导出失败时两边同为 `undefined` 会假绿（本轮真实反例注入实测抓到 3 条）。夹具用两张 JPEG —— 带 alpha 的 PNG 会额外生成 `/SMask`，同样算 `/Subtype /Image`，按图片对象计数会多算 1 |
+| 改单份检查单的存储 / 查看（`routes/checkup.js`、`services/report-meta.js`、产检排期页、`api/checkup.ts`） | `verify_checkup_report_view.js`（**52 项**：元数据真源纯函数真跑 + 源码契约自带反例 + **真后端**：伪 PDF 上传被拒且不落盘、真 PDF/PNG 上传、列表归一字段、预览 inline / 下载 attachment / 不带参数保持老语义、中文名 RFC 5987、mime 投毒、SVG 永不 inline、越界 403、老数据 `file_size=0` 用 stat 兜底）。🔴 缩略图判据**不能**写死 `file_type === 'image'`（库里存的是扩展名，恒假）；`canInline` 只认白名单种类 + 白名单 MIME；归一字段是**读时新增**，不许覆盖 DB 的 `file_type`（迁移护栏直接查表断言 `jpg`） |
 | 改前后端接口 | `verify_api_contracts.js`、`verify_upload_field_names.js` |
 | 动用药/补充方案、打卡、到点提醒 | `verify_dose_rules.js`（**纯函数 17 项**：7 天节奏串正反例，专防"静默错判该不该吃"；自带 `TZ=Asia/Shanghai`）+ `verify_dose_plan.js`（真后端：建/校验/孕周·日期·频率约束/打卡幂等/撤销/停用/删连带）+ `verify_dose_push.js`（到点只推该推的、**打卡后当天不再推**、开关生效、日志可机读） |
 | 动产检排期 json 的 id / 改 pregnancy·schedule_dates·custom_checkup·reminder 四表 | `probe_push_schedule_impact.js` |

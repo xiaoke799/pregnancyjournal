@@ -57,10 +57,18 @@ export const checkupApi = {
   },
   listReports: (checkupId: string, checkupType: string = 'standard') =>
     client.get(`/checkups/${checkupId}/reports`, { params: { checkup_type: checkupType } }),
-  getReportDownloadUrl: (reportId: string) => {
-    // 必须带网关前缀（/app/pregnancyjournal），否则会打到飞牛系统 API 返回 401
-    return `${getApiBase()}/checkups/reports/${reportId}/download`
-  },
+  /**
+   * 展示用：不带下载参数。图片默认 inline；PDF 走 getReportPreviewUrl。
+   * ⚠️ 必须带网关前缀（/app/pregnancyjournal），否则会打到飞牛系统 API 返回 401。
+   */
+  getReportFileUrl: (reportId: string) =>
+    `${getApiBase()}/checkups/reports/${encodeURIComponent(reportId)}/download`,
+  /** 预览用：请求 inline，PDF 交给浏览器内置阅读器，可安全放进同源 iframe。 */
+  getReportPreviewUrl: (reportId: string) =>
+    `${getApiBase()}/checkups/reports/${encodeURIComponent(reportId)}/download?preview=1`,
+  /** 下载用：强制 attachment + RFC 5987 中文文件名。 */
+  getReportDownloadUrl: (reportId: string) =>
+    `${getApiBase()}/checkups/reports/${encodeURIComponent(reportId)}/download?download=1`,
   deleteReport: (reportId: string) => client.delete(`/checkups/reports/${reportId}`),
 
   // NAS 文件浏览

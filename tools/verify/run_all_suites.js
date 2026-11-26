@@ -68,6 +68,7 @@ const SUITES = [
   [path.join(UP, 'e2e_diary_image.js'), '日记插图', ''],
   [path.join(UP, 'e2e_checkup_upload.js'), '产检报告上传', ''],
   [path.join(UP, 'verify_checkup_reports_pdf.js'), '检查单 PDF 合集', ''],
+  [path.join(UP, 'verify_checkup_report_view.js'), '检查单存储与查看', ''],
   // ---- 契约 / 探针 ----
   [path.join(UP, 'verify_navbar_highlight.js'), '导航高亮', ''],
   [path.join(UP, 'verify_push_log_limit.js'), '推送记录限量', ''],

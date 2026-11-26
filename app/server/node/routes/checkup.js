@@ -13,6 +13,7 @@ const logger = require('../logger');
 const { MIME_BY_EXT } = require('../services/media-types');
 const heic = require('../services/heic');
 const pathGuard = require('../services/path-guard');
+const reportMeta = require('../services/report-meta');
 
 const ALLOWED_PHOTO_MIMES = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif', 'image/heic', 'image/heif', 'application/pdf'];
 const PHOTO_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.heic', '.heif', '.pdf'];
@@ -141,6 +142,13 @@ function _deleteReportFile(filePath) {
   for (const p of heic.siblingOriginals(filePath)) {
     try { fs.unlinkSync(p); } catch (e) {}
   }
+}
+
+// 上传过程中已落盘、但还没成功写进数据库的文件。
+// 写库失败时必须清掉，否则磁盘上会留下永远没有 DB 记录的孤儿文件（升级/备份都带不走）。
+// 只在 catch 里用；成功路径不清。
+function _cleanupStaged(paths) {
+  for (const p of new Set(paths.filter(Boolean))) _deleteReportFile(p);
 }
 
 function _ensureDir(dir) {
@@ -455,6 +463,7 @@ const REPORT_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.heic', 
 const REPORTS_DIR = path.join(CHECKUP_BASE, 'reports');
 
 router.post('/checkups/:id/reports', uploadSingle('file'), async (req, res) => {
+  const staged = [];
   try {
     if (!_isSafeOwnerId(req.params.id)) {
       return res.json({ code: 1001, data: null, message: '无效的ID格式' });
@@ -471,14 +480,23 @@ router.post('/checkups/:id/reports', uploadSingle('file'), async (req, res) => {
       return res.json({ code: 1001, data: null, message: '缺少checkup_type或report_category字段' });
     }
     const ext = path.extname(req.file.originalname);
+    // 只按扩展名/mime 收 PDF 不够：改了后缀的任意二进制会一路入库，直到「检查单合集」
+    // 导出时才静默降级成占位页，用户还以为是导出坏了。这里在落盘前挡住。
+    const looksPdf = ext.toLowerCase() === '.pdf'
+      || String(req.file.mimetype || '').toLowerCase() === 'application/pdf';
+    if (looksPdf && !reportMeta.isRealPdf(req.file.path)) {
+      try { fs.unlinkSync(req.file.path); } catch (e) {}
+      return res.json({ code: 1001, data: null, message: 'PDF 文件内容无效，请确认是完整的 PDF 文档' });
+    }
     const filename = uuidv4() + ext;
     const reportDir = path.join(CHECKUP_BASE, req.params.id, 'reports');
     if (!fs.existsSync(reportDir)) fs.mkdirSync(reportDir, { recursive: true });
     const destPath = path.join(reportDir, filename);
     fs.renameSync(req.file.path, destPath);
+    staged.push(destPath);
     // HEIC/HEIF 报告：转成 JPEG 再入库（否则浏览器显示不出来；转码失败保留原图，不阻断上传）
     let reportPath = destPath;
-    let reportName = req.file.originalname;
+    let reportName = reportMeta.decodeUploadFilename(req.file.originalname);
     let reportType = ext.slice(1);
     let reportMime = req.file.mimetype;
     let reportSize = req.file.size;
@@ -495,6 +513,7 @@ router.post('/checkups/:id/reports', uploadSingle('file'), async (req, res) => {
         logger.warn('checkup', `报告 HEIC 转码失败（保留原图）: ${conv.error}`);
       }
     }
+    staged.push(reportPath);
     const id = db.generateId();
     await db.run(
       `INSERT INTO checkup_report (id, checkup_id, file_path, filename, file_type, mime_type, file_size, checkup_type, report_category, sub_item, created_at)
@@ -504,6 +523,7 @@ router.post('/checkups/:id/reports', uploadSingle('file'), async (req, res) => {
     const row = await db.queryOne('SELECT * FROM checkup_report WHERE id = ?', [id]);
     res.json({ code: 0, data: row, message: 'success' });
   } catch (e) {
+    _cleanupStaged(staged);
     res.json({ code: 1001, data: null, message: e.message });
   }
 });
@@ -515,8 +535,10 @@ router.get('/checkups/:id/reports', async (req, res) => {
     const params = [req.params.id];
     if (checkup_type) { where += ' AND checkup_type = ?'; params.push(checkup_type); }
     const rows = await db.queryAll(`SELECT * FROM checkup_report ${where} ORDER BY created_at DESC`, params);
-    // 读时把历史子项旧名归一到现名，保证老报告仍能挂回正确的子项行（不写库）
-    rows.forEach(normalizeReportSubItem);
+    // 读时归一（不写库）：① 历史子项旧名 → 现名；② 附件种类 / MIME / 体积。
+    // 前端缩略图判定以前写死 file_type === 'image'，而库里存的是扩展名 ⇒ 恒假。
+    // 这里补 is_image / is_pdf / kind，且不覆盖 file_type 原值（迁移护栏直接查表断言 jpg）。
+    rows.forEach(r => { normalizeReportSubItem(r); reportMeta.normalizeReportRow(r); });
     res.json({ code: 0, data: rows, message: 'success' });
   } catch (e) {
     res.json({ code: 1001, data: null, message: e.message });
@@ -533,11 +555,23 @@ router.get('/checkups/reports/:id/download', async (req, res) => {
       return res.status(403).json({ code: 1001, data: null, message: '不允许访问该路径' });
     }
     if (!fs.existsSync(resolvedPath)) return res.status(404).json({ code: 1001, data: null, message: '文件不存在' });
-    // 图片类型用 inline（浏览器可直接显示），其他用 attachment（下载）
-    const isImage = /\.(jpe?g|png|gif|webp|bmp|svg)$/i.test(report.filename || '');
-    res.setHeader('Content-Disposition', `${isImage ? 'inline' : 'attachment'}; filename="${encodeURIComponent(report.filename)}"`);
-    res.setHeader('Content-Type', report.mime_type || 'application/octet-stream');
-    res.setHeader('Cache-Control', 'public, max-age=86400');
+
+    const meta = reportMeta.classifyReport(report);
+    // 三种口径：
+    //   ?download=1 → 一定下载（预览弹窗里的「下载原件」）
+    //   ?preview=1  → 请求 inline，交给浏览器内置 PDF 阅读器 / <img>
+    //   都不带      → 保持既有语义（图片 inline、其它 attachment），老前端不会突然改行为
+    // ⚠️ 只有白名单种类 + 白名单 MIME 才允许 inline；SVG / octet-stream 永远 attachment。
+    const forceDownload = req.query.download === '1';
+    const inline = !forceDownload && reportMeta.canInline(meta)
+      && (req.query.preview === '1' || meta.kind === 'image');
+
+    res.setHeader('Content-Disposition', reportMeta.contentDisposition(report.filename, inline));
+    res.setHeader('Content-Type', meta.mime);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    // 私人医疗报告不该被共享缓存存一年；删除后仍命中旧缓存也不合适。
+    res.setHeader('Cache-Control', 'private, max-age=3600');
     res.sendFile(resolvedPath);
   } catch (e) {
     res.json({ code: 1001, data: null, message: e.message });
@@ -607,6 +641,7 @@ router.get('/files/browse', async (req, res) => {
 });
 
 router.post('/checkups/:id/reports/from-nas', async (req, res) => {
+  const staged = [];
   try {
     const { nas_path, checkup_type, report_category, sub_item } = req.body;
     if (!nas_path || !checkup_type || !report_category) {
@@ -621,10 +656,19 @@ router.post('/checkups/:id/reports/from-nas', async (req, res) => {
     }
     const stat = fs.statSync(normalized);
     const ext = path.extname(nas_path);
+    // from-nas 没有经过 multer，不能只靠 /files/browse 的过滤：客户端可以直接 POST 任意路径。
+    // 与本地上传保持同一份扩展名白名单 + 同一份 PDF 文件头校验。
+    if (!REPORT_EXTS.includes(ext.toLowerCase())) {
+      return res.json({ code: 1001, data: null, message: '不支持的文件类型，仅支持图片和 PDF' });
+    }
+    if (ext.toLowerCase() === '.pdf' && !reportMeta.isRealPdf(normalized)) {
+      return res.json({ code: 1001, data: null, message: 'PDF 文件内容无效，请确认是完整的 PDF 文档' });
+    }
     const filename = uuidv4() + ext;
     const destPath = path.join(REPORTS_DIR, filename);
     _ensureDir(REPORTS_DIR);
     fs.copyFileSync(normalized, destPath);
+    staged.push(destPath);
     const mimeMap = MIME_BY_EXT; // MIME 映射统一来自 services/media-types
     // HEIC/HEIF 报告：转成 JPEG 再入库（否则浏览器显示不出来；转码失败保留原图，不阻断导入）
     let reportPath = destPath;
@@ -645,6 +689,7 @@ router.post('/checkups/:id/reports/from-nas', async (req, res) => {
         logger.warn('checkup', `从 NAS 导入的 HEIC 报告转码失败（保留原图）: ${conv.error}`);
       }
     }
+    staged.push(reportPath);
     const id = db.generateId();
     await db.run(
       `INSERT INTO checkup_report (id, checkup_id, file_path, filename, file_type, mime_type, file_size, checkup_type, report_category, sub_item, created_at)
@@ -654,6 +699,7 @@ router.post('/checkups/:id/reports/from-nas', async (req, res) => {
     const row = await db.queryOne('SELECT * FROM checkup_report WHERE id = ?', [id]);
     res.json({ code: 0, data: row, message: 'success' });
   } catch (e) {
+    _cleanupStaged(staged);
     res.json({ code: 1001, data: null, message: e.message });
   }
 });
