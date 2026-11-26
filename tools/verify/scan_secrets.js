@@ -10,7 +10,8 @@
  * 扫什么（block = 直接拦下）：
  *   GitHub PAT / classic token、AWS Access Key、私钥块、JWT、
  *   企业微信 / 飞书 / 钉钉 / Bark 的 webhook（这些 URL 里就带着 key）、
- *   以及明确写着密钥的赋值（password = "真实值"）。
+ *   明确写着密钥的赋值（password = "真实值"），
+ *   以及中文字段名的明文凭据（账号：x / 密码：x —— 全角冒号、无引号也拦）。
  * 不算敏感（不拦）：
  *   占位符（xxx / your-key / ${VAR} / process.env.X）、测试夹具里的假值、纯文档示例。
  *
@@ -143,6 +144,20 @@ const RULES = [
     // 只匹配"看起来像真值"的：长度 >= 16、含字母且含数字或符号，排除占位符
     re: /(?:password|passwd|secret|api[_-]?key|access[_-]?token|private[_-]?key|client[_-]?secret)\s*[:=]\s*['"]([^'"\s]{16,})['"]/i,
     why: '疑似硬编码密钥（赋值语句）',
+  },
+
+  // ---- 中文字段名的明文凭据 ----
+  // 起因（2026-11-13）：一份 `账号：xxx / 密码：xxx` 的明文凭据躺在公开仓库根目录，
+  // 而 `scan_secrets --all` 报「干净」。三个条件同时躲过了 secret-assignment：
+  //   ① 键名是中文；② 分隔符是全角冒号；③ 值不带引号（且未必有 16 字符）。
+  // 更糟的是那条规则只是 warn，默认根本不拦 —— 最后靠人眼才发现。
+  // 这里改成高置信度 block：值必须由 ASCII 凭据字符组成（中文说明文字天然被排除），
+  // 长度 6~128，占位符继续共用 looksLikePlaceholder 豁免。
+  // 取舍：纯中文口令会漏。宁可漏这一种，也不能让「密码：请填写你的密码」把规范文档刷红。
+  {
+    id: 'zh-credential-pair', level: 'block',
+    re: /(?:账号|密码|口令|密钥|令牌|凭据|通行码)\s*[：:=]\s*([-A-Za-z0-9!@#$%^&*_+./?~=]{6,128})/,
+    why: '中文字段名的明文凭据（账号 / 密码 / 口令…）—— 无引号、全角冒号也能抓到',
   },
 ];
 
@@ -340,22 +355,25 @@ function mask(s) {
 }
 
 /** 扫描一段文本，返回命中列表 */
-function scanText(text, { file = '', startLine = 1, includePaths = true } = {}) {
+function scanText(text, { file = '', startLine = 1, includePaths = true, rules } = {}) {
   const hits = [];
-  const rules = includePaths ? ALL_RULES : RULES;
+  // rules 只给反例自检注入「旧规则集」用（证明某条规则真的在起作用）；
+  // 正常运行一律走 ALL_RULES / RULES，调用方感觉不到这个参数。
+  const active = rules || (includePaths ? ALL_RULES : RULES);
   const lines = String(text).split('\n');
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (/pj-secret-ok/.test(line)) continue;             // 人工豁免（凭据与路径共用）
     if (line.length > 4000) continue;                    // 超长行（打包产物）跳过，避免正则回溯
-    for (const rule of rules) {
+    for (const rule of active) {
       const m = rule.re.exec(line);
       if (!m) continue;
       const pathRule = isPathRule(rule.id);
       // 路径规则：这一行在"讲格式"（带省略号 / xxx / <占位> / ${VAR}）就放过
       if (pathRule && PATH_EXAMPLE_RE.test(line)) continue;
-      // 赋值类规则：值像占位符就放过
-      if (rule.id === 'secret-assignment' && looksLikePlaceholder(m[1])) continue;
+      // 带捕获组的赋值类规则：值像占位符就放过。判据按「有没有捕获组」而不是按 id ——
+      // 中文凭据规则与 secret-assignment 共用同一套豁免，别让新增规则绕过它。
+      if (m[1] && looksLikePlaceholder(m[1])) continue;
       // 通用：整段匹配长成"一眼假"的样子（全 0 UUID / 连续同字符）也放过。
       // 只对凭据用 —— 路径没有"熵"这回事。
       if (!pathRule && obviouslyFake(m[0])) continue;

@@ -48,7 +48,7 @@ pwsh -File build.ps1
 - 工作区脏（有未提交改动）**拒绝打包**，`-AllowDirty` 放行；
 - 同名版本 fpk 已存在**拒绝覆盖**，`-Force` 放行。
 
-> fnpack 工具：`D:\pregnancy-journal\fnpack_tool.exe`（v1.2.0）。
+> fnpack 工具：`<仓库根>\fnpack_tool.exe`（v1.2.0）。
 > 历史坑：用 `bsdtar`/GNU tar 手动打 tar.gz 会报「应用包不符合系统要求 (code 10111)」。
 
 ## 2. 现行部署架构（统一网关，非独立端口）

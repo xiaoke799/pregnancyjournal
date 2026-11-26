@@ -72,6 +72,21 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     push_time: '23:59',      // 让每日看板不要抢戏
   }, null, 2));
 
+  // ---- 2.5 hasAnyContent 口径（L-020）----
+  // 「用药/补充到点提醒」是单独推的，**不计入**每日看板内容开关。
+  // 混进来的后果：老配置没有 push_dose 字段 ⇒ undefined !== false ⇒ 恒为真
+  // ⇒ 三项全不勾也发空看板，只开用药提醒的渠道每天多推一条无意义看板。
+  // 下面三条是配对断言：真值 / 老配置形态 / 反向（开了看板就该为 true），
+  // 防止把函数改成「一律返回 false」也能蒙混过关。
+  const engineForCheck = require(path.join(SERVER_DIR, 'services/push-engine'));
+  const onlyDose = { push_checkup: false, push_daily: false, push_reminder: false, push_dose: true };
+  assert('只开用药提醒时 hasAnyContent 为 false',
+    engineForCheck.hasAnyContent(onlyDose) === false);
+  assert('老配置无 push_dose 字段、三项全关时也为 false',
+    engineForCheck.hasAnyContent({ push_checkup: false, push_daily: false, push_reminder: false }) === false);
+  assert('开了每日看板任一项就是 true（反例，防恒假）',
+    engineForCheck.hasAnyContent({ ...onlyDose, push_daily: true }) === true);
+
   // ---- 3. 初始化数据库 ----
   const db = require(path.join(SERVER_DIR, 'db'));
   await db.initDb();

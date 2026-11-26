@@ -192,6 +192,32 @@ function audit(list) {
     }
   }
 
+  // ④ CI 静态层写的是 `--suite=xxx`，不在规则表（rules.js）的覆盖范围内 ——
+  //    套件改名或拼错，CI 会静默跑空气。更要紧的是「护栏纪律」这种纯本地套件，
+  //    注册进 runner 却没接进 CI，就只有装了钩子的人会被查到。
+  const verify = list.find(x => x.file.endsWith('verify.yml'));
+  if (verify) {
+    const runnerPath = path.join(REPO, 'tools/verify/run_all_suites.js');
+    if (!fs.existsSync(runnerPath)) {
+      add(verify.file, 'static', 'runner-unreadable', '读不到运行器，无法校验 CI 套件名（fail-closed）');
+    } else {
+      const runner = fs.readFileSync(runnerPath, 'utf8');
+      const suites = [...new Set([...verify.text.matchAll(/--suite=([A-Za-z0-9_-]+)/g)].map(m => m[1]))];
+      if (!suites.length) add(verify.file, 'static', 'ci-no-suites', '静态层一个 --suite= 都没有');
+      for (const n of suites) {
+        if (!runner.includes(`'${n}.js'`)) {
+          add(verify.file, 'static', 'ci-unknown-suite', `--suite=${n} 在运行器里没有对应脚本`);
+        }
+      }
+      // 耦合断言：护栏纪律套件一旦注册进 runner，就必须也在 CI 里（L-015「接上」的同款）。
+      if (runner.includes("'verify_harness_discipline.js'") &&
+          !suites.includes('verify_harness_discipline')) {
+        add(verify.file, 'static', 'ci-guard-not-wired',
+          '护栏纪律套件已注册却没进 CI 静态层 —— 本地绿不代表 CI 会查');
+      }
+    }
+  }
+
   return problems;
 }
 

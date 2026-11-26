@@ -5,9 +5,10 @@ name: verify
 #   · frontend  —— 需要 frontend/node_modules 才能跑（vue-tsc、@vue/compiler-sfc、naive-ui）。
 #   · release   —— 只在打 tag 时跑，校验 tag / manifest / CHANGELOG 三者一致。
 #
-# ⚠️ 全量 81 套**有意不进 CI**：其中大量套件需要真起后端、无头浏览器、`app/ui` 构建产物
+# ⚠️ 全量回归**有意不进 CI**：其中大量套件需要真起后端、无头浏览器、`app/ui` 构建产物
 #    （该目录 gitignore，CI 里没有）。硬塞进来只会换来一屏常红，然后谁也不看。
 #    全量的位置是本机：`node tools/verify/run_all_suites.js`。
+#    套数会随新增套件变化，这里**不写死数字**（L-014）—— 要数字看运行器末尾的汇总。
 
 on:
   push:
@@ -41,7 +42,11 @@ jobs:
     permissions:
       contents: read
     steps:
+      # 需要 base commit 才能算「本次新增了哪些行」—— 默认的 depth=1 会让
+      # 下面的护栏增量检查拿不到 before / origin/<base>，进而 fail-closed 常红。
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
@@ -51,7 +56,10 @@ jobs:
       # selftest 是审查/合并/回复机器人自身的回归（判定方向、降级、注入、已知问题解析）。
       # e2e-command 起一个假 GitHub API，跑真实的 handle-command → auto-merge，
       # 验证 `/merge` 这条**写**链路（selftest 只测纯函数，测不到"命令真跑起来"）。
-      - name: 静态套件（版本同步 / 路由契约 / 深色接线 / 主题令牌 / 机器人自身 / 命令端到端）
+      # verify_harness_discipline 查的是「检查脚本自己有没有写错」（bash 真源、
+      # 跨平台路径归一、总控 exitCode、同步子进程 fail-closed、结果断言配对）。
+      # 纯内置模块、零依赖，正好属于这一层；它自己也会被 gate --self 盯着有没有被从 CI 摘掉。
+      - name: 静态套件（版本同步 / 路由契约 / 深色接线 / 主题令牌 / 机器人自身 / 命令端到端 / 护栏纪律）
         timeout-minutes: 5      # 正常 <1min；卡住说明有子进程没退出，别让它吃满 job 预算
         run: |
           node tools/verify/run_all_suites.js --ci \
@@ -60,7 +68,29 @@ jobs:
             --suite=verify_dark_mode \
             --suite=probe_theme_tokens \
             --suite=selftest \
-            --suite=e2e-command
+            --suite=e2e-command \
+            --suite=verify_harness_discipline
+
+      # 🔴 本地钩子的兜底（CS-19）：pre-commit 能被 --no-verify 绕过，也可能根本没装。
+      #    上面那一步是全量结构规则；这一步查「本次新增的 process.exit(」——
+      #    只有它能看见「汇总输出后立刻退出」这类把失败明细吞掉的写法。
+      #    范围：PR 取与 base 的合并基，push 取 before..HEAD；拿不到 before 就退到最近一个提交。
+      #    脚本对 git diff 失败是 fail-closed 的（拿不到范围会红，不会假绿）。
+      - name: 护栏增量（本地钩子被跳过时的 CI 兜底）
+        timeout-minutes: 3
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            range="origin/${{ github.base_ref }}...HEAD"
+          else
+            before="${{ github.event.before }}"
+            if [ -n "$before" ] && git cat-file -e "$before^{commit}" 2>/dev/null; then
+              range="$before..HEAD"
+            else
+              range="HEAD~1..HEAD"
+            fi
+          fi
+          echo "增量范围：$range"
+          node tools/verify/verify_harness_discipline.js --range="$range"
 
       - name: 错题本一致性（Seen ≥ 3 必须硬化 / PROMOTED 锚点必须存在）
         run: node tools/verify/lessons.js

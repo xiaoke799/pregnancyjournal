@@ -94,6 +94,20 @@ const entries = heads.map((h, i) => {
 // --- 硬化规范的锚点集合（PROMOTED 必须指向真实存在的条目）--------------------
 const anchors = new Set([...std.matchAll(/^## (CS-\d{2})\s/gm)].map(m => m[1]));
 
+// --- L-034：状态说「还没有护栏」，证据里却点名了已注册的套件 ------------------
+// 2026-11-13 体检时发现：9 条 OPEN 里 4 条的护栏早已进 runner 并长期全绿，
+// 状态文字却还停在「脚本护栏待补」。假的不是护栏，是状态 —— 而原来只查
+// Seen 阈值与 PROMOTED 锚点，查不出这种反向漂移。
+const runnerSrc = readOrDie(path.join(REPO, 'tools/verify/run_all_suites.js'), '运行器');
+const registered = [...new Set(
+  [...runnerSrc.matchAll(/,\s*'([A-Za-z0-9_-]+)\.js'\)/g)].map(m => m[1])
+)];
+function staleGuardClaim(statusRaw, evidence, names) {
+  if (/PROMOTED|RETIRED/i.test(statusRaw)) return [];
+  if (!/待补|尚无护栏|没有护栏|缺护栏/.test(statusRaw)) return [];
+  return names.filter((n) => evidence.includes(n));
+}
+
 // --- --list -----------------------------------------------------------------
 if (argv.includes('--list')) {
   const pad = (s, n) => String(s).padEnd(n, ' ');
@@ -172,6 +186,30 @@ for (const e of entries) {
         `      ② 确认无需硬化，标 RETIRED 并写理由`);
     }
   }
+
+  const stale = staleGuardClaim(e.statusRaw, e.fields['证据'] || '', registered);
+  if (stale.length) {
+    fail(`${e.id} 状态写着「没有护栏」，证据里却点名了已注册套件 ${stale.join(', ')}` +
+      ` —— 去 runner 查一下，多半该 PROMOTED 了（L-034）`);
+  }
+}
+
+// 状态漂移自检（L-034）：断言本身也要有牙，且不能把正常 OPEN 误报成漂移。
+console.log(C.bold('\n状态漂移自检（L-034）'));
+for (const [name, good] of [
+  ['能抓到「状态说没护栏、证据却点名已注册套件」',
+    staleGuardClaim('open（脚本护栏待补）', '护栏 probe_alert_threshold.js 已入库',
+      ['probe_alert_threshold']).length === 1],
+  ['已升格的不误报',
+    staleGuardClaim('PROMOTED → #CS-20', '护栏 probe_alert_threshold.js',
+      ['probe_alert_threshold']).length === 0],
+  ['OPEN 但写明「护栏已齐」的不误报',
+    staleGuardClaim('open（护栏已齐，剩真跑）', 'selftest I/M 段', ['selftest']).length === 0],
+  ['状态没说「没护栏」的不误报',
+    staleGuardClaim('OPEN', '护栏 probe_alert_threshold.js', ['probe_alert_threshold']).length === 0],
+]) {
+  if (good) console.log(C.green('  ✓ ' + name));
+  else fail('反例自检失败：' + name);
 }
 
 // 反向检查：code-standards 里的每条都应该能追到一条 LESSONS（允许直接来源为"初始回填"）

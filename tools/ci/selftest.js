@@ -661,6 +661,38 @@ const AI_BLOCK = JSON.stringify({
       W.audit(files.map(f => ({ file: f, text: text[f] }))).length === 0,
       JSON.stringify(W.audit(files.map(f => ({ file: f, text: text[f] }))).slice(0, 3)));
 
+    // CI 静态层的 --suite= 写在 YAML 里，不在规则表覆盖范围内：套件改名会静默跑空气，
+    // 新加的纯静态套件也可能「只在本地跑」。两条都要有反例，别变成恒绿的装饰。
+    const vText = text['verify.yml'];
+    const auditCodes = (t) => W.audit([{ file: 'verify.yml', text: t }]).map(p => p.code);
+    const cleanCodes = auditCodes(vText);
+    ok('CI 静态层每个 --suite= 都能在运行器里找到',
+      !cleanCodes.includes('ci-unknown-suite'), cleanCodes.join(','));
+    ok('护栏纪律套件已接进 CI 静态层', vText.includes('--suite=verify_harness_discipline'));
+    ok('[反例] 把护栏纪律从 CI 摘掉 ⇒ 报 ci-guard-not-wired',
+      auditCodes(vText.replace(/\s*--suite=verify_harness_discipline/, '')).includes('ci-guard-not-wired'));
+    ok('[反例] 套件名拼错 ⇒ 报 ci-unknown-suite',
+      auditCodes(vText.replace('--suite=verify_dark_mode', '--suite=verify_dark_moda')).includes('ci-unknown-suite'));
+    ok('[正向] 合规 yml 不因这两条新规则变红',
+      !cleanCodes.some(c => ['ci-unknown-suite', 'ci-guard-not-wired', 'ci-no-suites'].includes(c)),
+      cleanCodes.join(','));
+
+    // CI static 层连 npm ci 都不跑，列进去的套件只能 require 内置模块。
+    // 顺带确认 _env.js 还保留裸命令名 fallback —— Linux 上没有 Git for Windows
+    // 那几个绝对路径，git/bash 必须能走 PATH 找到。
+    const BUILTIN = new Set(['fs', 'path', 'os', 'child_process', './_env']);
+    const externalDeps = (src) => [...src.matchAll(/require\(['"]([^'"]+)['"]\)/g)]
+      .map(m => m[1]).filter(n => !BUILTIN.has(n));
+    const guardSrc = fs.readFileSync(
+      path.join(REPO, 'tools/verify/verify_harness_discipline.js'), 'utf8');
+    ok('护栏纪律套件只用内置模块（CI static 层不装依赖）',
+      externalDeps(guardSrc).length === 0, externalDeps(guardSrc).join(','));
+    ok('[反例] 给它塞一个外部依赖能被抓到',
+      externalDeps(guardSrc + "\nrequire('dayjs');").includes('dayjs'));
+    const envSrc = fs.readFileSync(path.join(REPO, 'tools/verify/_env.js'), 'utf8');
+    ok('_env.js 保留裸命令名 fallback（Linux 上走 PATH 找 git/bash）',
+      /c === 'git' \|\| c === 'bash'/.test(envSrc));
+
     // 具体红线（每条对应一次真实风险，不是"看着对"）
     ok('verify 的三个 job 一个写权限都没有（CI 只该读代码）',
       parsed['verify.yml'].jobs.every(j => !hasWrite(j.permissions)),
@@ -779,6 +811,35 @@ const AI_BLOCK = JSON.stringify({
     ]) {
       ok(`占位符放行：${name}`, S.scanText(text, { file: 'x.js' }).length === 0);
     }
+
+    // ---- 中文字段名的明文凭据 ----
+    // 起因（2026-11-13）：一份 `账号：xxx / 密码：xxx` 的明文凭据躺在公开仓库根目录，
+    // 门禁却报「干净」—— 键名中文、全角冒号、值无引号，secret-assignment 三条全躲过，
+    // 而那条规则本身还只是 warn（默认不拦）。最后靠人眼才发现，等于这道门没关。
+    const ZH_HIT = t => S.scanText(t, { file: 'x.txt' }).some(h => h.rule === 'zh-credential-pair');
+    ok('中文凭据规则存在且是 block',
+      S.RULES.some(r => r.id === 'zh-credential-pair' && r.level === 'block'));
+    for (const [name, text, expect] of [
+      ['全角冒号 + 无引号', '密码：Abc123!@#', true],  // pj-secret-ok 反例夹具：这一行必须"长得像真凭据"，否则测不出拦截
+      ['半角冒号 + 空格', '密码: xk799Pwd2026', true],  // pj-secret-ok 反例夹具
+      ['账号行', '账号：xiaoke799', true],  // pj-secret-ok 反例夹具
+      ['口令行', '口令=Abcd1234', true],  // pj-secret-ok 反例夹具
+      ['密钥行', '密钥：A1b2C3d4E5', true],  // pj-secret-ok 反例夹具
+      ['占位符放行', '密码：xxxxxxxxxxxx', false],
+      ['中文说明放行', '密码：请填写你的密码', false],
+      ['空值放行', '密码：', false],
+      ['文档里的冒号说明放行', '// 无密钥：URL 不带签名', false],
+      ['行内豁免', '密码：Abc123!@#  // pj-secret-ok 夹具', false],
+    ]) {
+      ok(`中文凭据 ${name} → ${expect ? '拦' : '放行'}`, ZH_HIT(text) === expect);
+    }
+    // 铁律 #11：证明是**新规则**在起作用，不是别的规则误打误撞。
+    // 把新规则从规则集摘掉，同一段文本必须扫不出来 —— 否则上面全绿也可能只是恒绿装饰。
+    const OLD_RULES = S.RULES.filter(r => r.id !== 'zh-credential-pair');
+    ok('[反例] 摘掉中文凭据规则后，明文口令不再被拦',
+      S.scanText('密码：Abc123!@#', { file: 'x.txt', rules: OLD_RULES }).length === 0);  // pj-secret-ok 反例夹具
+    ok('[反例] 同一文本用现行规则集会拦下',
+      S.scanText('密码：Abc123!@#', { file: 'x.txt', rules: S.RULES }).length > 0);  // pj-secret-ok 反例夹具
 
     // 跳过规则
     ok('node_modules 跳过', S.scanDiff(['+++ b/node_modules/a.js', '@@ -1 +1 @@', '+x'].join('\n')).length === 0);

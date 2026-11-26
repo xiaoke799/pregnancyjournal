@@ -164,9 +164,11 @@ const RULES = [
   {
     id: 'verify-self',
     match: /^tools\/verify\//i,
-    suites: [],
+    // 改护栏自己，最容易写出「检查恒绿」的脚本 —— 让护栏自己被查一遍。
+    // R4 的增量部分由 pre-commit 带 --staged 跑（全量模式下它显式跳过并计数）。
+    suites: ['verify_harness_discipline'],
     manual: ['node tools/verify/gate.js --self'],
-    why: '验证脚本自身改动：语法检查 + 两套快检（改了套件逻辑另跑全量）',
+    why: '验证脚本自身改动：护栏纪律 + 语法检查 + 两套快检（改了套件逻辑另跑全量）',
   },
 ];
 

@@ -175,7 +175,7 @@
 ## L-016 bash 用 `bin/bash.exe` 会让测试假红
 
 - **Seen**: 1×
-- **状态**: OPEN
+- **状态**: PROMOTED → `docs/code-standards.md#CS-20`
 - **症状**: `t17` 直接掉成 7 通过 / 9 失败，子进程能起来且不报 spawn 错误
 - **根因**: `bin/bash.exe` 是启动器，PATH 挂载与 MSYS 路径转换行为不同 ⇒ prepend 的假 curl 目录找不到
 - **判据**: Windows 下一律 `usr/bin/bash.exe`；需要覆盖时用 `PJ_BASH`
@@ -184,40 +184,47 @@
 ## L-017 本机 `spawnSync(<任意 exe>)` 恒 `EBUSY`，只有异步 `spawn` 可用
 
 - **Seen**: 2×
-- **状态**: OPEN
+- **状态**: PROMOTED → `docs/code-standards.md#CS-20`
 - **症状**: 子进程压根没起来，日志表现成「(无汇总行)」，看着像断言无牙
 - **根因**: 沙箱下同步创建进程被拦
-- **判据**: 任何跑子进程的脚本（含**反例脚本**）一律异步 `spawn` + Promise 包装
-- **证据**: `run_all_suites.js` 顶部注释；`t17` 曾因此从未真正跑起来过
+- **判据**: 2026-11-13 修正 —— 原判据「一律禁止同步子进程」**过宽**。实测
+  `check_artifact_freshness.js`（`spawnSync(ENV.GIT, …)`）与 `probe_timezone_display.js`
+  （`spawnSync(process.execPath, …)` 带 `TZ` 重入）均正常工作（3/0 与 41/0），
+  另有 20+ 处 `execFileSync('taskkill')` 用于收尾。真正要守的是
+  **失败不许被静默忽略**：用了同步子进程就必须消费 `status` / `error`；新脚本仍优先异步 spawn。
+- **证据**: `run_all_suites.js` 顶部注释；`t17` 曾因此从未真正跑起来过；
+  2026-11-13 复测两个 spawnSync 脚本全绿，护栏 `verify_harness_discipline.js` 的 R6
 
 ## L-018 判定阈值必须与列表口径一致（`>` vs `>=`）
 
 - **Seen**: 1×
-- **状态**: OPEN
+- **状态**: PROMOTED → `docs/code-standards.md#CS-21`
 - **症状**: 记录列表把 140/90 标红，首页时间轴一声不响
 - **根因**: `dashboard.js` 写 `>`，而列表与临床口径都是 `>=`（140/90、空腹 5.1、餐后 6.7）
 - **判据**: 改阈值先找"这个数在几处出现"，全部对齐；并加一条**压线必报**的断言
-- **证据**: 护栏 `probe_alert_threshold.js`（压线报 / 低一档不报 / 明显偏高仍报，三场景）
+- **证据**: 护栏 `probe_alert_threshold.js`（压线报 / 低一档不报 / 明显偏高仍报，三场景，已入 runner）；2026-11-13 升格 CS-21
 
 ## L-019 SQLite `CURRENT_TIMESTAMP` 是 UTC，与本地日期混用会差一天
 
 - **Seen**: 2×
-- **状态**: OPEN
+- **状态**: PROMOTED → `docs/code-standards.md#CS-15`
 - **症状**: 隔天服药方案在 UTC+8 的 00:00–08:00 创建 ⇒ 第一天直接被跳过
 - **根因**: 用 `created_at`（UTC）当周期锚点；`toISOString().slice(0,10)` 同类问题
 - **判据**: 任何「按日期推算周期/间隔」的锚点必须用本地日期（`config.localToday()`）；
   解析日期拆 `[y,m,d]` 走 `Date.UTC`
-- **证据**: 用药方案锚点修复；`verify_dose_rules.js` 自带 `TZ=Asia/Shanghai`
+- **证据**: 用药方案锚点修复；`verify_dose_rules.js` 自带 `TZ=Asia/Shanghai`；
+  显示层护栏 `probe_timezone_display.js`（41 项，已入 runner）；与 L-024 同属 CS-15
 
 ## L-020 给"是否有内容"这类判断加开关，先想清楚它属不属于这个判断
 
 - **Seen**: 1×
-- **状态**: OPEN
+- **状态**: PROMOTED → `docs/code-standards.md#CS-21`
 - **症状**: 每日看板三项全不勾却仍发空推送；只开用药提醒的渠道被判成"有内容"
 - **根因**: `hasAnyContent(cfg)` 用 `cfg.x !== false`（字段不存在即视为开启），
   把"到点单独推"的 `push_dose` 并进了"每日看板内容开关"
 - **判据**: 新增推送类型前先回答「它进不进每日看板」，不进就别并进看板开关
-- **证据**: 打红 企业微信推送 / 企微调度器 两套；护栏 `wecom/test_wecom_push.js`
+- **证据**: 当时打红 企业微信推送 / 企微调度器 两套；2026-11-13 补上真正的配对断言
+  （只开 push_dose / 老配置无该字段 / 开了看板就为 true）到 `verify_dose_push.js`，升格 CS-21
 
 ---
 
@@ -297,7 +304,7 @@
 ## L-026 本地绿、CI 红：路径分隔符，以及 `process.exit()` 吞掉了失败原因
 
 - **Seen**: 1×
-- **状态**: open（待硬化：需要"跨平台路径归一"的统一约定）
+- **状态**: PROMOTED → `docs/code-standards.md#CS-20`
 - **症状**: `probe_theme_tokens` 本地 `exit 0`；推上去第一次 CI 就 `EXIT1`，
   而 **CI 日志停在半句话**（打印完「【② 硬写亮色残留】」就没了），看不到哪条断言失败
 - **根因**: 两条叠加，缺一条都不至于这么难查 ——
@@ -308,14 +315,16 @@
   - 任何**跨平台比较**的路径（白名单 key、断言字符串、快照）必须 `split(path.sep).join('/')` 归一
   - 断言类脚本用 `process.exitCode = n`，**不要**用 `process.exit(n)` —— 后者不给你看输出
 - **证据**: CI run `42830487903`（2026-11-10 首次真实 CI 运行）；
-  本机 Windows 全绿，Linux 全红。修法：`relOf()` 统一正斜杠 + 白名单 key 改正斜杠 + 改 `exitCode`
+  本机 Windows 全绿，Linux 全红。修法：`relOf()` 统一正斜杠 + 白名单 key 改正斜杠 + 改 `exitCode`；
+  2026-11-13 升格 CS-20，护栏 `verify_harness_discipline.js` R3/R3b/R4/R5
 - **附带教训**: 批量替换 `path.relative(ROOT, f)` → `relOf(f)` 时把 `relOf` **自己的定义**也换了，
   变成 `relOf = f => relOf(f)...` 无限递归。批量替换必须排除定义处（或替换后立刻跑一次）
 
 ## L-027 API 客户端的第三参数被当成请求体 —— 8 处写调用从没真跑过
 
 - **Seen**: 2×
-- **状态**: open（已加防呆 + 离线契约测试，但真实 PR 链路仍未端到端跑过）
+- **状态**: open（护栏已齐：`gh.js` 防呆 + selftest I/M 段 + `R6` fail-closed；
+  仅剩判据 ④「真实 PR 链路在 Actions 上端到端真跑」未结，需网络/token，属发布验证而非静态护栏）
 - **症状**: `makeClient.request(method, path, config)` 的第三参数是**配置对象** `{ body: {...} }`，
   但 8 处写调用把它当请求体直接传：`{ state: 'closed' }`、`{ labels: [...] }`、
   `{ content: '-1' }`、`{ body: comment }`（字符串）……
@@ -370,7 +379,7 @@
 ## L-029 只断言「请求发出去了」＝假绿 —— 403 也是发出去了
 
 - **Seen**: 1×
-- **状态**: open（已写进 `docs/review-protocol.md` 的 Break Check 变体；脚本护栏待补）
+- **状态**: PROMOTED → `docs/code-standards.md#CS-20`
 - **症状**: 写 `tools/ci/e2e-command.js` 验证 `/merge` 时，第一版断言是
   「确实调用了 `PUT /pulls/7/merge`」。这个断言在**合并被服务端拒绝时依然全绿** ——
   因为 403 的那个请求也是"发出去了"。它证明的是"代码走到了那一行"，不是"这件事成功了"
@@ -386,7 +395,9 @@
   "合并成功"和"合并被服务端拒绝"。补了两处 ——
   ① 断言回帖含「已自动合并」（只有 `res.merged` 为真时才会出现）；
   ② 新增「服务端 403」场景（它本身就是反向用例：断言不谎报成功、且把失败回帖告诉人）。
-  补完 39 项。注意**这不是"加了一条断言"，是把断言的对象从"调用"换成了"结果"**
+  补完 39 项。注意**这不是"加了一条断言"，是把断言的对象从"调用"换成了"结果"**。
+  2026-11-13 升格 CS-20：`verify_harness_discipline.js` 的 R7 把「结果断言 + 403 反向场景」钉成配对不变量，
+  另有 B2 段用真 diff 文本验「解析 → 判据」整条链路（只验判据不验解析，等于没验）
 
 ## L-030 脚本里写死本机私有路径 —— 配置被绑死在一台机器上
 
@@ -441,7 +452,7 @@
 ## L-032 `git reset --hard` 会连工作区没提交的改动一起清掉
 
 - **Seen**: 1×
-- **状态**: open（尚无护栏；约定：只为一个测试提交回滚时用 `git reset --mixed`）
+- **状态**: PROMOTED → `docs/code-standards.md#CS-22`
 - **症状**: 为了删掉一条刚造的测试提交，用了 `git reset --hard HEAD~1`。
   提交没了，**同时把工作区里正在改、尚未提交的 8 处源码修改也一起回滚了** ——
   表现为"钩子在跑但扫描器不认识那个参数"，白排查了一轮
@@ -454,6 +465,51 @@
   - 任何 `--hard` 之前先看 `git status`：有未提交改动就别用
 - **证据**: 2026-11-13 补提交信息门禁时踩到。恢复办法：重做那 8 处编辑（无代码损失，只是返工）。
   更省事的做法已经写进判据：`sh .git/hooks/commit-msg <临时消息文件>` 可以不产生任何提交就验证钩子
+
+## L-033 错题本里的「判据」也会过时、也会写得太宽 —— 硬化前必须实测
+
+- **Seen**: 2×
+- **状态**: OPEN
+- **症状**: 准备把一条 OPEN 升格时，照抄它的判据做成护栏，结果护栏一上线就把
+  两个正常工作的脚本判红
+- **根因**: 判据是**事故当天**写下的，描述的是当时的环境与当时的理解；
+  环境会变（沙箱策略、依赖版本），理解也会偏（把「某类外部 exe 起不来」
+  写成了「所有同步子进程都不许用」）。错题本没有「判据是否已复核」这个字段
+- **判据**: 升格前先做两件事 —— ① 按判据**反向**去仓库里找现存反例（有没有
+  合规代码会被它误伤）；② 真跑一次受影响的代码，别只看注释和文档。
+  判据太宽就先修判据再硬化，别靠豁免清单硬压
+- **证据**: 2026-11-13 两次捕获：
+  ① 硬化 L-017 时发现：`spawnSync` 判据若照抄成禁令，会误伤
+  `check_artifact_freshness.js`（3/0）、`probe_timezone_display.js`（41/0）
+  及 20+ 处 `execFileSync('taskkill')`。最终改成「同步子进程必须消费
+  `status`/`error`」，见 CS-20 与 `verify_harness_discipline.js` R6。
+  ② 同日 R4 增量第一版写成「拦所有新增 `process.exit(`」，拿真实历史
+  `--range=HEAD~2..HEAD` 一跑就被 `tools/ci/pr-review.js` 的
+  `.catch(e => process.exit(4))` 打红 —— 那是合理的错误退出，不是汇总收尾。
+  ⇒ 全量规则与增量闸门收成**同一个判据** `exitAfterSummary()`（L-004 同族），
+  并补「catch 退出放行」的配对反例；收窄后同一段历史由 1 处命中变 0 处。
+
+## L-034 护栏已经补上了，错题本还写着「待补」—— 状态本身也会漂
+
+- **Seen**: 1×
+- **状态**: OPEN
+- **症状**: 9 条 OPEN 里，有 4 条的护栏其实早已进 runner 并长期全绿，
+  但状态文字还停在「脚本护栏待补 / 尚无护栏」，看起来像一堆没干的活
+- **根因**: 修 bug 时改的是代码和证据，状态行不在「必改清单」里；
+  而错题本校验只查 `Seen ≥ 3` 与 `PROMOTED` 锚点存在，
+  **查不出「已硬化却仍标 OPEN」** —— 假的是状态，不是护栏
+- **判据**: 每次集中硬化前，先按「证据栏里的套件名」反查 runner 是否已注册、
+  该套件是否全绿；已硬化就当场改状态。**别只信状态文字，去查护栏在不在跑**
+- **证据**: 2026-11-13 体检发现 L-018（`probe_alert_threshold`）、
+  L-019（`probe_timezone_display`）、L-020（`verify_dose_push`）、
+  L-029（`e2e-command` 结果断言 + 403 场景）四条均已有护栏，
+  状态却未同步；同批已全部改 PROMOTED。
+  ⇒ 护栏：`lessons.js` 的 `staleGuardClaim()` —— 状态写「待补 / 尚无护栏」
+  但证据点名了已注册套件就判红；自带 4 条反例，并用 `--file=<副本>`
+  真实验过 `exit 1`、红在预期那条。同类漂移由 `workflow-perms.js` 守
+  「套件已注册却没接进 CI」那一边
+
+---
 
 ## 怎么加一条新条目
 

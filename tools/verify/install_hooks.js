@@ -3,7 +3,7 @@
  * tools/verify/install_hooks.js —— 装本地 git 钩子（可选）
  *
  * 装两个：
- *   pre-commit  → 敏感信息扫描（暂存区）+ 闸门（按改动选套件）
+ *   pre-commit  → 敏感信息扫描（暂存区）+ 护栏纪律增量检查 + 闸门（按改动选套件）
  *   pre-push    → 敏感信息扫描（远端还没有的提交）← **这道才是防"上云"的关键**
  *
  * 为什么 pre-push 才是关键：
@@ -51,6 +51,13 @@ node tools/verify/scan_secrets.js --staged || {
   echo "" >&2
   echo "  [pre-commit] 暂存区里有敏感信息，已拦下。" >&2
   echo "  确属误报就在那一行加 pj-secret-ok 注释（写明理由）。" >&2
+  exit 1
+}
+node tools/verify/verify_harness_discipline.js --staged || {
+  echo "" >&2
+  echo "  [pre-commit] 新增的 process.exit( 没处理，已拦下。" >&2
+  echo "  纯静态脚本收尾改用 process.exitCode；确需硬退出杀后台服务的，" >&2
+  echo "  就在那一行加 pj-harness-ok 注释并写明理由。" >&2
   exit 1
 }
 exec node tools/verify/gate.js --staged
@@ -150,7 +157,7 @@ for (const name of targets) {
 
 console.log(`
 装的钩子：
-  pre-commit → 敏感信息扫描（暂存区 + 提交身份）+ 闸门
+  pre-commit → 敏感信息扫描（暂存区 + 提交身份）+ 护栏纪律增量检查 + 闸门
   commit-msg → 提交信息扫描（本机路径 / 私人邮箱）
   pre-push   → 敏感信息扫描（远端还没有的提交，含 message 与身份）← 防上云的关键
 
