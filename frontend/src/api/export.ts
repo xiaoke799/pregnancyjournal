@@ -21,6 +21,12 @@ export const exportApi = {
   //    是**同一批接口的两套实现**：blob 封装从未被调用，留着只会让人以为改这边就生效。
   //    接口本身（/export/csv、/export/diary-pdf、/export/album-pdf）完全没动。
 
+  /** 检查单合集：先预检条数（手机端下载前先问一句「有没有数据」）。
+   *  ⚠️ 真正下载不走这里 —— 由视图拼出带网关前缀的直链交给隐藏 <a>，
+   *  与设置页 exportViaDownload 同一套手机 WebView 友好路径。 */
+  checkupReportsPdfCheck: () =>
+    client.get('/export/checkup-reports-pdf', { params: { check: 1 } }),
+
   getLogs: (lines?: number) =>
     client.get('/logs', { params: lines ? { lines } : {} }),
 

@@ -34,6 +34,12 @@ const RULES = [
     why: '备份/恢复白名单：新字段漏登记 ⇒ 恢复后永久变 null（极难发现）',
   },
   {
+    id: 'checkup-reports-pdf',
+    match: /^(app\/server\/node\/routes\/export\.js|app\/server\/node\/package(-lock)?\.json|frontend\/src\/(api\/export\.ts|views\/CheckupScheduleView\.vue))$/i,
+    suites: ['verify_checkup_reports_pdf'],
+    why: '检查单合集：图片页 + 用户 PDF 原页拼接，任一步退化都会让整本缺页或打不开（真后端导出验证）',
+  },
+  {
     id: 'routes',
     match: /^app\/server\/node\/routes\/[^/]+\.js$/i,
     suites: ['verify_api_contracts'],

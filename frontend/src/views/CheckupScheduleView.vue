@@ -30,7 +30,12 @@
     <!-- 操作栏 -->
     <div class="action-bar">
       <span class="action-bar-title">产检列表</span>
-      <n-button type="primary" size="small" @click="showAddDialog = true">+ 添加自定义</n-button>
+      <div class="action-bar-btns">
+        <n-button size="small" :loading="exportingReports" @click="handleExportReportsPdf">
+          导出检查单合集
+        </n-button>
+        <n-button type="primary" size="small" @click="showAddDialog = true">+ 添加自定义</n-button>
+      </div>
     </div>
 
     <!-- 产检列表 -->
@@ -341,6 +346,8 @@ import { usePregnancyStore } from '@/stores/pregnancy'
 import { markCheckupCompleted, unmarkCheckupCompleted, getCheckupSchedule } from '@/api/checkup-schedule'
 import AppIcon from '@/components/common/AppIcon.vue'
 import { checkupApi } from '@/api/checkup'
+import { exportApi } from '@/api/export'
+import { getApiBase } from '@/utils/api-base'
 import dayjs from 'dayjs'
 
 const pregnancyStore = usePregnancyStore()
@@ -394,6 +401,7 @@ const currentEl = ref<HTMLElement | null>(null)
 const showAddDialog = ref(false)
 const customForm = ref({ name: '', items: [] as string[], checkup_date: '', notes: '' })
 const savingCustom = ref(false)
+const exportingReports = ref(false)
 const showPresetPicker = ref(false)
 const presetSearchText = ref('')
 
@@ -926,6 +934,43 @@ async function handleReportUpload(e: Event, item: MergedItem) {
   } catch (e: any) { message.error('上传失败：' + (e?.message || '未知原因')) }
 }
 
+/**
+ * 导出全部产检的检查单 PDF 合集（手机端友好）
+ *
+ * 与设置页 exportViaDownload 同一套路径：先 ?check=1 预检条数，有数据再把接口
+ * 直链交给隐藏 <a> —— 服务端 Content-Disposition: attachment 是各端（含手机
+ * WebView）都认的标准下载方式，不用 fetch + Blob（手机端常见「点了没反应」）。
+ * ⚠️ 直链必须带网关前缀，否则会打到飞牛系统 API 返回 401。
+ */
+async function handleExportReportsPdf() {
+  if (exportingReports.value) return
+  exportingReports.value = true
+  try {
+    const res: any = await exportApi.checkupReportsPdfCheck()
+    if (!res || res.code !== 0) {
+      message.warning(res?.message || '检查单合集暂不可用')
+      return
+    }
+    const count = Number(res.data?.count || 0)
+    if (!count) {
+      message.warning('还没有上传检查单，先去产检卡片里上传几份再导出')
+      return
+    }
+    const a = document.createElement('a')
+    a.href = `${getApiBase()}/export/checkup-reports-pdf`
+    a.rel = 'noopener'
+    a.style.display = 'none'
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    message.success(`已开始生成并下载检查单合集（共 ${count} 份），报告较多时需要等一会儿`)
+  } catch (e: any) {
+    message.error('导出失败：' + (e?.message || '未知原因'))
+  } finally {
+    exportingReports.value = false
+  }
+}
+
 function openReport(report: ReportItem) { window.open(checkupApi.getReportDownloadUrl(report.id), '_blank') }
 
 async function deleteReport(report: ReportItem, item: MergedItem) {
@@ -1151,6 +1196,7 @@ watch(() => pregnancyStore.currentPregnancy?.id, (pid) => { if (pid) loadAll() }
 
 .action-bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
 .action-bar-title { font-size: 16px; font-weight: 700; color: var(--ck-ink); }
+.action-bar-btns { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 
 .checkup-list { display: flex; flex-direction: column; gap: 12px; }
 
@@ -1510,5 +1556,8 @@ watch(() => pregnancyStore.currentPregnancy?.id, (pid) => { if (pid) loadAll() }
   .cat-tab { padding: 3px 8px; font-size: 10px; }
   .upload-bar { justify-content: center; }
   .report-thumb { width: 56px; height: 56px; }
+  /* 窄屏下标题与两个按钮换行，别互相挤压 */
+  .action-bar { flex-wrap: wrap; gap: 6px; }
+  .action-bar-btns { gap: 6px; }
 }
 </style>

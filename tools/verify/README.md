@@ -9,7 +9,7 @@
 ## 快速开始
 
 ```bash
-# 全套（85 套，跑完约 9–14 分钟；项数以运行器末尾汇总为准）
+# 全套（86 套，跑完约 9–14 分钟；项数以运行器末尾汇总为准）
 node tools/verify/run_all_suites.js
 
 # 日常：按本次改动自动选套件（闸门，红则非零退出）—— 改完代码就跑这个
@@ -213,6 +213,7 @@ tools/verify/
 | 改睡眠质量 / 心情 / 其它「多处必须一致」的字面量 | 两套都跑：`verify_record_entrypoints.js`（会红在「全前端只有 format.ts 一处映射」）+ `verify_record_page_functions.js` |
 | 改时间 / 日期显示、`utils/format.ts`、`logger.js`、日记·相册·推送记录的 `_at` 展示 | `probe_timezone_display.js`（**48 项**：`parseServerTime` 三分支 + 三个视图**真实函数**运行时 + 静态断言 + 旧实现反例自检）。SQLite `datetime('now')` 存的是**无时区标记的 UTC**，裸 `dayjs()` 在东八区早 8 小时；⚠️ **`push_log` 的 `pushed_at` 与 `created_at` 都是 `localStamp()` 写的本地时间**（`created_at` 由 `recordPushLog()` 显式传值，从不落到表的 UTC `DEFAULT`），两列都**不能**用 `parseServerTime`；0.0.35 曾误判 `created_at` 为 UTC，让「待推送 / 失败」记录快 8 小时（KI-002） |
 | 改 `tools/verify/` / `tools/ci/` 下的检查脚本 | `verify_harness_discipline.js`（护栏自身纪律 8 条规则 + 每条单独反例）：bash 真源、跨平台路径归一、总控 `exitCode`、同步子进程必须消费 `status`、写操作断言落在结果上。`gate.js` 会自动跑；R4「汇总后 `process.exit(`」是**增量规则**，由 `pre-commit --staged` 拦新增，本地可用 `--worktree` 自检，CI static 层再用 `--range=<base>..HEAD` 兜底（钩子可被 `--no-verify` 绕过，CS-19） |
+| 改检查单合集导出（`export.js` 的 `/export/checkup-reports-pdf`、产检页导出按钮、后端 PDF 依赖） | `verify_checkup_reports_pdf.js`（静态契约 + **真后端导出**：校验封面/目录/图片页、用户上传的 PDF 原页按序并入、总页数、`?check=1` 预检、RFC 5987 中文名；反例把 PDF 原件改成垃圾字节 ⇒ 必须退回占位页而不是整本失败）。夹具用两张 JPEG —— 带 alpha 的 PNG 会额外生成 `/SMask`，同样算 `/Subtype /Image`，按图片对象计数会多算 1 |
 | 改前后端接口 | `verify_api_contracts.js`、`verify_upload_field_names.js` |
 | 动用药/补充方案、打卡、到点提醒 | `verify_dose_rules.js`（**纯函数 17 项**：7 天节奏串正反例，专防"静默错判该不该吃"；自带 `TZ=Asia/Shanghai`）+ `verify_dose_plan.js`（真后端：建/校验/孕周·日期·频率约束/打卡幂等/撤销/停用/删连带）+ `verify_dose_push.js`（到点只推该推的、**打卡后当天不再推**、开关生效、日志可机读） |
 | 动产检排期 json 的 id / 改 pregnancy·schedule_dates·custom_checkup·reminder 四表 | `probe_push_schedule_impact.js` |

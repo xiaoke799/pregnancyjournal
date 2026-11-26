@@ -6,6 +6,9 @@ const fs = require('fs');
 const path = require('path');
 const log = require('../logger');
 const PDFDocument = require('pdfkit');
+// pdfkit 只能「生成」新页，不能把已有 PDF 的页面并进来；检查单合集里用户上传的 PDF
+// 原报告靠 pdf-lib 的 copyPages 按序拼接（纯 JS、无原生依赖）。
+const { PDFDocument: PdfLibDocument, StandardFonts, rgb } = require('pdf-lib');
 const pathGuard = require('../services/path-guard');
 const { requireAdmin } = require('../middleware/auth');
 
@@ -2192,5 +2195,335 @@ router.post('/restore-latest', requireAdmin, async (req, res) => {
     db.unlockDb();
     log.error('恢复', '一键恢复失败', { error: error.message });
     res.json({ code: 1001, data: null, message: error.message });
+  }
+});
+
+// ============================================================================
+// 检查单 PDF 合集 —— 把全部产检上传的检查报告单汇总成一本
+//
+// 与日记 / 相册 PDF 的关键差别：报告里既有图片，也有**用户上传的 PDF 原文件**。
+// pdfkit 只能生成新页、没有导入已有页的能力，所以分两步：
+//   ① pdfkit 生成 base.pdf：封面 + 目录 + 每份报告一页（图片页 / PDF 占位页）
+//   ② pdf-lib 按目标顺序重新拼页：图片页取 base.pdf，PDF 报告直接 copyPages 原页；
+//      某份 PDF 读不出来 / 加密 / 损坏 ⇒ 退回它的占位页，**绝不整本失败**。
+// 中文（封面、目录、标题）全部由 pdfkit + findChineseFont 画；pdf-lib 只画纯数字页码，
+// 避免再引 fontkit 和一套中文字体嵌入逻辑。
+//
+// 路径安全：file_path 可能被 import/restore 投毒，读取前一律 pathGuard.isAllowed()。
+// 流安全：pdfkit 用 Promise 包住 data / error / end，排版里的同步抛错也会被 reject，
+//         不会像早期日记·相册 PDF 那样在 try/catch 之外变成 uncaughtException 打死进程。
+// ============================================================================
+const CK_PW = 595.28, CK_PH = 841.89;
+const CK_L = 45, CK_R = 45, CK_T = 50, CK_B = 50;
+const CK_CW = CK_PW - CK_L - CK_R;
+const CK_TOC_PER_PAGE = 22;
+const CK_MAX_SINGLE = 50 * 1024 * 1024;    // 与上传上限一致
+const CK_MAX_TOTAL = 300 * 1024 * 1024;    // 防御：整本一次性驻留内存的上限
+
+function _ckReadJsonArray(name) {
+  try {
+    const p = path.join(config.ASSETS_DIR, name);
+    if (!fs.existsSync(p)) return [];
+    const v = JSON.parse(fs.readFileSync(p, 'utf-8'));
+    return Array.isArray(v) ? v : [];
+  } catch (e) {
+    log.warn('检查单合集', `读取 ${name} 失败：${e.message}`);
+    return [];
+  }
+}
+
+function _ckQueryAll(sql) {
+  const st = db.getDb().prepare(sql);
+  const out = [];
+  while (st.step()) out.push(st.getAsObject());
+  st.free();
+  return out;
+}
+
+function _ckIsPdf(r) {
+  return String(r.file_type || '').toLowerCase() === 'pdf'
+    || /\.pdf$/i.test(String(r.filename || ''))
+    || /pdf/i.test(String(r.mime_type || ''));
+}
+
+function _ckWeekFromDate(dateStr, lmp) {
+  if (!dateStr || !lmp) return null;
+  const a = Date.parse(String(dateStr).slice(0, 10) + 'T00:00:00');
+  const b = Date.parse(String(lmp).slice(0, 10) + 'T00:00:00');
+  if (!isFinite(a) || !isFinite(b) || a < b) return null;
+  return Math.floor((a - b) / 86400000 / 7);
+}
+
+/** 汇总并按「孕周 → 实际/上传日期 → 创建时间」排序；标准产检的周次来自内置排期表。 */
+function _collectCheckupReports() {
+  const schedMap = new Map(_ckReadJsonArray('checkup_schedule.json')
+    .filter(s => s && s.id).map(s => [String(s.id), s]));
+  const customMap = new Map(_ckQueryAll('SELECT id, name, checkup_date FROM custom_checkup')
+    .map(c => [String(c.id), c]));
+  const dateMap = new Map();
+  for (const d of _ckQueryAll('SELECT schedule_id, checkup_date FROM schedule_dates')) {
+    const k = String(d.schedule_id || '');
+    if (!k) continue;
+    // 同一排期可能挂多份孕期档案，取最早的日期作为排序依据
+    if (!dateMap.has(k) || String(d.checkup_date) < dateMap.get(k)) dateMap.set(k, String(d.checkup_date));
+  }
+  let lmp = '';
+  try {
+    const p = _ckQueryAll('SELECT last_period_date FROM pregnancy WHERE is_active = 1 ORDER BY created_at ASC LIMIT 1');
+    if (p.length) lmp = String(p[0].last_period_date || '');
+  } catch { /* 老库缺列也不该拦住导出 */ }
+
+  const items = _ckQueryAll('SELECT * FROM checkup_report').map(r => {
+    const isCustom = String(r.checkup_type || '') === 'custom';
+    const id = String(r.checkup_id || '');
+    const s = schedMap.get(id), c = customMap.get(id);
+    let title, week = null, weekLabel = '', date = null;
+    if (isCustom) {
+      title = (c && c.name) || '自定义产检';
+      date = (c && c.checkup_date) || null;
+      week = _ckWeekFromDate(date, lmp);
+      if (week != null) weekLabel = `第 ${week} 周`;
+    } else {
+      title = (s && s.name) || '产检';
+      week = s && s.week_start != null ? Number(s.week_start) : null;
+      weekLabel = (s && s.week_range) || (week != null ? `第 ${week} 周` : '');
+      date = dateMap.get(id) || null;
+    }
+    const created = String(r.created_at || '');
+    return {
+      ...r,
+      _title: String(title),
+      _weekLabel: String(weekLabel || ''),
+      _date: date ? String(date).slice(0, 10) : '',
+      _isPdf: _ckIsPdf(r),
+      _sortWeek: week == null || !isFinite(week) ? 9999 : week,
+      _sortDate: date ? String(date).slice(0, 10) : (created.slice(0, 10) || '9999-99-99'),
+      _sortCreated: created,
+    };
+  });
+  items.sort((a, b) => a._sortWeek - b._sortWeek
+    || a._sortDate.localeCompare(b._sortDate)
+    || a._sortCreated.localeCompare(b._sortCreated)
+    || String(a.id).localeCompare(String(b.id)));
+  return items;
+}
+
+/** 只允许读数据目录内的文件；import/restore 投毒的绝对路径在这里被挡下。 */
+function _ckSafePath(r) {
+  if (!r || !r.file_path) return '';
+  const p = path.resolve(String(r.file_path));
+  return pathGuard.isAllowed(p) && fs.existsSync(p) ? p : '';
+}
+
+function _ckImageCandidates(r) {
+  const p = _ckSafePath(r);
+  if (!p) return [];
+  const out = [p];
+  // HEIC 上传时会转成同名 .jpg；老数据可能仍指向 .heic，补一个兄弟候选
+  const jpg = p.replace(/\.(heic|heif)$/i, '.jpg');
+  if (jpg !== p && pathGuard.isAllowed(jpg) && fs.existsSync(jpg)) out.push(jpg);
+  return out;
+}
+
+/** 画「一份报告一页」的标题 + 图片；PDF 类报告画的是占位页（合并成功时会被丢弃）。 */
+function _ckDrawReportPage(doc, F, it, i, placeholderText) {
+  doc.font(F).fontSize(14).fillColor('#7b1fa2')
+    .text(`${String(i + 1).padStart(2, '0')}  ${it._title}`, CK_L, CK_T, { width: CK_CW });
+  const meta = [it._weekLabel, it._date, it.report_category, it.sub_item].filter(Boolean).join(' · ');
+  doc.font(F).fontSize(10).fillColor('#888')
+    .text(meta || ' ', CK_L, CK_T + 24, { width: CK_CW });
+  doc.font(F).fontSize(9).fillColor('#aaa')
+    .text(`原文件：${String(it.filename || '').slice(0, 60)}`, CK_L, CK_T + 42, { width: CK_CW });
+  const imgY = CK_T + 70;
+  const imgH = CK_PH - imgY - CK_B - 34;
+
+  if (placeholderText) {
+    doc.save();
+    doc.rect(CK_L, imgY, CK_CW, imgH).fillAndStroke('#f7f7f7', '#ddd');
+    doc.font(F).fontSize(12).fillColor('#999')
+      .text(placeholderText, CK_L, imgY + imgH / 2 - 24, { width: CK_CW, align: 'center' });
+    doc.restore();
+    return;
+  }
+
+  // pdfkit 只认 JPEG / PNG；WebP·GIF·BMP·AVIF 原图嵌不进时逐个试候选，
+  // 全失败就明确画占位框，不留空白页（与相册 PDF 同口径）。
+  let embedded = false;
+  for (const p of _ckImageCandidates(it)) {
+    try {
+      doc.image(p, CK_L, imgY, { fit: [CK_CW, imgH], align: 'center', valign: 'center' });
+      embedded = true;
+      break;
+    } catch (e) {
+      log.warn('检查单合集', `图片嵌入失败，试下一个候选：${path.basename(p)} (${e.message})`);
+    }
+  }
+  if (!embedded) {
+    const exists = _ckImageCandidates(it).length > 0;
+    doc.save();
+    doc.rect(CK_L, imgY, CK_CW, imgH).fillAndStroke('#f7f7f7', '#ddd');
+    doc.font(F).fontSize(12).fillColor('#999')
+      .text(exists ? '[这张检查单的格式无法放进 PDF，请在应用内单独下载]'
+        : '[检查单原文件不存在，可能已被删除或移动]',
+        CK_L, imgY + imgH / 2 - 10, { width: CK_CW, align: 'center' });
+    doc.restore();
+  }
+}
+
+/** ① pdfkit 生成 base.pdf，返回每份报告在该 PDF 里的页号。 */
+function _buildCheckupBasePdf(items, font, coverPages) {
+  return new Promise((resolve, reject) => {
+    const doc = new PDFDocument({
+      size: 'A4', bufferPages: true,
+      margins: { top: CK_T, bottom: CK_B, left: CK_L, right: CK_R },
+    });
+    const chunks = [];
+    const basePageOf = {};
+    doc.on('data', c => chunks.push(c));
+    doc.on('error', reject);
+    doc.on('end', () => resolve({ buf: Buffer.concat(chunks), basePageOf }));
+    try {
+      const F = registerChineseFont(doc, font) ? 'Chinese' : 'Helvetica';
+      // ---- 封面（固定坐标，避免 doc.text 自动翻页打乱页号）----
+      doc.font(F).fontSize(28).fillColor('#7b1fa2')
+        .text('孕程记 · 产检检查单合集', 0, 230, { align: 'center', width: CK_PW });
+      doc.moveDown(1.2);
+      doc.font(F).fontSize(13).fillColor('#666')
+        .text(`共 ${items.length} 份检查报告`, 0, 300, { align: 'center', width: CK_PW });
+      doc.font(F).fontSize(11).fillColor('#999')
+        .text(`生成时间：${new Date().toLocaleString('zh-CN')}`, 0, 330, { align: 'center', width: CK_PW });
+
+      // ---- 目录（固定行数手动分页，页号可精确预测）----
+      const tocPages = coverPages - 1;
+      for (let p = 0; p < tocPages; p++) {
+        doc.addPage();
+        doc.font(F).fontSize(18).fillColor('#7b1fa2')
+          .text(`目录（${p + 1} / ${tocPages}）`, CK_L, CK_T, { width: CK_CW });
+        const slice = items.slice(p * CK_TOC_PER_PAGE, (p + 1) * CK_TOC_PER_PAGE);
+        slice.forEach((it, j) => {
+          const y = CK_T + 44 + j * 26;
+          const line = [
+            String(p * CK_TOC_PER_PAGE + j + 1).padStart(2, '0'),
+            it._weekLabel || it._date || '—',
+            it._title,
+            [it.report_category, it.sub_item].filter(Boolean).join('/') || '其他',
+            it._isPdf ? 'PDF原页' : '图片',
+          ].join('  ·  ');
+          doc.font(F).fontSize(10).fillColor('#444')
+            .text(line.slice(0, 110), CK_L, y, { width: CK_CW });
+          doc.font(F).fontSize(8).fillColor('#aaa')
+            .text(String(it.filename || '').slice(0, 70), CK_L + 14, y + 13, { width: CK_CW - 14 });
+        });
+      }
+
+      // ---- 每份报告一页（PDF 类先占位，② 里成功合并就丢掉这页）----
+      let seq = coverPages;
+      for (let i = 0; i < items.length; i++) {
+        doc.addPage();
+        basePageOf[i] = seq++;
+        const it = items[i];
+        _ckDrawReportPage(doc, F, it, i, it._isPdf
+          ? '这份检查报告是 PDF 原文件，原始页面已按顺序并入合集。\n若仍看到本提示，说明原文件无法读取，请在应用内单独下载。'
+          : '');
+      }
+      doc.end();
+    } catch (e) {
+      reject(e);
+    }
+  });
+}
+
+/** ② pdf-lib 按目标顺序拼页：图片页来自 base.pdf，PDF 报告直接复制原页。 */
+async function _mergeCheckupParts(baseBuf, items, basePageOf, coverPages) {
+  const baseDoc = await PdfLibDocument.load(baseBuf);
+  const out = await PdfLibDocument.create();
+  const basePages = await out.copyPages(baseDoc, baseDoc.getPageIndices());
+  for (let p = 0; p < coverPages && p < basePages.length; p++) out.addPage(basePages[p]);
+
+  let merged = 0, failed = 0;
+  const addBase = (i) => {
+    const bp = basePageOf[i];
+    if (bp != null && basePages[bp]) out.addPage(basePages[bp]);
+  };
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (!it._isPdf) { addBase(i); continue; }
+    let ok = false;
+    const p = _ckSafePath(it);
+    if (p) {
+      try {
+        if (fs.statSync(p).size <= CK_MAX_SINGLE) {
+          const bytes = fs.readFileSync(p);
+          if (bytes.slice(0, 5).toString('latin1') === '%PDF-') {
+            const src = await PdfLibDocument.load(bytes);
+            const pages = await out.copyPages(src, src.getPageIndices());
+            if (pages.length) { pages.forEach(pg => out.addPage(pg)); ok = true; }
+          }
+        }
+      } catch (e) {
+        log.warn('检查单合集', `PDF 原页并入失败，退回占位页：${it.filename} (${e.message})`);
+      }
+    }
+    if (ok) merged++;
+    else { failed++; addBase(i); }
+  }
+
+  // 页码只画纯数字，避开 pdf-lib 标准字体不支持中文的问题
+  const helv = await out.embedFont(StandardFonts.Helvetica);
+  const n = out.getPageCount();
+  out.getPages().forEach((pg, i) => {
+    pg.drawText(`${i + 1} / ${n}`, {
+      x: Math.max(10, pg.getWidth() / 2 - 24), y: 20, size: 9,
+      font: helv, color: rgb(0.72, 0.72, 0.72),
+    });
+  });
+  return { buf: Buffer.from(await out.save()), merged, failed, pages: n };
+}
+
+/**
+ * GET /export/checkup-reports-pdf —— 全部产检的检查单合集
+ *   ?check=1  手机端预检：只回报条数，不生成文件（与日记/相册 PDF 同口径）
+ * 不需要 requireAdmin：产出就是用户在应用里本来就能看到的内容（见文件头鉴权分档）。
+ */
+router.get('/export/checkup-reports-pdf', verifyAuth, async (req, res) => {
+  try {
+    const items = _collectCheckupReports();
+    if (req.query.check === '1') {
+      return res.json({
+        code: 0,
+        data: {
+          count: items.length,
+          pdf_count: items.filter(i => i._isPdf).length,
+          image_count: items.filter(i => !i._isPdf).length,
+        },
+        message: 'success',
+      });
+    }
+    if (!items.length) {
+      return res.json({ code: 1001, data: null, message: '还没有上传检查单，先去产检页上传几份再导出' });
+    }
+    const totalSize = items.reduce((n, i) => n + (Number(i.file_size) || 0), 0);
+    if (totalSize > CK_MAX_TOTAL) {
+      return res.json({
+        code: 1001, data: null,
+        message: `检查单合计约 ${(totalSize / 1024 / 1024).toFixed(0)} MB，超过单次导出上限，请先清理大文件`,
+      });
+    }
+
+    const font = findChineseFont();
+    const coverPages = 1 + Math.max(1, Math.ceil(items.length / CK_TOC_PER_PAGE));
+    const { buf: baseBuf, basePageOf } = await _buildCheckupBasePdf(items, font, coverPages);
+    const { buf, merged, failed, pages } = await _mergeCheckupParts(baseBuf, items, basePageOf, coverPages);
+
+    const filename = `孕程记_检查单合集_${config.localToday()}.pdf`;
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition',
+      `attachment; filename="pregnancyjournal-checkups-${config.localToday()}.pdf"; filename*=UTF-8''${encodeURIComponent(filename)}`);
+    res.setHeader('Content-Length', buf.length);
+    res.send(buf);
+    log.api('检查单合集导出', '成功', { count: items.length, merged, failed, pages, size: buf.length });
+  } catch (error) {
+    log.error('检查单合集导出', '失败', { error: error.message });
+    if (!res.headersSent) res.json({ code: 1001, data: null, message: error.message });
   }
 });
