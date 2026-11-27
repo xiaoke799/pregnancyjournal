@@ -72,7 +72,9 @@ function audit(src, pkg) {
   if (!/_ckPlanPageNumbers\(/.test(src)) codes.push('no-page-plan');
   if (!/e\.label/.test(src)) codes.push('no-toc-page');
   if (!/gestationalCalculator\.calculateGestationalAge/.test(src)) codes.push('no-pregnancy');
-  if (!/statSync\(p\)\.size/.test(src) || !/_ckBookTotalSize\(/.test(src)) codes.push('no-real-size');
+  // 体积必须 stat **真正会被读进内存 / 打包的那一份**（含候选链退回的转码副本），
+  // 不能只看 DB 的 file_size —— 老数据那一列常常是 0。
+  if (!/statSync\(it\._originPath\)\.size/.test(src) || !/_ckBookTotalSize\(/.test(src)) codes.push('no-real-size');
   if (!/n !== plan\.totalPages/.test(src)) codes.push('no-page-assert');
   if (!/basePageCount/.test(src)) codes.push('no-base-count');
   if (!/if \(e\.basePage == null\) continue;/.test(src)) codes.push('no-skip-placeholder');
@@ -114,8 +116,11 @@ function staticChecks() {
   check('[反例] 封面不算孕周 ⇒ no-pregnancy',
     audit(src.replace(/gestationalCalculator\.calculateGestationalAge/g, 'noSuchCalc'), pkg)
       .includes('no-pregnancy'));
+  // 🔴 replace 没命中会静默返回原文，反例就成了「测了个空气」⇒ 先自检锚点命中。
+  const sizeBroken = src.replace(/statSync\(it\._originPath\)\.size/g, '0');
+  check('[自检] 体积反例注入锚点确实命中', sizeBroken !== src);
   check('[反例] 体积只看 DB 字段 ⇒ no-real-size',
-    audit(src.replace(/statSync\(p\)\.size/g, '0'), pkg).includes('no-real-size'));
+    sizeBroken !== src && audit(sizeBroken, pkg).includes('no-real-size'));
   check('[反例] 去掉页数一致性校验 ⇒ no-page-assert',
     audit(src.replace(/n !== plan\.totalPages/g, 'false'), pkg).includes('no-page-assert'));
   check('[反例] 去掉 base 页序校验 ⇒ no-base-count',

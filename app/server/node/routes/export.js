@@ -2434,19 +2434,24 @@ function _ckSafePath(r) {
   return pathGuard.isAllowed(p) && fs.existsSync(p) ? p : '';
 }
 
+/**
+ * 一份旧记录「实际能读到」的文件候选：登记原路径 → HEIC 兄弟 .jpg → thumbnail。
+ *
+ * 🔴 不能因为登记路径失效就早退：老版本把 HEIC 转成同名 .jpg、或只留下
+ *    thumbnail_path 的记录，恰恰就是原路径找不到的那一批。早退会让纪念册出空白页，
+ *    原始文件包也取不回 —— 「最后一道保险」反而漏掉最需要兜底的数据。
+ */
 function _ckImageCandidates(r) {
-  const p = _ckSafePath(r);
-  if (!p) return [];
-  const out = [p];
+  const out = [];
   const add = (cand) => {
     if (!cand) return;
     const q = path.resolve(String(cand));
     if (pathGuard.isAllowed(q) && fs.existsSync(q) && !out.includes(q)) out.push(q);
   };
-  // HEIC 上传时会转成同名 .jpg；老数据可能仍指向 .heic，补一个兄弟候选
-  add(p.replace(/\.(heic|heif)$/i, '.jpg'));
-  // 老版 checkup_photo 的 thumbnail_path 可能指向转码后的可显示文件（也可能就是原图）
-  add(r.thumbnail_path);
+  const fp = String((r && r.file_path) || '');
+  add(fp);                                     // 登记的原路径优先
+  add(fp.replace(/\.(heic|heif)$/i, '.jpg'));   // HEIC 转码后的同名兄弟
+  add(r && r.thumbnail_path);                  // 老版产检照片的转码 / 缩略副本
   return out;
 }
 
@@ -2467,7 +2472,13 @@ function _ckPrepareSizes(items) {
   for (const it of items) {
     const p = _ckSafePath(it);
     it._path = p;
-    try { it._size = p ? fs.statSync(p).size : 0; } catch { it._size = 0; }
+    // 原始文件包实际打包的文件：登记原路径优先，失效时退回候选链里的转码副本 / 缩略图。
+    // 与纪念册显示共用 _ckImageCandidates，保证「看得见」和「取得回」是同一份口径。
+    const candidates = _ckImageCandidates(it);
+    it._originPath = candidates[0] || '';
+    it._originIsOriginal = !!p && it._originPath === p;
+    // 体积防护必须覆盖真正会被读进内存 / 打包的那一份，不能只 stat 登记路径。
+    try { it._size = it._originPath ? fs.statSync(it._originPath).size : 0; } catch { it._size = 0; }
   }
   return items;
 }
@@ -2914,7 +2925,11 @@ router.get('/export/checkup-reports-pdf', verifyAuth, async (req, res) => {
 /** ZIP 内相对路径：章节 / 孕周 / 序号-原文件名；每段都净化，绝不产生 .. 或绝对路径。 */
 function _ckZipName(it, seq) {
   const clean = (s) => String(s || '')
-    .replace(/[\\/:*?"<>|\r\n]/g, '_').replace(/\.{2,}/g, '_').replace(/^\.+/, '_').slice(0, 80) || 'x';
+    .replace(/[\x00-\x1f\x7f]/g, '_')          // 控制字符 / NUL 不进归档路径
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .replace(/\.{2,}/g, '_').replace(/^\.+/, '_')
+    .slice(0, 80).replace(/[. ]+$/g, '_')      // 截断后可能又留下尾部点/空格（Windows 解压会出错）
+    || 'x';
   const c = CK_CHAPTERS.find(x => x.key === _ckChapterOf(it._sortWeek)) || CK_CHAPTERS[3];
   const dir = `${String(CK_CHAPTERS.indexOf(c) + 1).padStart(2, '0')}-${clean(c.name)}`;
   const sub = clean(it._weekLabel || it._date || '未标注孕周');
@@ -2993,8 +3008,8 @@ router.get('/export/checkup-reports-zip', verifyAuth, async (req, res) => {
   try {
     const items = _collectKeepsakeItems();
     const { totalBytes } = _ckPreflight(items);
-    const readable = items.filter(it => it._path);
-    const missing = items.filter(it => !it._path);
+    const readable = items.filter(it => it._originPath);
+    const missing = items.filter(it => !it._originPath);
     if (req.query.check === '1') {
       return res.json({
         code: 0,
@@ -3029,17 +3044,23 @@ router.get('/export/checkup-reports-zip', verifyAuth, async (req, res) => {
     });
     archive.pipe(res);
 
-    const lines = ['序号\t归档路径\t孕周\t日期\t来源表\t原文件名'];
+    // 清单字段来自老数据（文件名 / 备注可能是导入进来的），制表符与换行会伪造整行，
+    // 所以逐格净化；「打包文件」写实际入包的那个，不能让转码副本冒充登记的原件。
+    const cell = (s) => String(s == null ? '' : s)
+      .replace(/[\r\n\t\\]/g, ' ').replace(/[\x00-\x1f\x7f]/g, '').slice(0, 200);
+    const lines = ['序号\t归档路径\t孕周\t日期\t来源表\t登记文件名\t打包文件\t说明'];
     readable.forEach((it, i) => {
       const name = _ckZipName(it, i + 1);
-      archive.file(it._path, { name });   // 只读：绝不修改 / 移动 / 删除原文件
+      archive.file(it._originPath, { name });   // 只读：绝不修改 / 移动 / 删除原文件
       const sourceLabel = it._source === 'photo' ? '产检照片(checkup_photo)' : '检查单(checkup_report)';
-      lines.push([i + 1, name, it._weekLabel || '', it._date || '', sourceLabel, it.filename || ''].join('\t'));
+      const via = it._originIsOriginal ? '原文件' : '转码副本/缩略图';
+      lines.push([i + 1, cell(name), cell(it._weekLabel), cell(it._date), sourceLabel,
+        cell(it.filename), cell(path.basename(it._originPath)), via].join('\t'));
     });
     if (missing.length) {
       lines.push('');
       lines.push(`以下 ${missing.length} 份记录的原文件未找到或不在允许目录，未打包（应用里的记录仍在）：`);
-      for (const it of missing) lines.push(`  ${it.filename || '(无文件名)'}  ${it.file_path || ''}`);
+      for (const it of missing) lines.push(`  ${cell(it.filename) || '(无文件名)'}  ${cell(it.file_path)}`);
     }
     archive.append(Buffer.from('\uFEFF' + lines.join('\r\n'), 'utf8'), { name: '清单.txt' });
     await archive.finalize();

@@ -1036,6 +1036,12 @@ async function exportViaCheck(
       message.warning(overLimitHint)
       return
     }
+    // 🔴 ZIP 预检会报 readable：一个原文件都读不到时后端同样返回 code=1001 的 JSON，
+    //    隐藏直链会把它存成 .zip（E 段真后端验过）。纪念册预检没有这个字段，不受影响。
+    if (d.readable === 0) {
+      message.warning('所有原文件都不在允许目录或已丢失，应用里的记录仍在；请先在应用内核对文件位置')
+      return
+    }
     const a = document.createElement('a')
     a.href = url
     a.rel = 'noopener'

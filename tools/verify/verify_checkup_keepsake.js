@@ -121,7 +121,7 @@ function audit(src, fe, api) {
   if (!/thumbnail_path/.test(src)) codes.push('no-thumb-candidate');
   if (!/file_size=0|file_size\) \|\| 0|reportFileSize/.test(src)) codes.push('no-size-fallback');
   if (!/pathGuard\.isAllowed/.test(src)) codes.push('no-pathguard');
-  if (!/archive\.file\(it\._path, \{ name \}\)/.test(src)) codes.push('no-readonly-zip');
+  if (!/archive\.file\(it\._originPath, \{ name \}\)/.test(src)) codes.push('no-readonly-zip');
   if (!/清单\.txt/.test(src)) codes.push('no-manifest');
   if (count(src, /req\.query\.check === '1'/g) < 3) codes.push('no-preflight');
   if (!/over_limit/.test(src)) codes.push('no-limit-guard');
@@ -136,6 +136,12 @@ function audit(src, fe, api) {
   if (!/checkupKeepsakePdfCheck/.test(api)) codes.push('no-fe-keepsake-api');
   if (!/checkupReportsZipCheck/.test(api)) codes.push('no-fe-zip-api');
   if (!/d\.over_limit/.test(fe)) codes.push('no-fe-limit-guard');
+  // 🔴 ZIP 预检已经给出 readable：全部原文件都不在允许目录 / 已丢失时，后端返回的是
+  //    code=1001 的 JSON，隐藏 <a> 直链会把它存成 .zip。前端必须在点直链前拦住。
+  if (!/d\.readable === 0/.test(fe)) codes.push('no-fe-empty-guard');
+  // 🔴 原始文件包必须与 PDF 共用「登记路径 → HEIC 兄弟 .jpg → thumbnail」候选链，
+  //    否则老数据在纪念册里看得见，在「最后一道保险」里反而取不回。
+  if (!/it\._originPath = /.test(src)) codes.push('no-origin-candidates');
   if (!/handleExportKeepsake/.test(fe) || !/handleExportOriginals/.test(fe)) codes.push('no-fe-buttons');
   return codes;
 }
@@ -160,7 +166,7 @@ function testContracts() {
     ['摘掉老版产检照片表 ⇒ no-legacy-photos',
       s => s.replace(/SELECT \* FROM checkup_photo/g, 'SELECT * FROM checkup_report'), 'no-legacy-photos'],
     ['摘掉 archive.file 只读打包 ⇒ no-readonly-zip',
-      s => s.replace(/archive\.file\(it\._path, \{ name \}\)/g, ''), 'no-readonly-zip'],
+      s => s.replace(/archive\.file\(it\._originPath, \{ name \}\)/g, ''), 'no-readonly-zip'],
     ['删掉旧合集路由 ⇒ legacy-route-removed',
       s => s.replace(/router\.get\('\/export\/checkup-reports-pdf',\s*verifyAuth/g,
         "router.get('/export/checkup-reports-pdf-REMOVED', verifyAuth"), 'legacy-route-removed'],
@@ -204,6 +210,14 @@ function testContracts() {
     audit(src, fe.replace(/d\.over_limit/g, 'false'), api).includes('no-fe-limit-guard'));
   check('[反例] 前端去掉分接口超限提示 ⇒ no-fe-over-limit-hint',
     audit(src, fe.replace(/overLimitHint/g, 'x'), api).includes('no-fe-over-limit-hint'));
+  check('[反例] 前端去掉 readable=0 拦截 ⇒ no-fe-empty-guard',
+    audit(src, fe.replace(/d\.readable === 0/g, 'false'), api).includes('no-fe-empty-guard'));
+  // 🔴 自检锚点：replace 没命中会静默返回原文，反例就「测了个空气」（LESSONS L-035）。
+  //    修复前源码里还没有 _originPath，这条自检会先红 —— 正是预期的 Red Check。
+  const degradedZip = src.replace(/it\._originPath = /g, 'it._path = ');
+  check('[自检] 候选链反例注入锚点确实命中', degradedZip !== src);
+  check('[反例] ZIP 退回只认登记路径 ⇒ no-origin-candidates',
+    degradedZip !== src && audit(degradedZip, fe, api).includes('no-origin-candidates'));
 }
 
 // ---------------------------------------------------------------------------
@@ -254,6 +268,38 @@ function testPureFunctions(src) {
     /^\d\d-[^/]+\/[^/]+\/007-/.test(z) && !z.includes('..') && !z.includes(':') && !z.includes('\\'), z);
   check('同名文件靠序号前缀不冲突',
     f._ckZipName(items[0], 1) !== f._ckZipName(items[0], 2));
+
+  // 🔴 候选链必须在「登记的原路径已经不存在」时仍能给出 HEIC 兄弟 .jpg 与 thumbnail。
+  //    这是旧数据最需要兜底的场景：一早退，纪念册出空白页、「最后一道保险」也取不回。
+  const candBody = grabFn(src, '_ckImageCandidates');
+  check('候选链函数能从源码抠出', !!candBody);
+  if (candBody) {
+    const existing = new Set(['/safe/legacy.jpg', '/safe/thumb.jpg']);
+    const fakePath = { resolve: p => String(p), extname: () => '' };
+    const fakeFs = { existsSync: p => existing.has(String(p)) };
+    const fakeGuard = { isAllowed: p => String(p).startsWith('/safe/') };
+    const fakeSafe = (r) => {
+      const p = String((r && r.file_path) || '');
+      return fakeGuard.isAllowed(p) && fakeFs.existsSync(p) ? p : '';
+    };
+    const runCand = (body, row) => {
+      try {
+        return new Function('path', 'fs', 'pathGuard', '_ckSafePath',
+          body + '\nreturn _ckImageCandidates;')(fakePath, fakeFs, fakeGuard, fakeSafe)(row);
+      } catch (e) { return `THREW:${e.message}`; }
+    };
+    const row = { file_path: '/safe/legacy.heic', thumbnail_path: '/safe/thumb.jpg' };
+    const got = runCand(candBody, row);
+    check('🔴 原路径已丢失时，候选链仍给出兄弟 .jpg 与 thumbnail',
+      Array.isArray(got) && got.includes('/safe/legacy.jpg') && got.includes('/safe/thumb.jpg'),
+      JSON.stringify(got));
+    // 反例：显式退化成「原路径不在就早退」的实现，上面那条断言必须能被打红。
+    const broken = 'function _ckImageCandidates(r) { return []; }';
+    const gotBroken = runCand(broken, row);
+    check('[自检] 反例实现与源码实现不同', broken !== candBody);
+    check('[反例] 候选链早退 ⇒ 上一条断言确实会红',
+      Array.isArray(gotBroken) && gotBroken.length === 0, JSON.stringify(gotBroken));
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -283,6 +329,10 @@ async function setup() {
   const heic = path.join(REPORTS_A, 'legacy.heic');
   fs.writeFileSync(heic, Buffer.from('fake-heic-bytes'));
   const heicJpg = jpg('legacy.jpg', REPORTS_A, 200, 120, 60);
+  // 🔴 旧数据最坏形态：登记的 .heic 已被清掉，磁盘上只剩同名转码 .jpg。
+  //    PDF 与 ZIP 都得靠候选链把它找回来，否则「最后一道保险」反而漏掉这一类。
+  const ghostHeic = path.join(REPORTS_A, 'only-transcoded.heic');
+  const ghostJpg = jpg('only-transcoded.jpg', REPORTS_A, 210, 90, 40);
   const pdf = await PDFDocument.create();
   pdf.addPage([595, 842]); pdf.addPage([595, 842]);
   const pdfPath = path.join(REPORTS_B, 'original.pdf');
@@ -306,6 +356,7 @@ async function setup() {
     [customId, 'custom', '复查报告.pdf', pdfPath, 'pdf', 'application/pdf', fs.statSync(pdfPath).size],
     ['cs_001', 'standard', '损坏图.jpg', broken, 'jpg', 'image/jpeg', 17],
     ['cs_002', 'standard', '老HEIC.heic', heic, 'heic', 'image/heic', 15],
+    ['cs_003', 'standard', '仅剩转码.heic', ghostHeic, 'heic', 'image/heic', 0],
     ['cs_001', 'standard', '越界.jpg', outside, 'jpg', 'image/jpeg', PNG.length],
   ];
   for (const [cid, ctype, fname, fpath, ftype, mime, size] of reports) {
@@ -327,7 +378,7 @@ async function setup() {
   const walkCount = (dir) => fs.readdirSync(dir, { withFileTypes: true })
     .reduce((n, e) => n + (e.isDirectory() ? walkCount(path.join(dir, e.name)) : 1), 0);
   fs.writeFileSync(path.join(T, 'fixtures.json'), JSON.stringify({
-    reportRows: reports.length, photoRows: photos.length, outside, j1, j2, pdfPath, heicJpg,
+    reportRows: reports.length, photoRows: photos.length, outside, j1, j2, pdfPath, heicJpg, ghostJpg,
     diskFileCount: walkCount(PHOTOS), pdfPages: 2,
   }));
   console.log(`建库完成：${reports.length} 条 report（含 file_size=0 / 两种目录 / HEIC / 损坏 / 越界）`
@@ -481,6 +532,58 @@ async function runOverLimit() {
   }
 }
 
+/**
+ * 真后端证明「一份文件都读不到时，直链返回的是 JSON 而不是 ZIP」：
+ * 把 DB 副本里所有登记路径改成越界路径，起第三个服务。前端若不在 ?check=1
+ * 拦住 readable=0，隐藏 <a> 就会把这个 JSON 存成 .zip —— 与超限是同一类事故。
+ */
+async function runEmptyReadable() {
+  console.log('\n=== E. 一份文件都读不到时，直链不是 ZIP（真后端，独立 DB 副本） ===');
+  const dbEmpty = path.join(T, 'empty-readable.db');
+  fs.copyFileSync(DB_PATH, dbEmpty);
+  const SQL = await require(path.join(NODE_DIR, 'node_modules/sql.js'))();
+  const outside = path.join(os.tmpdir(), `pj-keepsake-empty-${process.pid}.jpg`);
+  const d = new SQL.Database(fs.readFileSync(dbEmpty));
+  d.run('UPDATE checkup_report SET file_path = ?', [outside]);
+  d.run('UPDATE checkup_photo SET file_path = ?, thumbnail_path = ?', [outside, outside]);
+  fs.writeFileSync(dbEmpty, Buffer.from(d.export()));
+  d.close();
+
+  const port = PORT + 2;
+  const env2 = {
+    ...ENV, DATABASE_PATH: dbEmpty,
+    FNOS_SOCKET_PATH: `${SOCK}.empty`, PJ_TCP_PORT: String(port),
+  };
+  let bootLog = '';
+  const child = spawn(process.execPath, ['-r', SHIM, 'server.js'],
+    { cwd: NODE_DIR, env: env2, stdio: ['ignore', 'pipe', 'pipe'] });
+  child.stdout.on('data', x => { bootLog += x; });
+  child.stderr.on('data', x => { bootLog += x; });
+  try {
+    let ok = false;
+    for (let i = 0; i < 60 && !ok; i++) {
+      try { ok = (await req('GET', '/api/v1/health', 3000, port)).status === 200; } catch { /* wait */ }
+      if (!ok) await sleep(300);
+    }
+    check('空可读夹具服务启动', ok, bootLog.slice(-600));
+    if (!ok) return;
+
+    const ck = await req('GET', '/api/v1/export/checkup-reports-zip?check=1', 25000, port);
+    const data = ck.json && ck.json.data;
+    check('预检如实回报 count>0 / readable=0 / over_limit=false',
+      !!(data && data.count > 0 && data.readable === 0 && data.over_limit === false),
+      JSON.stringify(data));
+    const real = await req('GET', '/api/v1/export/checkup-reports-zip', 25000, port);
+    check('🔴 直链返回的是 1001 JSON 而不是 ZIP（前端不拦就会存成假 .zip）',
+      !!(real.json && real.json.code === 1001)
+      && real.buf.slice(0, 2).toString('latin1') !== 'PK',
+      `status=${real.status} head=${real.buf.slice(0, 40).toString('utf8')}`);
+  } finally {
+    try { child.kill('SIGKILL'); } catch { /* already gone */ }
+    try { fs.rmSync(dbEmpty, { force: true }); } catch { /* best effort */ }
+  }
+}
+
 async function run(src) {
   console.log('\n=== C. 真后端 + 零数据改动 ===');
   const initSqlJs = require(path.join(NODE_DIR, 'node_modules/sql.js'));
@@ -597,6 +700,12 @@ async function run(src) {
   check('打包进 ZIP 的每个文件字节 == 磁盘原文件（sha256 一一对应）',
     zippedHashes.length > 0 && zippedHashes.every(h => byHash.has(h)),
     `打包 ${zippedHashes.length} 个，磁盘 ${byHash.size} 个`);
+  const ghostHash = sha256(fs.readFileSync(fx.ghostJpg));
+  check('🔴 登记 .heic 已丢失、只剩转码 .jpg 的老数据仍被原始文件包取回',
+    zippedHashes.includes(ghostHash),
+    `ZIP 里 ${zippedHashes.length} 个文件，转码副本 hash=${ghostHash.slice(0, 12)}`);
+  check('清单如实标注打包的是转码副本，不冒充原文件',
+    /转码副本/.test(manifest), JSON.stringify(manifest.slice(0, 400)));
 
   // ---- 旧合集仍可用（没被"完善"掉） ----
   const legacy = await req('GET', '/api/v1/export/checkup-reports-pdf');
@@ -621,6 +730,7 @@ async function run(src) {
   check('全部请求后服务仍存活', health.status === 200);
   cleanup();
   await runOverLimit();
+  await runEmptyReadable();
 }
 
 (async () => {
