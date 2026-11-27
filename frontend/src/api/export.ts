@@ -21,11 +21,17 @@ export const exportApi = {
   //    是**同一批接口的两套实现**：blob 封装从未被调用，留着只会让人以为改这边就生效。
   //    接口本身（/export/csv、/export/diary-pdf、/export/album-pdf）完全没动。
 
-  /** 检查单合集：先预检条数（手机端下载前先问一句「有没有数据」）。
+  /** 孕期纪念册：检查单 + 老版产检照片，按孕周分章节。
    *  ⚠️ 真正下载不走这里 —— 由视图拼出带网关前缀的直链交给隐藏 <a>，
-   *  与设置页 exportViaDownload 同一套手机 WebView 友好路径。 */
-  checkupReportsPdfCheck: () =>
-    client.get('/export/checkup-reports-pdf', { params: { check: 1 } }),
+   *  与设置页 exportViaDownload 同一套手机 WebView 友好路径。
+   *  旧的资料汇编接口 /export/checkup-reports-pdf 仍保留在后端（老客户端兼容），
+   *  但前端不再调用它，避免同一份数据出现两个入口。 */
+  checkupKeepsakePdfCheck: () =>
+    client.get('/export/checkup-keepsake-pdf', { params: { check: 1 } }),
+
+  /** 原始文件包：把老文件原样打包，PDF 里嵌不进去的格式也能拿出来。 */
+  checkupReportsZipCheck: () =>
+    client.get('/export/checkup-reports-zip', { params: { check: 1 } }),
 
   getLogs: (lines?: number) =>
     client.get('/logs', { params: lines ? { lines } : {} }),

@@ -12,6 +12,7 @@ const { PDFDocument: PdfLibDocument, StandardFonts, rgb } = require('pdf-lib');
 const pathGuard = require('../services/path-guard');
 const gestationalCalculator = require('../services/gestational-calculator');
 const reportMeta = require('../services/report-meta');
+const archiver = require('archiver');
 const { requireAdmin } = require('../middleware/auth');
 
 // ============================================================================
@@ -2227,6 +2228,9 @@ const CK_CW = CK_PW - CK_L - CK_R;
 const CK_TOC_PER_PAGE = 22;
 const CK_MAX_SINGLE = 50 * 1024 * 1024;    // 与上传上限一致
 const CK_MAX_TOTAL = 300 * 1024 * 1024;    // 防御：整本一次性驻留内存的上限
+// 🔴 原始文件包是 archiver 流式打包，不会把全部文件读进内存 ⇒ 不能沿用 PDF 的 300MB 闸门。
+//    否则「超限 → 提示去下载原始文件 → 原始文件也超限」成死胡同，整个孕期攒的照片一张都拿不出来。
+const CK_MAX_ZIP_TOTAL = 1024 * 1024 * 1024;
 
 function _ckReadJsonArray(name) {
   try {
@@ -2262,8 +2266,8 @@ function _ckWeekFromDate(dateStr, lmp) {
   return Math.floor((a - b) / 86400000 / 7);
 }
 
-/** 汇总并按「孕周 → 实际/上传日期 → 创建时间」排序；标准产检的周次来自内置排期表。 */
-function _collectCheckupReports() {
+/** 排期 / 自定义产检 / 实际日期 / 末次月经只读一次，两种来源共用同一套口径。 */
+function _ckContext() {
   const schedMap = new Map(_ckReadJsonArray('checkup_schedule.json')
     .filter(s => s && s.id).map(s => [String(s.id), s]));
   const customMap = new Map(_ckQueryAll('SELECT id, name, checkup_date FROM custom_checkup')
@@ -2280,40 +2284,147 @@ function _collectCheckupReports() {
     const p = _ckQueryAll('SELECT last_period_date FROM pregnancy WHERE is_active = 1 ORDER BY created_at ASC LIMIT 1');
     if (p.length) lmp = String(p[0].last_period_date || '');
   } catch { /* 老库缺列也不该拦住导出 */ }
+  return { schedMap, customMap, dateMap, lmp };
+}
 
-  const items = _ckQueryAll('SELECT * FROM checkup_report').map(r => {
-    const isCustom = String(r.checkup_type || '') === 'custom';
-    const id = String(r.checkup_id || '');
-    const s = schedMap.get(id), c = customMap.get(id);
-    let title, week = null, weekLabel = '', date = null;
-    if (isCustom) {
-      title = (c && c.name) || '自定义产检';
-      date = (c && c.checkup_date) || null;
-      week = _ckWeekFromDate(date, lmp);
-      if (week != null) weekLabel = `第 ${week} 周`;
-    } else {
-      title = (s && s.name) || '产检';
-      week = s && s.week_start != null ? Number(s.week_start) : null;
-      weekLabel = (s && s.week_range) || (week != null ? `第 ${week} 周` : '');
-      date = dateMap.get(id) || null;
-    }
-    const created = String(r.created_at || '');
-    return {
-      ...r,
-      _title: String(title),
-      _weekLabel: String(weekLabel || ''),
-      _date: date ? String(date).slice(0, 10) : '',
-      _isPdf: _ckIsPdf(r),
-      _sortWeek: week == null || !isFinite(week) ? 9999 : week,
-      _sortDate: date ? String(date).slice(0, 10) : (created.slice(0, 10) || '9999-99-99'),
-      _sortCreated: created,
-    };
-  });
+/**
+ * 把一行 checkup_report / checkup_photo 归一成统一的「纪念册条目」。
+ *
+ * 🔴 checkup_photo 是老版本遗留表（现在前端已无入口），列比 report 少一半：
+ *    没有 filename / file_type / mime_type / file_size / checkup_type / report_category。
+ *    这里只做**读时补齐** —— 一个字都不写回数据库，也不改文件；老数据原样留在原处。
+ *    checkup_id 既可能是 cs_001（标准排期），也可能是 UUID（自定义产检），两者都要认。
+ */
+function _ckEnrichRow(r, ctx, source) {
+  const isPhoto = source === 'photo';
+  const fp = String(r.file_path || '');
+  const filename = isPhoto ? path.basename(fp) : String(r.filename || '');
+  const ext = path.extname(filename).toLowerCase();
+  const fileType = isPhoto ? ext.slice(1) : String(r.file_type || '');
+  const checkupType = isPhoto
+    ? (/^cs_[A-Za-z0-9_-]+$/i.test(String(r.checkup_id || '')) ? 'standard' : 'custom')
+    : String(r.checkup_type || 'standard');
+  const normalized = {
+    ...r, filename, file_path: fp, file_type: fileType,
+    mime_type: r.mime_type || '', file_size: Number(r.file_size) || 0,
+  };
+  const meta = reportMeta.classifyReport(normalized);
+
+  const isCustom = checkupType === 'custom';
+  const id = String(r.checkup_id || '');
+  const s = ctx.schedMap.get(id), c = ctx.customMap.get(id);
+  let title, week = null, weekLabel = '', date = null;
+  if (isCustom) {
+    title = (c && c.name) || '自定义产检';
+    date = (c && c.checkup_date) || null;
+    week = _ckWeekFromDate(date, ctx.lmp);
+    if (week != null) weekLabel = `第 ${week} 周`;
+  } else {
+    title = (s && s.name) || '产检';
+    week = s && s.week_start != null ? Number(s.week_start) : null;
+    weekLabel = (s && s.week_range) || (week != null ? `第 ${week} 周` : '');
+    date = ctx.dateMap.get(id) || null;
+  }
+  const created = String(r.created_at || '');
+  return {
+    ...normalized,
+    checkup_type: checkupType,
+    report_category: isPhoto ? '产检照片' : String(r.report_category || '其他'),
+    sub_item: r.sub_item || null,
+    _source: source,
+    _note: isPhoto ? String(r.note || '') : '',
+    _kind: meta.kind,
+    _mime: meta.mime,
+    _isPdf: _ckIsPdf(normalized),
+    _title: String(title),
+    _weekLabel: String(weekLabel || ''),
+    _date: date ? String(date).slice(0, 10) : '',
+    _sortWeek: week == null || !isFinite(week) ? 9999 : week,
+    _sortDate: date ? String(date).slice(0, 10) : (created.slice(0, 10) || '9999-99-99'),
+    _sortCreated: created,
+  };
+}
+
+/** 排序口径唯一真源：孕周 → 实际/上传日期 → 创建时间 → id。 */
+function _ckSortItems(items) {
   items.sort((a, b) => a._sortWeek - b._sortWeek
     || a._sortDate.localeCompare(b._sortDate)
     || a._sortCreated.localeCompare(b._sortCreated)
     || String(a.id).localeCompare(String(b.id)));
   return items;
+}
+
+/** 逐章节收录：三类老数据都不落下（报告 / 老版产检照片），表缺列时只记告警不中断。 */
+function _collectCheckupReports() {
+  const ctx = _ckContext();
+  return _ckSortItems(_ckQueryAll('SELECT * FROM checkup_report')
+    .map(r => _ckEnrichRow(r, ctx, 'report')));
+}
+
+/** 纪念册数据源 = 检查单报告 + 老版产检照片。全程只读，不写库、不动文件。 */
+function _collectKeepsakeItems() {
+  const ctx = _ckContext();
+  const items = _ckQueryAll('SELECT * FROM checkup_report')
+    .map(r => _ckEnrichRow(r, ctx, 'report'));
+  try {
+    // 老库可能有这张表但没数据；也可能表结构更旧、少了 note 等列 —— 都按「有啥读啥」处理
+    for (const r of _ckQueryAll('SELECT * FROM checkup_photo')) {
+      items.push(_ckEnrichRow(r, ctx, 'photo'));
+    }
+  } catch (e) {
+    log.warn('孕期纪念册', `老版产检照片读取失败（不阻断导出）：${e.message}`);
+  }
+  return _ckSortItems(items);
+}
+
+// 章节口径：孕早/中/晚期按周次切，推算不出孕周的自定义产检与旧数据统一进「其他记录」，
+// 保证**任何一条老数据都有归属**，不会因为缺字段被静默丢掉。
+const CK_CHAPTERS = [
+  { key: 'early', name: '孕早期', range: '第 1–13 周', note: '从两道杠，到第一次听见心跳' },
+  { key: 'mid', name: '孕中期', range: '第 14–27 周', note: '每一次产检，都是一次见面' },
+  { key: 'late', name: '孕晚期', range: '第 28 周起', note: '收拾好行李，等你来这个世界' },
+  { key: 'other', name: '其他记录', range: '未标注孕周', note: '没能归类的那些，也一样珍贵' },
+];
+
+function _ckChapterOf(week) {
+  const w = Number(week);
+  if (!isFinite(w) || w <= 0 || w >= 9999) return 'other';
+  if (w <= 13) return 'early';
+  if (w <= 27) return 'mid';
+  return 'late';
+}
+
+/**
+ * 把排序后的条目编成「章节扉页 + 条目 + 结语页」的展示序列。
+ * 扉页与结语做成**伪条目**，这样现有的「先规划页序 → 生成 base → 拼接」三步链路
+ * 完全不用改：它们各占一页，页码与目录自然来自同一张规划表。
+ * 纯函数，护栏可直接注入真跑。
+ */
+function _ckGroupByChapter(items) {
+  const groups = new Map(CK_CHAPTERS.map(c => [c.key, []]));
+  for (const it of items) groups.get(_ckChapterOf(it._sortWeek)).push(it);
+  const display = [];
+  const chapters = [];
+  const section = (extra) => ({
+    _isSection: true, _isPdf: false, filename: '', file_path: '', file_size: 0,
+    _weekLabel: '', _date: '', _sortWeek: 0, _sortDate: '', _sortCreated: '',
+    report_category: '', sub_item: null, _source: 'section',
+    ...extra,
+  });
+  for (const c of CK_CHAPTERS) {
+    const list = groups.get(c.key) || [];
+    if (!list.length) continue;
+    chapters.push({ ...c, count: list.length, startIndex: display.length });
+    display.push(section({
+      id: `section-${c.key}`, _sectionKind: 'chapter', _title: c.name,
+      _sectionRange: c.range, _sectionNote: c.note, _sectionCount: list.length,
+    }));
+    display.push(...list);
+  }
+  display.push(section({
+    id: 'section-epilogue', _sectionKind: 'epilogue', _title: '写给这段旅程',
+  }));
+  return { displayItems: display, chapters, groups };
 }
 
 /** 只允许读数据目录内的文件；import/restore 投毒的绝对路径在这里被挡下。 */
@@ -2327,9 +2438,15 @@ function _ckImageCandidates(r) {
   const p = _ckSafePath(r);
   if (!p) return [];
   const out = [p];
+  const add = (cand) => {
+    if (!cand) return;
+    const q = path.resolve(String(cand));
+    if (pathGuard.isAllowed(q) && fs.existsSync(q) && !out.includes(q)) out.push(q);
+  };
   // HEIC 上传时会转成同名 .jpg；老数据可能仍指向 .heic，补一个兄弟候选
-  const jpg = p.replace(/\.(heic|heif)$/i, '.jpg');
-  if (jpg !== p && pathGuard.isAllowed(jpg) && fs.existsSync(jpg)) out.push(jpg);
+  add(p.replace(/\.(heic|heif)$/i, '.jpg'));
+  // 老版 checkup_photo 的 thumbnail_path 可能指向转码后的可显示文件（也可能就是原图）
+  add(r.thumbnail_path);
   return out;
 }
 
@@ -2397,9 +2514,11 @@ function _ckPregnancyInfo() {
  * 同时把能读的 PDF 原件解析后缓存在 it._pdfDoc：② 直接用它 copyPages，
  * 不再二次读盘 —— 否则两次读到不同版本时，页数会与目录里写好的页码对不上。
  */
-async function _ckPlanBook(items) {
+async function _ckPlanBook(items, opts = {}) {
   _ckPrepareSizes(items);
-  const tocPages = Math.max(1, Math.ceil(items.length / CK_TOC_PER_PAGE));
+  // 章节扉页 / 结语页是伪条目，不占目录行，也不能算进「共 N 份」
+  const contentCount = items.filter(i => !i._isSection).length;
+  const tocPages = Math.max(1, Math.ceil(contentCount / CK_TOC_PER_PAGE));
   const coverPages = 1 + tocPages;
   let basePage = coverPages;          // base.pdf 里下一张可用页（0-based）
   const entries = [];
@@ -2407,6 +2526,13 @@ async function _ckPlanBook(items) {
 
   for (let i = 0; i < items.length; i++) {
     const it = items[i];
+    if (it._isSection) {
+      entries.push({
+        index: i, kind: it._sectionKind === 'epilogue' ? 'epilogue' : 'chapter',
+        span: 1, placeholder: '', basePage: basePage++,
+      });
+      continue;
+    }
     let kind = 'image', span = 1, placeholder = '';
 
     if (it._isPdf) {
@@ -2448,9 +2574,13 @@ async function _ckPlanBook(items) {
 
   return {
     entries, coverPages, tocPages, totalPages, basePageCount: basePage,
+    style: opts.style || 'collection',
+    chapters: opts.chapters || [],
     stats: {
-      total: items.length,
-      image: items.filter(i => !i._isPdf).length,
+      total: contentCount,
+      image: items.filter(i => !i._isPdf && !i._isSection).length,
+      reports: items.filter(i => i._source === 'report' && !i._isSection).length,
+      photos: items.filter(i => i._source === 'photo' && !i._isSection).length,
       pdfOriginals, pdfPages, degraded,
       totalBytes: _ckBookTotalSize(items),
     },
@@ -2458,8 +2588,50 @@ async function _ckPlanBook(items) {
   };
 }
 
+/** 章节扉页 / 结语页：纪念册的"呼吸感"，也把统计与降级情况如实告诉用户。 */
+function _ckDrawSectionPage(doc, F, it, plan) {
+  if (it._sectionKind === 'chapter') {
+    doc.save();
+    doc.rect(CK_L, 150, CK_CW, 540).fill('#faf6fc');
+    doc.restore();
+    doc.font(F).fontSize(12).fillColor('#b07ac4')
+      .text('孕 程 记 · 孕 期 纪 念 册', 0, 225, { align: 'center', width: CK_PW });
+    doc.font(F).fontSize(38).fillColor('#7b1fa2')
+      .text(it._title, 0, 295, { align: 'center', width: CK_PW });
+    doc.font(F).fontSize(15).fillColor('#8e6aa0')
+      .text(it._sectionRange || '', 0, 360, { align: 'center', width: CK_PW });
+    doc.font(F).fontSize(12).fillColor('#999')
+      .text(it._sectionNote || '', 0, 405, { align: 'center', width: CK_PW });
+    doc.font(F).fontSize(11).fillColor('#aaa')
+      .text(`本章收录 ${it._sectionCount} 份记录`, 0, 470, { align: 'center', width: CK_PW });
+    return;
+  }
+  const s = (plan && plan.stats) || {};
+  doc.font(F).fontSize(30).fillColor('#7b1fa2')
+    .text(it._title, 0, 205, { align: 'center', width: CK_PW });
+  const lines = [
+    `这段孕期，一共留下 ${s.total || 0} 份记录`,
+    `检查单 ${s.reports || 0} 份 · 产检照片 ${s.photos || 0} 张`,
+    `PDF 原件 ${s.pdfOriginals || 0} 份（并入 ${s.pdfPages || 0} 页）`,
+  ];
+  lines.forEach((t, i) => doc.font(F).fontSize(13).fillColor('#666')
+    .text(t, 0, 295 + i * 32, { align: 'center', width: CK_PW }));
+  if (plan && plan.pregnancy && plan.pregnancy.text) {
+    doc.font(F).fontSize(11).fillColor('#999')
+      .text(plan.pregnancy.text, CK_L, 420, { align: 'center', width: CK_CW, height: 18, ellipsis: true });
+  }
+  doc.font(F).fontSize(12).fillColor('#7b1fa2')
+    .text('愿每一次翻看，都还记得当时的心情。', 0, 485, { align: 'center', width: CK_PW });
+  if (s.degraded) {
+    doc.font(F).fontSize(10).fillColor('#c0392b')
+      .text(`有 ${s.degraded} 份 PDF 原件无法并入，已用提示页代替；原文件仍可在应用内或原始文件包里找到。`,
+        CK_L, 550, { align: 'center', width: CK_CW });
+  }
+}
+
 /** 画「一份报告一页」的标题 + 图片；降级报告画提示页。 */
-function _ckDrawReportPage(doc, F, it, entry, placeholderText) {
+function _ckDrawReportPage(doc, F, it, entry, placeholderText, plan) {
+  if (it._isSection) { _ckDrawSectionPage(doc, F, it, plan); return; }
   doc.font(F).fontSize(14).fillColor('#7b1fa2')
     .text(`${String(entry.index + 1).padStart(2, '0')}  ${it._title}`, CK_L, CK_T, { width: CK_CW });
   const meta = [it._weekLabel, it._date, it.report_category, it.sub_item].filter(Boolean).join(' · ');
@@ -2503,7 +2675,40 @@ function _ckDrawReportPage(doc, F, it, entry, placeholderText) {
   }
 }
 
-/** ① pdfkit 生成 base.pdf：封面 + 目录 + 图片页/降级提示页。 */
+/** 纪念册封面：孕期信息 + 收录统计，所有数字都出自规划表，不另算一套。 */
+function _ckDrawKeepsakeCover(doc, F, plan) {
+  const s = plan.stats;
+  doc.save();
+  doc.rect(0, 0, CK_PW, CK_PH).fill('#fdf9fe');
+  doc.rect(CK_L + 8, 120, CK_CW - 16, 600).lineWidth(1).stroke('#e8d8ef');
+  doc.restore();
+  doc.font(F).fontSize(12).fillColor('#b07ac4')
+    .text('P R E G N A N C Y   M E M O R I E S', 0, 180, { align: 'center', width: CK_PW });
+  doc.font(F).fontSize(36).fillColor('#7b1fa2')
+    .text('孕 期 纪 念 册', 0, 250, { align: 'center', width: CK_PW });
+  doc.font(F).fontSize(14).fillColor('#8e6aa0')
+    .text('每一次产检 · 每一张照片 · 每一份报告', 0, 315, { align: 'center', width: CK_PW });
+  if (plan.pregnancy.text) {
+    doc.font(F).fontSize(11).fillColor('#777')
+      .text(plan.pregnancy.text, CK_L + 20, 385,
+        { align: 'center', width: CK_CW - 40, height: 18, ellipsis: true });
+  }
+  doc.font(F).fontSize(12).fillColor('#666')
+    .text(`共收录 ${s.total} 份记录 · 检查单 ${s.reports} 份 · 产检照片 ${s.photos} 张`,
+      0, 440, { align: 'center', width: CK_PW });
+  doc.font(F).fontSize(11).fillColor('#888')
+    .text(`PDF 原件 ${s.pdfOriginals} 份（${s.pdfPages} 页） · 合计 ${plan.totalPages} 页`,
+      0, 466, { align: 'center', width: CK_PW });
+  doc.font(F).fontSize(10).fillColor('#aaa')
+    .text(`制作于 ${new Date().toLocaleDateString('zh-CN')}`, 0, 520, { align: 'center', width: CK_PW });
+  if (s.degraded) {
+    doc.font(F).fontSize(10).fillColor('#c0392b')
+      .text(`有 ${s.degraded} 份 PDF 原件无法并入，已用提示页代替`, CK_L, 560,
+        { align: 'center', width: CK_CW });
+  }
+}
+
+/** ① pdfkit 生成 base.pdf：封面 + 目录 + 章节扉页 + 图片页/降级提示页 + 结语页。 */
 function _buildCheckupBasePdf(items, font, plan) {
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({
@@ -2518,6 +2723,9 @@ function _buildCheckupBasePdf(items, font, plan) {
       const F = registerChineseFont(doc, font) ? 'Chinese' : 'Helvetica';
       const s = plan.stats;
       // ---- 封面（固定坐标，避免 doc.text 自动翻页打乱页号）----
+      if (plan.style === 'keepsake') {
+        _ckDrawKeepsakeCover(doc, F, plan);
+      } else {
       doc.font(F).fontSize(28).fillColor('#7b1fa2')
         .text('孕程记 · 产检检查单合集', 0, 200, { align: 'center', width: CK_PW });
       doc.font(F).fontSize(13).fillColor('#666')
@@ -2536,18 +2744,22 @@ function _buildCheckupBasePdf(items, font, plan) {
           .text(`有 ${s.degraded} 份 PDF 原件无法并入，已用提示页代替；请在应用内单独下载原文件。`,
             CK_L, 372, { width: CK_CW, align: 'center' });
       }
+      } // /非纪念册封面
 
       // ---- 目录（固定行数手动分页，页码直接取规划表）----
+      const contentEntries = plan.entries.filter(e => !items[e.index]._isSection);
       for (let p = 0; p < plan.tocPages; p++) {
         doc.addPage();
         doc.font(F).fontSize(18).fillColor('#7b1fa2')
-          .text(`目录（${p + 1} / ${plan.tocPages}）`, CK_L, CK_T, { width: CK_CW });
-        const slice = plan.entries.slice(p * CK_TOC_PER_PAGE, (p + 1) * CK_TOC_PER_PAGE);
+          .text(plan.style === 'keepsake'
+            ? `目录 · 这段孕期的 ${contentEntries.length} 份记录（${p + 1} / ${plan.tocPages}）`
+            : `目录（${p + 1} / ${plan.tocPages}）`, CK_L, CK_T, { width: CK_CW });
+        const slice = contentEntries.slice(p * CK_TOC_PER_PAGE, (p + 1) * CK_TOC_PER_PAGE);
         slice.forEach((e, j) => {
           const y = CK_T + 44 + j * 26;
           const it = items[e.index];
           const line = [
-            String(e.index + 1).padStart(2, '0'),
+            String(p * CK_TOC_PER_PAGE + j + 1).padStart(2, '0'),
             it._weekLabel || it._date || '—',
             it._title,
             [it.report_category, it.sub_item].filter(Boolean).join('/') || '其他',
@@ -2568,7 +2780,7 @@ function _buildCheckupBasePdf(items, font, plan) {
       for (const e of plan.entries) {
         if (e.basePage == null) continue;
         doc.addPage();
-        _ckDrawReportPage(doc, F, items[e.index], e, e.placeholder);
+        _ckDrawReportPage(doc, F, items[e.index], e, e.placeholder, plan);
       }
       doc.end();
     } catch (e) {
@@ -2609,10 +2821,12 @@ async function _mergeCheckupParts(baseBuf, items, plan) {
 
   const s = plan.stats;
   // 文档元数据：既是 PDF 阅读器里给用户看的属性，也是护栏能机读的规划结果。
-  out.setTitle('孕程记 · 产检检查单合集');
+  out.setTitle(plan.style === 'keepsake' ? '孕程记 · 孕期纪念册' : '孕程记 · 产检检查单合集');
   out.setAuthor('孕程记');
+  const chapterInfo = plan.style === 'keepsake' && plan.chapters.length
+    ? ` · 章节 ${plan.chapters.length} 个(照片 ${s.photos} 张)` : '';
   out.setSubject(`共 ${s.total} 份 · 合计 ${n} 页 · PDF 原件 ${s.pdfOriginals} 份(${s.pdfPages} 页)`
-    + ` · 图片 ${s.image} 份 · 降级 ${failed} 份`);
+    + ` · 图片 ${s.image} 份 · 降级 ${failed} 份` + chapterInfo);
   out.setCreationDate(new Date());
   out.setModificationDate(new Date());
 
@@ -2680,6 +2894,158 @@ router.get('/export/checkup-reports-pdf', verifyAuth, async (req, res) => {
     });
   } catch (error) {
     log.error('检查单合集导出', '失败', { error: error.message });
+    if (!res.headersSent) res.json({ code: 1001, data: null, message: error.message });
+  }
+});
+
+// ============================================================================
+// 孕期纪念册 + 原始文件包
+//
+// 🔴 零写入承诺（用户明确要求「不能把旧版本数据搞丢」）：
+//    · 只读 checkup_report / checkup_photo / custom_checkup / schedule_dates /
+//      pregnancy 五张表和内置排期 JSON，不 INSERT / UPDATE / DELETE；
+//    · 不改表结构、不加列、不新建表（新表会漏登记备份白名单）；
+//    · 不移动 / 重命名 / 删除任何原文件，ZIP 用 archiver.file() 流式只读；
+//    · 老数据 file_size=0、HEIC 兄弟 .jpg、两种落盘目录、cs_/UUID 两类 checkup_id、
+//      checkup_photo 缺列，统一由 _ckEnrichRow **读时补齐**，不回写。
+//    第 88 套护栏会在真后端导出前后逐表 + 逐文件哈希比对，证明这件事。
+// ============================================================================
+
+/** ZIP 内相对路径：章节 / 孕周 / 序号-原文件名；每段都净化，绝不产生 .. 或绝对路径。 */
+function _ckZipName(it, seq) {
+  const clean = (s) => String(s || '')
+    .replace(/[\\/:*?"<>|\r\n]/g, '_').replace(/\.{2,}/g, '_').replace(/^\.+/, '_').slice(0, 80) || 'x';
+  const c = CK_CHAPTERS.find(x => x.key === _ckChapterOf(it._sortWeek)) || CK_CHAPTERS[3];
+  const dir = `${String(CK_CHAPTERS.indexOf(c) + 1).padStart(2, '0')}-${clean(c.name)}`;
+  const sub = clean(it._weekLabel || it._date || '未标注孕周');
+  return `${dir}/${sub}/${String(seq).padStart(3, '0')}-${clean(it.filename || 'file')}`;
+}
+
+/** 两种产物共用的轻量预检：只 stat，不读文件内容、不解析 PDF。 */
+function _ckPreflight(items) {
+  return { totalBytes: _ckBookTotalSize(_ckPrepareSizes(items)) };
+}
+
+/**
+ * GET /export/checkup-keepsake-pdf —— 孕期纪念册（检查单 + 老版产检照片）
+ *   ?check=1 手机端预检：只回报份数 / 章节 / 体积，不生成文件。
+ * 旧路由 /export/checkup-reports-pdf 保留，老客户端与既有导出仍然可用。
+ */
+router.get('/export/checkup-keepsake-pdf', verifyAuth, async (req, res) => {
+  try {
+    const items = _collectKeepsakeItems();
+    const { totalBytes } = _ckPreflight(items);
+    if (req.query.check === '1') {
+      const g = _ckGroupByChapter(items);
+      return res.json({
+        code: 0,
+        data: {
+          count: items.length,
+          report_count: items.filter(i => i._source === 'report').length,
+          photo_count: items.filter(i => i._source === 'photo').length,
+          pdf_count: items.filter(i => i._isPdf).length,
+          image_count: items.filter(i => !i._isPdf).length,
+          chapters: g.chapters.map(c => ({ key: c.key, name: c.name, count: c.count })),
+          total_bytes: totalBytes,
+          over_limit: totalBytes > CK_MAX_TOTAL,
+        },
+        message: 'success',
+      });
+    }
+    if (!items.length) {
+      return res.json({ code: 1001, data: null, message: '还没有检查单或产检照片，先去产检页上传几份再做纪念册' });
+    }
+    if (totalBytes > CK_MAX_TOTAL) {
+      return res.json({
+        code: 1001, data: null,
+        message: `检查单合计约 ${(totalBytes / 1024 / 1024).toFixed(0)} MB，超过单次导出上限，请先下载原始文件包分批保存`,
+      });
+    }
+
+    const g = _ckGroupByChapter(items);
+    const plan = await _ckPlanBook(g.displayItems, { style: 'keepsake', chapters: g.chapters });
+    const { buf: baseBuf } = await _buildCheckupBasePdf(g.displayItems, findChineseFont(), plan);
+    const { buf, merged, failed, pages } = await _mergeCheckupParts(baseBuf, g.displayItems, plan);
+
+    const filename = `孕程记_孕期纪念册_${config.localToday()}.pdf`;
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition',
+      `attachment; filename="pregnancyjournal-keepsake-${config.localToday()}.pdf"; filename*=UTF-8''${encodeURIComponent(filename)}`);
+    res.setHeader('Content-Length', buf.length);
+    res.send(buf);
+    log.api('孕期纪念册导出', '成功', {
+      count: plan.stats.total, photos: plan.stats.photos,
+      chapters: g.chapters.length, merged, failed, pages, size: buf.length,
+    });
+  } catch (error) {
+    log.error('孕期纪念册导出', '失败', { error: error.message });
+    if (!res.headersSent) res.json({ code: 1001, data: null, message: error.message });
+  }
+});
+
+/**
+ * GET /export/checkup-reports-zip —— 原始文件包
+ *
+ * 存在意义：PDF 里嵌不进去的老格式（WebP / HEIC / 加密 PDF / 损坏文件）也能原样取出；
+ * 这是「旧数据一个都不能丢」的最后一道保险。全程流式只读，不改动任何原文件。
+ */
+router.get('/export/checkup-reports-zip', verifyAuth, async (req, res) => {
+  try {
+    const items = _collectKeepsakeItems();
+    const { totalBytes } = _ckPreflight(items);
+    const readable = items.filter(it => it._path);
+    const missing = items.filter(it => !it._path);
+    if (req.query.check === '1') {
+      return res.json({
+        code: 0,
+        data: {
+          count: items.length, readable: readable.length, missing: missing.length,
+          total_bytes: totalBytes, over_limit: totalBytes > CK_MAX_ZIP_TOTAL,
+        },
+        message: 'success',
+      });
+    }
+    if (!items.length) {
+      return res.json({ code: 1001, data: null, message: '还没有检查单或产检照片可打包' });
+    }
+    if (totalBytes > CK_MAX_ZIP_TOTAL) {
+      return res.json({ code: 1001, data: null, message: `原始文件合计约 ${(totalBytes / 1024 / 1024).toFixed(0)} MB，超过单次打包上限` });
+    }
+    if (!readable.length) {
+      return res.json({ code: 1001, data: null, message: '所有原文件都不在允许目录或已丢失，应用里的记录仍在' });
+    }
+
+    const filename = `孕程记_检查单原始文件_${config.localToday()}.zip`;
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition',
+      `attachment; filename="pregnancyjournal-checkups-${config.localToday()}.zip"; filename*=UTF-8''${encodeURIComponent(filename)}`);
+
+    const archive = archiver('zip', { zlib: { level: 6 } });
+    archive.on('warning', e => log.warn('原始文件包', `打包警告：${e.message}`));
+    archive.on('error', e => {
+      log.error('原始文件包', '失败', { error: e.message });
+      if (!res.headersSent) res.status(500).json({ code: 1001, data: null, message: e.message });
+      else res.destroy(e);
+    });
+    archive.pipe(res);
+
+    const lines = ['序号\t归档路径\t孕周\t日期\t来源表\t原文件名'];
+    readable.forEach((it, i) => {
+      const name = _ckZipName(it, i + 1);
+      archive.file(it._path, { name });   // 只读：绝不修改 / 移动 / 删除原文件
+      const sourceLabel = it._source === 'photo' ? '产检照片(checkup_photo)' : '检查单(checkup_report)';
+      lines.push([i + 1, name, it._weekLabel || '', it._date || '', sourceLabel, it.filename || ''].join('\t'));
+    });
+    if (missing.length) {
+      lines.push('');
+      lines.push(`以下 ${missing.length} 份记录的原文件未找到或不在允许目录，未打包（应用里的记录仍在）：`);
+      for (const it of missing) lines.push(`  ${it.filename || '(无文件名)'}  ${it.file_path || ''}`);
+    }
+    archive.append(Buffer.from('\uFEFF' + lines.join('\r\n'), 'utf8'), { name: '清单.txt' });
+    await archive.finalize();
+    log.api('原始文件包导出', '成功', { count: readable.length, missing: missing.length });
+  } catch (error) {
+    log.error('原始文件包导出', '失败', { error: error.message });
     if (!res.headersSent) res.json({ code: 1001, data: null, message: error.message });
   }
 });

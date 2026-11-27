@@ -31,8 +31,11 @@
     <div class="action-bar">
       <span class="action-bar-title">产检列表</span>
       <div class="action-bar-btns">
-        <n-button size="small" :loading="exportingReports" @click="handleExportReportsPdf">
-          导出检查单合集
+        <n-button size="small" :loading="exportingKeepsake" @click="handleExportKeepsake">
+          生成孕期纪念册
+        </n-button>
+        <n-button size="small" :loading="exportingOriginals" @click="handleExportOriginals">
+          下载原始文件
         </n-button>
         <n-button type="primary" size="small" @click="showAddDialog = true">+ 添加自定义</n-button>
       </div>
@@ -436,7 +439,8 @@ const currentEl = ref<HTMLElement | null>(null)
 const showAddDialog = ref(false)
 const customForm = ref({ name: '', items: [] as string[], checkup_date: '', notes: '' })
 const savingCustom = ref(false)
-const exportingReports = ref(false)
+const exportingKeepsake = ref(false)
+const exportingOriginals = ref(false)
 const showPresetPicker = ref(false)
 const presetSearchText = ref('')
 
@@ -998,40 +1002,73 @@ async function handleReportUpload(e: Event, item: MergedItem) {
 }
 
 /**
- * 导出全部产检的检查单 PDF 合集（手机端友好）
+ * 孕期纪念册 / 原始文件包共用「先 ?check=1 预检、再隐藏 <a> 直链」路径。
+ * 服务端 Content-Disposition: attachment 是各端（含手机 WebView）都认的标准下载方式，
+ * 不用 fetch + Blob（手机端常见「点了没反应」）。⚠️ 直链必须带网关前缀，否则 401。
  *
- * 与设置页 exportViaDownload 同一套路径：先 ?check=1 预检条数，有数据再把接口
- * 直链交给隐藏 <a> —— 服务端 Content-Disposition: attachment 是各端（含手机
- * WebView）都认的标准下载方式，不用 fetch + Blob（手机端常见「点了没反应」）。
- * ⚠️ 直链必须带网关前缀，否则会打到飞牛系统 API 返回 401。
+ * 🔴 两个接口的体积上限**故意不同**：纪念册要把所有 PDF 原件读进内存拼接（300MB），
+ *    原始文件包是流式打包（1GB）。所以超限提示必须按接口分别给 —— 纪念册超限时
+ *    指向「下载原始文件」是**能走通**的，反过来则不能。
  */
-async function handleExportReportsPdf() {
-  if (exportingReports.value) return
-  exportingReports.value = true
+async function exportViaCheck(
+  check: () => Promise<any>,
+  url: string,
+  label: string,
+  loading: { value: boolean },
+  overLimitHint: string,
+) {
+  if (loading.value) return
+  loading.value = true
   try {
-    const res: any = await exportApi.checkupReportsPdfCheck()
+    const res: any = await check()
     if (!res || res.code !== 0) {
-      message.warning(res?.message || '检查单合集暂不可用')
+      message.warning(res?.message || `${label}暂不可用`)
       return
     }
-    const count = Number(res.data?.count || 0)
+    const d = res.data || {}
+    const count = Number(d.count || 0)
     if (!count) {
-      message.warning('还没有上传检查单，先去产检卡片里上传几份再导出')
+      message.warning('还没有检查单或产检照片，先去产检卡片里上传几份')
+      return
+    }
+    // 🔴 超限后端会返回 code=1001 的 JSON，直链会把它存成 .pdf/.zip —— 必须提前拦
+    if (d.over_limit) {
+      message.warning(overLimitHint)
       return
     }
     const a = document.createElement('a')
-    a.href = `${getApiBase()}/export/checkup-reports-pdf`
+    a.href = url
     a.rel = 'noopener'
     a.style.display = 'none'
     document.body.appendChild(a)
     a.click()
     document.body.removeChild(a)
-    message.success(`已开始生成并下载检查单合集（共 ${count} 份），报告较多时需要等一会儿`)
+    const chapterHint = Array.isArray(d.chapters) && d.chapters.length
+      ? `，按 ${d.chapters.map((c: any) => c.name).join(' / ')} 分章` : ''
+    const missingHint = d.missing ? `，${d.missing} 份原文件已缺失（记录仍在应用里）` : ''
+    message.success(`已开始生成${label}（共 ${count} 份${chapterHint}${missingHint}），文件较多时需要等一会儿`)
   } catch (e: any) {
-    message.error('导出失败：' + (e?.message || '未知原因'))
+    message.error(`${label}失败：` + (e?.message || '未知原因'))
   } finally {
-    exportingReports.value = false
+    loading.value = false
   }
+}
+
+function handleExportKeepsake() {
+  return exportViaCheck(
+    exportApi.checkupKeepsakePdfCheck,
+    `${getApiBase()}/export/checkup-keepsake-pdf`,
+    '孕期纪念册', exportingKeepsake,
+    '文件总量超过纪念册单次生成上限，请点「下载原始文件」把原图原 PDF 取回本地（记录仍在应用里）',
+  )
+}
+function handleExportOriginals() {
+  return exportViaCheck(
+    exportApi.checkupReportsZipCheck,
+    `${getApiBase()}/export/checkup-reports-zip`,
+    '原始文件包', exportingOriginals,
+    '原始文件合计体积超过单次打包上限，请先清理不再需要的大文件后再试',
+  )
 }
 
 /** 点缩略图 → 应用内预览；「下载原件」才走 ?download=1。 */

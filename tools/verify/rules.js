@@ -40,6 +40,12 @@ const RULES = [
     why: '检查单合集：图片页 + 用户 PDF 原页拼接，任一步退化都会让整本缺页或打不开（真后端导出验证）',
   },
   {
+    id: 'checkup-keepsake',
+    match: /^(app\/server\/node\/(routes\/export\.js|services\/report-meta\.js)|frontend\/src\/(api\/export\.ts|views\/CheckupScheduleView\.vue))$/i,
+    suites: ['verify_checkup_keepsake'],
+    why: '孕期纪念册 / 原始文件包：只读收录 checkup_report + 老版 checkup_photo，导出前后逐表逐行 + 逐文件 sha256 必须完全一致（旧数据一个都不能丢）；空章节、页数规划、越界原文件、清单来源都要对得上',
+  },
+  {
     id: 'checkup-report-view',
     match: /^(app\/server\/node\/(routes\/checkup\.js|services\/report-meta\.js)|frontend\/src\/(api\/checkup\.ts|views\/CheckupScheduleView\.vue))$/i,
     suites: ['verify_checkup_report_view'],
