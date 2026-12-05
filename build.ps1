@@ -499,5 +499,5 @@ Remove-Item $verify -Recurse -Force
 if ($vErrors.Count -gt 0) { $vErrors | ForEach-Object { Write-Host "  [X] $_" -ForegroundColor Red }; throw "包内容验证失败" }
 
 $sizeMB = [math]::Round((Get-Item $finalPath).Length / 1MB, 2)
-Write-Host "`n✅ 打包并验证完成：pregnancyjournal_v$Version.fpk ($sizeMB MB)" -ForegroundColor Green
+Write-Host "`n✅ 打包并验证完成：$([System.IO.Path]::GetFileName($finalPath)) ($sizeMB MB)" -ForegroundColor Green
 Write-Host "   路由 $($routeFiles.Count) 个 / 静态数据完整 / 前端 assets $assetCount 个 / node_modules 完整"
