@@ -5,8 +5,12 @@
 # 发布闸门（2026-09-30 上线前检查 #6 补）：
 #   - 工作区脏（有未提交改动）拒绝打包，-AllowDirty 放行；
 #   - 同名版本 fpk 已存在拒绝覆盖，-Force 放行。
+# 签名（2026-12-05：fnpack 升级到 1.3.4，官方要求上架包必须签名）：
+#   - 默认签名：fnpack 用已导入的开发者证书；证书未配置直接 fail-closed；
+#   - -NoSign：仅本地调试/手动安装用，**不能提交上架**（fnpack build --nosign）；
+#   - 证书材料不入库、不放项目目录，由 fnpack 保存在本机证书库（fnpack cert status 查）。
 # ============================================================
-param([switch]$AllowDirty, [switch]$Force)
+param([switch]$AllowDirty, [switch]$Force, [switch]$NoSign)
 $ErrorActionPreference = "Stop"
 # 让子进程（node / npm / fnpack）输出的中文**不乱码**：PowerShell 默认拿控制台的 OEM 代码页
 # （中文 Windows = 936/GBK）去解码它们的 UTF-8 字节 ⇒ 「核查脚本」那些中文说明行会变成
@@ -344,13 +348,31 @@ if (Test-Path $intermediate) {
     New-Item -ItemType Directory -Force -Path $fpkTrash | Out-Null
     Move-Item $intermediate -Destination (Join-Path $fpkTrash "pregnancyjournal.fpk") -Force
 }
+# 🔴 签名闸门（官方 2026-11-19 起要求：上架包必须签名，--nosign 只能本地调试）。
+# 默认签名：先问本机证书状态，没配证书就 fail-closed，不许静默出一个上架也会被拒的包。
+# 显式 -NoSign 才走无签名分支，且在日志与产物名上留痕，避免误当正式包发布。
+$signArgs = @()
+if ($NoSign) {
+    Write-Host "  ⚠️ -NoSign：生成未签名包，仅供本地调试 / 手动安装，不能提交上架" -ForegroundColor Yellow
+    $signArgs = @('--nosign')
+} else {
+    # 🔴 fnpack 1.3.4 的 `cert status` 在**未配置证书时仍返回 0**，只打印
+    #    "Developer certificate is not configured." —— 只看退出码会假绿，必须读文本。
+    $certStatus = (& $fnpack cert status 2>&1 | Out-String)
+    $certStatus.Trim().Split("`n") | ForEach-Object { Write-Host "  $_" }
+    if ($LASTEXITCODE -ne 0) { throw "fnpack cert status 执行失败（工具是否支持签名？需 fnpack >= 1.3.3）" }
+    if (-not $certStatus -or $certStatus -match 'not configured|missing') {
+        throw "开发者证书未配置：先 fnpack cert import -key <key> -crt <crt>（或用 -NoSign 仅本地调试）"
+    }
+}
 Push-Location $Parent
-& $fnpack build --directory $Stage
-if ($LASTEXITCODE -ne 0) { Pop-Location; throw "fnpack 打包失败" }
+& $fnpack build --directory $Stage @signArgs
+if ($LASTEXITCODE -ne 0) { Pop-Location; throw "fnpack 打包失败（签名包需先 fnpack cert import 导入开发者证书）" }
 Pop-Location
 $fpk = Get-Item (Join-Path $Parent "pregnancyjournal.fpk") -ErrorAction SilentlyContinue
 if (-not $fpk) { throw "未找到输出 fpk" }
-$finalPath = Join-Path $Parent "pregnancyjournal_v$Version.fpk"
+# -NoSign 的包加 .nosign 后缀，防止与正式签名包同名混淆 / 被误传上架。
+$finalPath = Join-Path $Parent ("pregnancyjournal_v{0}{1}.fpk" -f $Version, $(if ($NoSign) { '.nosign' } else { '' }))
 # 同名版本拒绝覆盖：防止「版本号没 bump + 重打包」把已发布产物悄悄换成另一份内容。
 # 开发期反复调包属正常，确认要覆盖时显式加 -Force。
 if ((Test-Path $finalPath) -and -not $Force) {

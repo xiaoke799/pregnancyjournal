@@ -163,8 +163,12 @@ npm run dev
 ### 打包 .fpk / Package FnOS App
 
 ```powershell
-# 一键打包：清理冗余assets -> 构建校验 -> 安装生产依赖 -> 规范cmd编码 -> 组装stage -> fnpack打包 -> 解包验证
+# 一键打包：清理冗余assets -> 构建校验 -> 安装生产依赖 -> 规范cmd编码 -> 组装stage -> fnpack签名打包 -> 解包验证
+# 默认签名（需先 fnpack cert import 导入开发者证书）；上架包必须签名。
 pwsh ./build.ps1
+
+# 本地调试 / 手动安装：未签名包，产物名带 .nosign，不能提交上架
+pwsh ./build.ps1 -NoSign
 ```
 
 手动流程 / Manual steps:
@@ -176,8 +180,15 @@ cd frontend && npm install && npm run build
 
 # 2. 组装 stage 后调用 fnpack（build.ps1 做的就是这件事，建议直接用脚本）
 #    注意必须用 fnpack 的 build 子命令，手打 tar 会导致安装报 code 10111
+#    fnpack >= 1.3.3 默认签名；本地调试才加 --nosign
 fnpack build --directory <组装好的 stage 目录>
 ```
+
+> **签名 / Signing**: 飞牛官方自 2026-11-19 起要求上架包签名。证书通过
+> `fnpack cert import -key <key> -crt <crt>` 导入本机证书库（私钥绝不入库），
+> `fnpack cert status` 查状态；`--nosign` 包仅供本地调试。
+> For app-center submission the `.fpk` must be signed with a developer certificate;
+> `--nosign` builds are for local debugging only.
 
 > 注意：`frontend/public/config` 是网关配置的**唯一源文件**，Vite 构建时会自动复制到
 > `app/ui/config`。请只改源文件，不要手工改 `app/ui/config`。

@@ -48,8 +48,20 @@ pwsh -File build.ps1
 - 工作区脏（有未提交改动）**拒绝打包**，`-AllowDirty` 放行；
 - 同名版本 fpk 已存在**拒绝覆盖**，`-Force` 放行。
 
-> fnpack 工具：`<仓库根>\fnpack_tool.exe`（v1.2.0）。
+> fnpack 工具：仓库根 `fnpack_tool.exe`（**v1.3.4**，2026-12-05 从 v1.2.0 升级；
+> 该二进制被 gitignore，升级后需同步更新本机文件）。
 > 历史坑：用 `bsdtar`/GNU tar 手动打 tar.gz 会报「应用包不符合系统要求 (code 10111)」。
+
+**签名（官方 2026-11-19 起强制，2026-12-05 接入）**：
+- 官方要求：上架包必须签名；`fnpack build --nosign` 只能本地调试 / 手动安装。
+- `build.ps1` **默认签名**（用已导入的开发者证书；证书未配置直接 fail-closed，
+  并打印 `fnpack cert status` 提示）；显式 `-NoSign` 才生成未签名包，
+  产物名带 `.nosign` 后缀防误传。
+- 证书材料（私钥 `*.key` / 证书 `*.crt`）**不入库、不放项目目录**，由 fnpack 存在本机证书库。
+  首次：`fnpack cert import -key <key> -crt <crt>`，用 `fnpack cert status` 查状态。
+  申请流程见 `fnnas-docs-main/docs/quick-started/app-signing.md`（本地飞牛官方文档副本）。
+- ⚠️ 当前**尚未导入证书** ⇒ 直接跑 `pwsh -File build.ps1` 会在签名闸门处中断；
+  本地调试用 `pwsh -File build.ps1 -NoSign`。
 
 ## 2. 现行部署架构（统一网关，非独立端口）
 
