@@ -1,5 +1,5 @@
 <template>
-  <div class="album-view">
+  <div class="album-view" :class="{ 'selecting': selectMode }">
     <!-- 顶部操作栏 -->
     <div class="album-header">
       <div class="album-heading">
@@ -7,7 +7,13 @@
         <!-- 总数：以前整个页面不告诉你到底存了多少张，翻到底才知道 -->
         <span v-if="countText" class="album-count">{{ countText }}</span>
       </div>
-      <n-button type="primary" size="small" @click="showUploadDialog = true">上传</n-button>
+      <div class="album-header-actions">
+        <!-- 选择模式（2026-12-11）：一次删几十张不用一张一张点「删除」再确认 -->
+        <n-button v-if="allPhotos.length" size="small" @click="toggleSelectMode">
+          {{ selectMode ? '退出选择' : '选择' }}
+        </n-button>
+        <n-button type="primary" size="small" @click="showUploadDialog = true">上传</n-button>
+      </div>
     </div>
 
     <!-- 相册分类 Tab -->
@@ -22,6 +28,19 @@
       <span class="tag-chip" :class="{ active: activeTag === '' }" @click="activeTag = ''">全部标签</span>
       <span v-for="t in allTags" :key="t" class="tag-chip" :class="{ active: activeTag === t }"
         @click="activeTag = activeTag === t ? '' : t">{{ t }}</span>
+    </div>
+
+    <!-- 搜索（2026-12-11）：相册一多，「上个月那张 B 超」就只能靠翻。
+         纯前端过滤已经加载的列表 —— 相册本来就整表返回，不必为搜索再加一个接口。 -->
+    <div v-if="allPhotos.length" class="album-search">
+      <input
+        class="album-search-input"
+        type="search"
+        :value="keyword"
+        placeholder="搜描述、标签、日期或孕周（如 B超 / 2026-09 / 孕27）"
+        @input="keyword = ($event.target as HTMLInputElement).value"
+      />
+      <button v-if="keyword" class="search-clear" @click="keyword = ''">清除</button>
     </div>
 
     <!-- 分组方式（2026-12-11）：孕期相册最有用的看法不是"几月拍的"，而是"孕几周"——
@@ -99,8 +118,8 @@
           </div>
 
           <!-- 右侧内容卡片 -->
-          <div class="timeline-card">
-            <div class="card-media" @click="previewItem(item)">
+          <div class="timeline-card" :class="{ 'card-picked': selectMode && isSelected(item) }">
+            <div class="card-media" @click="onCardClick(item)">
               <!-- 照片 -->
               <!-- loading="lazy"：相册一次返回全部照片，不懒加载的话进页面瞬间
                    就会并发几十个图片请求（手机上尤其明显），把带宽挤光。
@@ -156,6 +175,13 @@
                   <div class="play-icon">▶</div>
                 </div>
               </div>
+              <!-- 封面标（2026-12-11）：导出的纪念相册会拿这张当封面，页面里得能看出来是哪张 -->
+              <div v-if="item.is_cover" class="cover-flag">封面</div>
+              <!-- 选择模式：点图不再放大，改成勾选。不换点击目标的话，
+                   想批量删的人会一直误触放大，得先关掉再重来 -->
+              <div v-if="selectMode" class="pick-mark" :class="{ 'pick-mark-on': isSelected(item) }">
+                <span v-if="isSelected(item)">✓</span>
+              </div>
             </div>
             <div class="card-text">
               <div class="card-date">{{ cardMeta(item) }}</div>
@@ -163,13 +189,42 @@
               <div v-if="tagList(item).length" class="card-tags">
                 <span v-for="t in tagList(item)" :key="t" class="tag-chip" @click.stop="pickTag(t)">{{ t }}</span>
               </div>
-              <div class="card-actions">
+              <div v-if="!selectMode" class="card-actions">
                 <button class="card-action-btn" @click.stop="editPhoto(item)">编辑</button>
                 <button class="card-action-btn card-action-del" @click.stop="confirmDeletePhoto(item)">删除</button>
+                <!-- 封面只有照片能当（视频没有静帧可用），视频不给这个按钮 -->
+                <button
+                  v-if="item.media_type !== 'video'"
+                  class="card-action-btn"
+                  :class="{ 'card-action-cover': item.is_cover }"
+                  @click.stop="toggleCover(item)"
+                >{{ item.is_cover ? '取消封面' : '设为封面' }}</button>
               </div>
             </div>
           </div>
         </div>
+      </div>
+    </div>
+
+    <!-- 批量操作条（选择模式下才出现）：固定在底部，离拇指近，且不遮卡片 -->
+    <div v-if="selectMode" class="bulk-bar">
+      <div class="bulk-info">
+        已选 {{ selectedIds.length }} 项
+        <span v-if="bulkDeleting" class="bulk-progress">· 正在删除 {{ bulkDone + 1 }}/{{ bulkTotal }}</span>
+      </div>
+      <div class="bulk-actions">
+        <button class="bulk-btn" :disabled="bulkDeleting" @click="selectAllVisible">
+          {{ allVisibleSelected ? '取消全选' : '全选当前' }}
+        </button>
+        <button class="bulk-btn" :disabled="!selectedIds.length || bulkDeleting" @click="clearSelection">清空</button>
+        <button
+          class="bulk-btn bulk-btn-del"
+          :disabled="!selectedIds.length || bulkDeleting"
+          @click="confirmBulkDelete"
+        >删除</button>
+        <!-- 退出必须在这里也留一个：删到最后一张时顶部的「选择」按钮跟着消失
+             （它 v-if="allPhotos.length"），只靠头部退出会把用户困在选择模式里 -->
+        <button class="bulk-btn" :disabled="bulkDeleting" @click="exitSelectMode">退出</button>
       </div>
     </div>
 
@@ -291,7 +346,7 @@
         </template>
       </div>
       <div v-if="previewItemData" class="preview-info">
-        <div class="preview-info-title">{{ previewItemData.dateText }}{{ weekSuffix(previewItemData.week) }}</div>
+        <div class="preview-info-title">{{ previewItemData.dateText }}{{ weekSuffix(previewItemData.week) }}<span v-if="previewItemData.isCover" class="cover-flag cover-flag-inline">封面</span></div>
         <div v-if="previewItemData.note" class="preview-info-note">{{ previewItemData.note }}</div>
         <div v-if="previewItemData.tags.length" class="card-tags">
           <span v-for="t in previewItemData.tags" :key="t" class="tag-chip tag-chip-sm">{{ t }}</span>
@@ -334,7 +389,7 @@
       </div>
       <!-- 视频也放信息栏：翻到视频时突然少了一半信息，会让人以为看错了 -->
       <div v-if="previewItemData" class="preview-info">
-        <div class="preview-info-title">{{ previewItemData.dateText }}{{ weekSuffix(previewItemData.week) }}</div>
+        <div class="preview-info-title">{{ previewItemData.dateText }}{{ weekSuffix(previewItemData.week) }}<span v-if="previewItemData.isCover" class="cover-flag cover-flag-inline">封面</span></div>
         <div v-if="previewItemData.note" class="preview-info-note">{{ previewItemData.note }}</div>
         <div v-if="previewItemData.tags.length" class="card-tags">
           <span v-for="t in previewItemData.tags" :key="t" class="tag-chip tag-chip-sm">{{ t }}</span>
@@ -417,6 +472,8 @@ interface PhotoItem {
   note: string | null
   /** 自定义标签（2026-12-11 新增，库列 tags）：逗号连接文本，空为 null */
   tags?: string | null
+  /** 纪念相册封面（2026-12-11 新增，库列 is_cover）：1 = 用户指定的封面，同孕期只有一张 */
+  is_cover?: number | null
   media_type: string
   created_at: string
   _imgFailed?: boolean
@@ -450,6 +507,16 @@ const uploadProgress = ref(0)
 const activeTag = ref('')
 /** 分组方式：按月（默认）/ 按孕周 —— 孕期相册的主线其实是「孕几周」 */
 const groupMode = ref<'month' | 'week'>('month')
+/** 搜索词（纯前端过滤已加载的列表；空格分隔的多个词按「都要命中」处理） */
+const keyword = ref('')
+/** 选择模式（批量删）：开启后点图 = 勾选，不再放大预览 */
+const selectMode = ref(false)
+/** 已勾选的 id（用数组而不是 Set：模板里直接 .length / includes，够用且类型简单） */
+const selectedIds = ref<string[]>([])
+/** 批量删进度（串行删，逐条失败不影响其余） */
+const bulkDeleting = ref(false)
+const bulkDone = ref(0)
+const bulkTotal = ref(0)
 
 /** 常用标签（点一下就填进输入框，用户仍然可以自己写 —— 只是少打字） */
 const quickTags = ['孕肚', 'B超', '胎心', '四维', '第一次', '婴儿房']
@@ -494,7 +561,7 @@ const editPhotoType = ref('belly')
 const editTags = ref('')
 
 // 预览信息
-const previewItemData = ref<{ dateText: string; week: number | null; note: string; typeLabel: string; tags: string[] } | null>( null)
+const previewItemData = ref<{ dateText: string; week: number | null; note: string; typeLabel: string; tags: string[]; isCover: boolean } | null>( null)
 /** 当前预览项在「当前筛选结果」里的位置（-1 = 没在预览）。翻页就在这个列表上走。 */
 const previewIndex = ref(-1)
 /** 手机左右滑的起点 X（touchend 时和终点比差值） */
@@ -513,6 +580,16 @@ const photoTypeOptions = [
   { key: 'belly', icon: '🫄', label: '孕肚照' },
   { key: 'baby', icon: '👶', label: '婴儿照' },
 ]
+
+/** 分类的中文名（卡片/预览/搜索都要用，别在三处各写一份 map） */
+const PHOTO_TYPE_LABELS: Record<string, string> = {
+  maternity: '🤰 孕妇照',
+  belly: '🫄 孕肚照',
+  baby: '👶 婴儿照',
+}
+function typeLabelOf(photoType: string): string {
+  return PHOTO_TYPE_LABELS[photoType] || photoType
+}
 
 /** 一张照片的标签数组（库列是逗号连接文本，这里只拆不改写） */
 function tagList(item: PhotoItem): string[] {
@@ -549,7 +626,28 @@ function toggleTagText(current: string, t: string): string {
   return list.join(',')
 }
 
-/** 按分类过滤后的照片（再叠一层标签筛选） */
+/**
+ * 一条记录是否命中搜索词。
+ * 搜的是「用户记得住的东西」：描述、标签、日期、分类名、孕周。
+ * 多个词用空格分开时要求**每个词都命中**（"孕27 B超" 才不会把 9 月的 B 超也捞出来）。
+ */
+function matchKeyword(item: PhotoItem): boolean {
+  const words = keyword.value.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  if (!words.length) return true
+  const date = parseServerTime(item.created_at)
+  const hay = [
+    item.note || '',
+    tagList(item).join(' '),
+    date.format('YYYY-MM-DD'),
+    date.format('M月D日'),
+    item.photo_type,
+    typeLabelOf(item.photo_type),
+    item.gestational_week != null ? `孕${item.gestational_week}周` : '',
+  ].join(' ').toLowerCase()
+  return words.every(w => hay.includes(w))
+}
+
+/** 按分类过滤后的照片（再叠一层标签筛选与搜索词） */
 const filteredPhotos = computed(() => {
   let list = allPhotos.value
   if (activeAlbumTab.value === 'video') list = list.filter(p => p.media_type === 'video')
@@ -558,6 +656,7 @@ const filteredPhotos = computed(() => {
     const want = activeTag.value.toLowerCase()
     list = list.filter(p => tagList(p).some(t => t.toLowerCase() === want))
   }
+  if (keyword.value.trim()) list = list.filter(matchKeyword)
   return list
 })
 
@@ -580,14 +679,23 @@ const activeTabLabel = computed(() => albumTabs.find(t => t.key === activeAlbumT
 
 /** 「筛掉了」和「一张都没有」的文案必须分开，否则用户会以为数据丢了 */
 const filterEmptyText = computed(() => {
+  if (keyword.value.trim()) return `没有匹配「${keyword.value.trim()}」的内容`
   if (activeTag.value) return `没有「${activeTag.value}」标签的内容`
   return `「${activeTabLabel.value}」分类下还没有内容`
 })
 
-/** 清掉分类与标签筛选（空态里给一个出口，别让人自己猜怎么回去） */
+/** 清掉分类、标签与搜索（空态里给一个出口，别让人自己猜怎么回去） */
 function resetFilters() {
   activeAlbumTab.value = 'all'
   activeTag.value = ''
+  keyword.value = ''
+  exitSelectMode()
+}
+
+/** 退出选择模式前把勾选清干净：留着的话下次进来会「莫名其妙已选 8 项」 */
+function exitSelectMode() {
+  selectMode.value = false
+  selectedIds.value = []
 }
 
 /** 缩略图 URL */
@@ -677,13 +785,13 @@ function openPreviewAt(i: number) {
   const idx = ((i % list.length) + list.length) % list.length
   const item = list[idx]
   previewIndex.value = idx
-  const typeMap: Record<string, string> = { maternity: '🤰 孕妇照', belly: '🫄 孕肚照', baby: '👶 婴儿照' }
   previewItemData.value = {
     dateText: parseServerTime(item.created_at).format('YYYY年MM月DD日'),
     week: item.gestational_week,
     note: item.note || '',
-    typeLabel: typeMap[item.photo_type] || item.photo_type,
+    typeLabel: typeLabelOf(item.photo_type),
     tags: tagList(item),
+    isCover: Number(item.is_cover) === 1,
   }
   if (item.media_type === 'video') {
     showImagePreview.value = false
@@ -702,6 +810,120 @@ function openPreviewAt(i: number) {
 function previewItem(item: PhotoItem) {
   const idx = previewList.value.findIndex(p => p.id === item.id)
   openPreviewAt(idx < 0 ? 0 : idx)
+}
+
+/**
+ * 点缩略图：选择模式下 = 勾选，平时 = 放大预览。
+ * 两个动作必须分开，否则想批量删的人每点一张就弹一次大图。
+ */
+function onCardClick(item: PhotoItem) {
+  if (selectMode.value) { toggleSelect(item); return }
+  previewItem(item)
+}
+
+function toggleSelectMode() {
+  if (selectMode.value) { exitSelectMode(); return }
+  selectMode.value = true
+  selectedIds.value = []
+}
+
+function isSelected(item: PhotoItem): boolean {
+  return selectedIds.value.includes(item.id)
+}
+
+function toggleSelect(item: PhotoItem) {
+  const i = selectedIds.value.indexOf(item.id)
+  if (i >= 0) selectedIds.value.splice(i, 1)
+  else selectedIds.value.push(item.id)
+}
+
+/** 当前筛选出来的是否已经全被选中（按钮文案要在「全选当前 / 取消全选」之间切换） */
+const allVisibleSelected = computed(() => {
+  const vis = filteredPhotos.value
+  return vis.length > 0 && vis.every(p => selectedIds.value.includes(p.id))
+})
+
+/** 全选范围 = 当前筛选结果，不是整个相册。搜到 3 个再全选，删的就只是这 3 个 */
+function selectAllVisible() {
+  if (allVisibleSelected.value) { selectedIds.value = []; return }
+  selectedIds.value = filteredPhotos.value.map(p => p.id)
+}
+
+function clearSelection() {
+  selectedIds.value = []
+}
+
+/**
+ * 批量删除确认。正文里说清「几张照片 + 几段视频」——
+ * 只写「删除 12 项」的话，误选了视频也看不出来，而视频往往是最难补拍的。
+ */
+function confirmBulkDelete() {
+  const ids = selectedIds.value.slice()
+  if (!ids.length) return
+  const picked = allPhotos.value.filter(p => ids.includes(p.id))
+  const videos = picked.filter(p => p.media_type === 'video').length
+  const photoCount = picked.length - videos
+  const parts: string[] = []
+  if (photoCount) parts.push(`${photoCount} 张照片`)
+  if (videos) parts.push(`${videos} 段视频`)
+  dialog.warning({
+    title: `删除选中的 ${picked.length} 项？`,
+    content: `${parts.join(' · ')}。文件会一起从 NAS 上删除，无法恢复。`,
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: () => { void doBulkDelete(ids) },
+  })
+}
+
+/**
+ * 串行批量删。逐条发 DELETE 而不是拼一个批量接口：
+ * ① 单条失败不连累其余；② 能说清「删到第几条」；③ 复用已有的文件/去重逻辑，不另开一条写路径。
+ */
+async function doBulkDelete(ids: string[]) {
+  bulkDeleting.value = true
+  bulkTotal.value = ids.length
+  bulkDone.value = 0
+  const failed: string[] = []
+  try {
+    for (let i = 0; i < ids.length; i += 1) {
+      try {
+        await photoApi.delete(ids[i])
+        bulkDone.value += 1
+      } catch {
+        failed.push(ids[i])
+      }
+    }
+    const okCount = ids.length - failed.length
+    if (okCount > 0) message.success(`已删除 ${okCount} 项`)
+    if (failed.length) {
+      // 失败的留在选中列表里，用户可以直接再点一次「删除」重试
+      message.error(`有 ${failed.length} 项没删掉（网络或服务异常），已留在选中列表里`)
+    }
+    selectedIds.value = failed
+    showImagePreview.value = false
+    showVideoPreview.value = false
+    previewIndex.value = -1
+    await loadPhotos()
+    // 删空了就自动退出选择模式：相册一张不剩时，选择模式没有任何意义
+    if (!allPhotos.value.length) exitSelectMode()
+  } finally {
+    bulkDeleting.value = false
+  }
+}
+
+/**
+ * 设为 / 取消「纪念相册封面」。互斥由后端 PUT 负责（设 1 时把同孕期其它清 0），
+ * 前端只发一个字段 —— 前端串行请求中途失败就会留下两张封面，那种活儿不该交给界面。
+ */
+async function toggleCover(item: PhotoItem) {
+  const want = Number(item.is_cover) === 1 ? 0 : 1
+  try {
+    await photoApi.update(item.id, { is_cover: want })
+    message.success(want ? '已设为相册封面' : '已取消封面')
+    await loadPhotos()
+  } catch {
+    message.error('设置封面失败')
+  }
 }
 
 /** 翻页 ±1；到头回绕（第一张再往左 = 最后一张），不出现「按了没反应」 */
@@ -1002,6 +1224,47 @@ onUnmounted(() => {
   gap: 8px;
   margin: 0 0 8px;
 }
+
+/* 顶部按钮组（选择 / 上传） */
+.album-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* 搜索行 */
+.album-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+}
+.album-search-input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 12px;
+  font-size: 13px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--text-color);
+}
+.album-search-input:focus {
+  border-color: var(--primary-color);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus-ring-color);
+}
+.search-clear {
+  flex-shrink: 0;
+  padding: 4px 12px;
+  font-size: 12px;
+  border: 1px solid var(--border-color-strong);
+  border-radius: var(--radius-full);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
 .toolbar-label {
   font-size: 12px;
   color: var(--text-hint);
@@ -1211,6 +1474,112 @@ onUnmounted(() => {
   overflow: hidden;
   flex-shrink: 0;
   width: 140px;
+  /* 封面标 / 勾选圈都压在图上，靠它定位 */
+  position: relative;
+}
+
+/* 选择模式：整张卡片描一圈主色，扫一眼就知道哪几张被选中了 */
+.timeline-card.card-picked {
+  box-shadow: 0 0 0 2px var(--primary-color);
+}
+
+/* 封面标（左上皮色小牌） */
+.cover-flag {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  background: var(--primary-color);
+  color: var(--text-inverse);
+  font-size: 11px;
+  line-height: 1.6;
+  font-weight: 600;
+  pointer-events: none;
+}
+/* 预览信息栏里的封面标：跟着标题走，不要绝对定位 */
+.cover-flag-inline {
+  position: static;
+  display: inline-block;
+  margin-left: 8px;
+  vertical-align: middle;
+}
+
+/* 勾选圈（右上）。40×40 只算热区、视觉上是 26 的小圆，所以不跟全局 min-height 抬高度 */
+.pick-mark {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 26px;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-full);
+  border: 2px solid var(--border-color-strong);
+  background: var(--bg-card);
+  color: var(--text-inverse);
+  font-size: 14px;
+  line-height: 1;
+}
+.pick-mark-on {
+  background: var(--primary-color);
+  border-color: var(--primary-color);
+}
+
+/* 批量操作条：固定底部，离拇指近；出现时页面底部要让出等高的空档（.selecting） */
+.album-view.selecting {
+  padding-bottom: 96px;
+}
+.bulk-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  max-width: 800px;
+  margin: 0 auto;
+  padding: 10px 16px calc(10px + var(--safe-bottom));
+  background: var(--bg-elev);
+  border-top: 1px solid var(--border-color);
+  box-shadow: var(--shadow-lg);
+}
+.bulk-info {
+  font-size: 13px;
+  color: var(--text-color);
+  min-width: 0;
+}
+.bulk-progress {
+  color: var(--text-hint);
+  font-size: 12px;
+}
+.bulk-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.bulk-btn {
+  padding: 4px 12px;
+  font-size: 13px;
+  border: 1px solid var(--border-color-strong);
+  border-radius: var(--radius-full);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.bulk-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.bulk-btn-del {
+  border-color: var(--primary-color);
+  background: var(--primary-color);
+  color: var(--text-inverse);
 }
 
 .media-thumb {
@@ -1359,6 +1728,12 @@ onUnmounted(() => {
   background: var(--bg-tint-danger, #fef2f2);
   border-color: #fca5a5;
   color: var(--error-ink, #dc2626);
+}
+
+/* 「取消封面」是当前状态，用主色标出来，别和「设为封面」长得一样 */
+.card-action-cover {
+  border-color: var(--primary-color);
+  color: var(--primary-color);
 }
 
 /* 自定义标签（2026-12-11）：筛选条 / 卡片芯片 / 编辑器。
@@ -1519,5 +1894,10 @@ onUnmounted(() => {
   .preview-media { max-height: 58vh; }
   .preview-info { padding: 10px; }
   .album-toolbar { flex-wrap: wrap; }
+  /* 批量条在窄屏上不换行：按钮组允许被压缩，但删除按钮要一直够得着 */
+  .bulk-bar { padding: 8px 10px calc(8px + var(--safe-bottom)); gap: 6px; }
+  .bulk-actions { gap: 6px; }
+  .bulk-btn { padding: 4px 10px; font-size: 12px; }
+  .album-view.selecting { padding-bottom: 88px; }
 }
 </style>
