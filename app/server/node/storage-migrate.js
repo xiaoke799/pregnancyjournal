@@ -23,9 +23,13 @@ const MARKER = '.storage_migrated_v1';
 //  · *.js —— 打包时混进 data 目录的开发脚本（如 build-food-safety.js），不是用户数据
 //  · 内置只读知识库 —— 随包发布、由 ASSETS_DIR 读取；复制到持久目录既无用又占地（食材库 380KB+）
 //    （口径与 cmd/upgrade_init、cmd/uninstall_init 的排除列表保持一致）
-// ⚠️ 这三处列表必须同步：漏掉一个，升级时就会把随包发布的只读资源当成用户数据搬进持久目录。
+// ⚠️ 这几处列表必须同步（cmd/upgrade_init、cmd/uninstall_init 及它们的 app/cmd 副本）：
+//    漏掉一个，升级时就会把随包发布的只读资源当成用户数据搬进持久目录。
 //    checkup_subitem_aliases.json 此前就漏在这里（upgrade_init 已经排除了它）。
+// 🔴 迁移标记本身更要排除：若从旧安装目录复制进 targetRoot，本模块会 early-return，
+//    数据库里指向旧路径的记录就再也不会被重写 ⇒ 文件在、记录却全 404。
 function _skip(name) {
+  if (name === MARKER) return true;
   if (/\.(db|db-wal|db-shm|tmp|jsonl|log)$/i.test(name) || name.endsWith('.db.tmp')) return true;
   if (/\.js$/i.test(name)) return true;
   if (/^(recipes|food_safety_v3|checkup_schedule|checkup_subitem_aliases)\.json$/i.test(name)) return true;
@@ -33,10 +37,23 @@ function _skip(name) {
   return false;
 }
 
-function _copyDir(src, dest) {
-  let copied = 0;
+/**
+ * 递归复制旧数据目录，**失败必须计数**。
+ * ⚠️ 原来单文件失败被 `catch {}` 吞掉、readdir 失败直接 `return 0`，
+ * 调用方只看"复制了几个"，于是磁盘满/权限错导致一批照片没搬过去，
+ * 迁移标记照样落盘 ⇒ 下次启动永远 early-return，那批文件永久丢。
+ * 现在返回 {copied, failed}，有失败就不许落标记（下次重试，复制本身是幂等的）。
+ */
+function _copyDir(src, dest, stat) {
+  const acc = stat || { copied: 0, failed: 0 };
   let entries;
-  try { entries = fs.readdirSync(src, { withFileTypes: true }); } catch (e) { return 0; }
+  try {
+    entries = fs.readdirSync(src, { withFileTypes: true });
+  } catch (e) {
+    acc.failed++;
+    log.warn('存储迁移', `读取目录失败: ${src}（${e.message}）`);
+    return acc;
+  }
   for (const ent of entries) {
     if (_skip(ent.name)) continue;
     const s = path.join(src, ent.name);
@@ -44,13 +61,16 @@ function _copyDir(src, dest) {
     try {
       if (ent.isDirectory()) {
         fs.mkdirSync(d, { recursive: true });
-        copied += _copyDir(s, d);
+        _copyDir(s, d, acc);
       } else if (ent.isFile()) {
-        if (!fs.existsSync(d)) { fs.copyFileSync(s, d); copied++; }
+        if (!fs.existsSync(d)) { fs.copyFileSync(s, d); acc.copied++; }
       }
-    } catch (e) { /* 单个文件失败不影响整体 */ }
+    } catch (e) {
+      acc.failed++;
+      log.warn('存储迁移', `复制失败: ${s} → ${d}（${e.message}）`);
+    }
   }
-  return copied;
+  return acc;
 }
 
 function migrateStorage(db) {
@@ -63,7 +83,7 @@ function migrateStorage(db) {
 
     fs.mkdirSync(targetRoot, { recursive: true });
     const copied = _copyDir(legacyRoot, targetRoot);
-    log.startup(`存储迁移: 复制 ${copied} 个文件 ${legacyRoot} → ${targetRoot}`);
+    log.startup(`存储迁移: 复制 ${copied.copied} 个文件、失败 ${copied.failed} 个 ${legacyRoot} → ${targetRoot}`);
 
     // 重写数据库中所有包含旧路径前缀的字符串
     let rewritten = 0;
@@ -100,6 +120,12 @@ function migrateStorage(db) {
     // 表现为「备份/导出提示成功，但文件在升级后找不到了」。
     if (!rewriteOk) {
       log.warn('存储迁移', '数据库路径改写未成功，本次不落标记，下次启动会重试');
+      return;
+    }
+    // 复制有失败同样不能落标记：标记一写，下次启动就不再尝试，
+    // 那些没搬过去的照片/报告就永远停在即将被覆盖的安装目录里。
+    if (copied.failed > 0) {
+      log.warn('存储迁移', `有 ${copied.failed} 个文件未复制成功（可能是磁盘满/权限），本次不落标记，下次启动重试`);
       return;
     }
 

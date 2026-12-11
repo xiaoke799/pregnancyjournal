@@ -3,30 +3,40 @@ const router = express.Router();
 const db = require('../db');
 const logger = require('../logger');
 const gestationalCalc = require('../services/gestational-calculator');
+const config = require('../config');
+
+/**
+ * 日期字段校验 —— 必须挡在计算之前。
+ * ⚠️ 不校验的后果（实测）：`last_period_date='abc'` 会让计算器产出 Invalid Date，
+ *    最终把 `NaN-NaN-NaN` 写进 `due_date`（NOT NULL 也拦不住），
+ *    此后所有孕周/预产期/提醒全部中毒，且用户看不出是哪一步错的。
+ */
+function badDateField(body, fields) {
+  for (const f of fields) {
+    const v = body[f];
+    if (v !== undefined && v !== null && v !== '' && !config.isValidDate(v)) {
+      return `${f} 不是合法日期（应为 YYYY-MM-DD）`;
+    }
+  }
+  return null;
+}
 
 router.post('/pregnancies', (req, res) => {
   try {
     const { last_period_date, conception_date, due_date, baby_name } = req.body;
     logger.info('pregnancy', `POST /pregnancies - last_period_date=${last_period_date}, conception_date=${conception_date}, due_date=${due_date}`);
 
-    if (!last_period_date && !conception_date && !due_date) {
-      return res.json({ code: 1001, data: null, message: '必须提供 last_period_date、conception_date 或 due_date 之一' });
-    }
+    const dateErr = badDateField(req.body, ['last_period_date', 'conception_date', 'due_date']);
+    if (dateErr) return res.json({ code: 1001, data: null, message: dateErr });
 
-    let lmp, calculatedDueDate;
-
-    if (last_period_date) {
-      lmp = last_period_date;
-      calculatedDueDate = gestationalCalc.calculateDueDateFromLmp(last_period_date);
-    } else if (conception_date) {
-      lmp = gestationalCalc.calculateLmpFromDueDate(
-        gestationalCalc.calculateDueDateFromConception(conception_date)
-      );
-      calculatedDueDate = gestationalCalc.calculateDueDateFromConception(conception_date);
-    } else if (due_date) {
-      lmp = gestationalCalc.calculateLmpFromDueDate(due_date);
-      calculatedDueDate = due_date;
+    // 校验 + 三选一 + 互算统一由 services/gestational-calculator 提供
+    // （初始化向导的 /app-config/setup 也走同一条，别再各写一遍）
+    const derived = gestationalCalc.derivePregnancyDates(req.body);
+    if (derived.error) {
+      return res.json({ code: 1001, data: null, message: derived.error });
     }
+    const lmp = derived.lmp;
+    const calculatedDueDate = derived.due;
 
     const id = db.generateId();
     db.run(
@@ -121,6 +131,8 @@ router.put('/pregnancies/:id', (req, res) => {
   try {
     const id = req.params.id;
     logger.info('pregnancy', `PUT /pregnancies/${id} - fields=${Object.keys(req.body).join(',')}`, { id });
+    const dateErr = badDateField(req.body, ['last_period_date', 'conception_date', 'due_date']);
+    if (dateErr) return res.json({ code: 1001, data: null, message: dateErr });
     const existing = db.queryOne('SELECT * FROM pregnancy WHERE id = ?', [id]);
     if (!existing) {
       logger.warn('pregnancy', `PUT /pregnancies/${id} - not found`);

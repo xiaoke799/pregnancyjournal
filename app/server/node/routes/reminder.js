@@ -71,8 +71,15 @@ router.get('/reminders/upcoming', (req, res) => {
 
     // 边界用【本地】日期：toISOString 是 UTC，东八区凌晨会把「今天到期」的提醒漏掉
     const today = config.localToday();
+    // 🔴 days 必须夹取：原写法 `parseInt(days)` 没有 radix，也不限范围 ——
+    //    `?days=abc` 得到 NaN，`setDate(NaN)` 让 futureDate 变成 Invalid Date，
+    //    `localToday(Invalid)` 落成 `NaN-NaN-NaN` 传给 SQL。实测症状是**上界失效**：
+    //    SQLite 按字符串比较，'2' < 'N'，任何正常日期都 `<= 'NaN-NaN-NaN'` 成立，
+    //    于是「未来 7 天」变成「所有未来提醒一次性全返回」（200，不报错，只是窗口没了）。
+    //    上限 365 天：再远也没有产品意义，且能挡住 `?days=1e9` 这类越界。
+    const daysNum = Math.min(Math.max(parseInt(days, 10) || 7, 1), 365);
     const futureDate = new Date();
-    futureDate.setDate(futureDate.getDate() + parseInt(days));
+    futureDate.setDate(futureDate.getDate() + daysNum);
     const futureStr = config.localToday(futureDate);
 
     const reminders = db.queryAll(

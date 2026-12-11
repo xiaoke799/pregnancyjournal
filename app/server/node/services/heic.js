@@ -78,6 +78,8 @@ async function convertToJpeg(srcPath, { quality = 0.9 } = {}) {
     const buffer = await convert({ buffer: fs.readFileSync(srcPath), format: 'JPEG', quality });
     if (!buffer || !buffer.length) throw new Error('转码结果为空');
     fs.writeFileSync(destPath, buffer);
+    // 转码产物同样是孕期照片：收紧权限（Linux 生效，Windows 静默）
+    try { fs.chmodSync(destPath, 0o600); } catch (e) { /* ignore */ }
     return { ok: true, jpegPath: destPath };
   } catch (e) {
     return { ok: false, error: e.message };

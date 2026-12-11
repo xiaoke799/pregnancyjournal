@@ -57,7 +57,9 @@ function authMiddleware(req, res, next) {
 }
 
 /**
- * 直连本机 / 内网 —— 可信来源判定。
+ * 直连本机 / 内网 —— **仅用于诊断/日志展示，已不参与鉴权决策**（2026-12-06）。
+ * 历史：它曾在 requireAdmin 里当 IP 兜底，但那条分支在生产不可达，
+ * 且属于「拿 IP 当凭据」的弱设计，已移除（见 requireAdmin 的注释）。
  *
  * ⚠️ 只用 express 的 `req.ip`（它本身从 socket 派生、且遵循 trust proxy 决策）。
  *    不要再回退去读 `req.socket.remoteAddress`：那是第二处出处，还会绕开 trust proxy 的判断。
@@ -78,17 +80,28 @@ function isDirectLocal(req) {
 }
 
 /**
- * 「整体性 / 破坏性操作」的管理员闸门（2026-09-30 上架前加固 B2）。
+ * 「整体性 / 破坏性操作」的管理员闸门（2026-09-30 上架前加固 B2；2026-12-07 分档定版）。
  *
  * 【为什么需要】应用内**有意不做用户隔离**（家庭共用是设计目标），网关鉴权只保证
- * 「登录过 NAS」。于是在这之前，NAS 上**任何账号**都能：恢复/导入备份（整库覆盖）、
+ * 「登录过 NAS」。上架前，NAS 上**任何账号**都能：恢复/导入备份（整库覆盖）、
  * 导出整份数据、浏览并下载任意目录、改推送配置、读日志 —— 孕期照片与产检报告
  * 等于对全家人（以及任何拿到 NAS 账号的人）敞开。
  *
- * 【范围】只锁**整体性 / 破坏性**操作：
- *   备份/恢复/导入/整库覆盖、整份数据导出、目录浏览与下载、改授权目录、改推送配置、看/清日志。
- *   ⚠️ **明确不锁**：逐条增删改（记一笔、删错的那一条、传照片）、单份 CSV / 日记 PDF / 相册 PDF 导出、
- *   以及一切只读查询。⇒ 家人的**可见性与日常操作零变化**，只是「能把全部数据抹掉 / 整份拿走」的路被堵上。
+ * 【现在只有 3 处挂 requireAdmin】—— 别照 2026-09-30 的旧口径往上加：
+ *   ① routes/logs.js 三条（GET /logs、GET /logs/stats、DELETE /logs）
+ *   ② routes/push-channel-router.js 的 `POST ${base}/config`（写共用密钥）
+ *   ③ routes/export.js 的 `POST /restore-code/reset`（忘记恢复码的唯一出口，只清空不写入）
+ *
+ * 【其余全归各自的口子】分档真源写在 `routes/export.js` 文件头（2026-12-07 定版）：
+ *   · 会覆盖/抹掉数据的 5 条（/restore、/restore-latest、/export/import-json、
+ *     /export/import-dir、/export/restore-db）⇒ 校验**恢复码**（没设过码就拒绝），不是管理员；
+ *   · 备份、单份与整份导出、目录浏览与下载、信任授权目录 ⇒ 只 verifyAuth，家人可用。
+ *   ⚠️ 「备份/整份导出/目录浏览也锁管理员」那一版确实上线过，结果是家人连自己的相册都
+ *      导不出来，当天回滚（见 export.js 文件头「早先两版收口都试过」）。要改这一档，
+ *      先读 `tools/verify/verify_admin_gate.js` —— 它是分档的唯一断言真源（S3 段把
+ *      export.js 的 requireAdmin 出现次数钉死为 2）。
+ *   ⚠️ **明确不锁**：逐条增删改（记一笔、删错的那一条、传照片）、单份 CSV / 日记 PDF /
+ *      相册 PDF 导出、以及一切只读查询。⇒ 家人的**可见性与日常操作零变化**。
  *
  * 【语义】与 logs.js 原有的 checkAdmin **逐字一致**（本次只是抽出来共用，不引入新判定）：
  *   ① `APP_MODE=dev` → 放行（本地调试，也是回归套件跑的模式）
@@ -109,7 +122,12 @@ function requireAdmin(req, res, next) {
       message: '需要管理员权限：该操作会影响全部数据，仅管理员可执行',
     });
   }
-  if (isDirectLocal(req)) return next();
+  // 🔴 原先这里还有一条 `if (isDirectLocal(req)) return next();` 的 IP 兜底，已删除。
+  // 它在两种模式里都**不可达**：dev 在上面第一行就 return 了；fnos 下没有网关 Header 的
+  // 请求在 authMiddleware 就已经 401，能走到这里的 `auth_source` 必定是 'gateway'。
+  // 留着它只会给未来埋雷 —— 一旦有人开了 `trust proxy` 或前面加了反代，
+  // 伪造 `X-Forwarded-For: 127.0.0.1` 就能拿到管理员权限。
+  // 管理员身份只由网关注入的 `X-Trim-Isadmin` 决定，不拿 IP 当凭据。
   return res.status(403).json({
     code: 403,
     data: null,

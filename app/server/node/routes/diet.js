@@ -61,7 +61,15 @@ function loadRecipes() {
   const filePath = path.join(config.ASSETS_DIR, 'recipes.json');
   logger.info('diet', `loadRecipes - loading from ${filePath}`);
   if (fs.existsSync(filePath)) {
-    const raw = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    let raw;
+    try {
+      raw = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    } catch (e) {
+      // 食谱知识库损坏：给空列表，别让整个饮食页 500
+      logger.warn('diet', `loadRecipes - 解析失败，按空处理: ${e.message}`);
+      _recipesCache = [];
+      return _recipesCache;
+    }
     _recipesCache = Array.isArray(raw) ? raw : (raw.recipes || []);
     logger.info('diet', `loadRecipes - loaded ${_recipesCache.length} recipes`);
   } else {
@@ -143,7 +151,18 @@ function loadFoodSafety() {
   const filePath = path.join(config.ASSETS_DIR, 'food_safety_v3.json');
   logger.info('diet', `loadFoodSafety - loading from ${filePath}`);
   if (fs.existsSync(filePath)) {
-    const raw = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    // 🔴 解析失败必须降级，不能让它冒到路由层：
+    //    这一份 food_safety_v3.json 损坏（升级写坏 / 手工改错一个逗号）会让
+    //    /diet/food-safety 与 /food-safety/search **每次都 500**，整个饮食页打不开；
+    //    而同一个文件在 loadRecipes 与 dashboard.loadJsonFile 里都已经是「损坏→空」的降级口径，
+    //    只有这里漏了 —— 三个读法不一致，坏一次就是一个模块永久不可用。
+    let raw;
+    try {
+      raw = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    } catch (e) {
+      logger.warn('diet', `loadFoodSafety - 解析失败，按空处理（饮食页仍可打开）: ${e.message}`);
+      return { categories: [] };
+    }
     // Normalize malformed categories data: some categories have {name, icon, items: [...]}
     // while others are flattened as {name, safety, note, safety_by_stage} directly in the array
     const rawCategories = raw.categories || [];

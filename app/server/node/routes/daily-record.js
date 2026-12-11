@@ -6,7 +6,11 @@ const fs = require('fs');
 const db = require('../db');
 const config = require('../config');
 const logger = require('../logger');
+const { paging } = require('../services/paging');
 const heic = require('../services/heic');
+const { moveFileSync } = require('../services/fs-move');
+// 文件路径锚定：读接口统一走 path-guard（会 realpath 解析软链），不要在本文件再写一份前缀判断
+const pathGuard = require('../services/path-guard');
 // 会话（胎动计数 / 宫缩计时）→ 当天记录的汇总写回 + 明细查询
 const rollup = require('../services/daily-rollup');
 
@@ -61,32 +65,37 @@ function shapeList(records) {
 
 const DIARY_BASE = path.join(config.PHOTOS_DIR, 'diary');
 
-function _getDiaryDateDir() {
-  const now = new Date();
-  return `${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, '0')}`;
-}
+// 上传临时目录（CS-25 #8）：**所有**上传先落 `.upload-tmp`，校验/转码后再 rename 到最终目录。
+// 原先这里是 multer.diskStorage 直接写 DIARY_BASE，代价有三个：
+//   ① 上传中断（用户切后台、手机锁屏）会留下半截隐私图片，而且它不在 `.upload-tmp` 里，
+//      db.js 的启动清理永远扫不到 ⇒ 永久孤儿文件占盘；
+//   ② 半截文件出现在**最终目录**里，任何按目录列相册的实现都可能把它当正常图；
+//   ③ multer 默认 644，chmod 600 只在请求走完后才发生 —— 中断的那张一直是 644。
+// 现在与 photo / checkup 两条上传链路同构，清理逻辑只有一处（db.js）。
+const UPLOAD_TMP_DIR = path.join(config.DATA_DIR, '.upload-tmp');
+try {
+  if (!fs.existsSync(UPLOAD_TMP_DIR)) fs.mkdirSync(UPLOAD_TMP_DIR, { recursive: true });
+  fs.chmodSync(UPLOAD_TMP_DIR, 0o700); // 临时文件同样是孕期照片
+} catch (e) { /* 运行时再建 */ }
 
 if (!fs.existsSync(DIARY_BASE)) {
   fs.mkdirSync(DIARY_BASE, { recursive: true });
 }
 
 const upload = multer({
-  storage: multer.diskStorage({
-    destination: (req, file, cb) => {
-      if (!fs.existsSync(DIARY_BASE)) fs.mkdirSync(DIARY_BASE, { recursive: true });
-      cb(null, DIARY_BASE);
-    },
-    filename: (req, file, cb) => {
-      const ext = path.extname(file.originalname);
-      cb(null, `${db.generateId()}${ext}`);
-    }
-  }),
+  dest: UPLOAD_TMP_DIR,
   limits: { fileSize: 5 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
     // HEIC/HEIF 也放行：iPhone 默认就拍这个格式，传上来后转成 JPEG（见下面的 diary-image 路由），
     // 否则 iPhone 用户根本没法往日记里插图。TIFF 不放行（浏览器显示不了）。
     const allowed = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'];
-    if (allowed.includes(file.mimetype)) {
+    // 🔴 扩展名也要卡：mimetype 由客户端决定，只看它等于允许 `evil.html` 冒充图片，
+    // 落盘成 uuid.html 后按扩展名回传 text/html ⇒ 同源脚本执行（nosniff 拦不住 HTML）。
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const allowedExts = ['.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif'];
+    if (!allowedExts.includes(ext)) {
+      cb(new Error('不支持的图片扩展名，仅允许 .jpg/.jpeg/.png/.webp/.heic/.heif'));
+    } else if (allowed.includes(file.mimetype)) {
       cb(null, true);
     } else {
       cb(new Error('不支持的图片类型，仅允许 JPEG / PNG / WebP / HEIC'));
@@ -126,14 +135,22 @@ router.post('/daily-records/diary-image', uploadDiaryImage, async (req, res) => 
       logger.warn('daily-record', 'POST /diary-image - no file uploaded');
       return res.json({ code: 1001, data: null, message: '请上传图片文件' });
     }
+    // 先 rename 出临时目录再处理：此后任何一步失败，残留下都只可能留在 .upload-tmp
+    // （启动即清），不会在最终目录里留下半截隐私文件。
+    const ext = path.extname(req.file.originalname || '') || '.jpg';
+    if (!fs.existsSync(DIARY_BASE)) fs.mkdirSync(DIARY_BASE, { recursive: true });
     // HEIC/HEIF → 转成同名 .jpg 再返回（浏览器解不开 HEIC；原图保留）
-    let filename = req.file.filename;
+    let filename = `${db.generateId()}${ext}`;
     const savedPath = path.join(DIARY_BASE, filename);
+    // 跨挂载点时 rename 会 EXDEV（PHOTOS_DIR 被指到另一块盘）→ 由 moveFileSync 降级为复制
+    moveFileSync(req.file.path, savedPath);
+    // 日记插图是孕期隐私：multer 落盘默认 644，收紧到 600（Linux 生效，Windows 静默）
+    try { fs.chmodSync(savedPath, 0o600); } catch (e) { /* ignore */ }
     if (heic.isHeicFile(savedPath)) {
       const conv = await heic.convertToJpeg(savedPath);
       if (conv.ok) {
         filename = path.basename(conv.jpegPath);
-        logger.info('daily-record', `日记插图 HEIC 已转 JPEG: ${req.file.filename} → ${filename}`);
+        logger.info('daily-record', `日记插图 HEIC 已转 JPEG: ${path.basename(savedPath)} → ${filename}`);
       } else {
         logger.warn('daily-record', `日记插图 HEIC 转码失败（保留原图，浏览器可能无法预览）: ${conv.error}`);
       }
@@ -145,6 +162,9 @@ router.post('/daily-records/diary-image', uploadDiaryImage, async (req, res) => 
       message: 'success'
     });
   } catch (e) {
+    // 临时文件还没 rename 走（或 rename 失败）：就地删掉，别指望启动清理兜底 ——
+    // 进程可能几个月不重启，而临时目录里躺着的是隐私图片。
+    try { if (req.file && req.file.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path); } catch (_) { /* ignore */ }
     logger.error('daily-record', `POST /diary-image error: ${e.message}`);
     res.json({ code: 1001, data: null, message: e.message });
   }
@@ -159,12 +179,25 @@ router.get('/daily-records/diary/:filename', (req, res) => {
       return res.status(403).json({ code: 1001, data: null, message: '非法的文件名' });
     }
     const filePath = path.join(DIARY_BASE, filename);
+    // 🔴 与 photo.js / checkup.js 的读接口同一判据：path-guard 会 realpath 解析软链。
+    //    原来这里只挡 `..` `/` `\`，挡不住「目录里放一个指向库文件 / 推送密钥的软链」——
+    //    本轮 photo.js 的两个读接口刚从内联前缀判断改成 pathGuard（理由见那边注释：删除侧改了、
+    //    读侧没改 = 护栏只盯一半，L-043），日记插图这条读接口当时漏了。
+    //    ⚠️ 判据放在 existsSync **之前**：否则 404/403 的差异会泄漏「目录外某个路径存不存在」。
+    if (!pathGuard.isAllowedUnder(filePath, [DIARY_BASE])) {
+      logger.warn('daily-record', `GET /diary/${filename} - 越界路径，拒绝读取`);
+      return res.status(403).json({ code: 1001, data: null, message: '不允许访问该文件' });
+    }
     if (!fs.existsSync(filePath)) {
       logger.warn('daily-record', `GET /diary/${filename} - file not found at ${filePath}`);
       return res.status(404).json({ code: 1001, data: null, message: '文件不存在' });
     }
     logger.info('daily-record', `GET /diary/${filename} - serving file`);
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    // 兜底：历史/手工放入的可执行文档不许以页面身份打开
+    if (/\.(svgz?|html?|xhtml|xml|js|mjs)$/i.test(filePath)) {
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    }
     res.sendFile(filePath);
   } catch (e) {
     logger.error('daily-record', `GET /diary/${filename} error: ${e.message}`);
@@ -193,8 +226,11 @@ router.post('/daily-records', (req, res) => {
         logger.info('daily-record', `record_date修复: raw=${JSON.stringify(rawRecordDate)} → ${fixed}(Date解析)`);
         record_date = fixed;
       } else {
-        logger.info('daily-record', `record_date修复: raw=${JSON.stringify(rawRecordDate)} → 使用今天(解析完全失败)`);
-        record_date = config.localToday();
+        // 🔴 完全无法解析的日期**不能静默记到今天**：用户以为记在 3 月 5 日，
+        // 实际落在今天，且界面不会有任何提示 —— 这类「悄悄改数据」比报错更难发现。
+        // 与列表接口同口径：非法就拒绝；缺省（未传）才用今天。
+        logger.warn('daily-record', `record_date 非法，拒绝写入: raw=${JSON.stringify(rawRecordDate)}`);
+        return res.json({ code: 1001, data: null, message: `record_date 不是合法日期：${JSON.stringify(rawRecordDate)}（应为 YYYY-MM-DD）` });
       }
     }
 
@@ -332,8 +368,8 @@ router.post('/daily-records', (req, res) => {
 
 router.get('/daily-records', (req, res) => {
   try {
-    const { pregnancy_id, start_date, end_date, page = 1, page_size = 20 } = req.query;
-    logger.info('daily-record', `GET /daily-records - pregnancy_id=${pregnancy_id}, date_range=[${start_date||'any'}~${end_date||'any'}], page=${page}, page_size=${page_size}`);
+    const { pregnancy_id, start_date, end_date } = req.query;
+    logger.info('daily-record', `GET /daily-records - pregnancy_id=${pregnancy_id}, date_range=[${start_date||'any'}~${end_date||'any'}], page=${req.query.page ?? 1}, page_size=${req.query.page_size ?? 20}`);
 
     if (!pregnancy_id) {
       logger.warn('daily-record', 'GET /daily-records - missing pregnancy_id');
@@ -358,19 +394,18 @@ router.get('/daily-records', (req, res) => {
       params.push(end_date);
     }
 
-    const offset = (parseInt(page) - 1) * parseInt(page_size);
-    const limit = parseInt(page_size);
+    const pg = paging(req.query);
 
     const total = db.queryOne(`SELECT COUNT(*) as count FROM daily_record ${where}`, params);
     const records = db.queryAll(
       `SELECT * FROM daily_record ${where} ORDER BY record_date DESC LIMIT ? OFFSET ?`,
-      [...params, limit, offset]
+      [...params, pg.limit, pg.offset]
     );
 
     logger.info('daily-record', `GET /daily-records - found ${records.length} records, total=${total.count}`);
     res.json({
       code: 0,
-      data: { items: shapeList(records), list: shapeList(records), total: total.count, page: parseInt(page), page_size: limit },
+      data: { items: shapeList(records), list: shapeList(records), total: total.count, page: pg.page, page_size: pg.pageSize },
       message: 'success'
     });
   } catch (e) {
@@ -446,7 +481,12 @@ router.get('/daily-records/session-detail', (req, res) => {
   }
 });
 
-router.get('/daily-records/:record_date', (req, res) => {
+router.get('/daily-records/:record_date', (req, res, next) => {
+  // 🔴 参数路由必须先验形状再进业务：它是 `/daily-records/<任意单段>` 的兜底，
+  //    而 diary 路由在 server.js 里挂在**本路由之后**，于是 `/daily-records/diaries`
+  //    这类别名接口永远被这里先吃掉，返回 `code 1001 记录不存在`（真机实测）。
+  //    只放行真正的日期（YYYY-MM-DD），其余交给后续路由处理。
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(req.params.record_date)) return next();
   try {
     const { pregnancy_id } = req.query;
     logger.info('daily-record', `GET /daily-records/${req.params.record_date} - pregnancy_id=${pregnancy_id}`);

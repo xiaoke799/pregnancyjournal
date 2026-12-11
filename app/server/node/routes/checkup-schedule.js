@@ -8,6 +8,9 @@ const logger = require('../logger');
 const fs = require('fs');
 const path = require('path');
 const config = require('../config');
+// 🔴 多语句「读-改-写」共用进程内写队列，见 services/write-queue.js / CS-26
+const { serialize } = require('../services/write-queue');
+const checkupIdentity = require('../services/checkup-identity');
 
 let _scheduleCache = null;
 let _scheduleMtime = -1;
@@ -74,28 +77,16 @@ router.get('/checkup-schedule', async (req, res) => {
     // 之所以要加第二条：排期孕周若发生调整（如 cs_001 早孕检查由第 5 周校正为第 6 周），
     // 老记录写入的 gestational_week 可能已不在新区间内，但标记本身仍明确指向同一条目。
     const completedCheckups = await db.queryAll(
-      'SELECT gestational_week, notes, checkup_date FROM prenatal_checkup WHERE pregnancy_id = ? AND is_completed = 1',
+      'SELECT gestational_week, notes, checkup_date, checkup_type FROM prenatal_checkup WHERE pregnancy_id = ? AND is_completed = 1',
       [pregnancy_id]
     );
-    const completedWeeks = new Set(completedCheckups.map(c => c.gestational_week));
-    const completedItemIds = new Set();
-    const completedAtById = {};
-    const MARK = '从产检时间表标记完成';
-    for (const row of completedCheckups) {
-      const notes = String((row && row.notes) || '');
-      if (notes.indexOf(MARK) === -1) continue; // 只认「标记完成」产生的记录，避免误判用户自填备注
-      const found = notes.match(/\[cs_[A-Za-z0-9_-]+\]/g) || [];
-      const day = String((row && row.checkup_date) || '').slice(0, 10);
-      for (const tag of found) {
-        const id = tag.slice(1, -1);
-        completedItemIds.add(id);
-        // 实际完成日期：纯读取推导（不改写任何数据），同一项目有多条记录时取最早那次。
-        // 老用户没手填过「完成日期」也能拿到真实完成时间 —— 就是当初点「标记完成」产生的记录日期。
-        if (/^\d{4}-\d{2}-\d{2}$/.test(day) && (!completedAtById[id] || day < completedAtById[id])) {
-          completedAtById[id] = day;
-        }
-      }
-    }
+    // ⚠️ tag 是「序号」不是身份（F4，2026-12-10）：排期从 16 条校正为 15 条后序号前移，
+    //    老记录里的 [cs_00X] 会指到邻居项目上。判定统一走 checkupIdentity.summarizeCompleted：
+    //    记录自述（周数/类型）与条目对不上就视为陈旧标记，不参与判定，改由周区间命中接管。
+    const identity = checkupIdentity.summarizeCompleted(completedCheckups, schedule);
+    const completedWeeks = identity.weeks;
+    const completedItemIds = identity.ids;
+    const completedAtById = identity.atById;
 
     const itemsWithStatus = schedule.map(item => {
       const weekStart = item.week_start || 0;
@@ -120,7 +111,7 @@ router.get('/checkup-schedule', async (req, res) => {
   }
 });
 
-router.put('/checkup-schedule/:item_id/complete', async (req, res) => {
+router.put('/checkup-schedule/:item_id/complete', (req, res) => serialize(async () => {
   try {
     const { item_id } = req.params;
     const { pregnancy_id } = req.query;
@@ -131,15 +122,34 @@ router.put('/checkup-schedule/:item_id/complete', async (req, res) => {
       return res.json({ code: 1001, data: null, message: '缺少pregnancy_id参数' });
     }
 
-    // 检查是否已经标记过
+    // 先定位条目（后面的「陈旧标记」校验要用它当基准）
+    var schedule = getSchedule();
+    var item = null;
+    for (var si = 0; si < schedule.length; si++) {
+      if (schedule[si].id === item_id) { item = schedule[si]; break; }
+    }
+    if (!item) {
+      logger.warn('checkup-schedule', `PUT /:item_id/complete - item not found: ${item_id}`);
+      return res.json({ code: 1001, data: null, message: '产检项目不存在: ' + item_id });
+    }
+
+    // 检查是否已经标记过（同一个 tag）。
+    // ⚠️ F4（2026-12-10）：[cs_00X] 是序号不是身份。序号前移后，老记录可能带着本 tag
+    //    却自述成另一项检查（周数/类型都对不上）。这种陈旧记录**不许**直接置 1 ——
+    //    置了之后界面会把完成状态挂到别的检查上；正确做法是另建一条属于本条目的记录。
     var existing = null;
     try {
       existing = db.queryOne(
-        'SELECT id, is_completed FROM prenatal_checkup WHERE pregnancy_id = ? AND notes LIKE ? LIMIT 1',
+        'SELECT id, is_completed, notes, checkup_type, gestational_week FROM prenatal_checkup WHERE pregnancy_id = ? AND notes LIKE ? LIMIT 1',
         [pregnancy_id, '%从产检时间表标记完成%' + item_id + '%']
       );
     } catch (queryErr) {
       logger.error('checkup-schedule', 'PUT /:item_id/complete queryOne error', queryErr);
+    }
+    if (existing && !checkupIdentity.tagIsFresh(existing, item)) {
+      logger.warn('checkup-schedule',
+        `PUT /:item_id/complete - 陈旧标记不认领（id=${existing.id}, week=${existing.gestational_week}, type=${existing.checkup_type}），另建新记录`);
+      existing = null;
     }
 
     if (existing && existing.is_completed === 1) {
@@ -149,16 +159,6 @@ router.put('/checkup-schedule/:item_id/complete', async (req, res) => {
         data: { checkup_id: existing.id, item_id: item_id, is_completed: true, already_marked: true },
         message: '已标记完成'
       });
-    }
-
-    var schedule = getSchedule();
-    var item = null;
-    for (var si = 0; si < schedule.length; si++) {
-      if (schedule[si].id === item_id) { item = schedule[si]; break; }
-    }
-    if (!item) {
-      logger.warn('checkup-schedule', `PUT /:item_id/complete - item not found: ${item_id}`);
-      return res.json({ code: 1001, data: null, message: '产检项目不存在: ' + item_id });
     }
 
     var weekStart = item.week_start || 0;
@@ -217,14 +217,14 @@ router.put('/checkup-schedule/:item_id/complete', async (req, res) => {
     logger.error('checkup-schedule', 'PUT /:item_id/complete unexpected error', error);
     res.status(500).json({ code: 1001, data: null, message: error.message || '服务器内部错误' });
   }
-});
+}));
 
 // 取消完成（撤销「标记完成」，给误按兜底）
 // 只回退【本应用「标记完成」自己产生的记录】——判定依据是 notes 里那句 MARK，
 // 用户手动添加/自己写了备注的产检记录一律不碰，避免误删用户数据。
 // 「标记完成」当时顺带写的完成日期也会一起清掉，但仅当它正好等于被撤销那条记录的日期
 // （即确认是我们自动写的）；用户手填的完成日期保留不动。
-router.delete('/checkup-schedule/:item_id/complete', async (req, res) => {
+router.delete('/checkup-schedule/:item_id/complete', (req, res) => serialize(async () => {
   try {
     const { item_id } = req.params;
     const { pregnancy_id } = req.query;
@@ -354,7 +354,7 @@ router.delete('/checkup-schedule/:item_id/complete', async (req, res) => {
     logger.error('checkup-schedule', 'DELETE /:item_id/complete unexpected error', error);
     res.status(500).json({ code: 1001, data: null, message: error.message || '服务器内部错误' });
   }
-});
+}));
 
 // 设置产检实际完成日期
 router.post('/checkup-schedule/schedule-date', async (req, res) => {

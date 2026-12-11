@@ -5,12 +5,33 @@ const fs = require('fs');
 const config = require('./config');
 const { initDb } = require('./db');
 const authMiddleware = require('./middleware/auth');
+const { createLongTaskKeepalive } = require('./middleware/long-task-keepalive');
 const log = require('./logger');
 
 if (config.DATABASE_PATH) {
   const logDir = path.dirname(config.DATABASE_PATH);
   log.init(path.join(logDir, 'logs'));
 }
+
+// stdout 日志（info.log）封顶 —— 这块 logger 管不到：
+// 启动器把本进程的 stdout 重定向到 "${TRIM_PKGVAR}/info.log"，文件由 launcher 持有追加句柄。
+// 所以这里必须用「整份快照到 .1 + 原地截断」，**不能 mv**：
+// mv 会让 launcher 继续往改名后的 inode 写，info.log 从此再也不出现（2026-12-10 真机教训）。
+// 截断的是同一个 inode，追加写会落到新 EOF，安全。
+(function rotateStdoutLog() {
+  const CAP = 5 * 1024 * 1024;
+  const infoLog = process.env.TRIM_PKGVAR ? path.join(process.env.TRIM_PKGVAR, 'info.log') : null;
+  if (!infoLog) return;
+  try {
+    const size = fs.statSync(infoLog).size;
+    if (size < CAP) return;
+    fs.copyFileSync(infoLog, infoLog + '.1');
+    fs.truncateSync(infoLog, 0);
+    log.info(`[日志] info.log 已封顶：${(size / 1048576).toFixed(1)}MB 快照到 info.log.1，info.log 归零`);
+  } catch (e) {
+    try { log.warn(`[日志] info.log 封顶失败：${e.message}（多半是写权限），继续追加`); } catch (_) { /* 日志自身失败不再递归 */ }
+  }
+})();
 
 const app = express();
 
@@ -43,6 +64,26 @@ app.use((req, res, next) => {
   }
   next();
 });
+
+// 预检请求必须在鉴权之前应答。
+// 🔴 真机实测：`OPTIONS /api/v1/pregnancies` 返回 401 —— authMiddleware 在链上更早，
+//    而预检请求按规范**不携带**任何身份头（cors 中间件又只在 dev 模式启用），
+//    于是任何跨源预检都被判成未登录，浏览器看到的报错是「无 CORS 头」，极难定位。
+//    这里只回能力声明、不回任何数据：仍然不允许跨源访问（不发 Access-Control-Allow-Origin）。
+app.use((req, res, next) => {
+  if (req.method !== 'OPTIONS') return next();
+  res.set('Allow', 'GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS');
+  res.set('Access-Control-Allow-Methods', 'GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS');
+  const reqHeaders = req.headers['access-control-request-headers'];
+  if (reqHeaders) res.set('Access-Control-Allow-Headers', String(reqHeaders));
+  res.set('Access-Control-Max-Age', '600');
+  return res.status(204).end();
+});
+
+// 长任务心跳（对抗网关 300s 读超时）：实现在 middleware/long-task-keepalive.js。
+// 🔴 抽出去是为了**能被护栏测到**：心跳写坏时接口仍然回 200、后端也照常干活，
+//    只有客户端那侧收到的是空 body —— 靠手点一次几乎发现不了（见该文件头注释）。
+app.use(createLongTaskKeepalive());
 
 app.use(authMiddleware);
 
@@ -109,19 +150,29 @@ app.use((req, res, next) => {
 app.get('/api/health', (req, res) => {
   // 数据库健康：库损坏又没有可用备份时 status 变 degraded。
   // 目的就是消灭「网关显示健康、日志说就绪，但每个请求都失败」这种假正常。
+  // 路由加载失败同样算 degraded：那是「某块功能整片消失」的另一种假正常。
   let dbHealth = null;
   try { dbHealth = require('./db').getDbHealth(); } catch (e) { /* 数据库尚未就绪 */ }
-  const degraded = !!((dbHealth && dbHealth.ok === false) || (dbHealth && dbHealth.last_save_error));
-  res.json({
+  const degraded = !!((dbHealth && dbHealth.ok === false) || (dbHealth && dbHealth.last_save_error) || failedRoutes > 0);
+  // 🔴 这个路由在鉴权白名单里（网关与探针要免登录查存活），
+  // 但完整信息（pid / 路由数 / 库错误里的本机绝对路径）不该给未认证方。
+  // 未认证只回探针需要的最小集；已认证（网关注入 X-Trim-Userid）才给详情。
+  // 复用网关身份判定（要求 FNOS_SOCKET_PATH 存在且注入 header），别自己再判断一遍
+  const authed = config.APP_MODE !== 'fnos' || getGatewayUser(req).authenticated;
+  const body = {
     status: degraded ? 'degraded' : 'ok',
     version: config.APP_VERSION,
     uptime: Math.floor(process.uptime()),
-    pid: process.pid,
-    requests: requestCount,
-    routes: loadedRoutes,
-    db: dbHealth,
-    memory: Math.round(process.memoryUsage().rss / 1024 / 1024) + 'MB',
-  });
+  };
+  if (authed) {
+    body.pid = process.pid;
+    body.requests = requestCount;
+    body.routes = loadedRoutes;
+    body.routes_failed = failedRoutes;
+    body.db = dbHealth;
+    body.memory = Math.round(process.memoryUsage().rss / 1024 / 1024) + 'MB';
+  }
+  res.json(body);
 });
 
 const staticDir = config.STATIC_DIR;
@@ -139,6 +190,10 @@ function sendIndex(req, res) {
 }
 
 const assetsDir = path.join(staticDir, 'assets');
+
+// catch-all 判断用：带这些扩展名的路径一定是静态文件请求，不该被 SPA 兜底吞成 200。
+// 只在「未命中」时才用（命中的文件由 express.static 正常处理）。
+const STATIC_FILE_RE = /\.(js|mjs|css|map|json|txt|xml|png|jpe?g|gif|svg|webp|ico|bmp|heic|woff2?|ttf|otf|eot|mp4|webm|mov|m4v|mp3|wav|pdf)$/i;
 
 // 缓存策略的唯一真源：express.static 与 gzip 中间件都用它，
 // 避免「压缩过的响应」和「原样响应」拿到两套 Cache-Control。
@@ -183,6 +238,19 @@ function resolveStaticFile(req, res, next) {
   next();
 }
 
+// 基础安全响应头（页面与静态资源）。
+// 媒体/下载接口各自还会设更严的 CSP（no-sniff + sandbox），这里给页面兜底：
+//   · nosniff        —— 禁止浏览器猜 MIME（防止把用户上传内容当脚本执行）
+//   · SAMEORIGIN     —— 不允许被第三方站点用 iframe 嵌套（点击劫持）
+//   · Referrer-Policy —— 跨站时不带完整路径（路径里可能含文件名等线索）
+// 不加 CSP：Vite 产物结构随版本变化，写死一条容易把自己人拦死。
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  next();
+});
+
 // 先解析路径，再尝试 gzip；不命中就直接放行给下面的 express.static
 app.use(resolveStaticFile);
 try {
@@ -211,10 +279,50 @@ if (fs.existsSync(staticDir)) {
   }));
 }
 
-// 模块级变量记录加载成功的路由数
+// 模块级变量记录路由加载结果
+// 🔴 为什么失败数要活到 health 里：路由是逐个 try/catch 挂载的，某个文件里
+//    一个语法错、或它 require 的某个 service 挂了，结果只是**那一整块功能消失**，
+//    进程照常启动、health 照常 200 —— 用户看到的是「备份」按钮点下去报
+//    「接口不存在」。这正是 health 存在的目的要消灭的「假正常」，
+//    所以失败数必须能把 status 压成 degraded，而不是只留一行日志。
 let loadedRoutes = 0;
+let failedRoutes = 0;
 
-app.use((err, req, res, next) => {
+// 🔴 这个处理器**不能在模块级直接 app.use**：Express 的错误中间件只能接住「注册顺序在它之前」
+//    的中间件抛的错，而所有 /api/v1 路由是 start() 里才挂载的（栈位置更靠后）。
+//    原来在模块级就注册了它 ⇒ 路由层抛的错根本到不了这里，落到 Express 默认 finalhandler：
+//    非 production 下会把**完整堆栈 + 本机绝对路径**以 text/html 回给浏览器（实测），
+//    前端 r.json() 直接 SyntaxError；本文件下面新加的 413 / 4xx 文案对路由层也一并失效。
+//    所以这里只定义函数，由 start() 在**所有路由与兜底都挂完之后**再 app.use(errorHandler)。
+function errorHandler(err, req, res, next) {
+  // 🔴 请求体过大（express.json 的 limit）**不是**「服务器内部错误」。
+  // 原来一律吞成 500 + 「服务器内部错误」：用户传一份 60MB 的备份，只看到"内部错误"，
+  // 完全不知道是体积问题、更不知道可以改用「导出到目录」。这里单独说清楚。
+  if (err && (err.status === 413 || err.type === 'entity.too.large')) {
+    log.warn('中间件', `${req.method} ${req.path} 请求体过大`, { reqId: req._reqId });
+    return res.status(413).json({
+      code: 413,
+      data: null,
+      message: '备份文件过大：请改用「导出到目录」（生成目录后走目录导入），或分批导入',
+    });
+  }
+  // 🔴 其余 4xx 同样不是「服务器内部错误」。
+  //   真机实测：POST 一个语法坏掉的 JSON → express.json 抛 `entity.parse.failed`
+  //   （status=400 / statusCode=400），走到这里被统一压成 500「服务器内部错误」；
+  //   前端把它当服务端故障提示，运维也只会去翻服务端异常 —— 实际是请求体写错了。
+  //   凡是 express/上游已经给出 4xx 语义的，按原状态码回，并给可操作的中文文案。
+  const httpStatus = Number(err && (err.status || err.statusCode));
+  if (httpStatus >= 400 && httpStatus < 500) {
+    const isJsonSyntax = err.type === 'entity.parse.failed' || (err instanceof SyntaxError && 'body' in err);
+    const msg = isJsonSyntax
+      ? '请求体不是合法的 JSON，请检查内容后重试'
+      : (config.APP_MODE === 'dev' ? err.message : '请求参数不合法，请检查后重试');
+    log.warn('中间件', `${req.method} ${req.path} 请求不合法(${httpStatus}${isJsonSyntax ? ' JSON语法' : ''})`, {
+      reqId: req._reqId,
+      error: err.message,
+    });
+    return res.status(httpStatus).json({ code: httpStatus, data: null, message: msg });
+  }
   log.error('中间件', `${req.method} ${req.path} 未捕获异常`, {
     reqId: req._reqId,
     error: err.message,
@@ -222,18 +330,145 @@ app.use((err, req, res, next) => {
   });
   const message = config.APP_MODE === 'dev' ? err.message : '服务器内部错误';
   res.status(500).json({ code: 1001, data: null, message });
-});
+}
+
+// ============ 单实例锁 ============
+// 为什么必须在 initDb **之前**：initDb 末尾会 saveDb()。两个实例同时启动时，
+// 后启动的那个用「自己启动时读到的旧快照」写盘，会覆盖正在运行实例尚未落盘的新数据。
+// 而 Unix Socket 的独占要到 listen() 才生效 —— 那时覆盖已经发生了。
+// 锁文件只放 pid，不含任何用户数据；陈旧锁（上次崩溃残留）会自动接管。
+// 🔴 锁必须跟着**库文件**走，不能用 config.DATA_DIR：
+//    DATA_DIR 在没导出 STORAGE_DIR 的环境里会退回 `<安装目录>/server/node/data`
+//    （与 start() 里 dataRoot 的注释同一个坑）。而这道锁保护的是 DATABASE_PATH ——
+//    放在别处会有两种坏结果：① 两个实例各自拿到锁、同时写同一个库（锁形同虚设）；
+//    ② 安装目录只读时 openSync 直接 EACCES，服务起不来（本次改动新增的启动失败面）。
+//    DATA_ROOT 同时是 start() 里「数据权限归一」的根目录，两处共用一份口径（CS-03）。
+const DATA_ROOT = config.DATABASE_PATH ? path.dirname(config.DATABASE_PATH) : config.DATA_DIR;
+const INSTANCE_LOCK = path.join(DATA_ROOT, '.instance.lock');
+let _lockHeld = false;
+
+function acquireInstanceLock() {
+  try { fs.mkdirSync(DATA_ROOT, { recursive: true }); } catch (e) { /* 已存在 */ }
+  const writePid = () => {
+    const fd = fs.openSync(INSTANCE_LOCK, 'w');
+    try { fs.writeFileSync(fd, String(process.pid)); } finally { fs.closeSync(fd); }
+  };
+  try {
+    const fd = fs.openSync(INSTANCE_LOCK, 'wx'); // O_EXCL：已存在则 EEXIST，原子
+    try { fs.writeFileSync(fd, String(process.pid)); } finally { fs.closeSync(fd); }
+    _lockHeld = true;
+    return { ok: true };
+  } catch (e) {
+    if (e.code !== 'EEXIST') {
+      // 锁建不出来 ⇒ 无法保证「只有一个实例在写库」，仍然拒绝启动（fail-closed），
+      // 但必须把 errno 与路径说清楚：原来直接 throw，运维只看得到一句笼统的「启动失败」。
+      log.error('启动', `无法创建实例锁 ${INSTANCE_LOCK}（${e.code || e.message}）：` +
+        '数据目录不可写时无法保证只有一个实例在写库，拒绝启动以免覆盖对方未落盘的数据。' +
+        '请检查该目录的写权限后重试');
+      return { ok: false, pid: 0, reason: 'lock-error', code: e.code };
+    }
+    let pid = 0;
+    try { pid = parseInt(fs.readFileSync(INSTANCE_LOCK, 'utf8').trim(), 10) || 0; } catch (_) { /* 读不到按陈旧处理 */ }
+    let alive = false;
+    let staleWhy = `原 pid=${pid} 已不存在`;
+    if (pid > 0) {
+      try { process.kill(pid, 0); alive = true; }
+      catch (err) { alive = (err.code === 'EPERM'); }
+    }
+    // 🔴 断电/SIGKILL 后重启，pid 空间会从头分配：锁里那个 pid 很可能被**别的进程**占着，
+    //    `kill(pid, 0)` 说「活着」，于是应用拒绝启动、界面只显示服务异常 ——
+    //    用户什么也没做错，却得 SSH 上来删锁。判据：锁文件写在**本次开机之前**，
+    //    那它不可能属于一个活着的进程（btime 只在 Linux 有；读不到就退回纯 pid 判断）。
+    if (alive && lockPredatesBoot()) {
+      log.warn('启动', `实例锁写于本次开机之前，pid=${pid} 已被其它进程占用 ⇒ 按陈旧锁接管`);
+      alive = false;
+      staleWhy = `锁写于本次开机之前（pid=${pid} 已被其它进程占用）`;
+    }
+    if (alive) return { ok: false, pid };
+    writePid(); // 陈旧锁：接管
+    _lockHeld = true;
+    log.warn('启动', `接管陈旧实例锁（${staleWhy}）`);
+    return { ok: true, stale: pid };
+  }
+}
+
+function releaseInstanceLock() {
+  if (!_lockHeld) return;
+  try {
+    const cur = parseInt(fs.readFileSync(INSTANCE_LOCK, 'utf8').trim(), 10);
+    if (cur === process.pid) fs.unlinkSync(INSTANCE_LOCK);
+  } catch (e) { /* 删不掉就留着，下次按陈旧锁接管 */ }
+  _lockHeld = false;
+}
+
+/** 锁文件的 mtime 早于本次开机时间 ⇒ 一定是上次开机残留（读不到 btime 时返回 false）。 */
+function lockPredatesBoot() {
+  try {
+    const m = /^btime\s+(\d+)/m.exec(fs.readFileSync('/proc/stat', 'utf8'));
+    if (!m) return false;
+    const bootMs = Number(m[1]) * 1000;
+    if (!Number.isFinite(bootMs) || bootMs <= 0) return false;
+    // 留 60 秒余量：锁可能正好写在开机过程里，别把自己判成陈旧
+    return fs.statSync(INSTANCE_LOCK).mtimeMs < bootMs - 60000;
+  } catch (e) {
+    return false;
+  }
+}
 
 async function start() {
+  const lock = acquireInstanceLock();
+  if (!lock.ok) {
+    if (lock.reason === 'lock-error') {
+      // 具体原因（errno + 路径）上面已经写进日志了，这里别再套一层笼统文案。
+      process.exit(1);
+    }
+    // 拒绝启动而不是"先跑起来看看"：此刻对方的数据可能还没落盘，
+    // 再跑一次 initDb 就会把旧快照写回去。
+    log.error('启动', `已有实例在运行（pid=${lock.pid}），拒绝启动以免覆盖对方未落盘的数据。` +
+      `若确认没有实例在运行，删除 ${INSTANCE_LOCK} 后重试`);
+    process.exit(1);
+  }
   log.startup('数据库初始化开始...');
   await initDb();
   log.startup('数据库初始化完成');
+
+  // 日记插图的孤儿文件：上传成功但正文没保存（写到一半关掉），库里没有任何引用，
+  // 删除日记的清理动作永远够不到它。只收 24 小时前的图片，正在写的草稿图不会被扫走。
+  try {
+    const r = require('./services/diary-images').pruneOrphans(require('./db'));
+    if (r.removed) log.startup(`日记插图清理：${r.removed} 个未引用文件已删除（扫描 ${r.scanned}）`);
+  } catch (e) {
+    log.warn('启动', `日记插图清理失败（不影响启动）: ${e.message}`);
+  }
+
+  // 老数据权限归一（0700/0600）：早期包留在设备上的照片、PDF、data/\*.json
+  // 仍是 700（带执行位），而备份会把源文件 mode 原样搬走（copyFileSync 的行为），
+  // 于是「备份里的配置文件是 775」也是同一个根因。这里按版本跑一次，见 services/data-perms.js。
+  // ⚠️ 放在 initDb 之后：库文件本身已经由落盘路径 chmod 过，这里只是补齐历史遗留。
+  try {
+    // ⚠️ 根目录取**库文件所在目录**，不要取 config.DATA_DIR：
+    //    DATA_DIR 在没导出 STORAGE_DIR 的环境里会退回 `<安装目录>/server/node/data`
+    //    （沙箱启动时就踩到了：迁移扫了个空目录，真正的数据一个没动，还写了个 marker
+    //    说自己「跑过了」）。库文件在哪儿，数据就在哪儿。
+    //    🔴 口径与实例锁共用同一个 DATA_ROOT（模块级），别在这里再写一遍判据。
+    const dataRoot = DATA_ROOT;
+    const r = require('./services/data-perms').normalizeDataPerms({
+      root: dataRoot,
+      version: config.APP_VERSION,
+      log,
+    });
+    if (r.skipped) log.startup(`数据权限归一：跳过（${r.reason}）`);
+    else log.startup(`数据权限归一：${r.files} 个文件 / ${r.dirs} 个目录，修正 ${r.changed} 项`, r);
+  } catch (e) {
+    log.warn('权限', `数据权限归一失败（不影响启动）: ${e.message}`);
+  }
 
   // 路由加载必须在数据库初始化之后，否则调度器会在 DB 就绪前执行
   const routes = [
     './routes/pregnancy',
     './routes/checkup',
     './routes/daily-record',
+    './routes/postpartum',
     './routes/contraction',
     './routes/photo',
     './routes/diary',
@@ -255,7 +490,7 @@ async function start() {
   ];
 
   loadedRoutes = 0;
-  let failedRoutes = 0;
+  failedRoutes = 0;
 
   routes.forEach(routePath => {
     try {
@@ -269,8 +504,44 @@ async function start() {
     }
   });
 
+  // 未知的 /api 路径必须是 JSON 404，**不能**落到下面的 SPA 兜底。
+  // 🔴 真机实测：`GET /api/v1/no-such-endpoint` 命中 `app.get('*')` ⇒ 返回 index.html
+  //    （200 + text/html）。前端 `fetch().then(r => r.json())` 直接抛 SyntaxError，
+  //    排查时看到的是「JSON 解析失败」，完全联想不到「接口根本不存在」；
+  //    带内容协商的客户端（curl/脚本）也会把 HTML 当成正常响应。
+  app.use('/api', (req, res) => {
+    res.status(404).json({
+      code: 404,
+      data: null,
+      message: `接口不存在: ${req.method} ${req.originalUrl.split('?')[0]}`,
+    });
+  });
+
   // 所有/api/v1路由加载完成后，再注册catch-all路由，避免拦截API请求
-  app.get('*', sendIndex);
+  //
+  // 🔴 只有「看起来是页面路由」才回 index.html（2026-12-08 巡检修）：
+  //    原来 `app.get('*', sendIndex)` 把**任何**未命中的 GET 都回 200 + index.html，
+  //    包括 `/assets/nope-123.js` 这种明确是静态文件的路径。真机实测：
+  //    `GET /assets/nope-123.js` → 200 text/html 3376 B。后果有两层：
+  //      ① 部署漏了文件 / 前端引用了已被 prune 的 chunk 时，浏览器拿到 HTML 当脚本，
+  //         报的是「Unexpected token '<'」，完全指不到「这个文件不存在」；
+  //      ② 任何探针/监控看到的都是 200，属于典型的「假正常」——这正是本仓库最想消灭的东西。
+  //    判据：`/assets/` 下的路径或带静态扩展名的未命中请求，回 404 JSON；无扩展名的路径
+  //    （/#/album 的 history 形式 `/album`）仍回 index.html，SPA 行为不变。
+  app.get('*', (req, res) => {
+    const p = req.path || '';
+    if (p.startsWith('/assets/') || STATIC_FILE_RE.test(p)) {
+      return res.status(404).json({
+        code: 404, data: null, message: `静态资源不存在: ${p}`,
+      });
+    }
+    return sendIndex(req, res);
+  });
+
+  // 🔴 全局错误处理必须是**最后**挂的一个：见 errorHandler 上方的注释。
+  //    放在这里（路由 / /api 404 / SPA 兜底都挂完之后）才能同时接住
+  //    body-parser 的 413/400 与路由层抛出的错。
+  app.use(errorHandler);
 
   log.startup(`路由加载完成: ${loadedRoutes}/${routes.length} 成功, ${failedRoutes} 失败`);
 
@@ -288,8 +559,17 @@ async function start() {
   }
 
   const server = app.listen(socketPath, () => {
-    // 确保网关反向代理（可能以不同用户运行）可连接
-    try { fs.chmodSync(socketPath, 0o666); } catch (e) { log.startup('chmod socket 失败:', e.message); }
+    // 🔴 收成 0600：这个 socket 没有第二层校验（应用只信网关注入的 X-Trim-* 头），
+    //    谁能连上谁就能自封管理员。原来给 0666，于是 NAS 上**任何本地账号**
+    //    都能 `curl --unix-socket app.sock -H 'X-Trim-Isadmin: true'` 拿到管理员视图
+    //    （真机已实测成功，见 docs/device-validation-2026-12-07.md §8.4）。
+    // 【为什么 0600 不会把网关挡掉】网关侧不是以 www-data 直连的：
+    //    真机上同机的 babycare `srwxr-xr-x`、xfb 与 fn-appstores-client `srw-rw----`
+    //    （组也不是 www-data）都能正常工作 ⇒ 连过来的对端是 root 或应用自身 uid，
+    //    二者都在 0600 的允许范围内。若哪天网关改成以别的用户连，页面会整体 502，
+    //    届时改这里的 mode 即可（设 PJ_SOCKET_MODE 环境变量可临时放宽，便于排障）。
+    const mode = parseInt(process.env.PJ_SOCKET_MODE || '', 8) || 0o600;
+    try { fs.chmodSync(socketPath, mode); } catch (e) { log.startup('chmod socket 失败: ' + e.message); }
     log.startup('服务启动成功 (Unix Socket / 统一网关)', {
       socket: socketPath,
       mode: config.APP_MODE,
@@ -348,6 +628,8 @@ function flushAndExit(signal) {
 }
 process.on('SIGTERM', () => flushAndExit('SIGTERM'));
 process.on('SIGINT', () => flushAndExit('SIGINT'));
+// 正常退出、process.exit()、崩溃终止都会走到这里（同步回调，可做文件操作）
+process.on('exit', () => { try { releaseInstanceLock(); } catch (e) { /* 退出路径不再抛 */ } });
 
 // ============ 网关用户身份读取（仅在 FNOS_SOCKET_PATH 存在时信任 X-Trim-* Header） ============
 function getGatewayUser(req) {

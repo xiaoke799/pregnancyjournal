@@ -3,6 +3,7 @@ const router = express.Router();
 const db = require('../db');
 const config = require('../config');
 const rollup = require('../services/daily-rollup');
+const { serialize } = require('../services/write-queue');
 
 router.post('/fetal-movements/sessions', async (req, res) => {
   try {
@@ -50,7 +51,9 @@ router.get('/fetal-movements/sessions/:id', async (req, res) => {
   }
 });
 
-router.put('/fetal-movements/sessions/:id', async (req, res) => {
+// 🔴 整个写 handler 走串行队列（含 try/catch）：读会话 → 重算 total_count → 写回，
+// 中间有多个 await 让出，与「记录胎动」交错时会把计数算少（见 write-queue.js）。
+router.put('/fetal-movements/sessions/:id', (req, res) => serialize(async () => {
   try {
     const existing = await db.queryOne('SELECT * FROM fetal_movement_session WHERE id = ?', [req.params.id]);
     if (!existing) return res.json({ code: 1001, data: null, message: '会话不存在' });
@@ -60,8 +63,10 @@ router.put('/fetal-movements/sessions/:id', async (req, res) => {
       [req.params.id]
     );
     const total_count = countResult.count;
+    // 🔴 结束时间只写一次（COALESCE）：重复「结束」不能把会话越拉越长，
+    // 否则当天的胎动汇总时长会被重试/重放改大。
     await db.run(
-      `UPDATE fetal_movement_session SET end_time = ?, total_count = ? WHERE id = ?`,
+      `UPDATE fetal_movement_session SET end_time = COALESCE(end_time, ?), total_count = ? WHERE id = ?`,
       [now, total_count, req.params.id]
     );
     // 「结束计数」= 这次胎动记录真正生效的时刻：把当天所有会话汇总写回 daily_record，
@@ -73,9 +78,11 @@ router.put('/fetal-movements/sessions/:id', async (req, res) => {
   } catch (e) {
     res.json({ code: 1001, data: null, message: e.message });
   }
-});
+}));
 
-router.post('/fetal-movements/sessions/:id/kicks', async (req, res) => {
+// 🔴 begin/commit/rollback 必须在**同一个队列任务**里：若 rollback 留在外层 catch，
+// 它会在下一个 microtask 执行，那时队列可能已经放了下一个请求进来 ⇒ 回滚掉别人的事务。
+router.post('/fetal-movements/sessions/:id/kicks', (req, res) => serialize(async () => {
   try {
     const session = await db.queryOne('SELECT * FROM fetal_movement_session WHERE id = ?', [req.params.id]);
     if (!session) return res.json({ code: 1001, data: null, message: '会话不存在' });
@@ -106,7 +113,7 @@ router.post('/fetal-movements/sessions/:id/kicks', async (req, res) => {
     db.rollbackTransaction();
     res.json({ code: 1001, data: null, message: e.message });
   }
-});
+}));
 
 router.get('/fetal-movements/sessions/:id/kicks', async (req, res) => {
   try {

@@ -6,6 +6,7 @@ const rollup = require('../services/daily-rollup');
 // 时间归一入口：`contraction.start_time/end_time` 历史上混着 'HH:MM:SS'（自动计时）
 // 与 ISO（早期手动补记原样落库）两种写法，所有解析都必须过这里（详见该文件注释）。
 const { toHmsLocal, hmsDiffSeconds } = require('../services/hms-time');
+const { serialize } = require('../services/write-queue');
 
 /**
  * 按明细重算会话汇总（`avg_duration` / `avg_interval` 都是**秒**）。
@@ -51,8 +52,12 @@ function refreshSessionAggregate(sessionId, endTime) {
   const avg_duration = total_count > 0 ? Math.round(total_duration / total_count) : null;
   const avg_interval = interval_count > 0 ? Math.round(total_interval / interval_count) : null;
   if (endTime) {
+    // 🔴 `COALESCE(end_time, ?)`：**结束时间只写一次**。
+    // 原来是无条件覆盖：前端重试 / 用户再点一次「结束」/ 请求重放，都会把 end_time
+    // 改成当下的时刻 —— 一个 20:00 结束的会话在 22:00 再结束一次就凭空长了两小时，
+    // 连带当天的「宫缩持续时长」一起错。
     db.run(
-      `UPDATE contraction_session SET end_time = ?, total_count = ?, avg_duration = ?, avg_interval = ? WHERE id = ?`,
+      `UPDATE contraction_session SET end_time = COALESCE(end_time, ?), total_count = ?, avg_duration = ?, avg_interval = ? WHERE id = ?`,
       [endTime, total_count, avg_duration, avg_interval, sessionId]
     );
   } else {
@@ -110,7 +115,9 @@ router.get('/contractions/sessions/:id', async (req, res) => {
   }
 });
 
-router.put('/contractions/sessions/:id', async (req, res) => {
+// 🔴 与「记一条宫缩」共用串行队列：refreshSessionAggregate 是读全表→算→写回，
+// 与并发 INSERT 交错会算少条数 / 写错平均时长（见 write-queue.js）。
+router.put('/contractions/sessions/:id', (req, res) => serialize(async () => {
   try {
     const existing = await db.queryOne('SELECT * FROM contraction_session WHERE id = ?', [req.params.id]);
     if (!existing) return res.json({ code: 1001, data: null, message: '会话不存在' });
@@ -126,9 +133,12 @@ router.put('/contractions/sessions/:id', async (req, res) => {
   } catch (e) {
     res.json({ code: 1001, data: null, message: e.message });
   }
-});
+}));
 
-router.post('/contractions/sessions/:id/contractions', async (req, res) => {
+// 🔴 start/end/manual 都是「读进行中的宫缩 → 更新它 → 插入新一条 → 重算汇总」的
+// 读-改-写链路，中间有多个 await 让出。快速连点（或自动重试）不串行化会插入重复行、
+// 把同一条 activeContraction 结束两次，平均时长/间隔随之失真。
+router.post('/contractions/sessions/:id/contractions', (req, res) => serialize(async () => {
   try {
     const { action, start_time, end_time } = req.body;
     const session = await db.queryOne('SELECT * FROM contraction_session WHERE id = ?', [req.params.id]);
@@ -236,7 +246,7 @@ router.post('/contractions/sessions/:id/contractions', async (req, res) => {
   } catch (e) {
     res.json({ code: 1001, data: null, message: e.message });
   }
-});
+}));
 
 router.get('/contractions/sessions/:id/contractions', async (req, res) => {
   try {

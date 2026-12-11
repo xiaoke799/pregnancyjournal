@@ -14,22 +14,33 @@ const { MIME_BY_EXT } = require('../services/media-types');
 const heic = require('../services/heic');
 const pathGuard = require('../services/path-guard');
 const reportMeta = require('../services/report-meta');
+const { paging } = require('../services/paging');
+const { moveFileSync } = require('../services/fs-move');
+// 🔴 多语句「读-改-写」共用进程内写队列，见 services/write-queue.js / CS-26
+const { serialize } = require('../services/write-queue');
 
 const ALLOWED_PHOTO_MIMES = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif', 'image/heic', 'image/heif', 'application/pdf'];
 const PHOTO_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.heic', '.heif', '.pdf'];
 
 // 上传临时目录：放到持久化数据目录，避免写入应用安装目录（升级会丢 / 可能只读）
-const UPLOAD_TMP_DIR = path.join(config.DATA_DIR, 'uploads');
-try { if (!fs.existsSync(UPLOAD_TMP_DIR)) fs.mkdirSync(UPLOAD_TMP_DIR, { recursive: true }); } catch (e) { /* 运行时再建 */ }
+// ⚠️ 临时目录必须与历史用户数据目录 `uploads/` 分开：后者可能混有老版本的照片，绝不能盲清；
+// 而这里的内容每次成功上传后都会被 rename 走，剩下的一定是中断/异常残留，可在启动时清空。
+const UPLOAD_TMP_DIR = path.join(config.DATA_DIR, '.upload-tmp');
+try {
+  if (!fs.existsSync(UPLOAD_TMP_DIR)) fs.mkdirSync(UPLOAD_TMP_DIR, { recursive: true });
+  fs.chmodSync(UPLOAD_TMP_DIR, 0o700); // 临时文件同样是孕期照片
+} catch (e) { /* 运行时再建 */ }
 
 // 手机端常见：mimetype 为空或 application/octet-stream，此时按扩展名兜底判断，避免误拒
 function _isAllowedUpload(file, allowedMimes, allowedExts) {
   const mime = ((file && file.mimetype) || '').toLowerCase();
+  const ext = path.extname((file && file.originalname) || '').toLowerCase();
+  // 🔴 扩展名先卡（mimetype 由客户端 multipart header 决定，谁都能写成 image/png）：
+  // 只看 mime 的话，`evil.html` / `x.svg` 能冒充照片或报告传进来，
+  // 落盘后按扩展名回传 text/html —— nosniff 不阻止 HTML 渲染，等于同源脚本执行点。
+  if (!allowedExts.includes(ext)) return false;
   if (allowedMimes.includes(mime)) return true;
-  if (!mime || mime === 'application/octet-stream' || mime === 'image/jpg' || mime === 'image/heif') {
-    const ext = path.extname((file && file.originalname) || '').toLowerCase();
-    return allowedExts.includes(ext);
-  }
+  if (!mime || mime === 'application/octet-stream' || mime === 'image/jpg' || mime === 'image/heif') return true;
   return false;
 }
 
@@ -191,16 +202,16 @@ router.post('/checkups', async (req, res) => {
 
 router.get('/checkups', async (req, res) => {
   try {
-    const { pregnancy_id, page = 1, page_size = 20 } = req.query;
-    logger.info('checkup', `GET /checkups - pregnancy_id=${pregnancy_id}, page=${page}, size=${page_size}`);
-    const offset = (parseInt(page) - 1) * parseInt(page_size);
+    const { pregnancy_id } = req.query;
+    const pg = paging(req.query);
+    logger.info('checkup', `GET /checkups - pregnancy_id=${pregnancy_id}, page=${pg.page}, size=${pg.pageSize}`);
     let where = 'WHERE 1=1';
     const params = [];
     if (pregnancy_id) { where += ' AND pregnancy_id = ?'; params.push(pregnancy_id); }
     const total = await db.queryOne(`SELECT COUNT(*) as count FROM prenatal_checkup ${where}`, params);
-    const rows = await db.queryAll(`SELECT * FROM prenatal_checkup ${where} ORDER BY checkup_date DESC LIMIT ? OFFSET ?`, [...params, parseInt(page_size), offset]);
+    const rows = await db.queryAll(`SELECT * FROM prenatal_checkup ${where} ORDER BY checkup_date DESC LIMIT ? OFFSET ?`, [...params, pg.limit, pg.offset]);
     logger.info('checkup', `GET /checkups - found ${rows.length} records, total=${total.count}`);
-    res.json({ code: 0, data: { list: rows, items: rows, total: total.count, page: parseInt(page), page_size: parseInt(page_size) }, message: 'success' });
+    res.json({ code: 0, data: { list: rows, items: rows, total: total.count, page: pg.page, page_size: pg.pageSize }, message: 'success' });
   } catch (e) {
     logger.error('checkup', `GET /checkups error: ${e.message}`);
     res.json({ code: 1001, data: null, message: e.message });
@@ -248,7 +259,7 @@ router.put('/checkups/:id', async (req, res) => {
   }
 });
 
-router.delete('/checkups/:id', async (req, res) => {
+router.delete('/checkups/:id', (req, res) => serialize(async () => {
   try {
     logger.info('checkup', `DELETE /checkups/${req.params.id}`);
     const existing = await db.queryOne('SELECT id FROM prenatal_checkup WHERE id = ?', [req.params.id]);
@@ -267,7 +278,7 @@ router.delete('/checkups/:id', async (req, res) => {
     logger.error('checkup', `DELETE /checkups/:id error: ${e.message}`);
     res.json({ code: 1001, data: null, message: e.message });
   }
-});
+}));
 
 router.post('/checkups/:id/photos', uploadSingle('file'), async (req, res) => {
   try {
@@ -286,7 +297,10 @@ router.post('/checkups/:id/photos', uploadSingle('file'), async (req, res) => {
     if (!fs.existsSync(checkupDir)) fs.mkdirSync(checkupDir, { recursive: true });
     const destPath = path.join(checkupDir, filename);
     _ensureDir(config.PHOTOS_DIR);
-    fs.renameSync(req.file.path, destPath);
+    // 跨挂载点时 rename 会 EXDEV（PHOTOS_DIR 被指到另一块盘）→ 由 moveFileSync 降级为复制
+    moveFileSync(req.file.path, destPath);
+    // 产检报告/照片是孕期隐私：落盘后收紧权限（Linux 生效，Windows 静默）
+    try { fs.chmodSync(destPath, 0o600); } catch (e) { /* ignore */ }
     // HEIC/HEIF：浏览器解不开，转成同名 .jpg 供显示（原图保留不删；失败不阻断上传）
     let photoPath = destPath;
     if (heic.isHeicFile(destPath)) {
@@ -488,11 +502,17 @@ router.post('/checkups/:id/reports', uploadSingle('file'), async (req, res) => {
       try { fs.unlinkSync(req.file.path); } catch (e) {}
       return res.json({ code: 1001, data: null, message: 'PDF 文件内容无效，请确认是完整的 PDF 文档' });
     }
-    const filename = uuidv4() + ext;
+    // 🔴 2026-12-11：落盘名改为可读（项目/分类 + 日期 + 原文件名 + 随机后缀）。
+    //    原来是裸 uuid —— 库里的 filename 是原名，但用户在 NAS/备份里只看到 uuid，
+    //    完全认不出哪张图属于哪个产检项目（用户反馈原话）。
+    const filename = reportMeta.buildStoredName(req.file.originalname, sub_item || report_category, ext);
     const reportDir = path.join(CHECKUP_BASE, req.params.id, 'reports');
     if (!fs.existsSync(reportDir)) fs.mkdirSync(reportDir, { recursive: true });
     const destPath = path.join(reportDir, filename);
-    fs.renameSync(req.file.path, destPath);
+    // 跨挂载点时 rename 会 EXDEV（同上）
+    moveFileSync(req.file.path, destPath);
+    // 产检报告/照片是孕期隐私：落盘后收紧权限（Linux 生效，Windows 静默）
+    try { fs.chmodSync(destPath, 0o600); } catch (e) { /* ignore */ }
     staged.push(destPath);
     // HEIC/HEIF 报告：转成 JPEG 再入库（否则浏览器显示不出来；转码失败保留原图，不阻断上传）
     let reportPath = destPath;
@@ -504,7 +524,9 @@ router.post('/checkups/:id/reports', uploadSingle('file'), async (req, res) => {
       const conv = await heic.convertToJpeg(destPath);
       if (conv.ok) {
         reportPath = conv.jpegPath;
-        reportName = path.basename(reportPath);
+        // 🔴 2026-12-11：展示名不能再用盘名（`项目_日期_原名_随机8位.jpg`）。
+        //    那是给人认盘用的，带随机后缀；界面/下载名要回到用户的原名，只换扩展名。
+        reportName = reportMeta.displayNameAfterConvert(req.file.originalname, '.jpg');
         reportType = 'jpg';
         reportMime = 'image/jpeg';
         try { reportSize = fs.statSync(reportPath).size; } catch (e) {}
@@ -570,6 +592,10 @@ router.get('/checkups/reports/:id/download', async (req, res) => {
     res.setHeader('Content-Type', meta.mime);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    // 兜底：历史数据/手工放进 NAS 的可执行文档，也不许以页面身份打开
+    if (/\.(svgz?|html?|xhtml|xml|js|mjs)$/i.test(resolvedPath)) {
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    }
     // 私人医疗报告不该被共享缓存存一年；删除后仍命中旧缓存也不合适。
     res.setHeader('Cache-Control', 'private, max-age=3600');
     res.sendFile(resolvedPath);
@@ -664,10 +690,13 @@ router.post('/checkups/:id/reports/from-nas', async (req, res) => {
     if (ext.toLowerCase() === '.pdf' && !reportMeta.isRealPdf(normalized)) {
       return res.json({ code: 1001, data: null, message: 'PDF 文件内容无效，请确认是完整的 PDF 文档' });
     }
-    const filename = uuidv4() + ext;
+    // 与 /reports 同一份可读落盘名口径（2026-12-11），别让「NAS 导入」这批继续是裸 uuid
+    const filename = reportMeta.buildStoredName(path.basename(nas_path), sub_item || report_category, ext);
     const destPath = path.join(REPORTS_DIR, filename);
     _ensureDir(REPORTS_DIR);
     fs.copyFileSync(normalized, destPath);
+    // 产检报告/照片是孕期隐私：落盘后收紧权限（Linux 生效，Windows 静默）
+    try { fs.chmodSync(destPath, 0o600); } catch (e) { /* ignore */ }
     staged.push(destPath);
     const mimeMap = MIME_BY_EXT; // MIME 映射统一来自 services/media-types
     // HEIC/HEIF 报告：转成 JPEG 再入库（否则浏览器显示不出来；转码失败保留原图，不阻断导入）
@@ -680,7 +709,8 @@ router.post('/checkups/:id/reports/from-nas', async (req, res) => {
       const conv = await heic.convertToJpeg(destPath);
       if (conv.ok) {
         reportPath = conv.jpegPath;
-        reportName = path.basename(reportPath);
+        // 同一口径：展示名回原名（只换扩展名），盘名仍是上面 buildStoredName 的产物
+        reportName = reportMeta.displayNameAfterConvert(path.basename(nas_path), '.jpg');
         reportType = 'jpg';
         reportMime = 'image/jpeg';
         try { reportSize = fs.statSync(reportPath).size; } catch (e) {}

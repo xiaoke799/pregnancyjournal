@@ -187,6 +187,7 @@ function makeThumbnail(srcPath, { maxSide = MAX_SIDE, quality = QUALITY } = {}) 
     const out = jpegLib.encode({ data: small, width: sw, height: sh }, quality).data;
     const dest = thumbPathFor(srcPath);
     fs.writeFileSync(dest, out);
+    try { fs.chmodSync(dest, 0o600); } catch (e) { /* 缩略图也是隐私 */ }
     logger.debug('缩略图', `生成 ${path.basename(dest)} (${sw}x${sh}, ${(out.length / 1024) | 0}KB)`);
     return dest;
   } catch (e) {

@@ -9,6 +9,10 @@ const router = express.Router();
 const db = require('../db');
 const config = require('../config');
 const dosePlan = require('../services/dose-plan-service');
+// 🔴 事务与 commit/rollback 必须在同一个队列任务里（见 write-queue.js）：
+// await db.run 会让出 microtask，并发请求进来时 beginTransaction 直接抛错，
+// 外层 catch 的 rollback 会把前一个请求未提交的事务一起回滚。
+const { serialize } = require('../services/write-queue');
 
 const KINDS = ['medication', 'supplement'];
 const FREQS = ['daily', 'interval2', 'weekdays'];
@@ -116,7 +120,7 @@ router.get('/dose-plans', async (req, res) => {
   }
 });
 
-router.post('/dose-plans', async (req, res) => {
+router.post('/dose-plans', (req, res) => serialize(async () => {
   try {
     const { pregnancy_id } = req.body || {};
     if (!pregnancy_id) return fail(res, '缺少必要参数pregnancy_id');
@@ -150,9 +154,9 @@ router.post('/dose-plans', async (req, res) => {
     db.rollbackTransaction();
     return fail(res, error.message);
   }
-});
+}));
 
-router.put('/dose-plans/:id', async (req, res) => {
+router.put('/dose-plans/:id', (req, res) => serialize(async () => {
   try {
     const { id } = req.params;
     const existing = await db.queryOne('SELECT * FROM dose_plan WHERE id = ?', [id]);
@@ -194,9 +198,9 @@ router.put('/dose-plans/:id', async (req, res) => {
     db.rollbackTransaction();
     return fail(res, error.message);
   }
-});
+}));
 
-router.delete('/dose-plans/:id', async (req, res) => {
+router.delete('/dose-plans/:id', (req, res) => serialize(async () => {
   try {
     const { id } = req.params;
     const existing = await db.queryOne('SELECT id FROM dose_plan WHERE id = ?', [id]);
@@ -213,7 +217,7 @@ router.delete('/dose-plans/:id', async (req, res) => {
     db.rollbackTransaction();
     return fail(res, error.message);
   }
-});
+}));
 
 // ============ 今日待办 ============
 router.get('/dose-today', async (req, res) => {
@@ -234,7 +238,7 @@ router.get('/dose-today', async (req, res) => {
 });
 
 // ============ 打卡 / 撤销 ============
-router.post('/dose-checkins', async (req, res) => {
+router.post('/dose-checkins', (req, res) => serialize(async () => {
   try {
     const { pregnancy_id, plan_id, date } = req.body || {};
     if (!pregnancy_id || !plan_id) return fail(res, '缺少必要参数pregnancy_id或plan_id');
@@ -262,9 +266,9 @@ router.post('/dose-checkins', async (req, res) => {
     db.rollbackTransaction();
     return fail(res, error.message);
   }
-});
+}));
 
-router.delete('/dose-checkins', async (req, res) => {
+router.delete('/dose-checkins', (req, res) => serialize(async () => {
   try {
     const { plan_id, date } = req.query;
     if (!plan_id) return fail(res, '缺少plan_id参数');
@@ -277,6 +281,6 @@ router.delete('/dose-checkins', async (req, res) => {
     db.rollbackTransaction();
     return fail(res, error.message);
   }
-});
+}));
 
 module.exports = router;

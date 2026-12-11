@@ -252,7 +252,8 @@ function getDailyRepresentative(pregnancyId, startDate, endDate) {
   return out;
 }
 
-/** 当天会话明细（给记录页展示「每次会话」用，只读） */function getSessionDetail(pregnancyId, date) {
+/** 当天会话明细（给记录页展示「每次会话」用，只读） */
+function getSessionDetail(pregnancyId, date) {
   const dateStr = date || config.localToday();
   const fm = db.queryAll(
     `SELECT id, start_time, end_time, total_count FROM fetal_movement_session

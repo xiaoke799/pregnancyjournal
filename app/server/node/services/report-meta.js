@@ -148,8 +148,58 @@ function contentDisposition(name, inline) {
   return `${inline ? 'inline' : 'attachment'}; filename="${ascii}"; filename*=UTF-8''${rfc5987(clean)}`;
 }
 
+/**
+ * 检查单在盘上的文件名（2026-12-11 用户反馈后新增）。
+ *
+ * 反馈原话：「产检记录中，添加图片后……上传后的图片名称没有对应改变。」
+ * 库里的 `filename` 一直是原文件名，但**落盘名是裸 uuid** —— 在 NAS 或备份目录里
+ * 只看得到 `3f2a9c….jpg`，认不出哪张是哪个产检项目的。这里把可读信息带进盘名：
+ *   `<项目/分类>_<YYYYMMDD>_<原文件名主体>_<8位随机><扩展名>`
+ * 8 位随机后缀负责唯一性（同名、同项目、同一天重复上传不会互相覆盖）；
+ * 可读前缀只给人看，**不参与任何判定**，所以清洗够狠也不影响功能。
+ * 中文一律保留：NAS 是 Linux + UTF-8，之前 decodeUploadFilename 已经在治乱码。
+ */
+function buildStoredName(originalName, label, ext) {
+  const rawExt = String(ext || path.extname(String(originalName || '')) || '').toLowerCase();
+  const safeExt = /^\.[a-z0-9]{1,6}$/.test(rawExt) ? rawExt : '';
+  const decoded = decodeUploadFilename(String(originalName || ''));
+  const baseRaw = path.basename(decoded, path.extname(decoded));
+  const clean = (s, max) => String(s || '')
+    .replace(/[\u0000-\u001f\u007f/\\:*?"<>|]/g, '') // 路径分隔符 + Windows 非法字符
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max);
+  const tag = clean(label, 16) || '报告';
+  const name = clean(baseRaw, 28) || 'image';
+  const d = new Date();
+  const p2 = (n) => String(n).padStart(2, '0');
+  const ymd = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}`;
+  const rand = require('crypto').randomBytes(4).toString('hex');
+  return `${tag}_${ymd}_${name}_${rand}${safeExt}`;
+}
+
+/**
+ * HEIC 转 JPEG 后，**展示/下载用的文件名**（2026-12-11 用户反馈二修）。
+ *
+ * 反馈原话：「上传后的图片名称没有对应改变」。第一版只解决了落盘名可读，
+ * 但 HEIC 这条路径当时把 `filename` 直接改成了 `path.basename(jpegPath)`
+ * —— 那是 `buildStoredName` 生成的 `项目_日期_原名_8位随机.jpg`，
+ * 于是**只有 HEIC 上传的检查单，界面上显示的名字带一串随机后缀、后缀也不是用户的原名**；
+ * 同一个子项里 JPG 显示原名、HEIC 显示乱名，看起来就是"名称对不上"。
+ * 现在统一：展示名 = 原文件名主体 + 新扩展名（用户上传叫 IMG_1234.HEIC，界面就是 IMG_1234.jpg）。
+ * 盘名是否可读由 buildStoredName 单独负责，两者不再互相污染。
+ */
+function displayNameAfterConvert(originalName, newExt) {
+  const decoded = decodeUploadFilename(String(originalName || ''));
+  const rawExt = String(newExt || '');
+  const safeExt = /^\.[a-z0-9]{1,6}$/.test(rawExt.toLowerCase()) ? rawExt.toLowerCase() : '';
+  const base = path.basename(decoded, path.extname(decoded)).trim() || 'image';
+  return base + safeExt;
+}
+
 module.exports = {
   IMAGE_EXTS, INLINE_MIMES,
   classifyReport, canInline, reportFileSize, normalizeReportRow,
   isRealPdf, safeFilename, contentDisposition, decodeUploadFilename,
+  buildStoredName, displayNameAfterConvert,
 };

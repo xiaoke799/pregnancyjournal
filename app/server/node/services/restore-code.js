@@ -1,0 +1,144 @@
+/**
+ * 恢复码：恢复/导入前的「二次确认」，防的是**误点**，不是防人。
+ *
+ * 为什么不是管理员闸门（2026-12-07 定版）：
+ *   家里共用同一个 NAS，谁都不是外人；真正的事故形态是「手滑点了恢复，整库被旧备份盖掉」。
+ *   所以把闸门从「身份」换成「口令」——任何账号只要输对恢复码就能恢复，但没人会手滑输对。
+ *
+ * 存的是 `sha256(salt + code)`，不存明文：`app_config` 会随备份一起被导出，
+ *   明文口令跟着备份包流出去，等于把「确认」变成「自动通过」。
+ *   盐是固定串（不是密钥）：这里防的是「读备份包直接看到码」，不是防离线爆破。
+ *
+ * fail-closed：**没设过恢复码就一律不许恢复**。否则「还没设码」会变成最容易被误触的窗口期。
+ *
+ * 忘了码怎么办（2026-12-07 补）：fail-closed 的代价是「忘了就永远恢复不了」，所以留了一个
+ *   `clearCode()` —— 只由管理员从设置页触发（`POST /restore-code/reset`），清空后回到
+ *   「没设码」状态：**仍然不能直接恢复**，得先重设一个码。这样既解开了死锁，又没把闸门拆掉。
+ *
+ * 连续输错就暂停（同一 uid 连错 5 次 → 60 秒）：防的是「家人之间互相试」和脚本瞎撞，
+ *   不是防离线爆破（码本身不短于 4 位、盐是公开的，这里不做密码学级防护）。
+ *   计数放内存：重启清零可以接受 —— 它是限速，不是账本。
+ */
+const crypto = require('crypto');
+const db = require('../db');
+const log = require('../logger');
+
+const KEY = 'restore_code_hash';
+const SALT = 'pregnancyjournal:restore:';
+const MAX_FAILS = 5;
+const LOCK_MS = 60 * 1000;
+
+/** uid → { n: 连续失败次数, until: 解禁时间戳 } */
+const fails = new Map();
+function bucket(uid) {
+  const key = String(uid == null || uid === '' ? 'anon' : uid);
+  let b = fails.get(key);
+  if (!b) { b = { n: 0, until: 0 }; fails.set(key, b); }
+  return b;
+}
+/** 剩余锁定毫秒数（0 = 没锁） */
+function lockLeft(uid) {
+  return Math.max(0, bucket(uid).until - Date.now());
+}
+
+/** 只留字母数字，去空格：用户抄码时容易多打空格、大小写混着写 */
+function normalize(code) {
+  return String(code == null ? '' : code).replace(/\s+/g, '').toLowerCase();
+}
+
+function digest(code) {
+  return crypto.createHash('sha256').update(SALT + normalize(code)).digest('hex');
+}
+
+/** 码的格式：4–20 位，只允许字母数字（含中文/符号会让「抄错」和「看起来对」都变多） */
+function validate(code) {
+  const c = normalize(code);
+  if (c.length < 4) return '恢复码至少 4 位';
+  if (c.length > 20) return '恢复码最多 20 位';
+  if (!/^[a-z0-9]+$/.test(c)) return '恢复码只能用字母和数字';
+  return null;
+}
+
+async function getHash() {
+  const row = await db.queryOne('SELECT value FROM app_config WHERE key = ?', [KEY]);
+  return row && row.value ? row.value : null;
+}
+
+async function hasCode() {
+  return !!(await getHash());
+}
+
+/** 写入/重置（调用方负责先校验旧码；这里只管落库，且必须走 serialize） */
+async function setCode(code) {
+  const value = digest(code);
+  const existing = await db.queryOne('SELECT id FROM app_config WHERE key = ?', [KEY]);
+  if (existing) {
+    await db.run('UPDATE app_config SET value = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?', [value, existing.id]);
+  } else {
+    await db.run(
+      'INSERT INTO app_config (id, key, value, created_at, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+      [db.generateId(), KEY, value]
+    );
+  }
+}
+
+/** 校验：没设码 → false（配合 status 里的 has_code 给出「先设码」的提示） */
+async function verify(code) {
+  const hash = await getHash();
+  if (!hash) return false;
+  const input = digest(code);
+  // 定长比较，避免拿耗时当旁路（这里不是高敏场景，但白送的成本没必要省）
+  try {
+    return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(input, 'hex'));
+  } catch {
+    return hash === input;
+  }
+}
+
+/** 清空恢复码（忘记时由管理员触发）：回到「没设码」= 仍然不能恢复，必须重设 */
+async function clearCode() {
+  await db.run('DELETE FROM app_config WHERE key = ?', [KEY]);
+  fails.clear();
+}
+
+/**
+ * 路由里统一用这一句：把「没设码 / 码不对 / 格式不对 / 连错被暂停」合成一条可读的 403。
+ * 返回 null 表示通过。`uid` 用来记连续失败次数（不传就记在公共桶上）。
+ *
+ * 🔴 读配置失败也必须算「不通过」（fail-closed）：数据库没就绪时如果放行，
+ *    等于在最早的那几秒里把闸门拆了；宁可恢复不了，也不能误恢复。
+ */
+async function checkOrMessage(code, uid) {
+  try {
+    if (!(await hasCode())) return '还没有设置恢复码：请先到「设置 → 数据备份与恢复 → 恢复码」设置一个，再来恢复';
+    const left = lockLeft(uid);
+    if (left > 0) {
+      return `恢复码连续输错 ${MAX_FAILS} 次，已暂停 ${Math.ceil(left / 1000)} 秒（没有改动任何数据）`;
+    }
+    if (!normalize(code)) return '请输入恢复码';
+    if (!(await verify(code))) {
+      const b = bucket(uid);
+      b.n += 1;
+      if (b.n >= MAX_FAILS) {
+        b.n = 0;
+        b.until = Date.now() + LOCK_MS;
+        log.warn('恢复码', '连续输错达到上限，暂停 60 秒', { uid: String(uid == null ? '' : uid) });
+        return `恢复码不对，且已连续输错 ${MAX_FAILS} 次：暂停 60 秒（没有改动任何数据）`;
+      }
+      return `恢复码不对，已取消恢复（没有改动任何数据，还可试 ${MAX_FAILS - b.n} 次）`;
+    }
+    // 对了一次就把连错计数清掉：家人偶尔手滑不该攒着
+    const b = bucket(uid);
+    b.n = 0;
+    b.until = 0;
+    return null;
+  } catch (e) {
+    // 🔴 异常详情只进日志，不回给前端：`e.message` 里可能是库路径、SQL 语句
+    //    （dev 模式没有 server.js 那层脱敏），而且对用户也毫无可操作性 ——
+    //    他能做的只有「再试一次 / 看日志」，一句通用话就够。
+    log.error('恢复码', '校验时发生异常（已按不通过处理）', { error: e && e.message });
+    return '恢复码校验失败，已取消恢复（没有改动任何数据）。如持续出现，请查看应用日志';
+  }
+}
+
+module.exports = { hasCode, setCode, clearCode, verify, validate, checkOrMessage, normalize, MAX_FAILS, LOCK_MS };

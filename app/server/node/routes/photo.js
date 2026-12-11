@@ -12,14 +12,25 @@ const uuidv4 = () => crypto.randomUUID();
 const logger = require('../logger');
 const heic = require('../services/heic');
 const imageThumb = require('../services/image-thumb');
+const videoPoster = require('../services/video-poster');
 const pathGuard = require('../services/path-guard');
+// 串行写队列（2026-12-11）：PUT 里是「先清同孕期其它封面，再写自己」的读-改-写，
+// 两条语句之间会让出事件循环。两个请求同时设封面时，A 清完 B 清、B 再清 A…
+// 最后可能一张封面都不剩。写队列把整段变成原子（probe_write_serialization 会拦）。
+const { serialize } = require('../services/write-queue');
+const mediaDedup = require('../services/media-dedup');
+const photoTags = require('../services/photo-tags');
+const { moveFileSync } = require('../services/fs-move');
 
 const VIDEO_EXTS = new Set([
   'mp4', 'webm', 'mov', 'avi', 'ogg', 'mkv', 'flv', 'wmv', 'm4v',
   '3gp', '3g2', 'mts', 'm2ts', 'ts', 'vob', 'rm', 'rmvb', 'asf'
 ]);
 const VIDEO_MIMES = (mime) => typeof mime === 'string' && mime.startsWith('video/');
-const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'heic', 'heif']);
+// svg 保留在允许列表里（用户可能上传矢量图）：它作为「图片」是安全的 ——
+// 读回时 `_applyServeHeaders` 会带 `default-src 'none'; sandbox`，脚本与外部资源全部失效。
+// jfif 是 JPEG 的另一种常见扩展（老相机/浏览器导出）。
+const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'jfif', 'png', 'webp', 'gif', 'bmp', 'heic', 'heif', 'svg']);
 
 // TIFF 明确拒收：浏览器显示不了（Chrome/Edge/Firefox 都不支持），PDF 也嵌不进去，
 // 收下来只能变成一个打不开的文件 —— 不如当场说清楚，让用户转成 JPEG/PNG。
@@ -31,16 +42,26 @@ function _isAllowedMedia(file) {
   const ext = path.extname(name).toLowerCase().slice(1);
   const mime = ((file && file.mimetype) || '').toLowerCase();
   if (UNSUPPORTED_EXTS.has(ext) || mime === 'image/tiff') return false;
+  // 🔴 **扩展名是第一道闸**，必须先卡，不能只看 mimetype。
+  // mimetype 完全由客户端 multipart header 决定，谁都能写成 `image/png`；
+  // 原实现 `if (mime.startsWith('image/')) return true;` 意味着可以把
+  // `evil.html` / `x.svg` / `a.js` 当图片传进来，落盘成 `uuid.html`，
+  // 之后按扩展名回传 `text/html` —— nosniff 不阻止 HTML 渲染，
+  // 于是得到一个**同源**脚本执行点（可读页面数据、调用已鉴权接口）。
+  if (!IMAGE_EXTS.has(ext) && !VIDEO_EXTS.has(ext)) return false;
   if (mime.startsWith('image/') || mime.startsWith('video/')) return true;
-  if (!mime || mime === 'application/octet-stream') {
-    return IMAGE_EXTS.has(ext) || VIDEO_EXTS.has(ext);
-  }
+  if (!mime || mime === 'application/octet-stream') return true; // 扩展名已校验过
   return false;
 }
 
 // 上传临时目录：放到持久化数据目录（默认 process.cwd()/data 会落到应用安装目录，升级会丢/可能只读）
-const UPLOAD_TMP_DIR = path.join(config.DATA_DIR, 'uploads');
-try { if (!fs.existsSync(UPLOAD_TMP_DIR)) fs.mkdirSync(UPLOAD_TMP_DIR, { recursive: true }); } catch (e) { /* 运行时再建 */ }
+// ⚠️ 临时目录必须与历史用户数据目录 `uploads/` 分开：后者可能混有老版本的照片，绝不能盲清；
+// 而这里的内容每次成功上传后都会被 rename 走，剩下的一定是中断/异常残留，可在启动时清空。
+const UPLOAD_TMP_DIR = path.join(config.DATA_DIR, '.upload-tmp');
+try {
+  if (!fs.existsSync(UPLOAD_TMP_DIR)) fs.mkdirSync(UPLOAD_TMP_DIR, { recursive: true });
+  fs.chmodSync(UPLOAD_TMP_DIR, 0o700); // 临时文件同样是孕期照片
+} catch (e) { /* 运行时再建 */ }
 
 const upload = multer({
   dest: UPLOAD_TMP_DIR,
@@ -85,7 +106,10 @@ function _applyServeHeaders(res, filePath, cacheControl = 'no-cache') {
   if (ct && ct !== 'application/octet-stream') {
     res.setHeader('X-Content-Type-Options', 'nosniff');
   }
-  if (/\.svgz?$/i.test(String(filePath))) {
+  // 第二道闸：即便有文件绕过上传校验（历史数据 / 手工放进 NAS / 软链），
+  // 也不许它以可执行文档的身份被打开。`default-src 'none'; sandbox` 会同时禁掉
+  // 脚本、外部资源与顶层导航（沙箱内的文档无法读写同源数据）。
+  if (/\.(svgz?|html?|xhtml|xml|js|mjs)$/i.test(String(filePath))) {
     res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
   }
   res.setHeader('Cache-Control', cacheControl);
@@ -130,7 +154,7 @@ router.post('/photos', uploadSingle('file'), async (req, res) => {
       logger.warn('photo', `拒绝上传: ${req.file.originalname} (${req.file.mimetype})`);
       return res.json({ code: 1001, data: null, message: tips });
     }
-    const { pregnancy_id, photo_type, gestational_week, gestational_day, milestone_type, checkup_id, note, media_type: reqMedia, photo_date } = req.body;
+    const { pregnancy_id, photo_type, gestational_week, gestational_day, milestone_type, checkup_id, note, media_type: reqMedia, photo_date, tags } = req.body;
     logger.info('photo', `POST /photos - file=${req.file.originalname}, size=${req.file.size}, type=${photo_type}, pregnancy_id=${pregnancy_id}, photo_date=${photo_date||'(auto)'}`);
     if (!pregnancy_id || !photo_type) {
       logger.warn('photo', 'POST /photos - missing required fields');
@@ -152,30 +176,69 @@ router.post('/photos', uploadSingle('file'), async (req, res) => {
       destPath = path.join(ALBUM_BASE, dateDir, filename);
       _ensureDir(path.join(ALBUM_BASE, dateDir));
     }
-    fs.renameSync(req.file.path, destPath);
-    // HEIC/HEIF：浏览器（Chrome/Edge/Firefox）解不开，转成同名 .jpg 供显示；原图保留不删。
-    // 转码失败不阻断上传 —— 原样入库，前端会给出「该格式无法预览」提示。
-    if (finalMediaType !== 'video' && heic.isHeicFile(destPath)) {
-      const conv = await heic.convertToJpeg(destPath);
-      if (conv.ok) {
-        logger.info('photo', `HEIC 已转 JPEG: ${path.basename(destPath)} → ${path.basename(conv.jpegPath)}`);
-        destPath = conv.jpegPath;
-      } else {
-        logger.warn('photo', `HEIC 转码失败（保留原图，浏览器可能无法预览）: ${conv.error}`);
+    // 跨挂载点时 rename 会 EXDEV（PHOTOS_DIR/MEDIA_DIR 被指到另一块盘）→ 由 moveFileSync 降级为复制
+    moveFileSync(req.file.path, destPath);
+    // 相册是孕期隐私：落盘后收紧权限（Linux 生效，Windows 静默无害）
+    try { fs.chmodSync(destPath, 0o600); } catch (e) { /* ignore */ }
+
+    // 🔴 2026-12-10：内容去重（sha256 + size）。同一段 78 MB 视频被传 5 次，盘上就是 5 份，
+    //    备份单份 380 MB、20G 盘写 4 份就 99% —— 真机上就是这么爆的。命中则复用已有文件、
+    //    删掉刚落的副本，并连带复用它的封面/缩略图（否则每条记录都要再抽一次帧，白费 CPU）。
+    //
+    // ⚠️ **fail-open**：去重是优化，不是上传的前提。索引用的是懒建的 `media_blob` 表 ——
+    //    建表/查询一旦在这台机器上出问题（权限、老库缺表、磁盘满），绝不能把「传图」一起拖死。
+    //    出错就按「未去重」继续，最多多存一份，不影响用户把照片存进来。
+    let dedup;
+    try {
+      dedup = await mediaDedup.adoptUploadedFile(destPath);
+    } catch (e) {
+      logger.warn('photo', `内容去重失败（按未去重继续上传）：${e.message}`);
+      dedup = { path: destPath, reused: false, thumb: null, sha256: null, size: 0 };
+    }
+    let newThumb = null;
+    if (dedup.reused) {
+      destPath = dedup.path;
+      newThumb = dedup.thumb || destPath;
+    } else {
+      // HEIC/HEIF：浏览器（Chrome/Edge/Firefox）解不开，转成同名 .jpg 供显示；原图保留不删。
+      // 转码失败不阻断上传 —— 原样入库，前端会给出「该格式无法预览」提示。
+      if (finalMediaType !== 'video' && heic.isHeicFile(destPath)) {
+        const conv = await heic.convertToJpeg(destPath);
+        if (conv.ok) {
+          logger.info('photo', `HEIC 已转 JPEG: ${path.basename(destPath)} → ${path.basename(conv.jpegPath)}`);
+          destPath = conv.jpegPath;
+        } else {
+          logger.warn('photo', `HEIC 转码失败（保留原图，浏览器可能无法预览）: ${conv.error}`);
+        }
       }
+      // 🔴 2026-12-08：视频的 thumbnail_path 必须先回退到**原文件**，抽帧成功才换成封面。
+      //    原来 _getThumbnailPath 给视频返回 `thumb_<base>.jpg`（尚无文件的占位名），
+      //    抽帧失败时这行就留在库里 ⇒ 记录指向一个从不存在的文件，与下面「失败时仍是原文件」
+      //    的注释相反，前端只能靠 <video> 兜底（真机无 ffmpeg 时必然踩）。
+      newThumb = finalMediaType === 'video' ? destPath : _getThumbnailPath(destPath, finalMediaType);
+      // 相册网格用的缩略图（此前没有：网格直接加载全尺寸原图，手机流量吃不消）
+      // 仅 JPEG/PNG 能纯 JS 解码；其它格式或失败时保持 thumbnail_path = 原文件，行为与以前一致
+      if (finalMediaType === 'video') {
+        // 视频：抽首帧当封面。失败时 thumbnail_path 仍是原文件（前端会退回 <video> 取首帧），
+        // 绝不假装成功 —— 否则相册会出现一块只有播放图标、没有画面的空瓦片。
+        const poster = videoPoster.makePoster(destPath);
+        if (poster.ok) newThumb = poster.path;
+        else logger.warn('photo', `视频封面未生成（保留原文件兜底）: ${poster.reason}`);
+      } else {
+        const thumb = imageThumb.makeThumbnail(destPath);
+        if (thumb) newThumb = thumb;
+      }
+      // 内容索引登记在最后：HEIC 转码会改 destPath，登记太早会把原图路径写进索引
+      if (dedup.sha256) await mediaDedup.registerBlob(dedup.sha256, dedup.size, destPath);
     }
-    thumbnail_path = _getThumbnailPath(destPath, finalMediaType);
-    // 相册网格用的缩略图（此前没有：网格直接加载全尺寸原图，手机流量吃不消）
-    // 仅 JPEG/PNG 能纯 JS 解码；其它格式或失败时保持 thumbnail_path = 原文件，行为与以前一致
-    if (finalMediaType !== 'video') {
-      const thumb = imageThumb.makeThumbnail(destPath);
-      if (thumb) thumbnail_path = thumb;
-    }
+    thumbnail_path = newThumb;
     const id = db.generateId();
+    // 自定义标签（2026-12-11）：只按 services/photo-tags.js 归一后入库，空则 NULL
+    const tagText = photoTags.serializeTags(tags);
     await db.run(
-      `INSERT INTO pregnancy_photo (id, pregnancy_id, photo_type, file_path, thumbnail_path, gestational_week, gestational_day, milestone_type, checkup_id, note, media_type, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
-      [id, pregnancy_id, photo_type, destPath, thumbnail_path, gestational_week || null, gestational_day || null, milestone_type || null, checkup_id || null, note || null, finalMediaType, effectiveDate]
+      `INSERT INTO pregnancy_photo (id, pregnancy_id, photo_type, file_path, thumbnail_path, gestational_week, gestational_day, milestone_type, checkup_id, note, tags, media_type, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
+      [id, pregnancy_id, photo_type, destPath, thumbnail_path, gestational_week || null, gestational_day || null, milestone_type || null, checkup_id || null, note || null, tagText, finalMediaType, effectiveDate]
     );
     const row = await db.queryOne('SELECT * FROM pregnancy_photo WHERE id = ?', [id]);
     logger.info('photo', `POST /photos - uploaded id=${id}, media_type=${finalMediaType}, path=${destPath}`);
@@ -216,15 +279,21 @@ router.get('/photos/:id', async (req, res) => {
   }
 });
 
-router.put('/photos/:id', async (req, res) => {
+router.put('/photos/:id', (req, res) => serialize(async () => {
   try {
-    const existing = await db.queryOne('SELECT id FROM pregnancy_photo WHERE id = ?', [req.params.id]);
+    const existing = await db.queryOne('SELECT id, pregnancy_id, media_type FROM pregnancy_photo WHERE id = ?', [req.params.id]);
     if (!existing) return res.json({ code: 1001, data: null, message: '照片不存在' });
     const fields = ['pregnancy_id', 'photo_type', 'gestational_week', 'gestational_day', 'milestone_type', 'checkup_id', 'note'];
     const sets = [];
     const params = [];
     for (const f of fields) {
       if (req.body[f] !== undefined) { sets.push(`${f} = ?`); params.push(req.body[f]); }
+    }
+    // 自定义标签（2026-12-11）：走同一份归一，空串 = 显式清空（存 NULL），
+    // 与「没传这个字段 = 不改」区分开 —— 前端编辑器清空标签后就该真的变没。
+    if (req.body.tags !== undefined) {
+      sets.push('tags = ?');
+      params.push(photoTags.serializeTags(req.body.tags));
     }
     // 支持修改照片日期（映射到 created_at 列）
     // ⚠️ 这里必须写「纯日期」YYYY-MM-DD，与上传路径（effectiveDate）保持一致。
@@ -241,6 +310,31 @@ router.put('/photos/:id', async (req, res) => {
         params.push(pd);
       }
     }
+    // 纪念相册封面（2026-12-11）：同一孕期只能有一张。
+    // 互斥写在这里而不是靠前端「先把别人关掉」—— 前端串行请求一旦中途失败，
+    // 库里就会留下两张封面，导出的 PDF 到底用哪张就成了看查询顺序的运气。
+    if (req.body.is_cover !== undefined) {
+      // 只认明确的真假：别的值（'yes'、2、对象…）当参数错误，
+      // 不要静默折成 0 —— 那会「看起来设上了，导出 PDF 却没封面」，最难查的那种。
+      const raw = req.body.is_cover;
+      if (![true, false, 1, 0, '1', '0', 'true', 'false'].includes(raw)) {
+        return res.json({ code: 1001, data: null, message: 'is_cover 只接受 true/false' });
+      }
+      const want = (raw === true || raw === 1 || raw === '1' || raw === 'true') ? 1 : 0;
+      // 封面只能是照片：视频没有静帧，纪念册里也画不出来（导出 SQL 本身不含视频），
+      // 允许它「设为封面」等于让用户设了个永远不会生效的封面
+      if (want === 1 && existing.media_type === 'video') {
+        return res.json({ code: 1001, data: null, message: '视频不能作为相册封面' });
+      }
+      if (want === 1) {
+        await db.run(
+          'UPDATE pregnancy_photo SET is_cover = 0 WHERE pregnancy_id = ? AND is_cover = 1 AND id != ?',
+          [existing.pregnancy_id, req.params.id],
+        );
+      }
+      sets.push('is_cover = ?');
+      params.push(want);
+    }
     sets.push("updated_at = datetime('now')");
     params.push(req.params.id);
     await db.run(`UPDATE pregnancy_photo SET ${sets.join(', ')} WHERE id = ?`, params);
@@ -249,7 +343,7 @@ router.put('/photos/:id', async (req, res) => {
   } catch (e) {
     res.json({ code: 1001, data: null, message: e.message });
   }
-});
+}));
 
 router.delete('/photos/:id', async (req, res) => {
   try {
@@ -268,12 +362,21 @@ router.delete('/photos/:id', async (req, res) => {
     if (photo.thumbnail_path && !pathGuard.isAllowed(photo.thumbnail_path)) {
       photo.thumbnail_path = null;
     }
-    if (photo.file_path && fs.existsSync(photo.file_path)) { try { fs.unlinkSync(photo.file_path); } catch (e) {} }
-    if (photo.thumbnail_path && photo.thumbnail_path !== photo.file_path && fs.existsSync(photo.thumbnail_path)) { try { fs.unlinkSync(photo.thumbnail_path); } catch (e) {} }
-    // 连带给 HEIC 原图（显示用的是转出来的 .jpg，原图与它同目录同名）
-    if (photo.file_path) {
-      for (const p of heic.siblingOriginals(photo.file_path)) {
-        try { fs.unlinkSync(p); } catch (e) { /* 单个失败不影响删除记录 */ }
+    // 🔴 2026-12-10：去重之后，一份文件可能被**多条记录**共享（同一条视频传 5 次只留 1 份字节）。
+    //    所以这里不能"删记录就删文件"—— 先问一句"还有没有别人指着它"（原文件和封面都算）。
+    //    旧行为在去重上线后会变成"删掉第 5 条，前 4 条的相册瓦片全变成裂图"。
+    const sharedRefs = await mediaDedup.otherRefCount(id, [photo.file_path, photo.thumbnail_path]);
+    if (sharedRefs > 0) {
+      logger.info('photo', `DELETE /photos/${id} - 文件仍被其它 ${sharedRefs} 条记录引用，只删记录不删文件`);
+    } else {
+      if (photo.file_path && fs.existsSync(photo.file_path)) { try { fs.unlinkSync(photo.file_path); } catch (e) {} }
+      if (photo.thumbnail_path && photo.thumbnail_path !== photo.file_path && fs.existsSync(photo.thumbnail_path)) { try { fs.unlinkSync(photo.thumbnail_path); } catch (e) {} }
+      // 连带给 HEIC 原图（显示用的是转出来的 .jpg，原图与它同目录同名）
+      if (photo.file_path) {
+        for (const p of heic.siblingOriginals(photo.file_path)) {
+          try { fs.unlinkSync(p); } catch (e) { /* 单个失败不影响删除记录 */ }
+        }
+        try { await mediaDedup.forgetBlobByPath(photo.file_path); } catch (e) { /* 索引自愈，失败不影响 */ }
       }
     }
     await db.run('DELETE FROM pregnancy_photo WHERE id = ?', [id]);
@@ -292,19 +395,24 @@ router.get('/photos/:id/file', async (req, res) => {
     if (!fs.existsSync(photo.file_path)) return res.status(404).json({ code: 1001, data: null, message: '文件不存在' });
 
     // 安全校验：确保文件路径在允许的目录内（防止路径遍历）
-    // ⚠️ 必须拼 path.sep 再比前缀：只写 startsWith(dir) 时，
-    // 兄弟目录（如 photos_backup / media-old）也会被判成「在允许目录内」。
-    // 与下方缩略图接口（用 `d + path.sep`）保持同一口径。
-    const resolvedPath = path.resolve(photo.file_path);
-    const allowedDirs = [path.resolve(config.PHOTOS_DIR), path.resolve(config.MEDIA_DIR)].map(d => d.toLowerCase());
-    const isAllowed = allowedDirs.some(dir => resolvedPath.toLowerCase() === dir || resolvedPath.toLowerCase().startsWith(dir + path.sep));
-    if (!isAllowed) return res.status(403).json({ code: 1001, data: null, message: '不允许访问该路径' });
+    // ⚠️ 走 path-guard，不要在这里再写一份前缀判断。此前这两个读接口是**自己内联**的
+    //    `resolvedPath.startsWith(dir + path.sep)`（只比字符串），而同文件的删除侧早已改用
+    //    pathGuard.isAllowed —— 于是 2026-12-06 给 path-guard 加的「解析软链再判」只覆盖了
+    //    删除侧：在照片目录里放一个 `evil -> ${DATA_DIR}` 的联接，删除会拒绝，下载却照读，
+    //    提权到「读数据库/推送密钥」的那条路仍然开着。护栏只盯一半 = 没盯（L-043）。
+    if (!pathGuard.isAllowedUnder(photo.file_path, [config.PHOTOS_DIR, config.MEDIA_DIR])) {
+      logger.warn('photo', `拒绝读取越界路径：${photo.file_path}`);
+      return res.status(403).json({ code: 1001, data: null, message: '不允许访问该路径' });
+    }
 
     // MIME 映射统一来自 services/media-types（此处原本内联了 33 条）
     res.setHeader('Content-Type', mimeOf(photo.file_path) || 'application/octet-stream');
     // 原图内容不会变（换照片 = 新 id），可以放心缓存一整天
-    _applyServeHeaders(res, photo.file_path, 'public, max-age=86400');
-    res.sendFile(resolvedPath);
+    // 🔴 必须是 private，不能是 public：与 checkup.js 报告下载的口径统一。
+    //    孕期照片是私人健康数据，public 会让网关 / 中间代理把它留在**共享缓存**里，
+    //    删掉照片后仍可能被命中旧缓存（报告接口的注释就是这个理由，照片同理）。
+    _applyServeHeaders(res, photo.file_path, 'private, max-age=86400');
+    res.sendFile(path.resolve(photo.file_path));
   } catch (e) {
     res.json({ code: 1001, data: null, message: e.message });
   }
@@ -321,15 +429,15 @@ router.get('/photos/:id/thumbnail', async (req, res) => {
     if (!thumbPath || !fs.existsSync(thumbPath)) return res.status(404).json({ code: 1001, data: null, message: '文件不存在' });
     // MIME 映射统一来自 services/media-types（此处原本内联了 17 条，比原图接口少一半）
     res.setHeader('Content-Type', mimeOf(thumbPath) || 'image/jpeg');
-    const allowedDirs = [path.resolve(config.PHOTOS_DIR), path.resolve(config.MEDIA_DIR)];
-    const resolvedPath = path.resolve(thumbPath);
-    if (!allowedDirs.some(d => resolvedPath === d || resolvedPath.startsWith(d + path.sep))) {
+    // 与 /file 同一套判据（见上方注释）：缩略图这条同样能读到链接目标，不能只比字符串
+    if (!pathGuard.isAllowedUnder(thumbPath, [config.PHOTOS_DIR, config.MEDIA_DIR])) {
+      logger.warn('photo', `拒绝读取越界缩略图：${thumbPath}`);
       return res.status(403).json({ code: 1001, data: null, message: '不允许访问该文件' });
     }
     // 缩略图走默认 no-cache（带 ETag）：它有个回退逻辑——缩略图还没生成时
     // 这个地址会返回原图，稍后补生成了才返回真缩略图。缓存太久会一直用大图。
     _applyServeHeaders(res, thumbPath);
-    res.sendFile(resolvedPath);
+    res.sendFile(path.resolve(thumbPath));
   } catch (e) {
     res.json({ code: 1001, data: null, message: e.message });
   }

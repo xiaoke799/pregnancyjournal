@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const gestationalCalculator = require('../services/gestational-calculator');
 const logger = require('../logger');
+const checkupIdentity = require('../services/checkup-identity');
 
 function formatDate(date) {
   const y = date.getFullYear();
@@ -18,7 +19,13 @@ function loadJsonFile(filename) {
   // 内置只读知识库（checkup_schedule.json 等）→ ASSETS_DIR，不是可写数据目录
   var filePath = path.join(config.ASSETS_DIR, filename);
   if (fs.existsSync(filePath)) {
-    return JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    try {
+      return JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    } catch (e) {
+      // 知识库损坏 → 该模块数据缺席，而不是整个看板 500
+      logger.warn('dashboard', '知识库解析失败，按空处理: ' + filename + '（' + e.message + '）');
+      return null;
+    }
   }
   return null;
 }
@@ -32,9 +39,13 @@ router.get('/dashboard/events', async function(req, res) {
       return res.json({ code: 1001, data: null, message: '缺少pregnancy_id参数' });
     }
     logger.info('dashboard', `GET /dashboard/events - pregnancy_id=${pregnancy_id}, days=${days}`);
+    // 🔴 与 reminder.js 同一条边界：`parseInt(days)` 无 radix、无夹取。
+    //    `?days=abc` ⇒ NaN ⇒ Invalid Date ⇒ 上界 `NaN-NaN-NaN`；SQLite 字符串比较下
+    //    任何日期都 <= 'NaN-NaN-NaN'，窗口失效，**所有未来事件一次性全返回**。
+    var daysNum = Math.min(Math.max(parseInt(days, 10) || 14, 1), 365);
     var today = new Date();
     var futureDate = new Date(today);
-    futureDate.setDate(futureDate.getDate() + parseInt(days));
+    futureDate.setDate(futureDate.getDate() + daysNum);
     var todayStr = formatDate(today);
     var futureStr = formatDate(futureDate);
     var threeDaysAgo = new Date(today);
@@ -260,11 +271,18 @@ router.get('/dashboard', async function(req, res) {
       if (devRaw) {
         development = {
           size: devRaw.size_metaphor || '',
-          weight: (devRaw.weight_g || 0) >= 1000 ? (devRaw.weight_g / 1000).toFixed(1) + 'kg' : (devRaw.weight_g || 0) + 'g',
+          // 早期胚胎体重确实不到 1 克，显示「0g」会被当成 Bug（2026-12-09 用户点名）：
+          // 0 一律说「不足1g」，不谎报也不清零。
+          weight: (devRaw.weight_g || 0) >= 1000
+            ? (devRaw.weight_g / 1000).toFixed(1) + 'kg'
+            : ((devRaw.weight_g || 0) > 0 ? devRaw.weight_g + 'g' : '不足1g'),
           description: devRaw.development || '',
           tips: devRaw.tips || '',
           week: devRaw.week,
-          length_cm: devRaw.length_cm
+          length_cm: devRaw.length_cm,
+          // 头臀长/身长必须跟着周数标出来：首页 8.7cm（CRL）与本周页「头脚长」曾
+          // 被当成算错的两个数（2026-12-09 用户点名）。
+          length_label: (devRaw.week || 0) >= 22 ? '身长' : '头臀长'
         };
       }
     }
@@ -295,7 +313,12 @@ router.get('/dashboard', async function(req, res) {
         for (var ls = 0; ls < scheduleItems.length; ls++) {
           if (scheduleItems[ls].id === lcMark[1]) { lcItem = scheduleItems[ls]; break; }
         }
-        if (lcItem) {
+        // ⚠️ 只有「记录自述与条目对得上」才允许回填名字/周数（F4，2026-12-10）：
+        //    [cs_00X] 是序号不是身份，排期从 16 条改 15 条后序号前移，
+        //    一条真实的「8 周 B超检查胎心胎芽」会被重贴成「NT检查 · 11 周」。
+        //    对不上就保留记录自己的 checkup_type / gestational_week —— 宁可显示旧名字，
+        //    也不能把检查说成另一项。
+        if (lcItem && checkupIdentity.tagIsFresh(lastCheckup, lcItem)) {
           lastCheckup.checkup_type = lcItem.name || lcItem.title || lastCheckup.checkup_type;
           if (lcItem.week_start != null) lastCheckup.gestational_week = lcItem.week_start;
         }
@@ -354,18 +377,15 @@ router.get('/dashboard', async function(req, res) {
     // （旧实现只有「周数精确相等」一条路：历史错位记录（周数被写成了邻居项目的）匹配不上，
     //   已做过的项目会一直赖在首页建议里。）
     var completedRowsAll = await db.queryAll(
-      'SELECT gestational_week, notes FROM prenatal_checkup WHERE pregnancy_id = ? AND is_completed = 1',
+      'SELECT gestational_week, notes, checkup_date, checkup_type FROM prenatal_checkup WHERE pregnancy_id = ? AND is_completed = 1',
       [pregnancy_id]
     );
+    // 与产检页同一把尺子（checkupIdentity）：陈旧 [cs_00X] 标记不认，交给周区间命中兜底
+    var identity = checkupIdentity.summarizeCompleted(completedRowsAll, scheduleItems);
     var completedWeeksSet = {};
+    identity.weeks.forEach(function (w) { completedWeeksSet[w] = true; });
     var completedItemIdSet = {};
-    for (var cw = 0; cw < completedRowsAll.length; cw++) {
-      completedWeeksSet[completedRowsAll[cw].gestational_week] = true;
-      var cwNotes = String(completedRowsAll[cw].notes || '');
-      if (cwNotes.indexOf('从产检时间表标记完成') === -1) continue; // 只认「标记完成」产生的记录
-      var cwTags = cwNotes.match(/\[cs_[A-Za-z0-9_-]+\]/g) || [];
-      for (var ct = 0; ct < cwTags.length; ct++) completedItemIdSet[cwTags[ct].slice(1, -1)] = true;
-    }
+    identity.ids.forEach(function (id) { completedItemIdSet[id] = true; });
     var isScheduleItemDone = function (sitem) {
       var ws = sitem.week_start || 0;
       var we = sitem.week_end || ws;

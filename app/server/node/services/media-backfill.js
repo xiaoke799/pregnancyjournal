@@ -17,6 +17,14 @@ const logger = require('../logger');
 const config = require('../config');
 const heic = require('./heic');
 const imageThumb = require('./image-thumb');
+const videoPoster = require('./video-poster');
+
+// 识别视频用的扩展名集合（与 routes/photo.js 的 VIDEO_EXTS 同源语义；
+// 这里独立一份是为了让回填不依赖路由模块，避免循环 require）
+const VIDEO_EXTS = new Set([
+  'mp4', 'webm', 'mov', 'avi', 'ogg', 'mkv', 'flv', 'wmv', 'm4v',
+  '3gp', '3g2', 'mts', 'm2ts', 'ts', 'vob', 'rm', 'rmvb', 'asf',
+]);
 
 const MAX_HEIC_PER_RUN = 500;
 const MAX_THUMBS_PER_RUN = 80;
@@ -149,26 +157,35 @@ async function _convertOne(db, job) {
 async function _backfillThumbnails(db) {
   let rows = [];
   try {
-    // 用「非视频」而不是「= 'photo'」：上传接口在客户端没传 media_type 时会存成 'image'
-    // （见 photo.js 的 _detectMediaType），还有老记录可能是 NULL —— 按 'photo' 过滤会漏掉它们。
+    // 一并覆盖视频：视频此前没有封面（前端直接拉原文件取首帧，一屏几百 MB），
+    // 现在由 videoPoster 抽一帧 jpg；仍沿用「非 'photo' 硬过滤」的老教训 ——
+    // 上传接口在客户端没传 media_type 时会存成 'image'，老记录还可能是 NULL。
     rows = db.queryAll(
-      "SELECT id, file_path, thumbnail_path FROM pregnancy_photo WHERE media_type IS NULL OR media_type != 'video'"
+      'SELECT id, file_path, thumbnail_path, media_type FROM pregnancy_photo'
     ) || [];
   } catch (e) {
     logger.warn('媒体补齐', `查询相册照片失败: ${e.message}`);
     return { done: 0, failed: 0, left: 0 };
   }
-  const jobs = rows.filter((r) => r.file_path
-    && fs.existsSync(r.file_path)
+  const jobs = rows.filter((r) => {
+    if (!r.file_path || !fs.existsSync(r.file_path)) return false;
     // 没有缩略图、缩略图就是原图、或缩略图文件丢了（例如从「不含缩略图」的备份恢复后）→ 都补一张
-    && (!r.thumbnail_path || r.thumbnail_path === r.file_path || !fs.existsSync(r.thumbnail_path))
-    && imageThumb.canGenerate(r.file_path));
+    const need = !r.thumbnail_path || r.thumbnail_path === r.file_path || !fs.existsSync(r.thumbnail_path);
+    if (!need) return false;
+    const isVideo = r.media_type === 'video'
+      || VIDEO_EXTS.has(String(path.extname(r.file_path)).toLowerCase().slice(1));
+    return isVideo ? !!videoPoster.resolveFfmpeg() : imageThumb.canGenerate(r.file_path);
+  });
   if (!jobs.length) return { done: 0, failed: 0, left: 0 };
 
   let done = 0;
   let failed = 0;
   for (const row of jobs.slice(0, MAX_THUMBS_PER_RUN)) {
-    const t = imageThumb.makeThumbnail(row.file_path);
+    const isVideo = row.media_type === 'video'
+      || VIDEO_EXTS.has(String(path.extname(row.file_path)).toLowerCase().slice(1));
+    const t = isVideo
+      ? (videoPoster.makePoster(row.file_path).path || null)
+      : imageThumb.makeThumbnail(row.file_path);
     if (t) {
       try { db.run('UPDATE pregnancy_photo SET thumbnail_path = ? WHERE id = ?', [t, row.id]); done += 1; }
       catch (e) { failed += 1; logger.warn('媒体补齐', `缩略图写库失败 ${row.id}: ${e.message}`); }
@@ -180,6 +197,47 @@ async function _backfillThumbnails(db) {
   return { done, failed, left: Math.max(0, jobs.length - MAX_THUMBS_PER_RUN) };
 }
 
+/**
+ * 缩略图路径自愈：源文件目录搬了、缩略图还留在旧目录时，把缩略图路径对齐到新目录。
+ *
+ * 🔴 为什么单独一遍（2026-12-08 真机抓到）：`healPaths` 只在 **file_path 失效** 时才动手，
+ * 而这次的真实形态是 file_path 已经被修好（photos → media），缩略图却仍指着旧目录里
+ * 那张"还在"的 poster：文件能读到 ⇒ 不触发任何补救 ⇒ 一直发旧封面（480×853、21KB），
+ * 等哪天旧目录被清，缩略图直接 404 退回整段视频。用户视角是"封面怎么变糊了/又变灰了"。
+ *
+ * 判据：
+ *   · 同目录且文件存在 → 正常，不动；
+ *   · 新目录里有同名文件（poster_<uuid>.jpg / <uuid>_thumb.jpg 都是同 basename 迁移）→ 指过去；
+ *   · 新目录没有 → 把 thumbnail_path 指回原文件（等价"没有缩略图"），交给缩略图回填补一张。
+ */
+async function healThumbPaths(db) {
+  let rows = [];
+  try {
+    rows = db.queryAll('SELECT id, file_path, thumbnail_path FROM pregnancy_photo') || [];
+  } catch (e) {
+    logger.warn('媒体补齐', `缩略图路径自愈查询失败: ${e.message}`);
+    return { fixed: 0 };
+  }
+  let fixed = 0;
+  for (const r of rows) {
+    const tp = r.thumbnail_path;
+    const fp = r.file_path;
+    if (!tp || !fp || tp === fp) continue;
+    if (!fs.existsSync(fp)) continue;            // 源文件本身失效的，交给 healPaths
+    const dirOfFile = path.dirname(fp);
+    if (path.dirname(tp) === dirOfFile && fs.existsSync(tp)) continue;
+
+    const candidate = path.join(dirOfFile, path.basename(tp));
+    const target = fs.existsSync(candidate) ? candidate : fp;
+    try {
+      db.run('UPDATE pregnancy_photo SET thumbnail_path = ? WHERE id = ?', [target, r.id]);
+      fixed += 1;
+      logger.info('媒体补齐', `缩略图路径自愈: ${path.basename(tp)} → ${path.basename(target)}（${target === fp ? '待重新生成' : '同目录已有'}）`);
+    } catch (e) { /* 单条失败不影响其它 */ }
+  }
+  return { fixed };
+}
+
 async function runMediaBackfill(db) {
   if (_running) return;
   _running = true;
@@ -189,6 +247,12 @@ async function runMediaBackfill(db) {
     if (h.fixed > 0) {
       try { db.saveDb(); } catch (e) { /* 交给定时落盘 */ }
       logger.startup(`路径自愈: 修好 ${h.fixed} 条（扫描 ${h.scanned} 个文件）`);
+    }
+    // 0.5) 缩略图跟着源文件搬（file_path 正常但 thumbnail 留在旧目录时才会命中）
+    const ht = await healThumbPaths(db);
+    if (ht.fixed > 0) {
+      try { db.saveDb(); } catch (e) { /* 交给定时落盘 */ }
+      logger.startup(`缩略图路径自愈: 修好 ${ht.fixed} 条`);
     }
 
     // 1) HEIC → JPEG
@@ -234,4 +298,4 @@ function startMediaBackfill(db) {
   }, Math.max(0, delayMs)).unref?.();
 }
 
-module.exports = { startMediaBackfill, runMediaBackfill, healPaths };
+module.exports = { startMediaBackfill, runMediaBackfill, healPaths, healThumbPaths };

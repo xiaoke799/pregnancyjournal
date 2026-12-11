@@ -18,6 +18,24 @@ const log = require('./logger');
 const config = require('./config');
 const { randomUUID } = require('crypto');
 
+/** 文档声明的两种通道；其它值归一到 main，避免 Map 里长出无限个 key。 */
+const ALLOWED_TYPES = new Set(['main', 'timer']);
+
+/**
+ * 明确回一句 HTTP 再关掉 upgrade socket。
+ * 🔴 不能直接 `socket.write(...); socket.destroy()` —— destroy 会丢掉还没 flush 的响应；
+ *    也不能只 `return`：本进程没有第二个 upgrade 监听者，不关就是永久挂住一个 fd。
+ */
+function rejectUpgrade(socket, status) {
+  try {
+    socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+    const t = setTimeout(() => { try { socket.destroy(); } catch (_) { /* ignore */ } }, 300);
+    if (t.unref) t.unref();
+  } catch (_) {
+    try { socket.destroy(); } catch (_) { /* ignore */ }
+  }
+}
+
 function attachWebSocketServer(server, wsPath) {
   // noServer 模式：我们自己处理 upgrade
   const wss = new WebSocket.Server({
@@ -37,80 +55,104 @@ function attachWebSocketServer(server, wsPath) {
   }
 
   server.on('upgrade', (request, socket, head) => {
-    const url = new URL(request.url, 'http://localhost');
-
-    // 只处理匹配的 WebSocket 路径
-    // upgrade 请求不经过 Express 中间件，需同时兼容两种形态：
-    // 网关转发带前缀 /app/pregnancyjournal/ws，本地直连为 /ws
-    if (url.pathname !== '/ws' && url.pathname !== '/app/pregnancyjournal/ws') {
-      return;
-    }
-
-    // --- 认证：upgrade 事件绕过 Express authMiddleware，需在此处校验 ---
-    if (config.APP_MODE === 'fnos') {
-      const uid = (request.headers['x-trim-userid'] || '').trim();
-      if (!uid) {
-        socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
-        socket.destroy();
-        log.warn('WebSocket', '拒绝无认证连接（缺少 X-Trim-Userid）');
-        return;
+    // 🔴 upgrade 不经过 Express 中间件，这里的同步抛错发生在 EventEmitter 回调里：
+    //    server.js 的 uncaughtException 处理器会「补落盘后 process.exit(1)」——
+    //    一个畸形请求就能让整台 NAS 上的应用退出。整个处理器必须自包含、且每条
+    //    return 路径都关掉 socket（2026-12-06 实测三种打法，见 probe_websocket_hardening.js）。
+    try {
+      let url;
+      try { url = new URL(request.url, 'http://localhost'); }
+      catch (e) {
+        log.warn('WebSocket', `拒绝畸形 upgrade 目标：${String(request.url).slice(0, 80)}`);
+        return rejectUpgrade(socket, '400 Bad Request');
       }
-    }
 
-    const type = url.searchParams.get('type') || 'main';
+      // 只处理匹配的 WebSocket 路径
+      // upgrade 请求不经过 Express 中间件，需同时兼容两种形态：
+      // 网关转发带前缀 /app/pregnancyjournal/ws，本地直连为 /ws
+      if (url.pathname !== '/ws' && url.pathname !== '/app/pregnancyjournal/ws') {
+        return rejectUpgrade(socket, '404 Not Found');
+      }
 
-    wss.handleUpgrade(request, socket, head, (ws) => {
-      const id = randomUUID().slice(0, 8);
-      ws._wsId = id;
-      ws._wsType = type;
-      ws._connectedAt = Date.now();
-      ws.isAlive = true;
-
-      if (!clients.has(type)) clients.set(type, new Set());
-      clients.get(type).add(ws);
-
-      log.info('WebSocket', `连接建立 [${id}] type=${type}`);
-
-      // 握手响应
-      safeSend(ws, JSON.stringify({
-        type: 'hello',
-        connectionId: id,
-        timestamp: Date.now(),
-        app: 'pregnancyjournal',
-      }));
-
-      ws.on('message', (data) => {
-        let payload;
-        try {
-          payload = JSON.parse(data.toString());
-        } catch {
-          payload = { raw: data.toString().slice(0, 100) };
+      // --- 认证：upgrade 事件绕过 Express authMiddleware，需在此处校验 ---
+      if (config.APP_MODE === 'fnos') {
+        const uid = (request.headers['x-trim-userid'] || '').trim();
+        if (!uid) {
+          log.warn('WebSocket', '拒绝无认证连接（缺少 X-Trim-Userid）');
+          return rejectUpgrade(socket, '401 Unauthorized');
         }
-        log.debug('WebSocket', `消息 [${id}] ${JSON.stringify(payload).slice(0, 120)}`);
+      }
 
-        if (payload.type === 'ping' || payload.action === 'ping') {
-          safeSend(ws, JSON.stringify({ type: 'pong', timestamp: Date.now() }));
-        }
-      });
+      const rawType = url.searchParams.get('type') || 'main';
+      const type = ALLOWED_TYPES.has(rawType) ? rawType : 'main';
 
-      ws.on('close', (code, reason) => {
-        const set = clients.get(type);
-        set?.delete(ws);
-        if (set && set.size === 0) clients.delete(type);  // 清理空 Set
-        log.info('WebSocket', `连接关闭 [${id}] code=${code}`, {
-          duration: Date.now() - ws._connectedAt,
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        const id = randomUUID().slice(0, 8);
+        ws._wsId = id;
+        ws._wsType = type;
+        ws._connectedAt = Date.now();
+        ws.isAlive = true;
+
+        if (!clients.has(type)) clients.set(type, new Set());
+        clients.get(type).add(ws);
+
+        log.info('WebSocket', `连接建立 [${id}] type=${type}`);
+
+        // 握手响应
+        safeSend(ws, JSON.stringify({
+          type: 'hello',
+          connectionId: id,
+          timestamp: Date.now(),
+          app: 'pregnancyjournal',
+        }));
+
+        ws.on('message', (data) => {
+          // 客户端消息同样是 EventEmitter 回调里的用户输入：整段自保，别让一条报文打死进程。
+          try {
+            let payload;
+            try {
+              payload = JSON.parse(data.toString());
+            } catch {
+              payload = { raw: data.toString().slice(0, 100) };
+            }
+            // 🔴 JSON.parse('null') 是**合法 JSON** ⇒ payload === null，直接读 .type
+            //    会抛 TypeError 并触发全局 uncaughtException → process.exit(1)。
+            //    数字 / 字符串 / 布尔同理，一律降成 raw 文本再记日志。
+          if (!payload || typeof payload !== 'object') {
+            payload = { raw: data.toString().slice(0, 100) };
+          }
+            log.debug('WebSocket', `消息 [${id}] ${JSON.stringify(payload).slice(0, 120)}`);
+
+            if (payload.type === 'ping' || payload.action === 'ping') {
+              safeSend(ws, JSON.stringify({ type: 'pong', timestamp: Date.now() }));
+            }
+          } catch (e) {
+            log.warn('WebSocket', `消息处理异常 [${id}] ${e.message}`);
+          }
         });
-      });
 
-      ws.on('error', (err) => {
-        log.warn('WebSocket', `错误 [${id}] ${err.message}`);
-        const set = clients.get(type);
-        set?.delete(ws);
-        if (set && set.size === 0) clients.delete(type);
-      });
+        ws.on('close', (code, reason) => {
+          const set = clients.get(type);
+          set?.delete(ws);
+          if (set && set.size === 0) clients.delete(type);  // 清理空 Set
+          log.info('WebSocket', `连接关闭 [${id}] code=${code}`, {
+            duration: Date.now() - ws._connectedAt,
+          });
+        });
 
-      ws.on('pong', () => { ws.isAlive = true; });
-    });
+        ws.on('error', (err) => {
+          log.warn('WebSocket', `错误 [${id}] ${err.message}`);
+          const set = clients.get(type);
+          set?.delete(ws);
+          if (set && set.size === 0) clients.delete(type);
+        });
+
+        ws.on('pong', () => { ws.isAlive = true; });
+      });
+    } catch (e) {
+      log.warn('WebSocket', `upgrade 处理异常：${e.message}`);
+      rejectUpgrade(socket, '400 Bad Request');
+    }
   });
 
   // 定期心跳（25 秒，远低于 nginx 默认 60s timeout）

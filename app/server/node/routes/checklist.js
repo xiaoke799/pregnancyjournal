@@ -15,8 +15,19 @@ const DEFAULT_CHECKLISTS = [
 const DEFAULT_TYPE_SET = new Set(DEFAULT_CHECKLISTS.map(c => c.type));
 
 function _loadDefaultItems(filePath) {
-  const raw = fs.readFileSync(filePath, 'utf-8');
-  const data = JSON.parse(raw);
+  // 知识库是随包发布的只读 JSON：升级解压异常 / 被人手改坏都可能让它不是合法 JSON。
+  // 这里坏了只应「这份模板为空」，不该让清单页整页 500。
+  let data;
+  try {
+    data = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+  } catch (e) {
+    logger.warn('checklist', `默认清单模板解析失败，按空模板处理: ${path.basename(filePath)}（${e.message}）`);
+    return [];
+  }
+  if (!data || typeof data !== 'object') {
+    logger.warn('checklist', `默认清单模板结构异常，按空模板处理: ${path.basename(filePath)}`);
+    return [];
+  }
   const items = [];
   let sortOrder = 0;
 

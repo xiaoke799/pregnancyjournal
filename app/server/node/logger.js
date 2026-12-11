@@ -50,6 +50,8 @@ function init(logDirectory) {
 
   try {
     if (!fs.existsSync(_logDir)) fs.mkdirSync(_logDir, { recursive: true });
+    // 日志里有业务摘要与文件路径，属于用户隐私：目录只给应用用户进（Linux 生效，Windows 静默）
+    try { fs.chmodSync(_logDir, 0o700); } catch (e) { /* ignore */ }
     _appLogPath = path.join(_logDir, 'app.jsonl');
     _errorLogPath = path.join(_logDir, 'error.jsonl');
     _ready = true;
@@ -121,8 +123,12 @@ function _flush() {
 function _appendFile(filePath, content, checkRotation) {
   return new Promise((resolve) => {
     const doWrite = () => fs.appendFile(filePath, content, (err) => {
-      if (err) resolve(); // 静默失败，避免影响业务
-      else resolve();
+      if (!err) {
+        // 日志含用户隐私（健康摘要 / 文件路径）：追加后把权限收紧（首次创建时是 644）。
+        // 每次写一次 chmod 是可接受的：写是 2 秒一批，不是每行一次。
+        try { fs.chmodSync(filePath, 0o600); } catch (e) { /* ignore */ }
+      }
+      resolve(); // 静默失败，避免影响业务
     });
 
     // 写入后检查文件大小，超限时触发轮转
@@ -145,22 +151,25 @@ function _rotate(filePath) {
     const dir = path.dirname(filePath);
     const base = path.basename(filePath, path.extname(filePath));
     const ext = path.extname(filePath);
+    const nameAt = (i) => path.join(dir, `${base}.${i}${ext}`);
 
-    // 从最旧开始依次重命名
-    const tryRename = (i) => {
-      if (i <= 0) return resolve();
-      const src = path.join(dir, i === 1 ? `${base}${ext}` : `${base}.${i}${ext}`);
-      const dst = path.join(dir, `${base}.${i + 1}${ext}`);
-      fs.rename(src, dst, () => {
-        // 超出保留数的文件直接删除
-        if (i >= CONFIG.maxFiles) {
-          fs.unlink(path.join(dir, `${base}.${i + 1}${ext}`), () => resolve());
-        } else {
-          tryRename(i - 1);
-        }
-      });
+    // 目标形态：新建空的 app.jsonl，历史保留 app.1 .. app.maxFiles（app.1 最新）。
+    // 顺序必须是「先删最旧的，再从后往前挪，最后把当前文件挪成 .1」。
+    //
+    // 🔴 旧实现（2026-12-07 修）从 i=maxFiles 开始：rename app.5→app.6 之后
+    //    `if (i >= maxFiles)` 直接把 app.6 **删掉并 resolve** ⇒
+    //    ① 链条第一步就结束，app.jsonl 永远不会被挪走（实测：6MB 仍留在 app.jsonl 上继续追加）；
+    //    ② 只删掉了最旧的一份，历史文件越攒越少（实测 5 个变 4 个）。
+    //    结果是 `maxFileSize` 这个 5MB 上限**形同虚设**，NAS 上日志无上限增长直到把盘写满。
+    const step = (i) => {
+      if (i >= 1) {
+        // 当前位置没有文件就跳过（ENOENT 无妨），继续往前挪
+        return fs.rename(nameAt(i), nameAt(i + 1), () => step(i - 1));
+      }
+      fs.rename(filePath, nameAt(1), () => resolve());
     };
-    tryRename(CONFIG.maxFiles);
+    // maxFiles 个历史文件是上限：先删掉第 maxFiles 个（最旧），再挪 maxFiles-1 .. 1
+    fs.unlink(nameAt(CONFIG.maxFiles), () => step(CONFIG.maxFiles - 1));
   });
 }
 

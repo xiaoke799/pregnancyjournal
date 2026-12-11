@@ -68,9 +68,19 @@ function gzipStatic(options = {}) {
   return function gzipMiddleware(req, res, next) {
     if (req.method !== 'GET' && req.method !== 'HEAD') return next();
 
-    // 交给调用方解析出真实文件路径（见 server.js）；拿不到就放行
+    // 🔴 交给调用方解析出真实文件路径（见 server.js）；拿不到就放行
     const filePath = req._staticFilePath;
     if (!filePath) return next();
+
+    // 🔴 Vary 必须在**两条路径上都有**（2026-12-08 修，巡检记下的 P3）：
+    //    原来只在压缩响应里设，identity（原样）响应不设。于是同一个 URL 的响应
+    //    「带 gzip 的那份说 Vary: Accept-Encoding，不带的那份什么都不说」——
+    //    共享缓存（中间代理 / CDN）可能把 identity 版本当成与编码无关的通用响应，
+    //    之后发给支持 gzip 的客户端 ⇒ 明明能省 72% 流量却拿到未压缩版。
+    //    正确口径：只要**同一个 URL 的响应内容会随 Accept-Encoding 变化**，
+    //    两种响应都必须声明 Vary。这与是否命中压缩无关，所以放在最前面统一挂。
+    //    （放在 next() 之前，才能覆盖「决定不压缩」和「压缩后放弃」等所有放行分支。）
+    try { res.set('Vary', 'Accept-Encoding'); } catch (e) { /* 头已发出就忽略 */ }
 
     if (!shouldCompress(filePath, req.headers['accept-encoding'])) return next();
 
@@ -114,8 +124,8 @@ function gzipStatic(options = {}) {
     // 两边缓存行为不一致，重新部署后也没法被条件请求触发回源。
     const etag = `W/"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
     res.set('ETag', etag);
-    // 必须声明 Vary：否则中间代理可能把 gzip 响应发给不支持 gzip 的客户端
-    res.set('Vary', 'Accept-Encoding');
+    // Vary 已在中间件入口统一设置（identity 与 gzip 两条路径都必须有，见上方注释）。
+    // 这里不要重复设：留着会让读代码的人以为「只有压缩响应才需要声明」。
     // 与 express.static 用同一套缓存策略（唯一真源在 server.js）
     if (cacheControlFor) {
       const cc = cacheControlFor(filePath);
