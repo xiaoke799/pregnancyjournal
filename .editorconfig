@@ -1,0 +1,25 @@
+# 编辑器落盘口径 —— 与 .gitattributes 互补：
+#   .gitattributes 管「进 git 时」的换行符，.editorconfig 管「写文件时」的换行符。
+# 为什么需要它：本机 core.autocrlf=true，编辑器若按 CRLF 落盘，cmd/ 脚本在
+# Linux（fnOS 设备）上会 exec format error；每次 git 也会刷 LF/CRLF 警告。
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.md]
+# Markdown 行尾两个空格是换行语义，不能 trim
+trim_trailing_whitespace = false
+
+[*.{bat,ps1}]
+# Windows 批处理 / PowerShell 要 CRLF（与 .gitattributes 一致）
+end_of_line = crlf
+
+[*.{png,jpg,jpeg,heic,ico,fpk,tgz,db}]
+charset = unset
+end_of_line = unset
+insert_final_newline = unset
+trim_trailing_whitespace = unset

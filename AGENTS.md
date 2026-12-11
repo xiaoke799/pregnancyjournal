@@ -20,6 +20,8 @@
 | 调 PR 审查 / 自动合并 / issue 回复机器人 | `docs/workflow-automation.md` | `node tools/ci/selftest.js` |
 | 查目录、数据位置、升级丢数据 | `docs/system_design.md`、`DEPLOY_NOTES.md` | — |
 | 看这套工作流怎么转起来 | `docs/workflow.md` | — |
+| 某个口径以前拍过板吗（备份上限/恢复入口/夜间只读） | `docs/operations-policy.md`（已拍板清单，带落地护栏） | — |
+| 以前报过的问题**哪条还没修** | `docs/open-findings.md`（未落实台账，带状态与守着它的套件） | `node tools/verify/verify_rule_coverage.js` |
 
 ## 三条不可协商
 

@@ -3,6 +3,17 @@
 # 注意：应用已上移至仓库根目录（app/ cmd/ config/ wizard/ frontend/ ui/ …）
 # ===========================================
 
+# ---- 签名材料（开发者证书私钥 / CSR / 密钥库）----
+# 绝不能进仓库：泄露等于任何人都能冒充本应用的开发者签名上架。
+# 证书本体（*.crt）是公开的、会随 fpk 发出去，因此不忽略；只忽略私钥侧材料。
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.csr
+*.p10
+
 # ---- 构建产物与打包 ----
 *.fpk
 app.tgz
@@ -127,6 +138,11 @@ vite.config.ts.timestamp-*
 # 只有它跑出来的临时产物与日志忽略掉。
 /tools/verify/.tmp/
 /tools/verify/regress-out/
+# 真机目验的截图（tools/device/nine_pages.js --shots=…）：一次 9 张 PNG，取证用，不入库
+/tools/device/.shots/
+# 巡检每轮按时间戳新建的截图目录（.shots-1448 / .shots-1723 …），同样只做取证
+/tools/device/.shots-*/
+/.shots-*/
 # fkprobe.js 跑的时候现场生成的测试沙箱（t.db/logs/photos/uploads），每次运行都会重建
 /tools/verify/fkprobe/
 

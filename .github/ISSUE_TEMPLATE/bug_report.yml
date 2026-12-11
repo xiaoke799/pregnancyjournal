@@ -10,6 +10,10 @@ body:
       value: |
         填得越具体，定位越快。**贴日志前请先删掉推送 key / 密码 / 姓名等隐私。**
 
+        🔴 **安全漏洞（如未授权可读取数据、密钥泄露）请不要在这里填** —— 用
+        [Security → Report a vulnerability](https://github.com/xiaoke799/pregnancyjournal/security/advisories/new)
+        私密报告，详见 `SECURITY.md`。
+
   - type: input
     id: app_version
     attributes:

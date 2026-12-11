@@ -2,6 +2,9 @@
 # 但把「先查已知问题」和「怎么读日志」放在最显眼的位置。
 blank_issues_enabled: true
 contact_links:
+  - name: 🔴 报告安全漏洞（请走这里，不要开公开 issue）
+    url: https://github.com/xiaoke799/pregnancyjournal/security/advisories/new
+    about: 私密报告渠道。本应用存孕期健康数据，公开披露会让用户隐私暴露；详见 SECURITY.md。
   - name: 已知问题（先看这里）
     url: https://github.com/xiaoke799/pregnancyjournal/blob/master/docs/known-issues.md
     about: 升级后数据不见、时间差 8 小时、推送不生效等，多数已在表里写明状态与修复版本。
