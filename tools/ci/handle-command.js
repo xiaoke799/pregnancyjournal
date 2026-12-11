@@ -86,7 +86,11 @@ function runNode(script, args, env = {}) {
     console.log(C.yellow(`拒绝：${p.comment.user?.login} 的 association=${assoc}`));
     try {
       await gh.request('POST', `/repos/${REPO}/issues/comments/${p.comment.id}/reactions`, { body: { content: '-1' } });
-    } catch (e) { /* 反应失败无所谓 */ }
+    } catch (e) {
+      // 点踩失败不该阻断流程，但**不能一声不响**：以前这里是一句空 catch，
+      // 机器人在权限/配额/网络出问题时看起来「什么都没做」，排查时没有任何线索。
+      console.warn(C.yellow(`点踩失败（不影响后续处理）：${e.message}`));
+    }
     return;
   }
 

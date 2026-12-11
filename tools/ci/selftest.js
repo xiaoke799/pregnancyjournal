@@ -254,13 +254,27 @@ const AI_BLOCK = JSON.stringify({
   }
 
   // B5 模型 500 ⇒ 降级，不阻断
+  // 🔴 2026-12-09：这条在闸门里红过一次（报 exit=0，但 detail 只写了 exit 码，失败原因没留下）。
+  //    定性：mock 监听 127.0.0.1，child 的 fetch 偶尔传输层失败（fetch failed / ECONNRESET），
+  //    机器人照样降级成「未运行」+ exit 0 —— 行为是对的，但报文不是「模型接口 500」，
+  //    断言就红了。这不是产品缺陷，是**测试脚手架不确定**。
+  //    修法：① 只对传输失败重试（最多 3 次），报文级判据不放松；
+  //          ② detail 里带输出尾部 —— 再红必须能看见那句原因，别再只留 exit code。
   {
     const mock = await startMock({ status: 500 });
     const d = writeFile('ai5.diff', diffOf(['app/server/node/services/x.js'], 2));
-    const r = await runReview(['--diff=' + d, '--title=fix: x', '--commits=fix: x'],
-      { GITHUB_TOKEN: 'fake', PJ_MODELS_ENDPOINT: mock.endpoint });
+    const env5 = { GITHUB_TOKEN: 'fake', PJ_MODELS_ENDPOINT: mock.endpoint };
+    let r = { code: -1, out: '' };
+    let attempts = 0;
+    for (; attempts < 3; attempts++) {
+      r = await runReview(['--diff=' + d, '--title=fix: x', '--commits=fix: x'], env5);
+      if (/模型接口 500/.test(r.out)) break;
+      if (!/fetch failed|ECONNRESET|ECONNREFUSED|socket hang up|EPIPE/i.test(r.out)) break;
+    }
     await mock.close();
-    ok('接口 500 ⇒ 声明未运行且不阻断', r.code === 0 && /模型接口 500/.test(r.out), `exit=${r.code}`);
+    const tail = (r.out || '').split('\n').filter(l => /未运行|模型接口|失败/.test(l)).join(' | ').slice(-240);
+    ok('接口 500 ⇒ 声明未运行且不阻断', r.code === 0 && /模型接口 500/.test(r.out),
+      `exit=${r.code} attempts=${attempts + 1} 证据=${tail || '(输出为空)'}`);
   }
 
   // B6 --no-ai 时不能假装跑过
@@ -787,7 +801,8 @@ const AI_BLOCK = JSON.stringify({
     const S = require('../verify/scan_secrets');
     const blocks = S.RULES.filter(r => r.level === 'block');
     ok('内容规则 >= 12 条（含国内云与 AI key）', blocks.length >= 12, String(blocks.length));
-    ok('文件名规则 >= 5 条', S.BAD_FILES.length >= 5, String(S.BAD_FILES.length));
+    ok('文件名规则 >= 7 条（含开发者证书私钥 / CSR）', S.BAD_FILES.length >= 7, String(S.BAD_FILES.length));
+    ok('每条文件名规则都有 re / why', S.BAD_FILES.every(r => r.re instanceof RegExp && r.why));
     ok('每条规则都有 id / why / 已编译正则',
       S.RULES.every(r => r.id && r.why && r.re instanceof RegExp));
 
@@ -797,10 +812,24 @@ const AI_BLOCK = JSON.stringify({
       ['.env.example', false],
       ['config/id_rsa', true],
       ['certs/server.pem', false],                     // 证书是公开的，私钥由内容规则抓
+      ['certs/server.crt', false],                     // 开发者证书本体也是公开的：fnpack 会打进包内
       ['data/pregnancy.db', true],                     // 用户真实数据，绝不该入库
       ['app/server/node/data/recipes.json', false],    // 静态数据，必须入库
+      // 开发者签名材料：私钥 / 密钥库 / CSR 一律不许进仓库
+      ['developer.key', true],
+      ['certs/developer.p12', true],
+      ['certs/developer.pfx', true],
+      ['certs/keystore.jks', true],
+      ['developer.csr', true],
     ]) {
       ok(`文件名判定 ${f} → ${expect ? '拦' : '放行'}`, !!S.scanFileName(f) === expect);
+    }
+
+    // 反例自检：把「私钥 / CSR」两条摘掉，同一批文件必须不再被拦 —— 证明是新增规则在起作用，
+    // 而不是别的规则（如 id_rsa / 私钥块）误打误撞。L-002：写检查脚本本身就会假绿。
+    const WITHOUT_SIGNING = S.BAD_FILES.filter(r => !/^signing-/.test(r.id || ''));
+    for (const f of ['developer.key', 'certs/developer.p12', 'developer.csr']) {
+      ok(`[反例] 摘掉签名材料规则后 ${f} 不再被拦`, !S.scanFileName(f, WITHOUT_SIGNING));
     }
 
     // 占位符不该被拦（误报会把人逼成 --no-verify）
@@ -899,6 +928,29 @@ const AI_BLOCK = JSON.stringify({
       S.scanText('cat ~/.private-tool/token', { file: 'x.js', includePaths: false }).length === 0);  // pj-secret-ok 反例夹具：这一行必须"长得像真路径"，否则测不出拦截
     ok('历史模式仍然查凭据',
       S.scanText('x = "AKIA' + 'ABCDEFGHIJKLMNOP' + '"', { file: 'x.js', includePaths: false }).length > 0);
+
+    // --all 的覆盖面（2026-12-05）：它必须包含未跟踪文件，否则「刚生成、还没 add
+    // 的 developer.key」会被报成干净 —— 而它离被提交只差一个 git add。
+    // 断言落在源码契约上（不真的在仓库里造文件，避免污染工作区）：
+    const scanSrc = require('fs').readFileSync(require('path').join(__dirname, '../verify/scan_secrets.js'), 'utf8');
+    const allBody = scanSrc.slice(scanSrc.indexOf('async function allHits'), scanSrc.indexOf('async function historyHits'));
+    ok('--all 合并了未跟踪文件列表',
+      /ls-files['"],\s*['"]--others['"],\s*['"]--exclude-standard/.test(allBody));
+    ok('[反例] 该断言对删掉未跟踪分支的版本变红',
+      !/ls-files['"],\s*['"]--others['"],\s*['"]--exclude-standard/.test(
+        allBody.replace(/ls-files['"],\s*['"]--others['"],\s*['"]--exclude-standard/, '')));
+
+    // ---- 发版闸门接线（L-028：配置声明与代码行为必须对齐）----
+    // 「文档说发版会查签名包」不等于代码真查了；一旦接线被删，静态断言必须红。
+    {
+      const gateSrc = require('fs').readFileSync(require('path').join(__dirname, '../verify/gate.js'), 'utf8');
+      const releaseBody = gateSrc.slice(gateSrc.indexOf('async function releaseGate'), gateSrc.indexOf('// 自检模式'));
+      const wired = /runScripts\(\[\s*['"]tools\/verify\/verify_fpk_integrity\.js['"]\s*\]\)/.test(releaseBody);
+      ok('发版闸门接线了签名包完整性检查', wired);
+      ok('[反例] 接线断言对删掉该行的版本确实变红',
+        !/runScripts\(\[\s*['"]tools\/verify\/verify_fpk_integrity\.js['"]\s*\]\)/.test(
+          releaseBody.replace(/runScripts\(\[\s*['"]tools\/verify\/verify_fpk_integrity\.js['"]\s*\]\)/, '')));
+    }
 
     // ---- 第三类：提交信息 / 提交身份 ----
     // 起因：清洗历史时才发现**门禁从来没看过 commit message**。文件内容有人盯，
