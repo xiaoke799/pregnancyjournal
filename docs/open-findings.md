@@ -53,9 +53,9 @@
 
 | id | 级 | 问题 | 状态 | 说明 |
 |---|---|---|---|---|
-| R-1 | P1 | v0.0.36 / v0.0.37 / v0.0.38 **三个版本没有 git tag**（`git tag -l` 最后是 v0.0.35） | open | 线上包无法从仓库反查；出问题只能靠 fpk 反推 |
+| R-1 | P1 | v0.0.36 / v0.0.37 / v0.0.38 **三个版本没有 git tag**（`git tag -l` 最后是 v0.0.35） | open（需用户拍板） | 2026-12-11 实测证据：`git log -S"0.0.36" -- app/server/node/package.json frontend/package.json` 只命中 `ed958e6`（chore(release): 版本升至 0.0.36）；**`0.0.37` 在两个 package.json 的历史里一次都没出现过** ⇒ 该版本的源码状态在仓库里无法定位，只能靠 fpk 反推；`0.0.38` 对应 `5c9e201`/`eb16daf`（且是"存量批量入库"，不是 release 提交），而当时工作区还有 296 项未提交改动，打不出"就是这份代码"的 tag |
 | R-2 | P2 | 工作区 **296 项未提交**（含 0.0.38 全部改动） | closed（2026-12-11 17:50 前） | `a8e9d08` 之后按主题分 12 批入库：`5e4524c`（静默失败四处+新套件）/ `cfe1db2`（备份读表、`stmt.free`）/ `81e6d0b`（套数 122）/ `5c9e201`（服务端）/ `eb16daf`（前端）/ `06633a2`（钩子回调）/ `df90b27`（打包清单）/ `0a8aecc`（验证套件）/ `4eb6dd1`（CI）/ `8592397`（真机脚本）/ `a68dcec`（文档台账）/ `baa25a8`（仓库元文件）；`git status` 已清空 |
-| R-3 | P3 | 响应头无 CSP | open | 单机应用可接受；一旦引入第三方脚本就没人拦 |
+| R-3 | P3 | 响应头无 CSP（`server.js` 已给 `nosniff` + `X-Frame-Options`，缺 `Content-Security-Policy`） | deferred | 2026-12-11 评估后**不做半成品**：`frontend/index.html` 里有内联 `<script>`（8s 加载提示）⇒ 真上 `script-src 'self'` 必须先把它挪进 `main.ts` 并重建 `app/ui`，而本机无法在不打包的情况下用浏览器验 CSP 违规（构建产物是共享的，另一会话在用）。落地步骤写成三步：① 内联脚本挪进 `main.ts` ② 加 `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'` ③ 真机开一次全部页面，控制台零 CSP 报错才算过 |
 
 ## 三、缺环境 / 没验过（Not run）
 
