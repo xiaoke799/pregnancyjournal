@@ -123,6 +123,13 @@ verify:
   看到"未匹配到规则"，确认后照实写。
 - 只改 `tools/verify/` 下的脚本自身：跑 `node tools/verify/gate.js --self` 做脚本自检。
 
+> 🔴 **"未匹配到规则"不等于"不用跑"。** 2026-12-11 审计 P1-3 证明过这一点：
+> `middleware/` 与 `services/` 下 19 个生产文件（含鉴权本体、路径守卫、媒体去重）
+> 当时一条规则都没命中，于是改它们时闸门给的是"可以不跑"的**错觉**。
+> 现在 `verify_rule_coverage.js` 守这件事：后端每个 `.js` 都必须被某条规则命中，
+> 新增文件不挂钩就红。所以看到"未匹配到规则"时，先确认它**真的不是**源码文件
+> （`node tools/verify/verify_rule_coverage.js` 绿），而不是规则表漏了它。
+
 其余一律跑。**"我怕跑很久"不是理由** —— `gate.js` 只跑受影响的那几套，通常 1~3 套。
 
 ## 八、密钥门禁（三道，缺一不可）
@@ -157,7 +164,7 @@ node tools/verify/scan_secrets.js --staged              # 暂存区（含提交�
 node tools/verify/scan_secrets.js --message=<文件>      # 一条提交信息（commit-msg 用）
 node tools/verify/scan_secrets.js --push                # 待推送（diff + message + 身份）
 node tools/verify/scan_secrets.js --push-event=<JSON>   # CI 兜底：读 Actions 事件（无需 git 历史）
-node tools/verify/scan_secrets.js --all                 # 已跟踪文件全量
+node tools/verify/scan_secrets.js --all                 # 工作区全量：已跟踪 + 未跟踪（gitignore / exclude 掉的除外）
 node tools/verify/scan_secrets.js --history             # 全部历史（一次性审计，约 20s）
 ```
 
@@ -193,6 +200,28 @@ node tools/verify/scan_secrets.js --history             # 全部历史（一次�
 误报在该行加 `pj-secret-ok` 注释（并写明理由）——
 反例夹具就是这么处理的：它**必须**长得像真路径，否则测不出拦截。
 
+### 发版 / 上架准入清单（什么不能传）
+
+签名材料与发布产物各有各的去处，混一处就是事故。按下面这张表走：
+
+| 东西 | 去哪 | 绝不能做 |
+|---|---|---|
+| `developer.key`（私钥） | **只在本机**：签名材料目录 + fnpack 证书库（`fnpack cert import` 后由工具保管） | 不进 git、不进 fpk、不发聊天/邮件、不做进 Docker/构建缓存。泄露 ⇒ 任何人可冒充签名上架，只能去开发者中心**注销证书**重签 |
+| `developer.csr`（证书请求） | 开发者中心申请页（上传一次即可） | 不进 git（虽不含私钥，但是签名链的一环，且留在仓库里会误导后人） |
+| `developer.crt`（证书本体） | 随 `.fpk` 公开分发（`META-INF/developer.crt`），仓库里不需要 | 不用它当"秘密"——它是公开的；但别把私钥一起拷进项目目录 |
+| 旧 fpk / `.nosign.fpk` / 中间 `pregnancyjournal.fpk` | 本机备份目录 | **不上传应用中心**：`.nosign` 无签名、中间产物可能未签名或被后处理破坏清单 |
+| `*.db` / `photos/` / `uploads/` / `wecom.json` 等推送配置 | 只在 NAS 的持久目录 | 不进 git、不进包（打包脚本已排除运行时数据） |
+| CSR 生成时的临时目录 | 本机 `fnpack cert import` 用完即封存 | 不放在项目目录内（`.gitignore` 已忽略 `*.key`/`*.csr`/`*.p12` 等，但仍以门禁为准） |
+
+**上传应用中心的只有一样**：`build.ps1` 默认签名产出的 `pregnancyjournal_v<版本>.fpk`
+（无 `.nosign` 后缀），且上传前必须过 `node tools/verify/verify_fpk_integrity.js`
+—— 「签名文件存在」不等于包没被改过，2026-12-05 就是签名后又重压 `app.tgz`
+导致清单不符被拒（L-037）。
+
+**门禁覆盖**：`scan_secrets.js` 的 `BAD_FILES` 已按文件名拦 `*.key` / `*.p12` /
+`*.pfx` / `*.jks` / `*.keystore` / `*.csr` / `*.p10`；PEM 私钥块由内容规则抓。
+三道触发（commit / push / CI）见本节开头。文件名规则带反例自检，摘掉它必须变绿。
+
 ### 真的泄露了怎么办
 
 1. **先去服务端撤销那个凭据**（GitHub → Settings → Tokens → Revoke）。这一步不做，后面都是自我安慰。
@@ -202,3 +231,22 @@ node tools/verify/scan_secrets.js --history             # 全部历史（一次�
 
 > 这条写在这里是因为它反直觉：多数人的第一反应是 `git rebase -i` 删掉那个 commit，
 > 然后 force-push —— 做完觉得"干净了"，而密钥其实一直有效。
+
+## 九、审查发现必须登记台账（`docs/open-findings.md`）
+
+报告是快照，不是台账。到 2026-12-11，`docs/` 里已有 90 份审查/审计报告，却没有一份能回答
+"现在还差什么"——深度复核里还写着"上一轮的 F2/F3 仍未修"，而这两条当时已经跨了好几轮报告。
+
+所以每轮审查收尾按这个顺序做，不许颠倒：
+
+1. **先往 `docs/open-findings.md` 加行**（新发现一律 `open`，写清位置与判据）；
+2. 再写报告，报告里只讲"本轮发现什么 / 本轮证明什么"，不再承担"还剩什么"的职责；
+3. 本轮修掉的那几条，状态改 `fixed-uncommitted`，并在「套件」栏写清是哪一套；
+   **入库之后**才改 `closed`。
+
+两条硬口径：
+
+- **「套件」一栏为空的不许标 `closed`。** 今天修好、明天被重构退回去的，等于没修。
+- **工作区修好不算落地。** 没提交就是 clone 拿不到 —— 292 项未提交已经教过一次。
+
+想让某条变成 `deferred`，理由必须写到「下次什么情况下该重新看」，否则它就是被悄悄扔掉了。
