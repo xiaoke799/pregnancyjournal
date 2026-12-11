@@ -3,16 +3,19 @@
  *
  * 【为什么要这个脚本】
  * fnpack 在 Windows 上打包时，tar 里所有条目的 mode 都是 0666 —— 没有执行位。
- * 飞牛官方要求 `cmd/` 下的生命周期脚本是 755（官方 index-cgi.md 也写了
- * "打包工具会在打包过程中处理可执行权限"，那是 Linux 版 fnpack 的行为）。
+ * 飞牛官方要求 `cmd/` 下的生命周期脚本是 755（Linux 版 fnpack 会在打包时处理
+ * 可执行权限，Windows 版不管）。
  * 实测设备上装得上运行得起来，说明飞牛那边会补权限，但那属于依赖对方兜底：
  * 一旦对方不补，"脚本执行失败"会表现为安装/启动毫无征兆地失败，很难查。
  *
  * 【做法】
  * 解开 fpk（tar.gz），把下面这些条目的 mode 改成 0755，再原样压回去：
  *   - 外层 `cmd/*`（安装后是 /var/apps/{appname}/cmd/，飞牛真正执行的那份）
- *   - app.tgz 内层 `cmd/*`、`ui/index.cgi`
+ *   - app.tgz 内层 `cmd/*`
  * 只改权限头字节，不动任何文件内容。改完自己再解一遍做校验。
+ *
+ * 注：过去这里还负责 `ui/index.cgi`。官方 2026-12-02 移除 index.cgi 方案后本包已无该文件，
+ * 需要执行的只剩 cmd/*（ui 下全是静态资源，不需要执行位）。
  *
  * 用法：node fix_fpk_modes.js <xxx.fpk>
  * 退出码：0 成功 / 1 失败（失败时**不写回**原文件，原包保持不动）
@@ -92,7 +95,7 @@ function fixLayer(members, isInner) {
   let n = 0;
   for (const m of members) {
     if (!isRegularFile(m.typeflag)) continue;
-    const hit = m.name.startsWith('cmd/') || (isInner && m.name === 'ui/index.cgi');
+    const hit = m.name.startsWith('cmd/');
     if (!hit) continue;
     setMode(m.header, TARGET_MODE);
     n++;
@@ -107,7 +110,7 @@ function verify(fpkPath) {
   const check = (members, isInner, label) => {
     for (const m of members) {
       if (!isRegularFile(m.typeflag)) continue;
-      const hit = m.name.startsWith('cmd/') || (isInner && m.name === 'ui/index.cgi');
+      const hit = m.name.startsWith('cmd/');
       if (!hit) continue;
       const mode = parseInt(readString(m.header, 100, 108).trim() || '0', 8);
       if (mode !== TARGET_MODE) problems.push(`${label} ${m.name} 权限仍是 ${mode.toString(8)}`);

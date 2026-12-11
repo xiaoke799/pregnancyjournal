@@ -206,7 +206,7 @@ const SUITES = [
   //    这些修复没有任何回归护栏。补进来的口径是「能打出 `N 通过 / M 失败` 汇总行」；
   //    t1–t8/t10（t1_sqljs_semantics、t2/t4/t5/t7/t8、t10_probe_choice）是**诊断型**探针，
   //    只打印对照表、没有断言与汇总行，收进来只会得到 NO-SUMMARY 的噪声，故有意不收。
-  // t17 必须用异步 spawn（本机 spawnSync 恒 EBUSY），已在脚本内改好。
+  // 注：t17 已随 app/ui/index.cgi 下线删除，编号留空不复用。
   // ====================================================================
   [path.join(V, 't9_verify_db_fixes.js'), 'DB修复综合(外键/索引/损坏库)', ''],
   [path.join(V, 't11_contraction_511.js'), '宫缩5-1-1(含跨午夜/历史)', ''],
@@ -216,7 +216,8 @@ const SUITES = [
   [path.join(V, 'verify_admin_gate.js'), 'B2 管理操作限管理员(破坏性操作闸门)', ''],
   [path.join(V, 't15_crash_flush.js'), '崩溃/退出前补落盘', ''],
   [path.join(V, 't16_storage_migrate.js'), '存储迁移不落假标记', ''],
-  [path.join(V, 't17_index_cgi_body.js'), 'CGI 请求体转发', ''],
+  // t17（CGI 请求体转发）随 app/ui/index.cgi 一起下线：官方 2026-12-02 移除 index.cgi 方案，
+  // 本应用只有统一网关一条入口（网关直连 app.sock），没有 CGI 可测。编号留空不复用。
   [path.join(V, 't18_fk_schema_fix.js'), '错误外键重建(逐字校验)', ''],
   // ---- 2026-10-01 新增：naive-ui 「裸 v-model」误用 ----
   // naive-ui **没有** modelValue 约定（各组件用**具名** prop：value / show / checked）

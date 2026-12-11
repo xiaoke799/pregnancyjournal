@@ -291,6 +291,12 @@ foreach ($d in @("cmd","server","ui")) {
 }
 # 包根 ui（desktop_uidir 指向安装目录下的 ui，由 app.tgz 解出）直接取前端产物
 Copy-Item $AppUi (Join-Path $Stage "ui") -Recurse -Force
+# 🔴 Step 1.5 把冗余前端产物移进了 app/ui/.trash（隔离目录，不删）。整拷 ui 时它会被一起带进
+#    包内（0.0.38 实测 ui/.trash/debug-20261207 就在 app.tgz 里）—— 隔离目录属于构建中间产物，
+#    不该随包发布。两处都清（app/ui 与包根 ui）。
+foreach ($trash in @((Join-Path $Stage "ui\.trash"), (Join-Path $Stage "app\ui\.trash"))) {
+    if (Test-Path $trash) { Remove-Item $trash -Recurse -Force }
+}
 # 排除后端运行时垃圾（数据库/日志/用户上传绝不能进包）
 Remove-Item (Join-Path $Stage "app\server\node\data\*.db") -Force -ErrorAction SilentlyContinue
 Remove-Item (Join-Path $Stage "app\server\node\data\logs") -Recurse -Force -ErrorAction SilentlyContinue
@@ -384,7 +390,7 @@ Move-Item $fpk.FullName $finalPath -Force
 # Windows 版 fnpack 打出的 tar 里所有条目都是 0666（没有执行位），而飞牛要求 cmd/ 下
 # 的生命周期脚本是 755。设备上实测能跑，说明系统会补，但那属于依赖对方兜底 ——
 # 一旦不补，表现就是"安装/启动毫无征兆地失败"，极难排查。这里只改权限头字节，不动内容。
-Step "5.5/6 修正包内脚本权限（cmd/* 与 ui/index.cgi -> 0755）"
+Step "5.5/6 修正包内脚本权限（cmd/* -> 0755）"
 $modeFix = Join-Path $PkgDir "fix_fpk_modes.js"
 $nodeExe = Get-Command node -ErrorAction SilentlyContinue
 if ((-not $nodeExe) -or (-not (Test-Path $modeFix))) {
@@ -475,6 +481,15 @@ foreach ($bad in @($inner | Where-Object { $_ -like "server/node/data/photos*" -
 # 包内不得含 data/ 下的一次性开发脚本
 foreach ($bad in @($inner | Where-Object { $_ -like "server/node/data/*.js" })) {
     $vErrors += "包内混入开发脚本: $bad"
+}
+# 包内不得含构建隔离目录（.trash = Step 1.5 移走冗余产物的地方）
+foreach ($bad in @($inner | Where-Object { $_ -like "ui/.trash*" -or $_ -like "*/.trash/*" })) {
+    $vErrors += "包内混入构建隔离目录: $bad"
+}
+# 包内不得再有 CGI 入口（官方 2026-12-02 移除 index.cgi 方案，统一网关直连 app.sock）。
+# 这条是"反向断言"：谁把它加回来，构建当场红，避免又出现一份没人调用的桥接脚本。
+foreach ($bad in @($inner | Where-Object { $_ -like "ui/index.cgi" })) {
+    $vErrors += "包内出现已废弃的 CGI 入口: $bad"
 }
 # 升级前抢救脚本必须在【两层】都在位且内容一致：
 #   外层 cmd/        -> fnOS 实际执行的那份（/var/apps/{appname}/cmd/）
