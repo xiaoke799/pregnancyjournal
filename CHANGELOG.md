@@ -9,6 +9,25 @@
 > 对照飞牛官方开发者文档（2026-12-02/03 那批更新）做的一轮打包合规收敛。
 > 没有功能改动，改的都是"包里带着平台已经不认的东西""声明与实际能力不一致"。
 
+### 修复 / Fixed
+
+- **长任务心跳真的开始重复发了**（`middleware/long-task-keepalive.js`）：原守卫是
+  `wrote || beat || res.writableEnded || res.headersSent`，第一次心跳之后 `beat` 与
+  `res.headersSent` 必然成立 ⇒ 之后每个 tick 都直接 return。也就是说文件头与文档写的
+  "20s 一次心跳"从来没生效过：20s 发一次，然后静默到网关 300s 读超时被掐断。
+  现在只守 `wrote || writableEnded`，响应头只在第一次心跳时设一遍。
+- **备份/恢复不再独占事件循环**（`routes/export.js`）：心跳逻辑改对也没用 —— 复制循环是
+  逐个 `copyFileSync` 的同步代码，定时器一个 tick 都插不进来。`restoreBucketFiles`、
+  `copyDirContentsRecursive`、`/backup` 里的 `copyToBackup` 改成 async，每 20 个文件
+  `await tick()`（`setImmediate`）让出一次；复制语义不变（仍是逐个同步复制），19 个调用点全部 `await`。
+- **前端超时文案覆盖"网关先掐断"**（`api/client.ts`）：网关 300s 读超时先把连接掐了，
+  此时 axios 拿到的是 `ERR_NETWORK`/`ECONNRESET` 而不是前端自己的 `ECONNABORTED`，
+  旧拦截器只认后者 ⇒"服务端可能仍在处理，请勿重复操作"这句提示根本不出现。三个 code 统一翻译。
+
+> 护栏：`probe_long_task_timeouts.js` 之前只断言"心跳之后仍能拿到完整 JSON"，从没断言
+> "心跳会重复"。本次补了 5 条 —— 重复心跳（250ms handler 内 ≥3 次）、反向用例（守卫带 `beat`
+> 只发 1 次）、三处复制调用点逐个 `await`（抽掉一个实测打红）、三码超时提示。
+
 ### 变更 / Changed
 
 - **移除 `app/ui/index.cgi`**：官方 2026-12-02 明确"移除 index.cgi 方案"，静态页面与系统域名

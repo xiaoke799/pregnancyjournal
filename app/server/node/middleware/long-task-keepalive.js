@@ -75,14 +75,22 @@ function createLongTaskKeepalive(opts = {}) {
     };
 
     const timer = setInterval(() => {
-      if (wrote || beat || res.writableEnded || res.headersSent) return;
-      beat = true;
-      // 先把「最终一定会是 JSON」这件事定下来，写出去的换行才是合法的 JSON 前导空白。
-      try {
-        res.setHeader('Content-Type', 'application/json; charset=utf-8');
-        res.setHeader('Cache-Control', 'no-store');
-        res.setHeader('X-Long-Task-Keepalive', '1');
-      } catch (e) { /* 极少数前置中间件已经发过头，忽略 */ }
+      // 🔴 2026-12-11 审计 P1-1：原守卫是 `wrote || beat || res.writableEnded || res.headersSent`。
+      //    第一次 beat 之后 `beat && res.headersSent` 恒为真 ⇒ 之后每个 tick 直接 return，
+      //    心跳**只会发一次**（20s 那一下），再静默 300s 网关照样掐断 —— 文件头与 README
+      //    写的「20s 一次」从来没生效过。现在只看「handler 写过 body 没有 / 连接结束没有」，
+      //    头只在前几次设一遍。
+      if (wrote || res.writableEnded) return;
+      if (!beat) {
+        // 先把「最终一定会是 JSON」这件事定下来，写出去的换行才是合法的 JSON 前导空白。
+        // 只在第一次设：头一旦发出去再 setHeader 会抛 ERR_HTTP_HEADERS_SENT。
+        try {
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          res.setHeader('X-Long-Task-Keepalive', '1');
+        } catch (e) { /* 极少数前置中间件已经发过头，忽略 */ }
+        beat = true;
+      }
       try { rawWrite('\n'); } catch (e) { /* 连接已断，由 close 事件收尾 */ }
     }, keepaliveMs);
     if (typeof timer.unref === 'function') timer.unref();

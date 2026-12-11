@@ -43,7 +43,9 @@ const ok = (name, cond, detail) => {
 // 只放宽字段、不放宽超时：timeout 仍必须是 LONG_TASK_TIMEOUT。
 const NEEDLES = [
   ['no-default-timeout', CLIENT, 'timeout: 30000,', '普通请求保持 30s 默认超时'],
-  ['no-timeout-hint', CLIENT, "if (error.code === 'ECONNABORTED')", '超时要提示「服务端可能仍在处理」'],
+  // 钉的是「这个 code 必须被识别成超时」，不钉 `if (` 的具体形状：
+  // 2026-12-11 审计 P1-1 把这里改成三码并列（加 ERR_NETWORK / ECONNRESET）就假红过一次。
+  ['no-timeout-hint', CLIENT, "error.code === 'ECONNABORTED'", '超时要提示「服务端可能仍在处理」'],
   ['no-timeout-hint-text', CLIENT, '请勿重复操作', '超时文案必须劝阻重复点击'],
   ['no-long-task-const', EXPORT, 'const LONG_TASK_TIMEOUT = 10 * 60 * 1000;', '长任务独立超时常量'],
   ['no-backup-timeout', EXPORT, "client.post('/backup', { dir }, { timeout: LONG_TASK_TIMEOUT })", '/backup 放宽'],
@@ -179,6 +181,39 @@ function oldKeepalive(req, res, next) {
   next();
 }
 
+/**
+ * 旧守卫的反例：`wrote || beat || res.headersSent` 三者在第一次心跳后必然成立，
+ * 之后每个 tick 都直接 return ⇒ 心跳全程只发 1 次。除守卫外与真实实现一致，
+ * 用来证明「心跳要重复」那条断言不是恒真。
+ */
+function oneShotKeepalive(req, res, next) {
+  if (req.method !== 'POST' || !/^\/api\/v1\/backup$/.test(req.path)) return next();
+  const rawWrite = res.write.bind(res);
+  const rawJson = res.json.bind(res);
+  let wrote = false;
+  let beat = false;
+  res.write = function (chunk, ...rest) {
+    if (chunk && chunk.length) wrote = true;
+    return rawWrite(chunk, ...rest);
+  };
+  res.json = function (body) {
+    if (!res.headersSent) return rawJson(body);
+    try { res.end(Buffer.from(JSON.stringify(body), 'utf8')); } catch (e) { try { res.end(); } catch (_) {} }
+    return res;
+  };
+  const t = setInterval(() => {
+    if (wrote || beat || res.writableEnded || res.headersSent) return;
+    beat = true;
+    try { res.setHeader('Content-Type', 'application/json; charset=utf-8'); } catch (e) { /* ignore */ }
+    try { rawWrite('\n'); } catch (e) { /* ignore */ }
+  }, 50);
+  if (t.unref) t.unref();
+  const stop = () => clearInterval(t);
+  res.on('finish', stop);
+  res.on('close', stop);
+  next();
+}
+
 async function keepaliveSection() {
   console.log('\n— 心跳不能把响应弄坏（真起 express、真发请求） —');
   let mod;
@@ -209,6 +244,19 @@ async function keepaliveSection() {
   ok('心跳之后仍能拿到完整 JSON（这是本次修的核心）', !!parsed && parsed.code === 0, rGood);
   ok('心跳期间确实有字节写出（不是靠缩短 handler 蒙过去）', rGood.ctype.includes('application/json'), rGood.ctype);
 
+  // ①-b 心跳必须**重复**。守卫若在第一次之后自己就 return，等于只保活 20s，
+  //     再静默到 300s 网关照样断 —— 这正是 2026-12-11 审计 P1-1 的核心缺陷
+  //     （旧守卫 `wrote || beat || res.headersSent`：beat 之后恒真，只发一次）。
+  const beatCount = (rGood.body.match(/\n/g) || []).length;
+  ok('心跳是重复的（250ms 的 handler 里至少 3 次，不是只发一次）', beatCount >= 3, beatCount);
+
+  // ①-c 反例：把守卫写回带 `beat` 的版本 ⇒ 必须只发一次（证明上一条有分辨力）
+  const oneShot = await serveWith(oneShotKeepalive);
+  const rOne = await postOnce(oneShot.port, '/api/v1/backup');
+  oneShot.srv.close();
+  const oneCount = (rOne.body.match(/\n/g) || []).length;
+  ok('[反例] 守卫带 beat ⇒ 心跳只发一次（旧实现的真实行为）', oneCount === 1, oneCount);
+
   // ② 反例：还原成旧写法 ⇒ 客户端拿不到 JSON（证明上一条断言不是恒真）
   const bad = await serveWith(oldKeepalive);
   const rBad = await postOnce(bad.port, '/api/v1/backup');
@@ -234,6 +282,28 @@ async function run() {
   ok('三条长任务接口都显式带 timeout（不是靠全局）',
     (exportSrc.match(/timeout: LONG_TASK_TIMEOUT/g) || []).length === 3,
     (exportSrc.match(/timeout: LONG_TASK_TIMEOUT/g) || []).length);
+
+  // ③ 网关 300s 读超时会**先掐连接**：此时 axios 拿到的是 ERR_NETWORK/ECONNRESET，
+  //    不是前端自己的 ECONNABORTED。旧拦截器只认后者 ⇒「服务端可能仍在处理」这句提示
+  //    根本不出现，用户看到「网络错误」就再点一次 = 并发恢复（审计 P1-1 ③）。
+  ok('超时提示覆盖网关先断的 code（ERR_NETWORK / ECONNRESET）',
+    /error\.code === 'ECONNABORTED'/.test(clientSrc) && /error\.code === 'ERR_NETWORK'/.test(clientSrc)
+    && /error\.code === 'ECONNRESET'/.test(clientSrc), 'client.ts 响应拦截器');
+
+  // ④ 心跳改对了还不够：复制循环全程同步会**独占事件循环**，定时器一个 tick 都插不进来。
+  //    所以长任务里的复制必须每 N 个文件 `await tick()`（审计 P1-1 第二半）。
+  const routeSrc = fs.readFileSync(path.join(REPO, 'app/server/node/routes/export.js'), 'utf8');
+  ok('导出/恢复里有 tick() 让出事件循环', /const tick = \(\) =>/.test(routeSrc) && /await tick\(\)/.test(routeSrc));
+  const rbTotal = (routeSrc.match(/restoreBucketFiles\(/g) || []).length;
+  const rbAwait = (routeSrc.match(/await restoreBucketFiles\(/g) || []).length;
+  ok('恢复拷贝每个调用点都 await（漏一个，那段就整段占着事件循环）',
+    rbTotal >= 11 && rbAwait === rbTotal - 1, { rbTotal, rbAwait });
+  const cbTotal = (routeSrc.match(/copyToBackup\(/g) || []).length;
+  const cbAwait = (routeSrc.match(/await copyToBackup\(/g) || []).length;
+  ok('备份拷贝每个调用点都 await', cbTotal >= 8 && cbAwait === cbTotal - 1, { cbTotal, cbAwait });
+  const cdTotal = (routeSrc.match(/copyDirContentsRecursive\(/g) || []).length;
+  const cdAwait = (routeSrc.match(/await copyDirContentsRecursive\(/g) || []).length;
+  ok('目录递归复制每个调用点都 await', cdTotal >= 3 && cdAwait === cdTotal - 1, { cdTotal, cdAwait });
 
   for (const [code, file, needle, why] of NEEDLES) {
     const broken = { ...sources, [file]: sources[file].replace(needle, '') };

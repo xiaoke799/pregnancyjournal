@@ -578,6 +578,15 @@ function copyDirFiles(srcDir, destDir) {
  * 复制出第二份。只有跨机器迁移（旧路径不属于本机允许目录）才回退到「根目录 + 文件名」
  * 的老行为，迁移兼容性不变。
  */
+/**
+ * 让出一次事件循环。
+ *
+ * 备份/恢复里大量同步复制会**独占事件循环**：心跳定时器一个 tick 都插不进来，
+ * 于是「心跳逻辑改对了」也没用 —— 网关 300s 读超时照样掐断（2026-12-11 审计 P1-1 的第二半）。
+ * 复制循环里每 N 个文件调一次 `await tick()`，只多几个空隙，复制语义不变（仍是逐个同步复制）。
+ */
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
 function restoreTargetFor(oldPath, mappedName, rootDir) {
   const name = mappedName ? String(mappedName) : '';
   if (!name) return null;
@@ -590,7 +599,7 @@ function restoreTargetFor(oldPath, mappedName, rootDir) {
  * 文件的原路径从 `_file_map` 按文件名反查；反查不到（旧版备份 / 未登记）才平铺到 rootDir。
  * 递归遍历：备份里的 files/<bucket>/ 允许有子目录（新旧两种布局都认）。
  */
-function restoreBucketFiles(restoreDir, bucket, mapObj, rootDir) {
+async function restoreBucketFiles(restoreDir, bucket, mapObj, rootDir) {
   const srcDir = path.join(restoreDir, 'files', bucket);
   if (!fs.existsSync(srcDir)) return 0;
   const oldPathByName = new Map();
@@ -600,10 +609,11 @@ function restoreBucketFiles(restoreDir, bucket, mapObj, rootDir) {
     if (!oldPathByName.has(bn)) oldPathByName.set(bn, oldPath);
   }
   let count = 0;
-  const walk = (dir) => {
+  let seen = 0;
+  const walk = async (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const src = path.join(dir, entry.name);
-      if (entry.isDirectory()) { walk(src); continue; }
+      if (entry.isDirectory()) { await walk(src); continue; }
       if (!entry.isFile()) continue;
       const target = restoreTargetFor(oldPathByName.get(entry.name), entry.name, rootDir);
       if (!target) continue;
@@ -614,14 +624,17 @@ function restoreBucketFiles(restoreDir, bucket, mapObj, rootDir) {
         try { fs.chmodSync(target, fs.statSync(src).mode & 0o777); } catch (e) { /* Windows 静默 */ }
         count++;
       } catch (e) { log.warn('恢复', `复制文件失败 ${src} → ${target}`, { error: e.message }); }
+      // 每 20 个文件让出一次事件循环：否则整段同步复制期间心跳定时器根本没机会跑
+      if (++seen % 20 === 0) await tick();
     }
   };
-  try { walk(srcDir); } catch (e) { log.warn('恢复', `遍历备份文件失败 ${srcDir}`, { error: e.message }); }
+  try { await walk(srcDir); } catch (e) { log.warn('恢复', `遍历备份文件失败 ${srcDir}`, { error: e.message }); }
   return count;
 }
 
-function copyDirContentsRecursive(srcBase, destBase, maxDepth = 20) {
+async function copyDirContentsRecursive(srcBase, destBase, maxDepth = 20) {
   let count = 0;
+  let seen = 0;
   try {
     if (!fs.existsSync(srcBase)) return 0;
     const items = fs.readdirSync(srcBase, { withFileTypes: true });
@@ -633,8 +646,10 @@ function copyDirContentsRecursive(srcBase, destBase, maxDepth = 20) {
         fs.mkdirSync(path.dirname(destPath), { recursive: true });
         fs.copyFileSync(srcPath, destPath);
         count++;
+        // 同上：恢复老备份的文件回填可能几千个文件，必须让事件循环喘口气
+        if (++seen % 20 === 0) await tick();
       } else if (item.isDirectory() && maxDepth > 1) {
-        count += copyDirContentsRecursive(srcPath, destPath, maxDepth - 1);
+        count += await copyDirContentsRecursive(srcPath, destPath, maxDepth - 1);
       }
     }
   } catch (e) { log.warn('文件', `递归复制目录失败 ${srcBase}`, { error: e.message }); }
@@ -1305,7 +1320,10 @@ router.post('/backup', verifyAuth, async (req, res) => {
     }
 
     // ====== 工具函数：复制文件到备份目录，只用文件名 ======
-    function copyToBackup(srcPath, subDir) {
+    // async 的理由（审计 P1-1）：相册几百个文件逐个同步复制时事件循环被独占，
+    // 心跳定时器插不进来 ⇒ 网关 300s 照样断。这里每 20 个文件让出一次。
+    let copiedSoFar = 0;
+    async function copyToBackup(srcPath, subDir) {
       if (!srcPath || !fs.existsSync(srcPath)) return null;
       const fileName = path.basename(srcPath);
       const dest = path.join(backupDir, 'files', subDir, fileName);
@@ -1316,6 +1334,7 @@ router.post('/backup', verifyAuth, async (req, res) => {
         //    是 775 ⇒ 备份里的 files/config/\*.json 也是 775（真机实测，代码里从没有 775）。
         //    备份含着孕期健康数据与推送密钥，权限只能由我们定、不能跟着源文件漂。
         try { fs.chmodSync(dest, 0o600); } catch (e) { /* Windows 上静默 */ }
+        if (++copiedSoFar % 20 === 0) await tick();
         return fileName;
       } catch (e) { log.warn('文件', `复制文件失败 ${srcPath} → ${dest}`, { error: e.message }); return null; }
     }
@@ -1338,7 +1357,7 @@ router.post('/backup', verifyAuth, async (req, res) => {
     for (const p of allPhotos) {
       if (p.file_path && fs.existsSync(p.file_path)) {
         const isVideo = p.media_type === 'video';
-        const fn = copyToBackup(p.file_path, isVideo ? 'media' : 'album');
+        const fn = await copyToBackup(p.file_path, isVideo ? 'media' : 'album');
         if (fn) {
           if (isVideo) { exportData._file_map.media[p.file_path] = fn; mediaCount++; }
           else { exportData._file_map.album[p.file_path] = fn; albumCount++; }
@@ -1358,7 +1377,7 @@ router.post('/backup', verifyAuth, async (req, res) => {
         //    healThumbPaths 要治的那种漂移，被「备份→恢复」这条链路每次重新造出来。
         //    图片仍走 album（它的缩略图本来就与照片同目录）。
         const bucket = thumbBucketFor(p);
-        const fn = copyToBackup(p.thumbnail_path, bucket);
+        const fn = await copyToBackup(p.thumbnail_path, bucket);
         if (fn) {
           exportData._file_map[bucket][p.thumbnail_path] = fn;
           // isVideo 的作用域在上面那个 if 里，这里只能按 bucket 记账
@@ -1374,11 +1393,11 @@ router.post('/backup', verifyAuth, async (req, res) => {
     const checkupPhotos = readTable('checkup_photo');
     for (const cp of checkupPhotos) {
       if (cp.file_path && fs.existsSync(cp.file_path)) {
-        const fn = copyToBackup(cp.file_path, 'checkup_photos');
+        const fn = await copyToBackup(cp.file_path, 'checkup_photos');
         if (fn) { exportData._file_map.checkup_photos[cp.file_path] = fn; count++; }
       }
       if (cp.thumbnail_path && cp.thumbnail_path !== cp.file_path && fs.existsSync(cp.thumbnail_path)) {
-        const fn = copyToBackup(cp.thumbnail_path, 'checkup_photos');
+        const fn = await copyToBackup(cp.thumbnail_path, 'checkup_photos');
         // 同上：映射值 = 实际文件名，不能加前缀（否则恢复后指向不存在的路径）
         if (fn) { exportData._file_map.checkup_photos[cp.thumbnail_path] = fn; count++; }
       }
@@ -1389,7 +1408,7 @@ router.post('/backup', verifyAuth, async (req, res) => {
     const checkupReports = readTable('checkup_report');
     for (const cr of checkupReports) {
       if (cr.file_path && fs.existsSync(cr.file_path)) {
-        const fn = copyToBackup(cr.file_path, 'checkup_reports');
+        const fn = await copyToBackup(cr.file_path, 'checkup_reports');
         if (fn) { exportData._file_map.checkup_reports[cr.file_path] = fn; count++; }
       }
     }
@@ -1406,7 +1425,7 @@ router.post('/backup', verifyAuth, async (req, res) => {
       for (const name of diaryFiles) {
         const src = path.join(diaryDir, name);
         try { if (!fs.statSync(src).isFile()) continue; } catch (e) { continue; }
-        const fn = copyToBackup(src, 'diary');
+        const fn = await copyToBackup(src, 'diary');
         if (fn) { exportData._file_map.diary[name] = fn; diaryCount += 1; }
       }
     } catch (e) {
@@ -1436,7 +1455,7 @@ router.post('/backup', verifyAuth, async (req, res) => {
     let configCount = 0;
     for (const cf of configSources) {
       if (fs.existsSync(cf.srcPath)) {
-        const fn = copyToBackup(cf.srcPath, 'config');
+        const fn = await copyToBackup(cf.srcPath, 'config');
         if (fn) { exportData._file_map.config[cf.name] = fn; configCount++; }
       }
     }
@@ -1758,18 +1777,18 @@ router.post('/restore', async (req, res) => {
     let fileCount = 0;
 
     // 4a. 相册照片 files/album/ → PHOTOS_DIR（原路径合法则回原位）
-    fileCount += restoreBucketFiles(restoreDir, 'album', fileMap.album, config.PHOTOS_DIR);
+    fileCount += await restoreBucketFiles(restoreDir, 'album', fileMap.album, config.PHOTOS_DIR);
 
     // 4a-2. 相册视频 files/media/ → MEDIA_DIR
     // 新版备份把视频分流到此处；旧备份的视频仍在 files/album/ 里（随 4a 按 album 映射回原位，
     // 旧路径合法时直接落回 media/ 原处，跨机器时才平铺到 PHOTOS_DIR 并由 media-backfill 自愈）。
-    fileCount += restoreBucketFiles(restoreDir, 'media', fileMap.media, config.MEDIA_DIR);
+    fileCount += await restoreBucketFiles(restoreDir, 'media', fileMap.media, config.MEDIA_DIR);
 
     // 4b. 产检照片 files/checkup_photos/ → PHOTOS_DIR
-    fileCount += restoreBucketFiles(restoreDir, 'checkup_photos', fileMap.checkup_photos, config.PHOTOS_DIR);
+    fileCount += await restoreBucketFiles(restoreDir, 'checkup_photos', fileMap.checkup_photos, config.PHOTOS_DIR);
 
     // 4c. 检查报告 files/checkup_reports/ → PHOTOS_DIR/checkup_reports/（未登记的平铺兜底仍在这里）
-    fileCount += restoreBucketFiles(restoreDir, 'checkup_reports', fileMap.checkup_reports,
+    fileCount += await restoreBucketFiles(restoreDir, 'checkup_reports', fileMap.checkup_reports,
       path.join(config.PHOTOS_DIR, 'checkup_reports'));
 
     // 4d. 配置文件 files/config/ → 按类型分流（可写状态 → DATA_DIR；内置资源 → ASSETS_DIR）
@@ -1778,14 +1797,14 @@ router.post('/restore', async (req, res) => {
 
     // 4d-2. 日记插图 files/diary/ → PHOTOS_DIR/diary/
     // 文件名必须保持原样：日记正文里的 <img src> 存的就是这个文件名，改名会让插图全部失效。
-    fileCount += restoreBucketFiles(restoreDir, 'diary', fileMap.diary || {},
+    fileCount += await restoreBucketFiles(restoreDir, 'diary', fileMap.diary || {},
       path.join(config.PHOTOS_DIR, 'diary'));
 
     // 4e. 兼容旧版备份结构（files/ 直接递归复制）
     const legacyFilesDir = path.join(restoreDir, 'files');
     if (fs.existsSync(legacyFilesDir) && !importData._file_map) {
       // 只有在没有 _file_map 时才走旧逻辑（说明是旧版备份）
-      fileCount += copyDirContentsRecursive(legacyFilesDir, config.PHOTOS_DIR);
+      fileCount += await copyDirContentsRecursive(legacyFilesDir, config.PHOTOS_DIR);
     }
 
     // 4f. 兼容更旧的 photos/media/checkup_reports 目录
@@ -3302,13 +3321,13 @@ router.post('/restore-latest', async (req, res) => {
     let fileCount = 0;
 
     // 相册照片 → PHOTOS_DIR（原路径合法则回原位）
-    fileCount += restoreBucketFiles(latestBackup, 'album', fileMap.album, config.PHOTOS_DIR);
+    fileCount += await restoreBucketFiles(latestBackup, 'album', fileMap.album, config.PHOTOS_DIR);
     // 相册视频 → MEDIA_DIR（新版备份的分流目录；旧备份的视频在 files/album/ 里，随 album 映射处理）
-    fileCount += restoreBucketFiles(latestBackup, 'media', fileMap.media, config.MEDIA_DIR);
+    fileCount += await restoreBucketFiles(latestBackup, 'media', fileMap.media, config.MEDIA_DIR);
     // 产检照片 → PHOTOS_DIR
-    fileCount += restoreBucketFiles(latestBackup, 'checkup_photos', fileMap.checkup_photos, config.PHOTOS_DIR);
+    fileCount += await restoreBucketFiles(latestBackup, 'checkup_photos', fileMap.checkup_photos, config.PHOTOS_DIR);
     // 检查报告 → PHOTOS_DIR/checkup_reports/（未登记的平铺兜底仍在这里）
-    fileCount += restoreBucketFiles(latestBackup, 'checkup_reports', fileMap.checkup_reports,
+    fileCount += await restoreBucketFiles(latestBackup, 'checkup_reports', fileMap.checkup_reports,
       path.join(config.PHOTOS_DIR, 'checkup_reports'));
     // 配置文件 → 按类型分流（可写状态 → DATA_DIR；内置资源 → ASSETS_DIR）
     const srcConfig = path.join(latestBackup, 'files', 'config');
@@ -3318,13 +3337,13 @@ router.post('/restore-latest', async (req, res) => {
     // 文件名必须保持原样：日记正文的 <img src> 存的就是这个文件名，改名会让插图全部失效。
     // ⚠️ 这一步原来只在 /restore 里有、/restore-latest 漏了 ⇒ 用户用「一键恢复」时
     //    日记正文回来了但插图全 404（同一功能两个平行实现、改一处漏一处的老毛病）。
-    fileCount += restoreBucketFiles(latestBackup, 'diary', fileMap.diary || {},
+    fileCount += await restoreBucketFiles(latestBackup, 'diary', fileMap.diary || {},
       path.join(config.PHOTOS_DIR, 'diary'));
 
     // 兼容旧版备份（无 _file_map 时递归复制）
     const filesDir = path.join(latestBackup, 'files');
     if (fs.existsSync(filesDir) && !importData._file_map) {
-      fileCount += copyDirContentsRecursive(filesDir, config.PHOTOS_DIR);
+      fileCount += await copyDirContentsRecursive(filesDir, config.PHOTOS_DIR);
     }
 
     // 同上：必须先解锁再落盘，否则 saveDb() 被 _dbLocked 挡掉，恢复只落在内存里

@@ -109,6 +109,10 @@ const assert = (c, n, e) => { c ? ok(n, e) : ng(n, e); };
     const EXEMPT_ROUTES = {
       'export.js|/restore-latest':
         '全量恢复：DB 事务块纯同步原子；之后的文件复制很长，进队列会阻塞所有写',
+      'export.js|/restore':
+        '整库恢复：事务在文件复制之前就已 commitTransaction（DB 段仍纯同步、无 await），'
+        + 'await 全落在事务之后的文件复制段（2026-12-11 P1-1 加的 tick 让出）；'
+        + '进队列会把几分钟的文件复制锁进串行写队列，反而阻塞所有写',
       'checkup-schedule.js|/checkup-schedule/schedule-date':
         'CREATE TABLE IF NOT EXISTS + ON CONFLICT upsert，两条都幂等，无读-改-写',
     };

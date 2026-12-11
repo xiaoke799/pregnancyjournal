@@ -21,14 +21,13 @@
 
 ## 一、代码类（来源：`上线前代码审计-2026-12-11-深度复核.md`，15:21 写完）
 
-> 登记口径：除 P1-2 / P1-3 在本轮（12-11 晚）修复外，其余**原样未动**。
-> 依据不是「我看了一眼」，而是该审计点名的 12 个源文件 mtime 全部早于 15:21，
-> 且 15:21 之后仓库只有 `a8e9d08` 一个提交（碰的是打包与 CGI，不涉及这些文件）。
-> 下次更新这张表时，请逐条复核后改状态，别再靠时间戳推断。
+> 登记口径：**P1 三条已全部在工作区修完**（P1-1 长任务心跳与事件循环、P1-2 恢复空表/缺表、
+> P1-3 闸门规则兜底），状态 `fixed-uncommitted`；P2/P3 待逐条复核后再改状态，别靠时间戳推断。
+> P1-1 的真机复现仍挂在第五节 N-5（缺 NAS 环境，代码侧护栏已补）。
 
 | id | 级 | 问题 | 位置 | 状态 | 守着它的套件 |
 |---|---|---|---|---|---|
-| P1-1 | P1 | 长任务心跳只发一次（守卫含 `beat` 与 `res.headersSent`），且长任务全程同步阻塞 ⇒ 网关 300s 仍会掐断备份/恢复，前端只看到网络错误 | `middleware/long-task-keepalive.js:78`、`export.js` 的 `/backup`·`/restore`·`/restore-latest` | open | — |
+| P1-1 | P1 | 长任务心跳只发一次（守卫含 `beat` 与 `res.headersSent`），且长任务全程同步阻塞 ⇒ 网关 300s 仍会掐断备份/恢复，前端只看到网络错误 | `middleware/long-task-keepalive.js`、`export.js` 的 `/backup`·`/restore`·`/restore-latest`、`frontend/src/api/client.ts` | closed | `probe_long_task_timeouts`：心跳 250ms handler 内 ≥3 次 + 反例（守卫带 `beat` 只 1 次）+ 三处复制调用点全 await + 三码超时提示；`probe_write_serialization` 守 `/restore` 的事务边界 |
 | P1-2 | P1 | 恢复把「空表」当「缺表」跳过 ⇒ 有外键的 13 张子表被级联清空、没外键的 7 张原样留着；「恢复成功」后既不是备份状态也不是恢复前状态，还造出悬空 `checkup_id` | `export.js` `/restore` 与 `/restore-latest` 的 `ALL_TABLES` 循环 | closed | `e2e_restore_empty_vs_missing`（15 条；把 `DELETE` 改回 `if (rows.length > 0)` 实测红 5 条） |
 | P1-3 | P1 | `middleware/` 与 `services/` 下 19 个生产文件不被任何规则命中，gate 显示「未匹配到规则」，而 review-protocol §七 把这个信号当「可以不跑」；另发现 `boundary` 正则 `$` 锚错位，`services/(paging\|gestational-calculator)` 分支从未生效 | `tools/verify/rules.js` | closed | `verify_rule_coverage`（6 条；新增未挂钩的 .js 实测红 A1） |
 | P2-1 | P2 | 备份读表失败被 `catch` 吞成 `[]`，备份可以少一张表还报成功 | `export.js` `readTable()` | closed | `verify_silent_failures`（S3a–S3c 三条，反例=旧无条件 `return []`） |

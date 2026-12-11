@@ -105,7 +105,15 @@ client.interceptors.response.use(
     // 🔴 长任务（备份 / 恢复，见 api/export.ts 的 LONG_TASK_TIMEOUT）超时后**服务端仍在跑**。
     //    axios 的原文 "timeout of 30000ms exceeded" 会让用户以为失败并再点一次；
     //    /restore-latest 是整库覆盖，重复触发就是并发恢复。必须把这条语义说清楚。
-    if (error.code === 'ECONNABORTED') {
+    //    三种表现都要翻成同一句（2026-12-11 审计 P1-1）：
+    //      · ECONNABORTED —— 前端自己的定时器到点（axios 超时）；
+    //      · ERR_NETWORK / ECONNRESET —— 网关 300s 读超时先把连接掐了，此时后端还在复制文件，
+    //        前端拿到的是「网络错误」，旧代码不认这个 code，用户看到的是笼统的「网络错误」。
+    if (
+      error.code === 'ECONNABORTED' ||
+      error.code === 'ERR_NETWORK' ||
+      error.code === 'ECONNRESET'
+    ) {
       error.message = '请求超时：服务端可能仍在处理，请勿重复操作，稍后刷新查看结果'
     }
     if (error.response) {
