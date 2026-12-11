@@ -267,6 +267,22 @@ const num = (v) => (v === null || v === undefined || v === '' ? null : Number(v)
   check('剩余 2 套', (await listsOf()).length === 2);
 
   // ========================================================================
+  console.log('\n########## E2. 前端：加载失败不能显示成「清单是空的」 ##########');
+  // ========================================================================
+  // 2026-12-11 P2-14：loadChecklists 只有 finally、没有 catch —— 从 onMounted/watch 调起时
+  // 异常没人接（unhandled rejection），页面同时显示空清单：用户以为准备项被清掉了。
+  {
+    const viewSrc = fs.readFileSync(path.join(env.REPO, 'frontend/src/views/ChecklistView.vue'), 'utf-8');
+    check('清单页有加载失败状态（loadError）', /const loadError = ref\(''\)/.test(viewSrc));
+    check('取数有 catch（不再只有 finally）',
+      /catch \(e: any\) \{[\s\S]{0,200}loadError\.value = /.test(viewSrc));
+    check('后端拒绝（code!==0）也算失败', /else \{\s*\n\s*loadError\.value = res\.message/.test(viewSrc));
+    check('失败在页面上有提示 + 重试', /v-if="loadError"/.test(viewSrc) && /@click="loadChecklists">重试</.test(viewSrc));
+    check('重试按钮具名导入 NButton（本项目没有全局注册 naive-ui）',
+      /import \{[^}]*NButton[^}]*\} from 'naive-ui'/.test(viewSrc));
+  }
+
+  // ========================================================================
   console.log('\n########## F. 护栏反例：断言器本身不许永远绿 ##########');
   // ========================================================================
   {

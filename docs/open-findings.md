@@ -50,6 +50,9 @@
 | P3-7 | P3 | 产后第 N 天两套算法（首页 `utils/postpartum.ts` 本地算、月子页读后端 `countdown()`），手机与 NAS 时区不一致时差一天 | `frontend/src/utils/postpartum.ts`、`DashboardView.vue` | closed | `verify_postpartum`（前端改 `Date.UTC` 日历数 + 首页用后端 `today`；反例=不再出现 `diff(…,'day')`/`startOf('day')`） |
 | P2-12 | P2 | 记录页取数失败被吞成「这一天还没有记录」：`fetchRecords` 是 `catch { /* ignore */ }`，且只有 `code===0` 才赋值 ⇒ 断网/500/网关掐断时列表空着，用户读到的是"我的数据没了" | `frontend/src/views/RecordView.vue` | closed | `verify_record_page_functions`（recordsError 存在、失败写入原因、反例=不再有静默 catch、页面有提示+重试、code!==0 也算失败） |
 | P2-13 | P2 | 统计面板同一类：`loadData` 的 catch 只 `console.error`，`allRecords` 保持空 ⇒ 图表区空着且**空态文案照常显示**（"暂无数据，先去记录一些吧"），把"没加载出来"伪装成"没记过" | `frontend/src/views/StatsView/StatsPanel.vue` | closed | `verify_record_page_functions`（loadError 与空态互斥、失败有提示+重试、反例=catch 不再只打 console） |
+| P2-14 | P2 | 清单页 `loadChecklists` **只有 finally、没有 catch** ⇒ 从 `onMounted`/`watch` 调起时异常无人接（unhandled rejection），页面同时渲染空清单，用户以为准备项被清空 | `frontend/src/views/ChecklistView.vue` | closed | `verify_checklist_progress`（loadError 存在、有 catch、code!==0 也算失败、提示+重试、NButton 具名导入） |
+| P2-14 | P2 | 规则里的套件名没进 `SUITES` 注册表 ⇒ 运行器 fail-closed 直接退出，闸门报「59 套 + 0 脚本」：**一个漏注册的名字让整套闸门失明**（2026-12-11 18:26 / 19:06 / 20:35 三轮 gate 均如此）。`verify_rule_coverage` A2 只校验套件**文件在磁盘上存在**，不校验**已注册**，而 `.gitignore` 之外的新脚本恰好「文件在、注册无」 | `tools/verify/rules.js:406`（`probe_media_watermark`）、`tools/verify/run_all_suites.js` 的 `SUITES`、`tools/verify/probe_media_watermark.js`（未入库） | open | 缺护栏：待给 `verify_rule_coverage` 加 A3「rules 引用的每个 suite 名必须存在于 `SUITES`」+ 反例（塞一个假名必须红）；当前实测就是红的，注册后自然转绿 |
+| P2-15 | P2 | 产物新鲜度只按 mtime 判新旧：源码被 touch（内容没变、`git diff HEAD` 为空）也判红，而 `build.ps1` 用的是同一套判断 ⇒ 假红能把打包挡住；反过来说「真改了没重建」与「只 touch」只能靠人去看 diff 才能区分 | `tools/verify/check_artifact_freshness.js:80-86`、`build.ps1:159-161` | open | 缺护栏：待做「构建时写 `app/ui/.build-stamp.json`（frontend/src 内容哈希），判据优先比哈希、无戳才回退 mtime」+ 反例（同内容不同 mtime 必须绿、改内容必须红） |
 
 ## 二、发布流程类（来源：`上线前检查报告-2026-12-11.md`）
 

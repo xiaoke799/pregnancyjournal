@@ -1,5 +1,10 @@
 <template>
   <div class="checklist-view">
+    <!-- 加载失败：不能显示成「清单是空的」（清单为空 = 用户以为自己的准备项被清掉了） -->
+    <div v-if="loadError" class="checklist-error">
+      <span class="checklist-error-text">{{ loadError }}</span>
+      <n-button size="tiny" @click="loadChecklists">重试</n-button>
+    </div>
     <!-- 顶部进度总览（挂钩必备项） -->
     <div class="progress-overview" :class="{ 'is-done': mandatoryPercent >= 100 }" v-if="checklists.length > 0">
       <div class="overview-stats">
@@ -161,7 +166,7 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted, watch, nextTick } from 'vue'
-import { NTag, useMessage } from 'naive-ui'
+import { NButton, NTag, useMessage } from 'naive-ui'
 import { usePregnancyStore } from '@/stores/pregnancy'
 import { checklistApi } from '@/api/checklist'
 import AppIcon from '@/components/common/AppIcon.vue'
@@ -172,6 +177,10 @@ const message = useMessage()
 const checklists = ref<any[]>([])
 const loading = ref(false)
 const refreshing = ref(false)
+// 2026-12-11（第三轮审查 P2-14）：loadChecklists 原来只有 finally、**没有 catch** ——
+// 断网/500 时这个 async 函数从 onMounted/watch 里被调起，异常没人接（unhandled rejection），
+// 页面 meanwhile 显示空清单：用户会以为自己的准备项被清空了。
+const loadError = ref('')
 const expandedLists = ref<Set<string>>(new Set())
 const expandedGroups = ref<Record<string, Set<string>>>({})
 const newItemNames = reactive<Record<string, string>>({})
@@ -382,6 +391,7 @@ async function deleteItem(item: any) {
 async function loadChecklists() {
   if (!pregnancyStore.currentPregnancy) return
   loading.value = true
+  loadError.value = ''
   try {
     // 首次加载时确保默认清单已初始化（写操作通过专用 POST 端点触发）
     await checklistApi.ensureDefaults(pregnancyStore.currentPregnancy.id)
@@ -399,7 +409,14 @@ async function loadChecklists() {
           }
         }
       }
+    } else {
+      loadError.value = res.message || '清单加载失败'
     }
+  } catch (e: any) {
+    console.error('[Checklist] load error:', e)
+    loadError.value = e?.response?.status
+      ? `清单加载失败（HTTP ${e.response.status}）`
+      : '清单没能加载出来，可能是网络或服务暂时不可用'
   } finally { loading.value = false }
 }
 
@@ -593,6 +610,21 @@ watch(() => pregnancyStore.currentPregnancy?.id, (pid) => {
 
 /* 刷新按钮 */
 .refresh-section { margin-bottom: 16px; }
+
+.checklist-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--error-bg, #fdf2f2);
+  color: var(--error-text, #b42318);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.checklist-error-text { flex: 1; min-width: 0; }
 .refresh-btn {
   width: 100%; padding: 12px; border: 2px dashed var(--border-color, #e2e8f0); border-radius: 10px;
   background: var(--bg-color-2, #f8fafc); color: var(--text-secondary, #64748b); font-size: 14px; font-weight: 600;
