@@ -314,7 +314,25 @@ const PROBE = String.raw`
         setKeyword('');
         until(function () { return cards() === 2; }, 4000, function () {
           R.push('search_cleared_cards=' + cards());
-          next();
+          // 取消封面另走一遍：只测「设上」的话，界面把 is_cover 永远写 1 也能绿，
+          // 而用户会发现「取消不了」
+          var off = btn(document.querySelector('.timeline-card'), '取消封面');
+          R.push('cover_offBtn=' + (off ? 'ok' : 'missing'));
+          if (!off) return next();
+          off.click();
+          until(function () { return document.querySelectorAll('.cover-flag').length === 0; }, 8000, function () {
+            R.push('cover_off=yes');
+            var on = btn(document.querySelector('.timeline-card'), '设为封面');
+            if (!on) return next();
+            on.click();
+            until(function () { return document.querySelectorAll('.cover-flag').length === 1; }, 8000, function () {
+              R.push('cover_back=1');
+              next();
+            }, next);
+          }, function () {
+            R.push('cover_off=' + document.querySelectorAll('.cover-flag').length);
+            next();
+          });
         }, next);
       }, function () {
         R.push('search_cover_cards=' + cards());
@@ -469,6 +487,8 @@ const PROBE = String.raw`
       ['点「设为封面」出现封面标', kv.cover_flags === '1'],
       ['搜「封面」只剩那 1 张', kv.search_cover_cards === '1'],
       ['清空搜索回到 2 张', kv.search_cleared_cards === '2'],
+      ['点「取消封面」后封面标消失', kv.cover_off === 'yes'],
+      ['再点「设为封面」又能设回来', kv.cover_back === '1'],
       ['点「选择」进得去选择模式', kv.bulk_bar === 'shown'],
       ['全选当前 = 2 项', kv.bulk_info === '已选 2 项'],
       // 选择模式里改筛选：选中项不能被悄悄裁掉，但界面必须明说有几项不在当前筛选里
