@@ -22,16 +22,124 @@
 // ---------------------------------------------------------------------------
 const RULES = [
   {
+    id: 'package-size',
+    // 2026-12-11：包体积 90% 由 node_modules 决定（app.tgz 49.88 MB 里 48.47 MB 是依赖，
+    // ui 只有 2.73 MB）。裁剪把 app.tgz 压到 7.97 MB（-48.2%）。两头都会出事：
+    // 删多了 ⇒ 应用照常启动，但"导出 PDF / 上传 HEIC"整块静默失效；删少了 ⇒ 包体积静默回弹到 16 MB。
+    // 而六步打包验证只查"文件在不在"，两件事它都抓不到 ⇒ 动打包脚本或裁剪规则必须跑这套。
+    match: /^(build\.ps1|tools\/build\/(prune_node_modules|smoke_deps)\.js|tools\/verify\/verify_prune_node_modules\.js)$/i,
+    suites: ['verify_prune_node_modules'],
+    why: '裁剪剔除了 PDF/HEIC/sql.js/zip 四条运行时链的浏览器构建与开发文件；删错一个入口就是"能启动但某个功能整块没了"',
+  },
+  {
     id: 'db-persist',
-    match: /^app\/server\/node\/(db\.js|config\.js|services\/(db|persist|storage|crash)[^/]*\.js)$/i,
-    suites: ['verify_db_persist', 'verify_write_persist', 'probe_write_durability', 'probe_async_save_race', 't9_verify_db_fixes', 't15_crash_flush'],
+    match: /^app\/server\/node\/(db\.js|server\.js|config\.js|services\/(db|persist|storage|crash)[^/]*\.js)$/i,
+    suites: ['verify_db_persist', 'verify_write_persist', 'probe_write_durability', 'probe_async_save_race', 't9_verify_db_fixes', 't15_crash_flush', 'probe_schema_version', 'probe_data_safety', 'verify_silent_failures'],
     why: '内存 SQLite 落盘：saveDb / reloadFromFile / lockDb 时序（一次踩错就是整段数据丢）',
+  },
+  {
+    id: 'restore-code',
+    // 2026-12-07：会覆盖整库的 5 条接口从「管理员闸门」换成「恢复码」——
+    // 挡误点，不挡人。改动恢复链路或设置页的恢复入口，这两套必须跑。
+    // 2026-12-08：`routes/app-config.js` 也进这条 —— 通用配置接口曾能读能写 `restore_code_hash`，
+    // 「改码要旧码」只剩一条写路时才成立（L-061）。
+    match: /^(app\/server\/node\/(routes\/(export|app-config)\.js|services\/restore-code\.js)|frontend\/src\/(views\/SettingsView\.vue|api\/(export|client)\.ts)|tools\/verify\/verify_restore_code\.js)$/i,
+    suites: ['verify_restore_code', 'verify_admin_gate'],
+    why: '没设码 fail-closed / 错码 403 且不改数据 / 校验必须在写库与置锁之前 / 改码要旧码 / 前端真把码发出去 / 通用配置接口不得旁路凭据',
+  },
+  {
+    id: 'route-load',
+    // 2026-12-07：路由是**逐个 try/catch** 挂的 —— 某个路由文件里一个语法错、或它 require
+    // 的 service 挂了，结果只是那一整块功能消失，进程照常启动、health 照常 200。
+    // 真实踩到过：给 restore-code 做 Break Check 时留下语法错 ⇒ 备份/恢复/导出整块 404，
+    // 而服务看起来完全正常。改 server.js 或 routes/ 下任何路由文件都要跑这一套。
+    match: /^app\/server\/node\/(server\.js|routes\/[^/]+\.js)$/i,
+    suites: ['probe_route_load_fail'],
+    why: '路由加载失败 ⇒ health 必须 degraded，不许变成「接口不存在」式的静默功能消失',
+  },
+  {
+    id: 'data-perms',
+    // 2026-12-07：`normalizeDataPerms` 在 Windows 上一直 early-return —— 也就是说这个
+    // 启动迁移写了大半年，**从未在任何机器上被真正断言过**。它是在 root 下跑 chmod 的，
+    // 改错了的后果是「目录读不进去」而不是报错，所以必须有套件真读回 stat.mode：
+    // 子目录 0700、根目录也 0700、文件 0600、符号链接目标不动、按版本只跑一次。
+    match: /^(app\/server\/node\/(server\.js|services\/data-perms\.js)|tools\/verify\/probe_data_perms\.js)$/i,
+    suites: ['probe_data_perms'],
+    why: '启动期 chmod 迁移：根目录漏归一 / 顺手改了符号链接目标 / 失败被当成成功，都会让「列得出来但读不到」变成静默数据故障',
   },
   {
     id: 'backup-restore',
     match: /^app\/server\/node\/(export\.js|routes\/(export|backup|restore)[^/]*\.js|services\/(export|backup|restore)[^/]*\.js)$/i,
-    suites: ['verify_backup_schema_coverage', 'e2e_backup_field_coverage', 'e2e_backup_all_fields'],
-    why: '备份/恢复白名单：新字段漏登记 ⇒ 恢复后永久变 null（极难发现）',
+    /* 2026-12-09（L-076）：export.js 里不只有「字段白名单」，还有**恢复时的文件落点与路径重写**。
+       那天就是漏跑落点类套件：闸门只选了 schema/字段覆盖三套，恢复把检查报告写进
+       上一层目录也没人拦。落点错的表现是「页面 404、重启后自愈」，与字段丢失完全是两类事故。 */
+    suites: ['verify_backup_schema_coverage', 'e2e_backup_field_coverage', 'e2e_backup_all_fields', 'e2e_video_backup', 'e2e_restore_dirs', 'verify_export_write_gate', 'verify_silent_failures'],
+    why: '备份/恢复：①白名单漏登记 ⇒ 恢复后字段永久变 null；②文件落点与路径重写不一致 ⇒ 恢复完 404、靠重启自愈兜底（L-076）；③导出落点只凭「在 /vol 之下」就放行 ⇒ 官方 FAQ 要求的「当前用户有权访问」没人校验',
+  },
+  {
+    id: 'album-weekly',
+    // 2026-12-06：按孕周分册是「把峰值锚在单册」的唯一护栏，改 export.js 或本套件都要跑。
+    match: /^(app\/server\/node\/routes\/export\.js|frontend\/src\/views\/SettingsView\.vue|tools\/verify\/e2e_album_weekly_zip\.js)$/i,
+    suites: ['e2e_album_weekly_zip'],
+    why: '每 4 孕周一组、一周一册、文件名补零、无效孕周归一；一旦退回「整本一次生成」或把周册 Buffer 全握在内存，峰值又会随总量线性涨',
+  },
+  {
+    id: 'long-task-timeout',
+    // 2026-12-06：按孕周分册导出实测 250s，比前端 axios 30s 长。
+    // 2026-12-11：CGI 那条链路已随 index.cgi 下线（官方移除该方案），只剩前端与心跳两块。
+    match: /^(frontend\/src\/api\/(client|export)\.ts|tools\/verify\/probe_long_task_timeouts\.js)$/i,
+    suites: ['probe_long_task_timeouts'],
+    why: '超时 ≠ 服务端失败：后端仍在跑，用户看到「备份失败」再点一次 /restore-latest 就是并发整库覆盖；只给三个长任务接口放宽，普通请求仍须 30s',
+  },
+  {
+    id: 'export-abort',
+    // 2026-12-06：分册是逐本生成的长任务，客户端取消后只 cleanup 不置 aborted，
+    // 服务端仍会把剩下 N-1 本渲染完（45 张/15 册约 250s），且留下「流已销毁」ERROR。
+    match: /^(app\/server\/node\/routes\/export\.js|tools\/verify\/(probe_export_abort|e2e_album_weekly_zip|e2e_checkup_weekly_zip)\.js)$/i,
+    suites: ['probe_export_abort', 'e2e_album_weekly_zip', 'e2e_checkup_weekly_zip'],
+    why: '断连收手三件套（writableFinished 判据 / destroy 流 / 循环查 aborted + archive.abort）；真子进程 + preload 计数实际生成了几本册，别退回「清理完目录还闷头跑」',
+  },
+  {
+    id: 'storage-info-diag',
+    // 2026-12-07：diag 含 pid/uid/gid、Node 版本、TRIM_* 原始值、安装目录文件名列表；
+    // 挂 verifyAuth 不够（网关已认证的家庭成员照样能拿），必须按 is_admin 分档。
+    match: /^(app\/server\/node\/routes\/export\.js|frontend\/src\/views\/SettingsView\.vue|frontend\/src\/api\/export\.ts|tools\/verify\/(probe_storage_info_diag|probe_backup_listing|e2e_export_dir|verify_admin_gate)\.js)$/i,
+    suites: ['probe_storage_info_diag', 'probe_user_msg_paths', 'probe_gateway_auth_response', 'probe_backup_listing', 'e2e_export_dir', 'verify_admin_gate'],
+    why: '环境指纹只给管理员，普通成员的 /storage-info 回 diag=null 且响应体里搜不到任何指纹；日常字段（默认落点/授权目录/手动目录/盘水位）一个都不能少；备份列表的体积/行数/快照时间与「最新一份」必须同一把尺子（按 mtime 挑最新 ⇒ 旧备份 cp 进来就静默覆盖当前数据）',
+  },
+  {
+    id: 'fixed-clock',
+    // 2026-12-06：全量 CI 在本机 23:10 红灯，夹具把「还没到点」写死 23:00，
+    // 而引擎补推窗口 180 分钟 ⇒ 它变成「已到点可补推」。产品没坏，是护栏被时钟绊倒。
+    match: /^tools\/verify\/(verify_dose_push|verify_harness_discipline)\.js$/i,
+    suites: ['verify_dose_push', 'verify_harness_discipline'],
+    why: '到点提醒类夹具必须用固定参考时钟；本机 new Date() 会让写死的未来时刻在某几个小时里变成过去，套件自己假红',
+  },
+  {
+    id: 'websocket',
+    // 2026-12-06：畸形 upgrade / null 报文都能让整个应用退出，非 WS 路径还会泄漏 fd。
+    match: /^(app\/server\/node\/(websocket|server)\.js|tools\/verify\/probe_websocket_hardening\.js)$/i,
+    suites: ['probe_websocket_hardening'],
+    why: 'upgrade 与 message 是 EventEmitter 回调，Express error handler 拦不到；任何同步抛错都会被 server.js 的 uncaughtException 变成 process.exit(1)',
+  },
+  {
+    id: 'user-feedback-038',
+    // 2026-12-11 用户反馈三件事（0.0.38 送审前修）：
+    //  ① 产检切图在手机端容易误删（瓦片上那颗隐形 18×18 删除按钮）+ 落盘名是裸 uuid；
+    //  ② 相册要一次多选 + 自定义标签；
+    //  ③ 日记插图占屏太大。
+    // 事故形态各不相同，但共同点是「改完很容易被下一次重构顺手退回去」——
+    // 瓦片又长出删除按钮、标签又只留在前端不落库、日记又只剩 max-width。
+    match: /^(app\/server\/node\/(db\.js|routes\/(photo|checkup)\.js|services\/(photo-tags|report-meta)\.js)|frontend\/src\/views\/(CheckupScheduleView|AlbumView|DiaryView)\.vue|tools\/verify\/verify_user_feedback_038\.js)$/i,
+    suites: ['verify_user_feedback_038'],
+    why: '产检误删（瓦片不得挂删除+删除必须二次确认）/ 落盘名可读（项目_日期_原名_随机）/ 相册多选与自定义标签归一 / 日记图片限宽限高不裁切',
+  },
+  {
+    id: 'checkup-weekly',
+    // 2026-12-06：检查单合集按孕周分册与相册共用归档口径，且合并器新增 outStream 分支。
+    match: /^(app\/server\/node\/routes\/export\.js|frontend\/src\/(api\/export\.ts|views\/CheckupScheduleView\.vue)|tools\/verify\/e2e_checkup_weekly_zip\.js)$/i,
+    suites: ['e2e_checkup_weekly_zip'],
+    why: '一周一册、每册独立规划目录页码、合并结果流式落盘；退回整本生成或换数据源都会让峰值随总量涨、老客户端拿不到整本',
   },
   {
     id: 'checkup-reports-pdf',
@@ -44,6 +152,14 @@ const RULES = [
     match: /^(app\/server\/node\/(routes\/export\.js|services\/report-meta\.js)|frontend\/src\/(api\/export\.ts|views\/CheckupScheduleView\.vue))$/i,
     suites: ['verify_checkup_keepsake'],
     why: '孕期纪念册 / 原始文件包：只读收录 checkup_report + 老版 checkup_photo，导出前后逐表逐行 + 逐文件 sha256 必须完全一致（旧数据一个都不能丢）；空章节、页数规划、越界原文件、清单来源都要对得上',
+  },
+  {
+    id: 'checkup-identity',
+    // 2026-12-10（F4）：[cs_00X] 是序号不是身份。排期 16→15 条后序号前移，
+    // 判定与展示都必须先核对「记录自述」（周数/类型），否则完成状态挂到邻居检查上。
+    match: /^(app\/server\/node\/(services\/checkup-identity\.js|routes\/(checkup-schedule|dashboard)\.js)|frontend\/src\/views\/CheckupScheduleView\.vue)$/i,
+    suites: ['verify_checkup_identity', 'verify_checkup_sorting'],
+    why: '产检完成判定：记录自述优先、tag 只做去重；陈旧序号不得认领邻居项目，也不得改写首页"最近产检"的名字与周数',
   },
   {
     id: 'checkup-report-view',
@@ -60,7 +176,7 @@ const RULES = [
   {
     id: 'upload-path',
     match: /(^app\/server\/node\/routes\/(upload|photo|checkup)[^/]*\.js$)|multer/i,
-    suites: ['verify_upload_field_names', 'verify_path_traversal'],
+    suites: ['verify_upload_field_names', 'verify_path_traversal', 'e2e_media_dedup'],
     why: '上传字段名契约 + 路径穿越（前端传 file / 后端收 image ⇒ 100% 不可用但返 200）',
   },
   {
@@ -84,10 +200,51 @@ const RULES = [
     why: '医嘱计划 / 打卡幂等 / 到点只推该推的',
   },
   {
+    id: 'checklist',
+    // 2026-12-09：清单的两个写接口（ensure-defaults / items/:id）在全部套件里零引用。
+    // 分母一旦被重复插入撑大，进度条就永远上不去；删整套若不级联删条目，孤儿行还能被 PUT 改写。
+    match: /(routes\/checklist\.js|frontend\/src\/views\/ChecklistView\.vue|frontend\/src\/api\/checklist\.ts|default_checklist_.*\.json)$/i,
+    suites: ['verify_checklist_progress'],
+    why: '待产清单：初始化幂等 / 勾选幂等 / 必带分母 64 / 自定义项 / 删整套要级联删条目',
+  },
+  {
+    id: 'postpartum',
+    // 2026-12-11：月子记录一天一条（(pregnancy_id, record_date) 唯一）。
+    // 重复保存必须覆盖；倒计时差一天、未来/分娩前日期没拦住，用户看到的都是假数据。
+    match: /(routes\/postpartum\.js|frontend\/src\/views\/PostpartumView\.vue|frontend\/src\/api\/postpartum\.ts)$/i,
+    suites: ['verify_postpartum'],
+    why: '月子：倒计时口径 / 一天一条覆盖 / 未来与分娩前拦截 / 档案隔离 / 备份白名单',
+  },
+  {
     id: 'contraction',
     match: /(contraction|fetal|session)/i,
     suites: ['e2e_session_rollup', 'probe_contraction_manual_time', 'probe_session_resume', 'probe_contraction_active_stale'],
     why: '胎动/宫缩：分 vs 秒差 60 倍、空会话不许清零手填值、中途退出要能接回',
+  },
+  {
+    id: 'xss',
+    match: /(frontend\/src\/views\/DiaryView\.vue|frontend\/src\/utils\/(sanitize|format)[^/]*\.ts)$/i,
+    suites: ['probe_xss_sanitize'],
+    why: '日记用 v-html 渲染：净化退回正则黑名单就会被无引号 onerror / javascript: 击穿（存储型 XSS）',
+  },
+  {
+    id: 'writeser',
+    // 2026-12-06：单连接事务 + `await db.run` 让出 microtask ⇒ 连点会互相回滚。
+    // 改这些路由或队列本身，必须跑并发护栏（含确定性交错负向对照）。
+    match: /(services\/write-queue\.js|routes\/(fetal_movement|contraction|dose-plan|export|app-config|checkup-schedule|checkup)\.js)$/i,
+    suites: ['probe_write_serialization'],
+    why: 'sql.js 全进程共用一个连接：两个事务交错时 rollback 会连别人的写入一起回滚，「点 3 次只记 2 次」',
+  },
+  {
+    id: 'boundary',
+    // 2026-12-06：这一批改动都是「边界值」类错误 —— 不报错、但数据是错的/慢的。
+    // 🔴 2026-12-11（审计 P1-3）修一个长期哑火的锚点：原正则把 `$` 加在整个分组末尾，
+    //    第一个分支 `services/(paging|gestational-calculator)` 后面没有 `.js`，
+    //    于是它永远匹配不到 `…/services/paging.js` —— 规则写着，实际一条都没命中。
+    //    现在每个分支各自锚 `…\.js$`。
+    match: /(^app\/server\/node\/services\/(paging|gestational-calculator)\.js$)|(^app\/server\/node\/routes\/(daily-record|diary|checkup|pregnancy|contraction|fetal_movement|export)\.js$)|(^frontend\/src\/views\/(DiaryView|SettingsView)\.vue$)/i,
+    suites: ['probe_boundary_conditions'],
+    why: '分页 page_size=-1 在 SQLite 里是「不限制」（拉全表）；重复「结束」会延长会话；非法日期会产 NaN 并污染孕周/预产期；新增字段/接口必须在前端接上（截断预览写回、over_limit 预检、四个恢复入口同顺序）',
   },
   {
     id: 'checkup',
@@ -113,6 +270,23 @@ const RULES = [
     why: '记录类入口/取值域唯一真源/字段往返；naive-ui 绑定名（裸 v-model 会静默失效）',
   },
   {
+    // 2026-12-08：统计面板改成异步组件后，「记录页首屏不该拉 echarts」这件事
+    // 只有真浏览器能证（静态扫描与 verify_render 都证不了 —— 后者只渲染默认子标签）。
+    id: 'chart-lazy',
+    match: /(RecordView|StatsPanel|MetricCard|DashboardView|chart-theme)/i,
+    suites: ['shot_record_stats_async', 'verify_record_entrypoints'],
+    why: '图表库按需加载：记录页首屏不得下载 echarts(488KB)，点「统计」后必须真能画出来',
+  },
+  {
+    // 2026-12-09 真机：首页「宝宝成长曲线」整段消失，接口仍是 code:0 ——
+    // 因为 routes/dashboard.js 读的 data/fetal_development.json 在 v0.0.10 删 Python 后端时被删了，
+    // 前端对 development/curve 都是 `v-if`，空数据 = 静默不渲染。这类「数据文件缺失」必须静态守。
+    id: 'fetal-dev-data',
+    match: /(app\/server\/node\/data\/fetal_development\.json|app\/server\/node\/routes\/dashboard\.js)$/i,
+    suites: ['verify_fetal_dev_data', 'verify_api_contracts'],
+    why: '逐周发育数据文件在包内且 40 周齐全：缺了首页成长曲线/本周大小整段静默消失（不报错、code:0）',
+  },
+  {
     id: 'frontend-types',
     match: /^frontend\/src\/.*\.(ts|tsx|js|vue)$/i,
     suites: ['verify_frontend_types', 'verify_template_vars'],
@@ -120,9 +294,11 @@ const RULES = [
   },
   {
     id: 'frontend-view',
-    match: /^frontend\/src\/(views|components|layouts)\/.*\.vue$/i,
-    suites: ['verify_render'],
-    why: '15 页渲染：改模板必跑',
+    // 2026-12-10：改模板必跑 verify_render 之外，还要跑 weekText 纯函数套件 ——
+    // F7 那轮「闸门全绿、装完才发现首页丢单位」，说明模板级渲染检查管不到单位这类文案口径。
+    match: /^(frontend\/src\/(views|components|layouts)\/.*\.vue|tools\/verify\/verify_week_text\.js)$/i,
+    suites: ['verify_render', 'verify_week_text'],
+    why: '15 页渲染 + week_range 单位口径：改模板必跑',
   },
   {
     id: 'theme',
@@ -137,6 +313,13 @@ const RULES = [
     why: '版本号 8 处同步（manifest 是唯一真源）',
   },
   {
+    id: 'fpk-integrity',
+    match: /^(build\.ps1|fix_fpk_modes\.js|DEPLOY_NOTES\.md)$/i,
+    suites: [],
+    scripts: ['tools/verify/verify_fpk_integrity.js'],
+    why: '签名包绝不能在签名后改内容：重压 app.tgz 不更新 checksums.json ⇒ 开发者中心拒收（2026-12-05 上架被拒根因）',
+  },
+  {
     id: 'ui-artifact',
     match: /^app\/ui\//i,
     suites: ['verify_ui_orphans'],
@@ -144,10 +327,13 @@ const RULES = [
   },
   {
     id: 'cmd-hook',
-    match: /^cmd\//i,
-    suites: [],
+    match: /^(cmd\/|app\/cmd\/)/i,
+    // 2026-12-11：钩子日志落点与 cmd/main 日志轮转单位的静态钉子。
+    // 这两条退化都不会报错（一条让升级记录永远查不到，一条让 100KB 的日志天天被轮转），
+    // 只能靠静态断言钉死；行为侧仍由 manual 的 test_upgrade_init.sh 覆盖。
+    suites: ['verify_silent_failures'],
     manual: ['bash tools/verify/test_upgrade_init.sh'],
-    why: '升级抢救钩子的本机仿真（不在汇总运行器里）',
+    why: '升级抢救钩子的本机仿真（不在汇总运行器里）+ 钩子日志落点/日志轮转单位的静态护栏',
   },
   {
     id: 'rule-docs',
@@ -163,7 +349,9 @@ const RULES = [
     match: /^tools\/ci\//i,
     // selftest 测纯函数（判定/降级/契约），e2e-command 测"整条命令真跑起来"。
     // 两层缺一不可：判定函数对，不代表命令链路通（L-028 就是判定全对、链路全断）。
-    suites: ['selftest', 'e2e-command'],
+    // 2026-12-09：纪律套件的 F 段断言就写在 e2e-command.js 上（红灯要能自证），
+    // 改它却不跑纪律套件，等于改动自己的护栏没人验。
+    suites: ['selftest', 'e2e-command', 'verify_harness_discipline'],
     why: '审查/合并/回复机器人自身 —— 判定写反不会报错只会安静放行，必须每次自证',
   },
   {
@@ -178,6 +366,69 @@ const RULES = [
       '人工确认：触发条件 / concurrency 表达式 / 是否又把全量塞进 CI',
     ],
     why: 'CI 配置在本机跑不了 —— 只能静态校验；一旦取消 main 的「禁止并发取消」，等于拆掉物理急刹',
+  },
+  {
+    id: 'device-audit',
+    // 2026-12-08：真机九页面目验终于搬进仓库（tools/device/nine_pages.js）。
+    // 这类工具最容易「静默变绿」：删掉一页、把判据改成必须全中、把自测关了 —— 报告照样写 9/9。
+    // 2026-12-09：巡检用的 shell 脚本（round_check / install_pkg / clean_tmp）也入库了，
+    // 它们写错同样不会报错、只会给出漂亮的假证据（L-081），所以一并挂上静态纪律套件。
+    match: /^tools\/device\//i,
+    suites: ['verify_device_audit', 'verify_device_harness'],
+    why: '真机核查工具：清单与路由表对齐、判据自测必须全过；巡检 shell 脚本不许夹带凭据/恢复码、日志扫描必须 -F、备份必须 mv',
+  },
+  {
+    id: 'view-side-effect',
+    // 2026-12-08 真机实证：点开 #/contraction-timer 就会 startSession，库里多一条 end_time=NULL 的空会话。
+    // 「看一眼 ≠ 在记录」必须由静态护栏守住，否则每次进页面都在写用户数据。
+    match: /^(frontend\/src\/views\/(ContractionTimerView|FetalMovementCounterView)\.vue|tools\/verify\/verify_view_no_side_effect\.js)$/i,
+    suites: ['verify_view_no_side_effect'],
+    why: '视图 onMounted 不得直接写业务数据（会污染用户记录）',
+  },
+  {
+    // ====================================================================
+    // 2026-12-11 审计 P1-3：middleware/ 与 services/ 下 19 个生产文件不被任何规则命中。
+    // gate 对着它们显示「未匹配到规则」，而 review-protocol §七 正是把这个信号当作
+    // 「纯文案改动，可以不跑套件」—— 等于改了鉴权/去重/路径守卫，本地闸门说「不用跑」。
+    // 下面这批是按**领域**挂钩，不是按文件堆套件：同一个领域共用的套件只写一次，
+    // 免得「改一个 heic 也去跑导出」这种噪音把规则表养成摆设。
+    // 兜底口径见 tools/verify/verify_rule_coverage.js：**新增文件必须显式挂上**，
+    // 该套件会红 —— 故意不做 `.*` 式 catch-all，否则「覆盖」就变成恒真。
+    // ====================================================================
+    id: 'server-lib-auth',
+    match: /^(app\/server\/node\/middleware\/auth\.js|app\/server\/node\/services\/open-api\.js)$/i,
+    suites: ['verify_admin_gate', 't14_access_control', 'probe_gateway_auth_response', 'verify_export_write_gate', 'e2e_export_dir'],
+    why: '鉴权分档（requireAdmin 本体）与飞牛开放 API 的目录授权/用户 ACL：判反了不会报错，只会安静放行；open-api 的 ACL 结果直接决定导出落点闸放不放行',
+  },
+  {
+    id: 'server-lib-media',
+    match: /^app\/server\/node\/services\/(heic|media-dedup|media-backfill|media-types|image-thumb|video-poster|fs-move)\.js$/i,
+    suites: ['e2e_heic', 'e2e_media_dedup', 'e2e_media_backfill', 'e2e_video_backup', 'verify_video_poster', 'test_image_thumb', 'probe_data_safety', 't16_storage_migrate'],
+    why: '媒体链：HEIC 转码、内容去重（删错一个引用就是裂图）、缩略图/视频封面、跨挂载点搬迁（EXDEV 降级写错就是文件凭空消失）',
+  },
+  {
+    id: 'server-lib-text',
+    match: /^app\/server\/node\/services\/(csv|diary-images|daily-rollup|http-compress|hms-time)\.js$/i,
+    suites: ['probe_boundary_conditions', 'e2e_export_mobile', 'e2e_diary_image', 'e2e_diary_image_upload', 'e2e_session_rollup', 'verify_boot_perf', 'probe_contraction_manual_time'],
+    why: 'CSV 导出（公式注入前置单引号）、日记插图、日汇总、静态资源压缩、时分秒口径（分 vs 秒差 60 倍）',
+  },
+  {
+    id: 'server-lib-path',
+    match: /^app\/server\/node\/services\/path-guard\.js$/i,
+    suites: ['verify_path_guard', 'verify_path_traversal', 'probe_boundary_conditions'],
+    why: '路径守卫本体：realpath + 目录边界 + 软链防护，退回前缀比较就是任意读',
+  },
+  {
+    id: 'server-keepalive',
+    match: /^app\/server\/node\/middleware\/long-task-keepalive\.js$/i,
+    suites: ['probe_long_task_timeouts', 'probe_export_abort'],
+    why: '长任务心跳与断连收手：守卫条件写错 ⇒ 心跳只发一次，网关 300s 掐断而前端只看到网络错误（审计 P1-1 就在这里）',
+  },
+  {
+    id: 'server-migrate',
+    match: /^app\/server\/node\/storage-migrate\.js$/i,
+    suites: ['t16_storage_migrate', 'e2e_upgrade_from_0027'],
+    why: '存储迁移：落假标记 ⇒ 数据还在但应用认为已经搬完，重启后指向空目录',
   },
   {
     id: 'verify-self',

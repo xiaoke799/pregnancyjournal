@@ -34,6 +34,64 @@ log_msg() {
     echo "$1"
 }
 
+# stdout/stderr 的落点（下面 `>> "${LOG_FILE}" 2>&1`）没有上限：node 的控制台输出
+# 每轮启动、每次请求都往里写，实测约 2MB/天 —— 一年就是几百 MB，迟早把系统盘吃掉。
+# 这里在每次启动前把超限的 info.log 顶成 info.log.1（只留 1 份历史）。
+# 它与 logger.js 的 app.jsonl 轮转是两套文件：后者管不到 node 的 stdout 重定向。
+# 为什么放在启动时而不是运行中：此刻没有进程在写这个文件，mv 是原子的、不会撕日志；
+# 运行中改名只会让已打开的文件描述符继续写旧 inode，反而更难查。
+#
+# ⚠️ 本文件是**源头**：构建第 3 步会把 cmd/ 全量同步到 app/cmd/（并规范编码）。
+#    改完只改 app/cmd/ 会被下一次构建覆盖 —— 护栏 probe_boundary_conditions N 段读的是
+#    app/cmd/main（产物），所以覆盖当场就会红。
+rotate_stdout_log() {
+    local cap_kb=5120   # 5MB
+    if [ ! -f "${LOG_FILE}" ]; then
+        return 0
+    fi
+    # 量不到大小就**按超限处理**（fail-safe 朝"轮转"倒，而不是朝"跳过"倒）：
+    # 2026-12-10 真机上 du/awk 这条链子在 App Center 的启动环境里没量出数值，
+    # 旧写法把空值当 0 ⇒ 永远不轮转，而且一声不响（6MB 的 info.log 原地又追加了一天）。
+    # 顺序也按"最可靠的先试"：stat → wc → du；三个都失败就返回 -1。
+    #
+    # 🔴 单位必须按**来源**换算，不许按"数值大小"猜（2026-12-11 修）：
+    #    stat/wc 给**字节**，du 给**KB**。旧写法用 `> 1000000 视为字节` 去猜 ⇒
+    #    100KB 的 info.log（102400 字节 < 1e6）被当成 102400 **KB** ⇒ 每次启动都误轮转，
+    #    真机上表现为「info.log 永远是新的、info.log.1 天天变」。任何小于 1MB 的日志都中招。
+    local kb=-1
+    local bytes=""
+    bytes=$(stat -c %s "${LOG_FILE}" 2>/dev/null)
+    case "${bytes}" in
+        ''|*[!0-9]*) : ;;
+        *) kb=$((bytes / 1024)) ;;
+    esac
+    if [ "${kb}" -lt 0 ]; then
+        bytes=$(wc -c < "${LOG_FILE}" 2>/dev/null | tr -d ' ')
+        case "${bytes}" in
+            ''|*[!0-9]*) : ;;
+            *) kb=$((bytes / 1024)) ;;
+        esac
+    fi
+    if [ "${kb}" -lt 0 ]; then
+        bytes=$(du -k "${LOG_FILE}" 2>/dev/null | awk '{print $1}')
+        case "${bytes}" in
+            ''|*[!0-9]*) kb=-1 ;;
+            *) kb="${bytes}" ;;   # du 出来的**已经是 KB**，再除一次就是错的
+        esac
+    fi
+    if [ "${kb}" -ge 0 ] && [ "${kb}" -le "${cap_kb}" ]; then return 0; fi
+    rm -f "${LOG_FILE}.1"
+    local shown="${kb}KB"
+    [ "${kb}" -lt 0 ] && shown="大小未测到"
+    if mv -f "${LOG_FILE}" "${LOG_FILE}.1" 2>/dev/null; then
+        echo "$(date '+%Y-%m-%d %H:%M:%S') - 日志已轮转（info.log > 5MB，${shown} → info.log.1，仅保留 1 份历史）" >> "${LOG_FILE}"
+    else
+        # 失败要说出来：静默失败等于没有上限（2026-12-10 真机上就这么隐身了一轮）
+        echo "$(date '+%Y-%m-%d %H:%M:%S') - 日志轮转失败（info.log ${shown} 超过 5MB，多半是目录写权限），继续追加" >> "${LOG_FILE}" 2>/dev/null
+    fi
+    return 0
+}
+
 report_error() {
     log_msg "ERROR: $1"
     if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
@@ -64,6 +122,8 @@ status_app() {
 }
 
 start_app() {
+    # stdout 日志超限就在「没有进程在写它」的此刻顶走（见 rotate_stdout_log）
+    rotate_stdout_log
     # 先杀干净所有旧进程，保证只有一个实例运行
     log_msg "启动前清理旧进程..."
     stop_app >/dev/null 2>&1

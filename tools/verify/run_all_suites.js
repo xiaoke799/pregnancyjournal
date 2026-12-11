@@ -41,10 +41,18 @@ const SUITES = [
   // e2e_push_real_server 不自包含（要外部先起 smoke 服务），单独在最后手跑
   // ---- 导出 / 兼容 / 媒体 ----
   [path.join(UP, 'e2e_export_dir.js'), '导出到指定目录', ''],
+  // 导出落点的「当前用户能不能写」（2026-12-11）：官方 FAQ 要求写之前按当前 uid 查 ACL，
+  // 但那条分支只在 fnOS 上有 open API 才走得到 ⇒ 判定抽成纯函数，这里直接测三条分支。
+  [path.join(UP, 'verify_export_write_gate.js'), '导出落点写权限闸(ACL/降级)', ''],
   [path.join(UP, 'e2e_restore_dirs.js'), '恢复目录分流', '约 95 秒'],
+  // 恢复到「备份里这张表是空的」与「老备份没这张表」必须分开（审计 P1-2，2026-12-11）：
+  // 前者要清空、后者要保留；混成一件会造出悬空行，而「恢复成功」的提示照旧。
+  [path.join(UP, 'e2e_restore_empty_vs_missing.js'), '恢复空表与缺表分流', ''],
   [path.join(UP, 'e2e_checkup_migration.js'), '产检老用户迁移', ''],
   [path.join(UP, 'verify_checkup_frontend_patch.js'), '产检前端补丁', 'S2 已知常红'],
   [path.join(UP, 'verify_checkup_sorting.js'), '产检列表排序', ''],
+  // 序号不是身份：排期 16→15 条后 [cs_00X] 前移，完成状态会挂到邻居项目（F4，2026-12-10）
+  [path.join(UP, 'verify_checkup_identity.js'), '产检完成身份判定', ''],
   [path.join(UP, 'e2e_backup_field_coverage.js'), '备份字段覆盖', ''],
   [path.join(UP, 'verify_backup_schema_coverage.js'), '备份表结构覆盖核对', ''],
   [path.join(UP, 'e2e_backup_all_fields.js'), '备份全字段往返', ''],
@@ -56,15 +64,70 @@ const SUITES = [
   [path.join(UP, 'shot_contraction_view_error.js'), '宫缩六场景不崩溃', '约 150 秒·需无头浏览器'],
   [path.join(UP, 'shot_all_pages_fuzz.js'), '全页面点击不崩溃', '约 200 秒·需无头浏览器'],
   [path.join(UP, 'shot_record_all_types_e2e.js'), '记录页全类型模拟', '约 120 秒·需无头浏览器'],
+  [path.join(UP, 'shot_record_stats_async.js'), '记录页统计异步加载(echarts 按需)', '约 60 秒·需无头浏览器'],
   [path.join(UP, 'shot_plan_flow.js'), '计划全流程（今日/孕期/推送）', '约 120 秒·需无头浏览器'],
+  // ⚠️ 兼容层自测：Edge 159 起 `--dump-dom` 取不到 stdout（LESSONS L-063），
+  //    所有套件靠 _browser_shim 转 CDP 才看得见页面。这套一红 ⇒ 全部浏览器套件的结论作废。
+  [path.join(UP, '_browser_shim.js'), '浏览器取DOM通道(CDP兼容层)', '约 10 秒·需无头浏览器'],
+  // 相册视频封面：网格此前对视频拉整文件（实测一段 77MB），改由服务端抽首帧。
+  // 这套守「没有 ffmpeg 也不能假装成功」——本机没 ffmpeg 时真实抽帧那条会标未执行。
+  [path.join(UP, 'verify_video_poster.js'), '相册视频封面(抽首帧)', '约 5 秒·无 ffmpeg 则真实抽帧未执行'],
+  // 用户反馈三件事（2026-12-11，0.0.38 送审前修）：产检切图误删 + 落盘名可读 / 相册多选与自定义标签 / 日记图片限尺寸。
+  [path.join(UP, 'verify_user_feedback_038.js'), '用户反馈三修(产检·相册·日记)', '约 1 秒'],
+  // 产后（2026-12-11）：routes/postpartum.js 的读写/校验/白名单，含删除幂等与非法日期反例。
+  // ⚠️ 只在 rules.js 登记了规则、忘了在这里登记套件 ⇒ 闸门会「未匹配到任何套件」判红（2026-12-11 巡检抓到）。
+  [path.join(UP, 'verify_postpartum.js'), '产后记录', '约 3 秒'],
+  // 依赖裁剪（2026-12-11）：包大 90% 由 node_modules 决定（app.tgz 49.88 MB 里 48.47 MB 是依赖，
+  // ui 只有 2.73 MB）。裁剪把 app.tgz 压到 7.97 MB（-48.2%），但这条收益**一次 npm install
+  // 就可能被冲掉**，而六步打包验证只查"文件在不在"、不查"体积对不对" ⇒ 必须有独立护栏。
+  // 32 项：接线（build.ps1 失败必须 throw）+ 真跑 dry-run 与冒烟（未裁状态 15/15）+ 2 条反例。
+  [path.join(UP, 'verify_prune_node_modules.js'), '依赖裁剪(包体积)', '约 10 秒'],
+  // 真机核查工具自身的护栏（不联网）：九页清单 / 判据 selftest / some→every 反例
+  [path.join(UP, 'verify_device_audit.js'), '真机核查工具自身', '约 3 秒'],
+  // 首页「宝宝成长曲线」依赖的逐周发育数据：文件曾在 v0.0.10 删 Python 后端时一起丢掉，
+  // 页面照样 200、接口全 code:0，只是整段静默不显示（2026-12-09 真机抓到）。
+  [path.join(UP, 'verify_fetal_dev_data.js'), '胎儿逐周发育数据', '约 1 秒'],
+  // 视图挂载不许写业务数据（2026-12-08 真机抓到「点开宫缩计时就多一条空会话」）
+  [path.join(UP, 'verify_view_no_side_effect.js'), '视图挂载无副作用', ''],
   [path.join(UP, 'e2e_video_backup.js'), '相册视频备份', ''],
   [path.join(UP, 'e2e_push_config_backup.js'), '推送配置进备份', '约 40 秒'],
   [path.join(UP, 'e2e_export_mobile.js'), '导出手机端', ''],
   [path.join(UP, 'e2e_heic.js'), 'HEIC 转换链路', ''],
+  // 上传内容去重（2026-12-10）：同一条视频被传 5 次就是盘上 5 份 78 MB，备份单份 380 MB。
+  // 这套 e2e 同时钉住「删除共享文件不能连坐」与「索引失效要自愈」，含 3 条源码形态断言。
+  [path.join(UP, 'e2e_media_dedup.js'), '上传内容去重(共享删除保护)', '约 15 秒'],
   [path.join(UP, 'e2e_media_backfill.js'), '媒体补齐', ''],
   [path.join(UP, 'test_image_thumb.js'), '缩略图生成', ''],
   [path.join(UP, 'e2e_migrate_27_29.js'), '27→29 升级迁移', ''],
   [path.join(UP, 'e2e_album_pdf.js'), '相册 PDF', ''],
+  // 按孕周分册（2026-12-06）：_buildAlbumPdf 逐本生成 → 落临时文件 → archiver 流式读，
+  // 峰值锚在单本周册；check=1 预检只 stat。含补零 / 分组 / 无效孕周兜底的真 ZIP 解包核验。
+  [path.join(UP, 'e2e_album_weekly_zip.js'), '相册按孕周分册(ZIP)', ''],
+  // 检查单按孕周分册（2026-12-06）：与相册共用归档口径，但每册要重跑 _ckPlanBook 规划目录页码，
+  // 并用 _mergeCheckupParts 的 outStream 落临时文件。含真 ZIP 解包 + 每册 pdf-lib 重新打开核验。
+  [path.join(UP, 'e2e_checkup_weekly_zip.js'), '检查单按孕周分册(ZIP)', ''],
+  // WebSocket 硬化（2026-12-06）：upgrade / message 两条不经过 Express 的输入通道，
+  // 同步抛错会打进 server.js 的 uncaughtException → process.exit(1)。真子进程复现三种打法。
+  [path.join(UP, 'probe_websocket_hardening.js'), 'WebSocket硬化(崩溃/泄漏)', ''],
+  // 长任务超时口径（2026-12-06，2026-12-11 随 CGI 下线修订）：分册导出实测 250s，axios 默认 30s 会先放弃。
+  // 数值真解析 + 逐条反例 + 心跳真起 express + 「包里不得再有 CGI 入口」的反向断言。
+  [path.join(UP, 'probe_long_task_timeouts.js'), '长任务超时口径(前端/心跳)', ''],
+  // 分册导出断连收手（2026-12-06）：只 cleanup 不置 aborted，客户端取消后服务端仍逐本生成；
+  // 真子进程 + preload 计数实际开了几本册，反例下会留下「流已销毁」ERROR 日志。
+  [path.join(UP, 'probe_export_abort.js'), '分册导出断连收手(资源)', ''],
+  // 诊断分档（2026-12-07）：/storage-info 的 diag 含环境指纹，原先任何已登录成员都能拿。
+  // fnos 真服务三种身份，断言落在响应体上（不是只看代码长什么样）。
+  [path.join(UP, 'probe_storage_info_diag.js'), '存储诊断分档(环境指纹)', ''],
+  // message 脱敏误伤（2026-12-08）：出口脱敏把带绝对路径的**业务引导**整句换成
+  // 「操作失败，请稍后重试」。尺子直接取 server.js 的 SENSITIVE_MSG_RE 原文，
+  // 静态扫全部 message 字面量 + 三个接口真链路。
+  [path.join(UP, 'probe_user_msg_paths.js'), '业务文案不被脱敏吃掉', ''],
+  // 网关鉴权失效（2026-12-08）：网关会话过期回 200 + 纯文本 `invalid token`，
+  // 拦截器当成功 ⇒ 九页全显示「暂无数据」，用户以为数据丢了。
+  [path.join(UP, 'probe_gateway_auth_response.js'), '登录失效不静默为空', ''],
+  // 备份列表/「最新一份」（2026-12-08）：列表 size 恒为 4KB（stat 的是目录）；
+  // restore-latest 按目录 mtime 挑最新 ⇒ 旧备份 cp 进来就被当成最新，静默覆盖当前数据。
+  [path.join(UP, 'probe_backup_listing.js'), '备份体积与最新一份口径', ''],
   [path.join(UP, 'e2e_diary_image.js'), '日记插图', ''],
   [path.join(UP, 'e2e_checkup_upload.js'), '产检报告上传', ''],
   [path.join(UP, 'verify_checkup_reports_pdf.js'), '检查单 PDF 合集', ''],
@@ -118,6 +181,10 @@ const SUITES = [
   // ⚠️ 这套是**真后端**（不起浏览器）：验写回口径、单位换算（秒/分差 60 倍）、
   //    「空会话不得把用户手填值清零」、统计「每天取次数最高的那一次」。
   [path.join(UP, 'e2e_session_rollup.js'), '胎动/宫缩会话写回与统计口径', ''],
+  // ---- 2026-12-09 新增：待产清单（第 9 页的全部交互，此前零自动化覆盖）----
+  // `/checklists/ensure-defaults` 与 `/checklists/items/:id` 在 tools/verify 里查不到任何引用；
+  // 真机上只被手工点过。分母重复插入 / 勾选不幂等 / 删整套留孤儿条目，三种故障都只在页面上"看起来像卡了"。
+  [path.join(UP, 'verify_checklist_progress.js'), '待产清单勾选/进度/级联删除', ''],
   // 前端那一半：卡片上到底有没有数字、点「记一笔」弹的是不是那个专属小弹窗、
   // 记录页同一天多次会话是否**一条一行**都列出来、统计页口径说明与取最高值。
   // ⚠️ 依赖 app/ui 已构建（先 `npm run build`），否则只会看到空壳页面。
@@ -175,11 +242,24 @@ const SUITES = [
   // 这条 bug 返工过三次（PR #4 关闭 / PR #5 长期未合入 / v0.0.35 只修了宫缩一处），全程无护栏。
   // ⚠️ 纯函数运行时（format.ts 源码原文）+ 三个视图真实函数 + 静态断言 + 反例自检。
   [path.join(UP, 'probe_timezone_display.js'), '时间显示时区口径(日记/相册/推送/日志)', '约 1 秒'],
+  // 静默失败专项（2026-12-11）：本仓库最贵的一类缺陷不是报错，而是「少做了一件事还报成功」。
+  // 四条各配反例自检：①cmd/main 日志轮转按来源换算（旧写法把 100KB 当成 100MB 天天轮转）
+  // ②升级/卸载/配置钩子日志不写 info.log（写进去就会被启动时的 5MB 轮转顶走，事后查无此行）
+  // ③备份读表失败必须失败，只有「表不存在」降级 0 行 ④queryOne/queryAll 的 free 进 finally。
+  [path.join(V, 'verify_silent_failures.js'), '静默失败(日志轮转单位/钩子落点/读表吞错/free)', ''],
   // 护栏脚本自身的纪律（L-016/017/026/029）：bash 真源、跨平台路径归一、
   // 总控退出码、同步子进程 fail-closed、结果断言配对。8 条规则各带反例。
   // ⚠️ 其中 R4（汇总后 process.exit）是**增量规则**：全量跑时显式跳过并计数，
   //    pre-commit 带 --staged 才拦新增。存量 26 处多是要硬退出杀后台的 e2e，不能一刀切。
   [path.join(UP, 'verify_harness_discipline.js'), '护栏脚本自身纪律', ''],
+  // 规则表自身的覆盖（审计 P1-3，2026-12-11）：middleware/services 下 19 个生产文件
+  // 曾被任何规则漏掉，gate 显示「未匹配到规则」——等于告诉改鉴权的人「不用跑」。
+  [path.join(UP, 'verify_rule_coverage.js'), '闸门规则覆盖率', ''],
+  // 设备巡检脚本的纪律（L-081）：真机巡检用的 shell 脚本过去只活在作者机器上、不在仓库。
+  // 现在 round_check / install_pkg / clean_tmp 入库并由这套静态盯住：日志等级扫描必须 -F
+  // （`[ERROR]` 当字符类会假报上万条）、备份旧安装必须 mv 不能 rm（rm 等于毁掉回滚路径）、
+  // 清理脚本不许删 @appshare 的用户备份、不许硬编码「保留哪一份」的时间戳。每条规则配内存反例。
+  [path.join(UP, 'verify_device_harness.js'), '设备巡检脚本纪律', '约 1 秒'],
   // ---- 模板 / 渲染 / 可读性 ----
   // ⚠️ 这三套此前**一直没进 runner**：记忆里写着「新增路由必须同步 verify_render.js」
   //    「改模板跑 verify_render.js」，但没人跑 ⇒ 约定形同虚设，脚本在旁边烂掉也不知道。
@@ -189,6 +269,9 @@ const SUITES = [
   [path.join(UP, 'verify_render.js'), '15 页渲染(改模板必跑)', ''],
   [path.join(UP, 'verify_template_vars.js'), '模板变量引用(防 Undefined)', ''],
   [path.join(UP, 'verify_readability.js'), '文案可读性', ''],
+  // week_range 的「周」单位（2026-12-10 F7 二次拼周 / F8 裸区间丢单位）。
+  // 不靠 grep：把 DashboardView.vue 里的 weekText 本体抽出来真跑，模板/注释怎么改都不影响判据。
+  [path.join(UP, 'verify_week_text.js'), '周区间单位（weekText 纯函数）', '约 0.3 秒'],
   // 推送数据源四表的改动影响面（记忆：动 pregnancy/schedule_dates/custom_checkup/reminder 前必跑）
   [path.join(UP, 'probe_push_schedule_impact.js'), '推送排期数据源影响面', ''],
   // 铁律 #28：saveDb()(同步) 与 saveDbAsync() 不可混 —— 异步落盘不能把内存快照盖回去
@@ -197,6 +280,26 @@ const SUITES = [
   [path.join(UP, 'verify_path_traversal.js'), '路径穿越', ''],
   [path.join(UP, 'verify_path_guard.js'), '路径锚定与白名单', '上线前检查修复回归'],
   [path.join(UP, 'verify_db_persist.js'), '落盘验证', ''],
+  // 结构版本（2026-12-05）：`PRAGMA user_version` 读写、降级安装检测、迁移失败不写版本。
+  // 动态部分真跑 initDb（老库/新库/全新库三场景），并用「摘掉写版本语句」做反例自检。
+  [path.join(UP, 'probe_schema_version.js'), '数据库结构版本', ''],
+  // 数据安全加固（2026-12-05）：fsync / 每日自动备份 / 单实例锁（真双进程）。
+  [path.join(UP, 'probe_data_safety.js'), '数据安全(落盘/备份/单实例/恢复码闸门)', '约 12 秒'],
+  // 路由加载失败（2026-12-07）：路由是逐个 try/catch 挂载的，一个语法错只让
+  // 那一整块功能消失、进程照常 200。这条把「坏一个路由」真跑出来：health 必须 degraded。
+  [path.join(UP, 'probe_route_load_fail.js'), '路由加载失败不静默(health degraded)', '约 15 秒'],
+  // 数据目录权限（2026-12-07）：`normalizeDataPerms` 在 Windows 上一直 early-return，
+  // 等于从未被验证过。这条真建目录树、真 chmod、真读回 stat.mode；本机自动转交 WSL 跑，
+  // 没有 WSL 时打印 SKIP 并 exit 0（不阻塞）。断言含「根目录也要 0700」与 partial marker。
+  [path.join(UP, 'probe_data_perms.js'), '数据目录权限(0700/0600 真读回)', '需 WSL，无则 SKIP'],
+  // 边界条件与逻辑漏洞（2026-12-06）：分页夹取 / 会话结束幂等 / 孕周 NaN 与 DST。
+  [path.join(UP, 'probe_boundary_conditions.js'), '边界条件(分页/会话/孕周)', ''],
+  // 日记 v-html 的 HTML 净化（2026-12-06）：黑名单正则可被无引号 onerror 绕过，改 DOMPurify 白名单。
+  [path.join(UP, 'probe_xss_sanitize.js'), 'XSS 净化(日记 v-html)', '需 frontend/node_modules 的 jsdom'],
+  // 并发写串行化（2026-12-06）：sql.js 单连接 + await db.run 让出 microtask ⇒
+  // 快速连点「记录胎动」时后一个请求会把前一个未提交的事务一起回滚。
+  // 含确定性交错负向对照 + 真实 HTTP 并发打点（12 胎动 / 8 宫缩 / 6 打卡）。
+  [path.join(UP, 'probe_write_serialization.js'), '并发写串行化(事务/连点)', ''],
   // D1 修复（2026-10-15）：run()/commitTransaction() 后 markDirty ⇒ setImmediate 合并落盘。
   // 含真·SIGKILL 硬杀场景 + 删掉 markDirty 的反例自检（证明不是恒绿）。
   [path.join(UP, 'verify_write_persist.js'), '写入即时落盘(D1/硬杀不丢)', ''],
@@ -206,7 +309,8 @@ const SUITES = [
   //    这些修复没有任何回归护栏。补进来的口径是「能打出 `N 通过 / M 失败` 汇总行」；
   //    t1–t8/t10（t1_sqljs_semantics、t2/t4/t5/t7/t8、t10_probe_choice）是**诊断型**探针，
   //    只打印对照表、没有断言与汇总行，收进来只会得到 NO-SUMMARY 的噪声，故有意不收。
-  // 注：t17 已随 app/ui/index.cgi 下线删除，编号留空不复用。
+  // 注：t17（CGI 请求体转发）已随 app/ui/index.cgi 下线删除，编号留空不复用，
+  //     免得日志里 t17 指的是另一套东西（详见本文件 probe_long_task_timeouts 那一段的注释）。
   // ====================================================================
   [path.join(V, 't9_verify_db_fixes.js'), 'DB修复综合(外键/索引/损坏库)', ''],
   [path.join(V, 't11_contraction_511.js'), '宫缩5-1-1(含跨午夜/历史)', ''],
@@ -214,10 +318,15 @@ const SUITES = [
   [path.join(V, 't13_error_sanitize.js'), '错误脱敏(含URL不误伤)', ''],
   [path.join(V, 't14_access_control.js'), '访问控制(日志/导出鉴权)', ''],
   [path.join(V, 'verify_admin_gate.js'), 'B2 管理操作限管理员(破坏性操作闸门)', ''],
+  // 恢复码（2026-12-07）：恢复/整库导入闸门从「身份」换成「口令」——
+  // 挡的是「手滑点了恢复把整库盖掉」，不是防人。套件覆盖服务实现、5 条路由的校验位置、
+  // 运行期错码 403 / 对码放行 / 改码要旧码、以及前端有没有把码真的发出去。
+  [path.join(V, 'verify_restore_code.js'), '恢复码(防误恢复)', ''],
   [path.join(V, 't15_crash_flush.js'), '崩溃/退出前补落盘', ''],
   [path.join(V, 't16_storage_migrate.js'), '存储迁移不落假标记', ''],
   // t17（CGI 请求体转发）随 app/ui/index.cgi 一起下线：官方 2026-12-02 移除 index.cgi 方案，
-  // 本应用只有统一网关一条入口（网关直连 app.sock），没有 CGI 可测。编号留空不复用。
+  // 本应用只有统一网关一条入口（网关直连 app.sock），没有 CGI 可测；对应契约改由
+  // probe_long_task_timeouts.js 的「包内不得出现 CGI 入口」反向断言守住。
   [path.join(V, 't18_fk_schema_fix.js'), '错误外键重建(逐字校验)', ''],
   // ---- 2026-10-01 新增：naive-ui 「裸 v-model」误用 ----
   // naive-ui **没有** modelValue 约定（各组件用**具名** prop：value / show / checked）
@@ -292,6 +401,13 @@ function runChild(script, timeoutMs) {
   return new Promise((resolve) => {
     const env = { ...process.env, NODE_PATH, PJ_UI_DIR: process.env.PJ_UI_DIR || ENV_ONLY.UI_DIR };
     delete env.NODE_OPTIONS;
+    // ⚠️ 必须在**子进程启动前**预加载浏览器兼容层：套件大多在文件顶部就
+    //    `const { spawn } = require('child_process')` 解构了 spawn，之后再 require('./_env')
+    //    打补丁已经晚了（它手里拿的是原函数）。见 _browser_shim.js / LESSONS L-063。
+    if (process.env.PJ_NO_BROWSER_SHIM !== '1' && path.basename(script) !== '_browser_shim.js') {
+      const shim = path.join(V, '_browser_shim.js').split(path.sep).join('/');
+      env.NODE_OPTIONS = '--require=' + shim;
+    }
     const child = spawn(NODE, [script], { cwd: SERVER_DIR, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     let timedOut = false;
@@ -303,6 +419,27 @@ function runChild(script, timeoutMs) {
   });
 }
 
+/** 把一次红灯的原始输出另存一份（按时间戳命名），只保留最近 5 份 */
+function preserveRedLog(base, out) {
+  const d = new Date();
+  const p2 = (n) => String(n).padStart(2, '0');
+  const ts = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
+  const keep = path.join(OUT, `${base}.log.red-${ts}`);
+  try {
+    fs.writeFileSync(keep, out);
+    const olds = fs.readdirSync(OUT)
+      .filter(f => f.startsWith(`${base}.log.red-`))
+      .sort();
+    while (olds.length > 5) {
+      const gone = olds.shift();
+      try { fs.rmSync(path.join(OUT, gone), { force: true }); } catch (e) { /* 留不下来也不该让跑批失败 */ }
+    }
+  } catch (e) {
+    // 留档失败不许影响判定：日志写不下时 console 里那几行仍然是唯一线索
+    console.log(`     ⚠️ 红灯日志留档失败: ${e.message}`);
+  }
+}
+
 async function runOne(script, name, note) {
   const base = path.basename(script, '.js');
   const outFile = path.join(OUT, base + '.log');
@@ -311,21 +448,28 @@ async function runOne(script, name, note) {
   const r = await runChild(script, 300000);
   const secs = Math.round((Date.now() - t0) / 1000);
   const out = r.out || '';
-  fs.writeFileSync(outFile, out);
   const sum = parseSummary(out);
   const status = r.status;
   let verdict;
   if (r.timedOut) verdict = 'TIMEOUT';
   else if (r.spawnError) verdict = 'SPAWNERR';
-  else if (!sum) verdict = status === 0 ? 'NO-SUMMARY' : `EXIT${status}`;
+  // 没有汇总行但退出码 0 ⇒ 按退出码判绿（PASS(no-sum)）。以前这类记 NO-SUMMARY，
+  // 既不算绿也不算红，于是「111/116 全绿」看着像 5 套没跑 —— 2026-12-10 全量回归踩到，
+  // 逐个单跑才发现 5 套都真跑过且 exit 0。非 0 退出仍然判红（EXITn），红不会藏。
+  else if (!sum) verdict = status === 0 ? 'PASS(no-sum)' : `EXIT${status}`;
   // 先按汇总行定性（红了几项一眼可见），再补一条 fail-closed：
   // --ci 下「汇总行全绿但进程退出码非 0」也算红 —— 套件常在收尾/清理阶段崩，
   // 只看汇总行会漏掉。
   else if (sum.fail > 0) verdict = `FAIL(${sum.fail})`;
   else if (CI_MODE && status !== 0) verdict = `EXIT${status}`;
   else verdict = 'PASS';
+  fs.writeFileSync(outFile, out);
+  // 红灯的日志必须留档：outFile 每次跑都会整份覆盖，而「跑红一次 → 再单跑一次取证」
+  // 正是最常见的调查动作 —— 单跑若是绿的，就把唯一的失败现场覆盖掉了。
+  // 2026-12-08 就因此连续两次只留下「红过一次、单跑绿」，连是哪个断言都不知道。
+  if (verdict !== 'PASS' && !verdict.startsWith('PASS')) preserveRedLog(base, out);
   results.push({ name, base, verdict, sum, secs, status, outFile, note });
-  console.log(`${verdict}  ${secs}s  ${sum ? sum.line : '(未识别到汇总行)'}`);
+  console.log(`${verdict}  ${secs}s  ${sum ? sum.line : '(无汇总行，按退出码判绿)'}`);
   if (r.spawnError) console.log('     spawn error: ' + r.spawnError);
   // 套件直接崩了（没汇总行 + 非 0 退出 / 超时）：必须把报错首几行打出来。
   // 只看到一个 EXIT1 是查不出原因的 —— 2026-09-29 迁目录时就因此踩过
@@ -335,7 +479,10 @@ async function runOne(script, name, note) {
       .forEach(l => console.log('     | ' + l.trim().slice(0, 170)));
   }
   if (sum && sum.fail > 0) {
-    const bad = out.split('\n').filter(l => /🔴|✗|\[FAIL\]/.test(l)).slice(0, 8);
+    // ⚠️ 失败行的标记各家不统一：✗(U+2717)、✘(U+2718)、✖、[FAIL]、FAIL: 都出现过。
+    //    2026-12-10 之前这里只认 `🔴|✗|[FAIL]`，于是 e2e-command 的 `✘` 全被吞掉 ——
+    //    闸门日志里只剩「39 通过 / 2 失败」，看不到是哪两条.  结果是红了也查不动。
+    const bad = out.split('\n').filter(l => /🔴|✗|✘|✖|\[FAIL\]|FAIL:/i.test(l)).slice(0, 8);
     bad.forEach(b => console.log('     ' + b.trim().slice(0, 160)));
   }
 }
@@ -391,8 +538,8 @@ function selectSuites() {
   for (const r of results) {
     console.log(`${pad(r.verdict, 10)} ${pad(r.name, 22)} ${String(r.secs).padStart(4)}s  ${r.sum ? `${r.sum.pass} 通过` : ''}${r.note ? '   # ' + r.note : ''}`);
   }
-  const okc = results.filter(r => r.verdict === 'PASS').length;
-  const bad = results.filter(r => r.verdict !== 'PASS' && r.verdict !== 'NO-SUMMARY');
+  const okc = results.filter(r => r.verdict.startsWith('PASS')).length;
+  const bad = results.filter(r => !r.verdict.startsWith('PASS'));
   console.log(`\n套件：${okc}/${results.length} 全绿；有红灯的：${bad.length ? bad.map(b => b.name + '(' + b.verdict + ')').join(', ') : '无'}`);
   const totalItems = results.reduce((a, r) => a + (r.sum ? r.sum.pass + r.sum.fail : 0), 0);
   console.log(`项数合计：${totalItems}`);

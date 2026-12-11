@@ -2,7 +2,8 @@
 # 孕程记 - 配置变更后回调
 # 文件夹权限变更后无需重启，新权限立即生效
 
-LOG_FILE="${TRIM_PKGVAR:-/tmp}/info.log"
+# 同 upgrade_init：钩子日志写独立 logs/ 文件，不写 info.log（会被下次启动的轮转顶走）
+LOG_FILE="${TRIM_PKGVAR:-/tmp}/logs/config.log"
 mkdir -p "$(dirname "${LOG_FILE}")" 2>/dev/null
 
 log_msg() { echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "${LOG_FILE}" 2>/dev/null; }
