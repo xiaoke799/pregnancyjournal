@@ -9,7 +9,7 @@
 ## 快速开始
 
 ```bash
-# 全套（123 套，跑完约 9–14 分钟；项数以运行器末尾汇总为准）
+# 全套（124 套，跑完约 9–14 分钟；项数以运行器末尾汇总为准）
 node tools/verify/run_all_suites.js
 
 # 日常：按本次改动自动选套件（闸门，红则非零退出）—— 改完代码就跑这个
@@ -291,4 +291,5 @@ tools/verify/
 | 改 `cmd/upgrade_init` | `test_upgrade_init.sh` |
 | 改打包脚本 / 签名包（`build.ps1` / `fix_fpk_modes.js`） | `verify_fpk_integrity.js`（签名后不许改包：静态断言 `-FixModes` 守卫存在 + 解包逐项比对 `checksums.json` 与实际文件必须 0 处不符 + 两个反例）。2026-12-05 事故：签名后跑权限修正重压了 `app.tgz` 却没更新清单 ⇒ 开发者中心拒收，而构建/解包验证全绿 |
 | **发版 / 改版本号 / 改 `manifest`** | `verify_pkg_versions.js`（manifest 之外的 3 处：frontend / server 的 `package.json` + `package-lock.json` 的两处自指版本）。**改完 `manifest` 必须 `cd frontend && npm run build`**（版本号被 `vite.config.ts` 的 define 烤进产物，不重建 ⇒ 包里还是旧号）；打包前 `build.ps1` Step1 会再跑一遍同一份判定（fail-closed） |
+| 动媒体解码 / 缩略图 / HEIC 转码 / `services/media-exec.js` / 内存相关 | `probe_media_watermark.js`（真起 server.js + 真 HTTP + 真 12MP 原图，判四段：**稳态**静置后主进程 RSS ≤ 220MB、**回落**相对基线涨幅 ≤ 60MB、**隔离**子进程 `runs ≥ 张数` 且 `in_process=0`（Linux 另判子进程峰值 ≥ 80MB）、**HEIC 单进程**传一张 HEIC 只 `runs+1`（优化前 +2）、**长跑**后 1/3 均值 − 前 1/3 均值 ≤ 30MB）。🔴 12MP 原图在主进程里解码实测 106MB→326MB 且 GC 不回落，一张就把 RSS 钉在 300MB（用户反馈的「运行久了 300M+」）；解码必须留在子进程，**退回主进程时「缩略图仍生成成功」不会红**，所以判据必须看 `media_worker.runs` 与主进程 RSS 双轨，不能只看接口 200。真机长跑用 `--minutes=1440 --interval=300 --upload-every=3`，CSV 留在设备上看趋势 |
 

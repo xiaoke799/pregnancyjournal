@@ -402,9 +402,9 @@ const RULES = [
   },
   {
     id: 'server-lib-media',
-    match: /^app\/server\/node\/services\/(heic|media-dedup|media-backfill|media-types|image-thumb|video-poster|fs-move)\.js$/i,
-    suites: ['e2e_heic', 'e2e_media_dedup', 'e2e_media_backfill', 'e2e_video_backup', 'verify_video_poster', 'test_image_thumb', 'probe_data_safety', 't16_storage_migrate'],
-    why: '媒体链：HEIC 转码、内容去重（删错一个引用就是裂图）、缩略图/视频封面、跨挂载点搬迁（EXDEV 降级写错就是文件凭空消失）',
+    match: /^app\/server\/node\/services\/(heic|media-dedup|media-backfill|media-types|image-thumb|video-poster|fs-move|media-exec|media-worker-child)\.js$/i,
+    suites: ['e2e_heic', 'e2e_media_dedup', 'e2e_media_backfill', 'e2e_video_backup', 'verify_video_poster', 'test_image_thumb', 'probe_media_watermark', 'probe_data_safety', 't16_storage_migrate'],
+    why: '媒体链：HEIC 转码、内容去重（删错一个引用就是裂图）、缩略图/视频封面、跨挂载点搬迁（EXDEV 降级写错就是文件凭空消失）、解码的进程边界（退回主进程解码 = 12MP 一张就把 RSS 钉在 300MB）',
   },
   {
     id: 'server-lib-text',

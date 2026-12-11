@@ -99,6 +99,10 @@ const SUITES = [
   [path.join(UP, 'e2e_media_dedup.js'), '上传内容去重(共享删除保护)', '约 15 秒'],
   [path.join(UP, 'e2e_media_backfill.js'), '媒体补齐', ''],
   [path.join(UP, 'test_image_thumb.js'), '缩略图生成', ''],
+  // 解码进程边界（2026-12-11）：12MP 原图在主进程解码把 RSS 顶到 326MB 且 GC 不回落，
+  // 用户反馈的「运行久了 300M+」就是这个。判据看子进程 runs 与主进程 RSS 双轨；
+  // 非 Linux 采不到子进程峰值，那条记 SKIP（不假绿也不假红）。
+  [path.join(UP, 'probe_media_watermark.js'), '媒体解码进程边界(主进程水位/子进程隔离)', '约 60 秒·需真起服务'],
   [path.join(UP, 'e2e_migrate_27_29.js'), '27→29 升级迁移', ''],
   [path.join(UP, 'e2e_album_pdf.js'), '相册 PDF', ''],
   // 按孕周分册（2026-12-06）：_buildAlbumPdf 逐本生成 → 落临时文件 → archiver 流式读，
