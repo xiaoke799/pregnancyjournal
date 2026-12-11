@@ -29,10 +29,10 @@
 | id | 级 | 问题 | 位置 | 状态 | 守着它的套件 |
 |---|---|---|---|---|---|
 | P1-1 | P1 | 长任务心跳只发一次（守卫含 `beat` 与 `res.headersSent`），且长任务全程同步阻塞 ⇒ 网关 300s 仍会掐断备份/恢复，前端只看到网络错误 | `middleware/long-task-keepalive.js:78`、`export.js` 的 `/backup`·`/restore`·`/restore-latest` | open | — |
-| P1-2 | P1 | 恢复把「空表」当「缺表」跳过 ⇒ 有外键的 13 张子表被级联清空、没外键的 7 张原样留着；「恢复成功」后既不是备份状态也不是恢复前状态，还造出悬空 `checkup_id` | `export.js` `/restore` 与 `/restore-latest` 的 `ALL_TABLES` 循环 | fixed-uncommitted | `e2e_restore_empty_vs_missing`（15 条；把 `DELETE` 改回 `if (rows.length > 0)` 实测红 5 条） |
-| P1-3 | P1 | `middleware/` 与 `services/` 下 19 个生产文件不被任何规则命中，gate 显示「未匹配到规则」，而 review-protocol §七 把这个信号当「可以不跑」；另发现 `boundary` 正则 `$` 锚错位，`services/(paging\|gestational-calculator)` 分支从未生效 | `tools/verify/rules.js` | fixed-uncommitted | `verify_rule_coverage`（6 条；新增未挂钩的 .js 实测红 A1） |
-| P2-1 | P2 | 备份读表失败被 `catch` 吞成 `[]`，备份可以少一张表还报成功 | `export.js` `readTable()` | fixed-uncommitted | `verify_silent_failures`（S3a–S3c 三条，反例=旧无条件 `return []`） |
-| P2-11 | P2 | 钩子日志写进 `${TRIM_PKGVAR}/info.log`：钩子在启动前跑，随后启动按 5MB 轮转/重写 `info.log` ⇒ 升级痕迹（快照、抢救项）事后再也 grep 不到（12-11 15:49 升级实测：`info.log` 与 `info.log.1` 均 0 行） | `cmd/upgrade_init`、`cmd/uninstall_init`、`cmd/config_callback` | fixed-uncommitted | `verify_silent_failures`（S2：`LOG_FILE` 必须落 `logs/`，反例=写 `info.log`） |
+| P1-2 | P1 | 恢复把「空表」当「缺表」跳过 ⇒ 有外键的 13 张子表被级联清空、没外键的 7 张原样留着；「恢复成功」后既不是备份状态也不是恢复前状态，还造出悬空 `checkup_id` | `export.js` `/restore` 与 `/restore-latest` 的 `ALL_TABLES` 循环 | closed | `e2e_restore_empty_vs_missing`（15 条；把 `DELETE` 改回 `if (rows.length > 0)` 实测红 5 条） |
+| P1-3 | P1 | `middleware/` 与 `services/` 下 19 个生产文件不被任何规则命中，gate 显示「未匹配到规则」，而 review-protocol §七 把这个信号当「可以不跑」；另发现 `boundary` 正则 `$` 锚错位，`services/(paging\|gestational-calculator)` 分支从未生效 | `tools/verify/rules.js` | closed | `verify_rule_coverage`（6 条；新增未挂钩的 .js 实测红 A1） |
+| P2-1 | P2 | 备份读表失败被 `catch` 吞成 `[]`，备份可以少一张表还报成功 | `export.js` `readTable()` | closed | `verify_silent_failures`（S3a–S3c 三条，反例=旧无条件 `return []`） |
+| P2-11 | P2 | 钩子日志写进 `${TRIM_PKGVAR}/info.log`：钩子在启动前跑，随后启动按 5MB 轮转/重写 `info.log` ⇒ 升级痕迹（快照、抢救项）事后再也 grep 不到（12-11 15:49 升级实测：`info.log` 与 `info.log.1` 均 0 行） | `cmd/upgrade_init`、`cmd/uninstall_init`、`cmd/config_callback` | closed | `verify_silent_failures`（S2：`LOG_FILE` 必须落 `logs/`，反例=写 `info.log`） |
 | P2-2 | P2 | 恢复时文件复制失败只 `log.warn`，响应里只有成功数 | `export.js` `restoreBucketFiles()` | open | — |
 | P2-3 | P2 | 三个入口读 `data.json` 无体积上限（列表侧有 8MB，真正读的时候没有）⇒ 超大文件撑爆进程 | `export.js` `/import-dir`、`/restore`、`/restore-latest` | open | — |
 | P2-4 | P2 | `/export/download-dir` `statSync` 跟随软链且无深度上限 ⇒ 共享目录放个软链就能枚举整卷、软链成环栈溢出 | `export.js:742-750` | open | — |
@@ -40,8 +40,8 @@
 | P2-6 | P2 | 相册去重的删除/上传有 TOCTOU 窗口，并发下可产生「记录指向已删文件」 | `routes/photo.js:145-252`、`348-389` | open | — |
 | P2-7 | P2 | `/permission-status` 最坏 32.5s > 前端 30s ⇒ 只读接口也弹「服务端可能仍在处理，请勿重复操作」 | `services/open-api.js:253-293`、`routes/export.js:2839-2905` | open | — |
 | P2-8 | P2 | 推送响应体无上限，`setTimeout` 只是空闲超时 ⇒ 对端持续吐数据会吃满内存 | `services/push-engine.js:411-413,449` | open | — |
-| P2-9 | P2 | `cmd/main` 把字节当 KB：100KB 的 `info.log` 每次启动都被轮转，日志还写「> 5MB」 | `cmd/main:57-65` | fixed-uncommitted | `verify_silent_failures`（S1a–S1e 五条，反例=旧「按量级猜单位」写法）；真机实测 100KB/1000KB/5120KB 不轮转、6000KB 轮转） |
-| P2-10 | P2 | `queryOne`/`queryAll` 抛错时 `stmt.free()` 不在 `finally`，sql.js 堆缓慢泄漏 | `db.js:1384-1407` | fixed-uncommitted | `verify_silent_failures`（S4：`stmt.free()` 必须在 `finally`，反例=旧 `queryAll`） |
+| P2-9 | P2 | `cmd/main` 把字节当 KB：100KB 的 `info.log` 每次启动都被轮转，日志还写「> 5MB」 | `cmd/main:57-65` | closed | `verify_silent_failures`（S1a–S1e 五条，反例=旧「按量级猜单位」写法）；真机实测 100KB/1000KB/5120KB 不轮转、6000KB 轮转） |
+| P2-10 | P2 | `queryOne`/`queryAll` 抛错时 `stmt.free()` 不在 `finally`，sql.js 堆缓慢泄漏 | `db.js:1384-1407` | closed | `verify_silent_failures`（S4：`stmt.free()` 必须在 `finally`，反例=旧 `queryAll`） |
 | P3-1 | P3 | `_isUnderAnyRoot` 与 `/browse-dir` 只用 `path.resolve` 比前缀，不 realpath ⇒ 允许目录里一个软链就带到外面（读侧 `path-guard` 已 realpath，两侧口径不一致） | `export.js:421-424`、`2907-3075` | open | — |
 | P3-2 | P3 | `/browse-dir` 对**所有**登录账号开放整卷目录名枚举（家庭共用是既定设计，但 NAS 账号 ≠ 家人） | `export.js:2983-2995` | deferred | 触发条件：应用上商店后收到「非家人账号」场景反馈，或账号体系变化时重新评估 |
 | P3-3 | P3 | `LOG_LEVEL=DEBUG` 时请求体摘要把 `code`/`old_code`/`secret` 明文写进 `app.jsonl` | `server.js:97-108` | open | — |
@@ -55,7 +55,7 @@
 | id | 级 | 问题 | 状态 | 说明 |
 |---|---|---|---|---|
 | R-1 | P1 | v0.0.36 / v0.0.37 / v0.0.38 **三个版本没有 git tag**（`git tag -l` 最后是 v0.0.35） | open | 线上包无法从仓库反查；出问题只能靠 fpk 反推 |
-| R-2 | P2 | 工作区 **292 项未提交**（含 0.0.38 全部改动） | open（部分） | 12-11 已入库 7 个文件（`a8e9d08`）；其余仍不可复现 |
+| R-2 | P2 | 工作区 **296 项未提交**（含 0.0.38 全部改动） | closed（2026-12-11 17:50 前） | `a8e9d08` 之后按主题分 12 批入库：`5e4524c`（静默失败四处+新套件）/ `cfe1db2`（备份读表、`stmt.free`）/ `81e6d0b`（套数 122）/ `5c9e201`（服务端）/ `eb16daf`（前端）/ `06633a2`（钩子回调）/ `df90b27`（打包清单）/ `0a8aecc`（验证套件）/ `4eb6dd1`（CI）/ `8592397`（真机脚本）/ `a68dcec`（文档台账）/ `baa25a8`（仓库元文件）；`git status` 已清空 |
 | R-3 | P3 | 响应头无 CSP | open | 单机应用可接受；一旦引入第三方脚本就没人拦 |
 
 ## 三、缺环境 / 没验过（Not run）
