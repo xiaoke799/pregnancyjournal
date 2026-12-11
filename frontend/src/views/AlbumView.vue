@@ -219,7 +219,7 @@
         <button class="bulk-btn" :disabled="!selectedIds.length || bulkDeleting" @click="clearSelection">清空</button>
         <button
           class="bulk-btn bulk-btn-del"
-          :disabled="!selectedIds.length || bulkDeleting"
+          :disabled="!selectedIds.length || bulkDeleting || bulkConfirming"
           @click="confirmBulkDelete"
         >删除</button>
         <!-- 退出必须在这里也留一个：删到最后一张时顶部的「选择」按钮跟着消失
@@ -517,6 +517,9 @@ const selectedIds = ref<string[]>([])
 const bulkDeleting = ref(false)
 const bulkDone = ref(0)
 const bulkTotal = ref(0)
+/** 确认框已经开着：批量条上的「删除」按一次只弹一个框，连点不会叠出两个
+ *  （叠出来的话，两次确认会各自跑一遍删除，第二次拿的是同一批 id） */
+const bulkConfirming = ref(false)
 
 /** 常用标签（点一下就填进输入框，用户仍然可以自己写 —— 只是少打字） */
 const quickTags = ['孕肚', 'B超', '胎心', '四维', '第一次', '婴儿房']
@@ -856,8 +859,14 @@ function clearSelection() {
 /**
  * 批量删除确认。正文里说清「几张照片 + 几段视频」——
  * 只写「删除 12 项」的话，误选了视频也看不出来，而视频往往是最难补拍的。
+ *
+ * 这里必须是「点一次删除 → 弹一次框 → 点框里的删除才真删」，没有旁路：
+ *   · 批量条上的按钮只调本函数，本函数里没有任何直接删除的分支
+ *   · 真正发 DELETE 的入口只有 doBulkDelete，它只被 onPositiveClick 调用
+ *   · bulkConfirming / bulkDeleting 双重闸门：框开着或正在删时，再点批量条不叠加
  */
 function confirmBulkDelete() {
+  if (bulkConfirming.value || bulkDeleting.value) return
   const ids = selectedIds.value.slice()
   if (!ids.length) return
   const picked = allPhotos.value.filter(p => ids.includes(p.id))
@@ -866,12 +875,19 @@ function confirmBulkDelete() {
   const parts: string[] = []
   if (photoCount) parts.push(`${photoCount} 张照片`)
   if (videos) parts.push(`${videos} 段视频`)
+  bulkConfirming.value = true
+  const done = () => { bulkConfirming.value = false }
   dialog.warning({
     title: `删除选中的 ${picked.length} 项？`,
     content: `${parts.join(' · ')}。文件会一起从 NAS 上删除，无法恢复。`,
     positiveText: '删除',
     negativeText: '取消',
-    onPositiveClick: () => { void doBulkDelete(ids) },
+    // 破坏性操作用红色主按钮，避免顺手点成默认高亮的那个
+    positiveButtonProps: { type: 'error' },
+    onPositiveClick: () => { void doBulkDelete(ids); done() },
+    onNegativeClick: done,
+    onClose: done,
+    onMaskClick: done,
   })
 }
 
@@ -880,6 +896,9 @@ function confirmBulkDelete() {
  * ① 单条失败不连累其余；② 能说清「删到第几条」；③ 复用已有的文件/去重逻辑，不另开一条写路径。
  */
 async function doBulkDelete(ids: string[]) {
+  // 唯一发 DELETE 的地方，也是唯一该被确认框调用的地方：重入直接忽略，
+  // 免得两个确认（或一次误触）对同一批 id 发两遍删除
+  if (bulkDeleting.value || !ids.length) return
   bulkDeleting.value = true
   bulkTotal.value = ids.length
   bulkDone.value = 0
