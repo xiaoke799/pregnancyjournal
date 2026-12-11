@@ -304,6 +304,18 @@ async function selfCheck(argv) {
   }
 
   const { hits, suites, manual, scripts } = pickSuites(files);
+
+  // 改了「规则表 / 运行器 / 套件文件」本身 ⇒ 必须顺带验规则覆盖率。
+  // 这就是 P2-15 的现场：rules.js 引了一个没进 SUITES 的名字，运行器 fail-closed 退 2，
+  // 而当时的 gate 是「只改了 tools/verify ⇒ 跑 harness_discipline」，一次都没落到这张表上，
+  // 于是闸门连挂 4 轮零信号（59 套 + 0 个脚本）。verify_rule_coverage 的 A6/A7 盯的正是这事，
+  // 它必须跟着 harness 的改动一起跑 —— 否则护栏只在全量跑里有效，闸门照样能失明。
+  const harnessTouched = files.some((f) => /^tools\/verify\/[^/\\]+\.js$/.test(f));
+  if (harnessTouched && !suites.includes('verify_rule_coverage')) {
+    suites.push('verify_rule_coverage');
+    console.log(C.dim('\n＋ 追加 verify_rule_coverage：改动触及 tools/verify 自身（规则表与注册表必须自洽）'));
+  }
+
   printPlan(files, label, hits, suites, manual, scripts);
 
   if (argv.includes('--dry-run')) {

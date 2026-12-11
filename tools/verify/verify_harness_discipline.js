@@ -653,6 +653,73 @@ function redLineFilter(src) {
   }
 }
 
+// ---------- H. 套件的默认端口被占时不许直接判红 ----------
+// 2026-12-11 21:34 闸门里 `媒体解码进程边界` 1 秒就 EXIT2，日志只有一行「端口 38477 已被占用」——
+// 占它的是同机另一会话正在跑的同一个探针。共享工作区里两人跑同一套是常态，
+// 于是「固定端口 + 占用即失败」等于把这套件钉成必红，常红等于没有闸门。
+// 判据：默认端口被占要自己往后找空闲端口；显式 PJ_TCP_PORT 仍 fail-closed（调用方要特定端口就别自作主张）。
+console.log('\n【H】固定端口的套件必须能自己换端口');
+function portFallbackGuard(src) {
+  const hasFinder = /async function findFreePort\(/.test(src) && /await findFreePort\(PORT \+ 1/.test(src);
+  const autoPick = /自动改用/.test(src);
+  const respectExplicit = /if \(process\.env\.PJ_TCP_PORT\) \{/.test(src);
+  const mutable = /let PORT = /.test(src);
+  return { hasFinder, autoPick, respectExplicit, mutable };
+}
+{
+  const src = fs.readFileSync(path.join(VERIFY_DIR, 'probe_media_watermark.js'), 'utf8');
+  const g = portFallbackGuard(src);
+  ok('默认端口被占会自动往后找空闲端口', g.hasFinder && g.autoPick);
+  ok('显式 PJ_TCP_PORT 仍 fail-closed（不强改调用方端口）', g.respectExplicit);
+  ok('PORT 可变（否则换不了）', g.mutable);
+  // 反例：把自动换端口那段删掉，必须判红（否则这条护栏恒绿）
+  const stripped = src.replace(/await findFreePort\(PORT \+ 1[^\n]*\n/g, '');
+  const gs = portFallbackGuard(stripped);
+  ok('[反例] 删掉自动换端口后判红', gs.hasFinder === false);
+}
+
+// ---------- I. 取 DOM 超时必须带现场 ----------
+// 2026-12-11 21:50 全量跑里「记录页统计异步加载」红了，日志只有一行
+// `waitFor 超时（30000ms）：!!document.getElementById('DIAG')` —— 同一句话覆盖三种相反原因：
+// 页面压根没加载 / 加载了但页面脚本抛错 / 等错了页面。修法完全不同，等于红了也查不出。
+// 判据：两种取 DOM 路径（正片 / 截图）的超时都要附 domSnapshot（href + readyState + body 片段）。
+console.log('\n【I】取 DOM 超时带现场');
+function domTimeoutGuard(src) {
+  const hasSnapshot = /async function domSnapshot\(/.test(src);
+  const bothSites = (src.match(/waitFor 超时（\$\{wfTimeout\}ms）：\$\{wf\}｜\$\{await domSnapshot\(cdp\)\}/g) || []).length >= 2;
+  return { hasSnapshot, bothSites };
+}
+{
+  const src = fs.readFileSync(path.join(VERIFY_DIR, '_edge_dom.js'), 'utf8');
+  const g = domTimeoutGuard(src);
+  ok('超时会抓地址/就绪态/body 片段（domSnapshot 存在）', g.hasSnapshot);
+  ok('正片与截图两条路径都带上现场', g.bothSites);
+  // 反例：把现场摘掉，必须判红（否则这条护栏恒绿）
+  const stripped = src.replace(/｜\$\{await domSnapshot\(cdp\)\}/g, '');
+  ok('[反例] 摘掉现场后判红', domTimeoutGuard(stripped).bothSites === false);
+}
+
+console.log('\n【J】改了 harness 自身 ⇒ 闸门必须顺带验规则覆盖率');
+// P2-15 的教训：rules.js 引用了一个没进 SUITES 的名字 ⇒ 运行器 fail-closed 退 2，
+// 而当时的 gate 是「只改了 tools/verify ⇒ 跑 harness_discipline」，压根没落到规则覆盖表上，
+// 连挂 4 轮零信号。所以 gate 必须在 harness 自身变动时把 verify_rule_coverage 拉进来。
+function metaSuiteGuard(src) {
+  const grows = /suites\.push\('verify_rule_coverage'\)/.test(src);
+  const touches = /harnessTouched/.test(src);
+  return { grows, touches };
+}
+{
+  const gateSrc = fs.readFileSync(path.join(VERIFY_DIR, 'gate.js'), 'utf8');
+  const g = metaSuiteGuard(gateSrc);
+  ok('gate 在 tools/verify 自身改动时追加 verify_rule_coverage', g.grows && g.touches);
+  // 追加一个没注册的套件 = 让运行器 fail-closed 自伤（正是 P2-15 那条路径），所以必须核注册
+  const runner = fs.readFileSync(path.join(VERIFY_DIR, 'run_all_suites.js'), 'utf8');
+  ok('被追加的套件在 SUITES 里真注册了（追加不是自伤）', runner.includes("'verify_rule_coverage.js'"));
+  // 反例：把追加逻辑摘掉，必须判红（否则这条护栏恒绿）
+  const stripped = gateSrc.replace(/suites\.push\('verify_rule_coverage'\);/g, '');
+  ok('[反例] 摘掉追加逻辑后判红', metaSuiteGuard(stripped).grows === false);
+}
+
 console.log(`\n合计: ${pass} 通过 / ${fail} 失败${skipped ? ` / ${skipped} 项跳过（增量规则，pre-commit 会跑）` : ''}`);
 if (fail) console.log('🔴 有硬错误（见上）。');
 else console.log('✅ 护栏脚本自身纪律：全绿');
