@@ -11,6 +11,18 @@
 
 ### 修复 / Fixed
 
+- **恢复时文件复制失败不再被静默吞掉**（`routes/export.js`）：原来单个文件复制失败只
+  `log.warn`，响应里只有成功数 —— 用户看到「恢复完成: 155 条记录, 300 个文件」，
+  不知道其中 1 张照片其实没落地（记录指向了不存在的文件）。现在两个恢复入口都在响应体里
+  返回 `files_failed` 与 `files_failed_samples`（前 5 个文件名 + 原因），文案追加
+  「⚠️ 有 N 个文件复制失败……可重试恢复或检查磁盘权限」，`log.api` 里也带上了失败数。
+- **备份 `data.json` 加体积上限**（`routes/export.js`）：`/export/import-dir`、`/restore`、
+  `/restore-latest` 三个入口原来一律 `readFileSync + JSON.parse`，没有任何上限（列表侧却有 8MB
+  门槛）。放一个几百 MB 的 data.json 进备份目录，`JSON.parse` 会先吃掉数倍于文件体积的堆，
+  进程直接 OOM —— 现场就是「点了恢复，应用没了」。现在新增 `readBackupJson()`：
+  先 `statSync` 再看体积，超过 64MB 抛 `JSON_TOO_LARGE`，三个入口都回
+  「data.json 体积 65MB 超过上限 64MB，已拒绝导入」并在**写库之前**返回；
+  `/import-dir` 顺带补了原来完全缺失的 try/catch（坏 JSON 以前是 500）。
 - **长任务心跳真的开始重复发了**（`middleware/long-task-keepalive.js`）：原守卫是
   `wrote || beat || res.writableEnded || res.headersSent`，第一次心跳之后 `beat` 与
   `res.headersSent` 必然成立 ⇒ 之后每个 tick 都直接 return。也就是说文件头与文档写的

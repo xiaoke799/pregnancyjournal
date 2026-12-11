@@ -32,8 +32,8 @@
 | P1-3 | P1 | `middleware/` 与 `services/` 下 19 个生产文件不被任何规则命中，gate 显示「未匹配到规则」，而 review-protocol §七 把这个信号当「可以不跑」；另发现 `boundary` 正则 `$` 锚错位，`services/(paging\|gestational-calculator)` 分支从未生效 | `tools/verify/rules.js` | closed | `verify_rule_coverage`（6 条；新增未挂钩的 .js 实测红 A1） |
 | P2-1 | P2 | 备份读表失败被 `catch` 吞成 `[]`，备份可以少一张表还报成功 | `export.js` `readTable()` | closed | `verify_silent_failures`（S3a–S3c 三条，反例=旧无条件 `return []`） |
 | P2-11 | P2 | 钩子日志写进 `${TRIM_PKGVAR}/info.log`：钩子在启动前跑，随后启动按 5MB 轮转/重写 `info.log` ⇒ 升级痕迹（快照、抢救项）事后再也 grep 不到（12-11 15:49 升级实测：`info.log` 与 `info.log.1` 均 0 行） | `cmd/upgrade_init`、`cmd/uninstall_init`、`cmd/config_callback` | closed | `verify_silent_failures`（S2：`LOG_FILE` 必须落 `logs/`，反例=写 `info.log`） |
-| P2-2 | P2 | 恢复时文件复制失败只 `log.warn`，响应里只有成功数 | `export.js` `restoreBucketFiles()` | open | — |
-| P2-3 | P2 | 三个入口读 `data.json` 无体积上限（列表侧有 8MB，真正读的时候没有）⇒ 超大文件撑爆进程 | `export.js` `/import-dir`、`/restore`、`/restore-latest` | open | — |
+| P2-2 | P2 | 恢复时文件复制失败只 `log.warn`，响应里只有成功数 | `export.js` `restoreBucketFiles()` 及两个恢复入口 | closed | `e2e_restore_partial_fail`（E5–E9：真让 `copyFileSync` 失败 ⇒ `files_failed=1` + 点名 `fail.jpg` + 文案；反向=去掉占位后必须为 0；抽掉 `onFail` 实测红 4 条） |
+| P2-3 | P2 | 三个入口读 `data.json` 无体积上限（列表侧有 8MB，真正读的时候没有）⇒ 超大文件撑爆进程 | `export.js` `/import-dir`、`/restore`、`/restore-latest` | closed | `e2e_restore_partial_fail`（E10–E14：65MB 合法 JSON ⇒ 1001 +「超过上限」，且两入口都没动数据；S5/S6 钉三处调用都走 `readBackupJson`） |
 | P2-4 | P2 | `/export/download-dir` `statSync` 跟随软链且无深度上限 ⇒ 共享目录放个软链就能枚举整卷、软链成环栈溢出 | `export.js:742-750` | open | — |
 | P2-5 | P2 | 恢复把 `app_config` 整表回滚 ⇒ 恢复码哈希退回备份里那份（早于设码就变「没设码」） | `export.js:461`、`services/restore-code.js:26` | open | — |
 | P2-6 | P2 | 相册去重的删除/上传有 TOCTOU 窗口，并发下可产生「记录指向已删文件」 | `routes/photo.js:145-252`、`348-389` | open | — |

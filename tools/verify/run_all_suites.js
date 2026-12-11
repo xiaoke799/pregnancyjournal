@@ -48,6 +48,7 @@ const SUITES = [
   // 恢复到「备份里这张表是空的」与「老备份没这张表」必须分开（审计 P1-2，2026-12-11）：
   // 前者要清空、后者要保留；混成一件会造出悬空行，而「恢复成功」的提示照旧。
   [path.join(UP, 'e2e_restore_empty_vs_missing.js'), '恢复空表与缺表分流', ''],
+  [path.join(UP, 'e2e_restore_partial_fail.js'), '恢复失败可见性与体积上限', ''],
   [path.join(UP, 'e2e_checkup_migration.js'), '产检老用户迁移', ''],
   [path.join(UP, 'verify_checkup_frontend_patch.js'), '产检前端补丁', 'S2 已知常红'],
   [path.join(UP, 'verify_checkup_sorting.js'), '产检列表排序', ''],

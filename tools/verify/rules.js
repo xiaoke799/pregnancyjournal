@@ -73,8 +73,8 @@ const RULES = [
     /* 2026-12-09（L-076）：export.js 里不只有「字段白名单」，还有**恢复时的文件落点与路径重写**。
        那天就是漏跑落点类套件：闸门只选了 schema/字段覆盖三套，恢复把检查报告写进
        上一层目录也没人拦。落点错的表现是「页面 404、重启后自愈」，与字段丢失完全是两类事故。 */
-    suites: ['verify_backup_schema_coverage', 'e2e_backup_field_coverage', 'e2e_backup_all_fields', 'e2e_video_backup', 'e2e_restore_dirs', 'verify_export_write_gate', 'verify_silent_failures'],
-    why: '备份/恢复：①白名单漏登记 ⇒ 恢复后字段永久变 null；②文件落点与路径重写不一致 ⇒ 恢复完 404、靠重启自愈兜底（L-076）；③导出落点只凭「在 /vol 之下」就放行 ⇒ 官方 FAQ 要求的「当前用户有权访问」没人校验',
+    suites: ['verify_backup_schema_coverage', 'e2e_backup_field_coverage', 'e2e_backup_all_fields', 'e2e_video_backup', 'e2e_restore_dirs', 'e2e_restore_empty_vs_missing', 'e2e_restore_partial_fail', 'verify_export_write_gate', 'verify_silent_failures'],
+    why: '备份/恢复：①白名单漏登记 ⇒ 恢复后字段永久变 null；②文件落点与路径重写不一致 ⇒ 恢复完 404、靠重启自愈兜底（L-076）；③导出落点只凭「在 /vol 之下」就放行 ⇒ 官方 FAQ 要求的「当前用户有权访问」没人校验；④恢复时文件复制失败只进日志、data.json 无体积上限（2026-12-11 P2-2/P2-3）',
   },
   {
     id: 'album-weekly',

@@ -61,6 +61,34 @@ const { serialize } = require('../services/write-queue');
 const MAX_PAYLOAD_BYTES = 50 * 1024 * 1024;
 const MAX_PAYLOAD_MB = Math.round(MAX_PAYLOAD_BYTES / 1024 / 1024);
 
+/**
+ * 恢复/导入侧 `data.json` 的体积上限（P2-3）。
+ *
+ * 列表侧早就有 8MB 门槛（`_BACKUP_META_MAX_JSON`），但那是「只取元信息、不解析」；
+ * **真正把整份 data.json 读进来做 JSON.parse 的三个入口一个上限都没有**
+ * （`/export/import-dir`、`/restore`、`/restore-latest`）。放一个几百 MB 的
+ * data.json 进备份目录，JSON.parse 会先吃掉数倍于文件体积的堆，进程直接 OOM 重启 ——
+ * 恢复现场变成「点了恢复 → 应用没了」。
+ *
+ * 64MB 对家庭数据是极大的余量（一胎九个月的全部记录 + 文本插图映射通常 < 5MB），
+ * 超过它就明确拒绝，而不是赌内存够。
+ */
+const RESTORE_JSON_MAX_BYTES = 64 * 1024 * 1024;
+
+/** 读备份 data.json：先看体积再解析。超限抛 code=JSON_TOO_LARGE，调用方按语义回文案。 */
+function readBackupJson(dataFile) {
+  const st = fs.statSync(dataFile);
+  if (st.size > RESTORE_JSON_MAX_BYTES) {
+    const err = new Error(
+      `data.json 体积 ${Math.round(st.size / 1024 / 1024)}MB 超过上限 `
+      + `${Math.round(RESTORE_JSON_MAX_BYTES / 1024 / 1024)}MB，已拒绝导入（避免撑爆内存）`
+    );
+    err.code = 'JSON_TOO_LARGE';
+    throw err;
+  }
+  return JSON.parse(fs.readFileSync(dataFile, 'utf-8'));
+}
+
 // 相册 PDF 的内存口径（2026-12-06 压测）：峰值 RSS ≈ 源字节 × 2.1。
 // pdfkit 必须把每张图的字节作为文档级 XObject 留着，bufferPages 关不掉；
 // 整本导出按「全库」判上限，按周分册按「单册」判 —— 两处共用同一组常量。
@@ -599,7 +627,7 @@ function restoreTargetFor(oldPath, mappedName, rootDir) {
  * 文件的原路径从 `_file_map` 按文件名反查；反查不到（旧版备份 / 未登记）才平铺到 rootDir。
  * 递归遍历：备份里的 files/<bucket>/ 允许有子目录（新旧两种布局都认）。
  */
-async function restoreBucketFiles(restoreDir, bucket, mapObj, rootDir) {
+async function restoreBucketFiles(restoreDir, bucket, mapObj, rootDir, onFail) {
   const srcDir = path.join(restoreDir, 'files', bucket);
   if (!fs.existsSync(srcDir)) return 0;
   const oldPathByName = new Map();
@@ -623,7 +651,13 @@ async function restoreBucketFiles(restoreDir, bucket, mapObj, rootDir) {
         // 权限跟随备份（备份统一 0600）：孕程相册不该出现 0644 的副本
         try { fs.chmodSync(target, fs.statSync(src).mode & 0o777); } catch (e) { /* Windows 静默 */ }
         count++;
-      } catch (e) { log.warn('恢复', `复制文件失败 ${src} → ${target}`, { error: e.message }); }
+      } catch (e) {
+        // 🔴 P2-2：这里原来只 log.warn，响应里只有成功数 —— 用户看到「恢复完成: 155 条记录,
+        //    300 个文件」，不会知道其中 4 张照片没复制成功（记录指向了不存在的文件）。
+        //    失败必须能被调用方看见，由它在响应体与文案里体现。
+        log.warn('恢复', `复制文件失败 ${src} → ${target}`, { error: e.message });
+        if (typeof onFail === 'function') onFail(src, target, e.message);
+      }
       // 每 20 个文件让出一次事件循环：否则整段同步复制期间心跳定时器根本没机会跑
       if (++seen % 20 === 0) await tick();
     }
@@ -865,7 +899,14 @@ router.post('/export/import-dir', async (req, res) => {
     if (!fs.existsSync(dataFile)) {
       return res.json({ code: 1001, data: null, message: '目录中没有 data.json 文件' });
     }
-    const importData = JSON.parse(fs.readFileSync(dataFile, 'utf-8'));
+    // P2-3：先卡体积再解析（原来直接 readFileSync + JSON.parse，超大文件会把进程撑爆）
+    let importData;
+    try {
+      importData = readBackupJson(dataFile);
+    } catch (e) {
+      if (e.code === 'JSON_TOO_LARGE') return res.json({ code: 1001, data: null, message: e.message });
+      return res.json({ code: 1001, data: null, message: '目录中的 data.json 格式错误或已损坏: ' + e.message });
+    }
 
     // 与 /import-json 同口径：数据库写入整体事务化，一行失败就全回滚。
     // 文件复制无法跨盘回滚，所以先确保库是完整的；文件失败会在返回里体现（孤儿文件无害）。
@@ -1647,9 +1688,10 @@ router.post('/restore', async (req, res) => {
     db.lockDb();
     let importData;
     try {
-      importData = JSON.parse(fs.readFileSync(dataFile, 'utf-8'));
+      importData = readBackupJson(dataFile);   // P2-3：超过 64MB 直接拒绝，不 JSON.parse
     } catch (parseErr) {
       db.unlockDb();
+      if (parseErr.code === 'JSON_TOO_LARGE') return res.json({ code: 1001, data: null, message: parseErr.message });
       return res.json({ code: 1001, data: null, message: '备份文件格式错误或已损坏: ' + parseErr.message });
     }
     if (!importData || !importData.tables || typeof importData.tables !== 'object') {
@@ -1775,21 +1817,24 @@ router.post('/restore', async (req, res) => {
     //    平铺会让 `photos/album/YYYY/MM/` 里的原文件变成无人引用的副本，恢复一次多一份。
     //    库内路径（上面第 3 步）与本步落点必须同一判据，否则又是「记录指向一个不存在的文件」。
     let fileCount = 0;
+    // P2-2：文件复制失败要能被用户看见（只进日志等于没发生）
+    const fileFailures = [];
+    const onFail = (src, dest, msg) => fileFailures.push({ file: path.basename(src), error: msg });
 
     // 4a. 相册照片 files/album/ → PHOTOS_DIR（原路径合法则回原位）
-    fileCount += await restoreBucketFiles(restoreDir, 'album', fileMap.album, config.PHOTOS_DIR);
+    fileCount += await restoreBucketFiles(restoreDir, 'album', fileMap.album, config.PHOTOS_DIR, onFail);
 
     // 4a-2. 相册视频 files/media/ → MEDIA_DIR
     // 新版备份把视频分流到此处；旧备份的视频仍在 files/album/ 里（随 4a 按 album 映射回原位，
     // 旧路径合法时直接落回 media/ 原处，跨机器时才平铺到 PHOTOS_DIR 并由 media-backfill 自愈）。
-    fileCount += await restoreBucketFiles(restoreDir, 'media', fileMap.media, config.MEDIA_DIR);
+    fileCount += await restoreBucketFiles(restoreDir, 'media', fileMap.media, config.MEDIA_DIR, onFail);
 
     // 4b. 产检照片 files/checkup_photos/ → PHOTOS_DIR
-    fileCount += await restoreBucketFiles(restoreDir, 'checkup_photos', fileMap.checkup_photos, config.PHOTOS_DIR);
+    fileCount += await restoreBucketFiles(restoreDir, 'checkup_photos', fileMap.checkup_photos, config.PHOTOS_DIR, onFail);
 
     // 4c. 检查报告 files/checkup_reports/ → PHOTOS_DIR/checkup_reports/（未登记的平铺兜底仍在这里）
     fileCount += await restoreBucketFiles(restoreDir, 'checkup_reports', fileMap.checkup_reports,
-      path.join(config.PHOTOS_DIR, 'checkup_reports'));
+      path.join(config.PHOTOS_DIR, 'checkup_reports'), onFail);
 
     // 4d. 配置文件 files/config/ → 按类型分流（可写状态 → DATA_DIR；内置资源 → ASSETS_DIR）
     const srcConfigDir = path.join(restoreDir, 'files', 'config');
@@ -1798,7 +1843,7 @@ router.post('/restore', async (req, res) => {
     // 4d-2. 日记插图 files/diary/ → PHOTOS_DIR/diary/
     // 文件名必须保持原样：日记正文里的 <img src> 存的就是这个文件名，改名会让插图全部失效。
     fileCount += await restoreBucketFiles(restoreDir, 'diary', fileMap.diary || {},
-      path.join(config.PHOTOS_DIR, 'diary'));
+      path.join(config.PHOTOS_DIR, 'diary'), onFail);
 
     // 4e. 兼容旧版备份结构（files/ 直接递归复制）
     const legacyFilesDir = path.join(restoreDir, 'files');
@@ -1821,7 +1866,7 @@ router.post('/restore', async (req, res) => {
     // 而接口已经回报「恢复完成」了。
     db.unlockDb();
     db.saveDb();
-    log.api('恢复', '全量恢复完成', { rows: totalRows, files: fileCount, dropped: droppedRows });
+    log.api('恢复', '全量恢复完成', { rows: totalRows, files: fileCount, dropped: droppedRows, failed: fileFailures.length });
     // 🔴 与 /restore-latest 同一口径：必须说清「恢复的是哪一份、什么时候的快照」。
     //    2026-12-08 巡检记下的缺口 —— 这里原来只回「恢复完成: 155 条记录」，
     //    用户恢复完根本不知道是三个月前的还是昨晚的，手滑选错也看不出来。
@@ -1835,13 +1880,15 @@ router.post('/restore', async (req, res) => {
       code: 0,
       data: {
         total_rows: totalRows, files: fileCount, dropped_rows: droppedRows, results,
+        files_failed: fileFailures.length, files_failed_samples: fileFailures.slice(0, 5),
         backup_dir: restoreDir, backup_name: path.basename(restoreDir),
         snapshot_at: snapshotAt, snapshot_age_days: snapshotAgeDays,
       },
       message: `恢复完成: ${totalRows} 条记录, ${fileCount} 个文件`
         + (snapshotAt ? `（来自 ${path.basename(restoreDir)}，快照时间 ${String(snapshotAt).slice(0, 16).replace('T', ' ')}${snapshotAgeDays && snapshotAgeDays >= 1 ? `，距今 ${snapshotAgeDays} 天` : ''}）` : `（来自 ${path.basename(restoreDir)}）`)
         + (snapshotAgeDays && snapshotAgeDays >= 7 ? `。⚠️ 这是一份 ${snapshotAgeDays} 天前的旧快照：恢复后这段时间的新记录不在里面，旧数据已由本次覆盖。` : '')
-        + (droppedRows ? `（另有 ${droppedRows} 条记录因文件路径不在本机允许目录内被跳过，未写入）` : ''),
+        + (droppedRows ? `（另有 ${droppedRows} 条记录因文件路径不在本机允许目录内被跳过，未写入）` : '')
+        + (fileFailures.length ? `。⚠️ 有 ${fileFailures.length} 个文件复制失败（记录已恢复但对应文件缺失），可重试恢复或检查磁盘权限` : ''),
     });
   } catch (error) {
     db.unlockDb();
@@ -3174,8 +3221,9 @@ router.post('/restore-latest', async (req, res) => {
 
     let importData;
     try {
-      importData = JSON.parse(fs.readFileSync(dataFile, 'utf-8'));
+      importData = readBackupJson(dataFile);   // P2-3：与 /restore 同口径，先卡体积
     } catch (parseErr) {
+      if (parseErr.code === 'JSON_TOO_LARGE') return res.json({ code: 1001, data: null, message: parseErr.message });
       return res.json({ code: 1001, data: null, message: '备份文件格式错误或已损坏: ' + parseErr.message });
     }
     if (!importData || !importData.tables || typeof importData.tables !== 'object') {
@@ -3320,15 +3368,19 @@ router.post('/restore-latest', async (req, res) => {
     //    不再 copyDirFiles 平铺到根 —— 否则「上传落分层目录 / 恢复落根」每次恢复多留一份孤儿副本。
     let fileCount = 0;
 
+    // P2-2：与 /restore 同口径 —— 复制失败必须进响应体，不能只进日志
+    const fileFailures = [];
+    const onFail = (src, dest, msg) => fileFailures.push({ file: path.basename(src), error: msg });
+
     // 相册照片 → PHOTOS_DIR（原路径合法则回原位）
-    fileCount += await restoreBucketFiles(latestBackup, 'album', fileMap.album, config.PHOTOS_DIR);
+    fileCount += await restoreBucketFiles(latestBackup, 'album', fileMap.album, config.PHOTOS_DIR, onFail);
     // 相册视频 → MEDIA_DIR（新版备份的分流目录；旧备份的视频在 files/album/ 里，随 album 映射处理）
-    fileCount += await restoreBucketFiles(latestBackup, 'media', fileMap.media, config.MEDIA_DIR);
+    fileCount += await restoreBucketFiles(latestBackup, 'media', fileMap.media, config.MEDIA_DIR, onFail);
     // 产检照片 → PHOTOS_DIR
-    fileCount += await restoreBucketFiles(latestBackup, 'checkup_photos', fileMap.checkup_photos, config.PHOTOS_DIR);
+    fileCount += await restoreBucketFiles(latestBackup, 'checkup_photos', fileMap.checkup_photos, config.PHOTOS_DIR, onFail);
     // 检查报告 → PHOTOS_DIR/checkup_reports/（未登记的平铺兜底仍在这里）
     fileCount += await restoreBucketFiles(latestBackup, 'checkup_reports', fileMap.checkup_reports,
-      path.join(config.PHOTOS_DIR, 'checkup_reports'));
+      path.join(config.PHOTOS_DIR, 'checkup_reports'), onFail);
     // 配置文件 → 按类型分流（可写状态 → DATA_DIR；内置资源 → ASSETS_DIR）
     const srcConfig = path.join(latestBackup, 'files', 'config');
     fileCount += restoreConfigDir(srcConfig);
@@ -3338,7 +3390,7 @@ router.post('/restore-latest', async (req, res) => {
     // ⚠️ 这一步原来只在 /restore 里有、/restore-latest 漏了 ⇒ 用户用「一键恢复」时
     //    日记正文回来了但插图全 404（同一功能两个平行实现、改一处漏一处的老毛病）。
     fileCount += await restoreBucketFiles(latestBackup, 'diary', fileMap.diary || {},
-      path.join(config.PHOTOS_DIR, 'diary'));
+      path.join(config.PHOTOS_DIR, 'diary'), onFail);
 
     // 兼容旧版备份（无 _file_map 时递归复制）
     const filesDir = path.join(latestBackup, 'files');
@@ -3349,11 +3401,12 @@ router.post('/restore-latest', async (req, res) => {
     // 同上：必须先解锁再落盘，否则 saveDb() 被 _dbLocked 挡掉，恢复只落在内存里
     db.unlockDb();
     db.saveDb();
-    log.api('恢复', '一键恢复完成', { dir: latestBackup, rows: totalRows, files: fileCount, dropped: droppedRows });
+    log.api('恢复', '一键恢复完成', { dir: latestBackup, rows: totalRows, files: fileCount, dropped: droppedRows, failed: fileFailures.length });
     res.json({
       code: 0,
       data: {
         restored_rows: totalRows, files: fileCount, dropped_rows: droppedRows,
+        files_failed: fileFailures.length, files_failed_samples: fileFailures.slice(0, 5),
         backup_dir: latestBackup, backup_name: path.basename(latestBackup),
         snapshot_at: snapshotAt, snapshot_age_days: snapshotAgeDays,
         results,
@@ -3361,7 +3414,8 @@ router.post('/restore-latest', async (req, res) => {
       message: `恢复完成：${totalRows} 条记录，${fileCount} 个文件`
         + (snapshotAt ? `（来自 ${path.basename(latestBackup)}，快照时间 ${String(snapshotAt).slice(0, 16).replace('T', ' ')}${snapshotAgeDays && snapshotAgeDays >= 1 ? `，距今 ${snapshotAgeDays} 天` : ''}）` : `（来自 ${path.basename(latestBackup)}）`)
         + (snapshotAgeDays && snapshotAgeDays >= 7 ? `。⚠️ 这是一份 ${snapshotAgeDays} 天前的旧快照：恢复后这段时间的新记录不在里面，旧数据已由本次覆盖。` : '')
-        + (droppedRows ? `；另有 ${droppedRows} 条记录因文件路径不在本机允许目录内被跳过` : ''),
+        + (droppedRows ? `；另有 ${droppedRows} 条记录因文件路径不在本机允许目录内被跳过` : '')
+        + (fileFailures.length ? `。⚠️ 有 ${fileFailures.length} 个文件复制失败（记录已恢复但对应文件缺失），可重试恢复或检查磁盘权限` : ''),
     });
   } catch (error) {
     db.unlockDb();
