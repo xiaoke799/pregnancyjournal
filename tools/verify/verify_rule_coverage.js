@@ -121,6 +121,40 @@ const notHit = boundary ? mustHit.filter((f) => !boundary.match.test(f)) : mustH
 check('A5 boundary 规则能命中 paging / gestational-calculator（`$` 锚点不再吞分支）',
   !!boundary && notHit.length === 0, notHit.join(' | '));
 
+// ===== A6 规则引用的套件必须真的被运行器注册 =====
+// A2 只验「文件存在」，这就是 probe_media_watermark 栽的那道缝：文件在（untracked）、
+// rules.js 也写了它，但 run_all_suites 的 SUITES 里没有 —— A2 全绿，运行器却按
+// 「--suite 未匹配到任何套件」fail-closed 退出 2，闸门连挂 4 轮零信号（P2-15）。
+// 所以这里要的不是「文件在不在」，而是「运行器认不认」。
+const RUNNER = path.join(VERIFY_DIR, 'run_all_suites.js');
+const runnerSrc = fs.readFileSync(RUNNER, 'utf8');
+const suitesStart = runnerSrc.indexOf('const SUITES = [');
+const suitesEnd = suitesStart < 0 ? -1 : runnerSrc.indexOf('\n];', suitesStart);
+const block = suitesStart < 0 || suitesEnd < 0 ? '' : runnerSrc.slice(suitesStart, suitesEnd);
+const registered = new Set();
+for (const m of block.matchAll(/'([A-Za-z0-9_.-]+\.js)'/g)) registered.add(m[1].replace(/\.js$/, ''));
+
+const unregistered = [];
+for (const rule of RULES) {
+  for (const s of rule.suites || []) {
+    const key = s.replace(/\.js$/, '');
+    if (!registered.has(key)) unregistered.push(`${rule.id}: ${s}`);
+  }
+}
+// 钉两个点：一个就是这次补注册的探针，一个是最早注册的老套件 ——
+// 防止有人把 SUITES 解析改成「扫目录里所有 .js」（那样 A6 就永远绿了）。
+const pinsOk = registered.has('probe_media_watermark') && registered.has('verify_silent_failures');
+check('A6 规则引用的套件都在 SUITES 里注册（不是只在磁盘上存在）',
+  block.length > 0 && unregistered.length === 0 && pinsOk,
+  (block.length === 0 ? 'SUITES 解析失败（块没切出来）' : '') +
+  (unregistered.length ? `未注册: ${unregistered.join(' | ')}` : `已注册 ${registered.size} 套，规则引用全部命中`));
+
+// ===== A7 反例：注册集合必须比磁盘上的 .js 少 =====
+// 若 A6 的解析退化成「目录里所有 .js 都算注册」，两个集合会相等，这里就红。
+check('A7 反例：注册集合严格小于磁盘脚本集合（解析没退化成扫目录）',
+  registered.size > 50 && registered.size < index.size,
+  `registered=${registered.size} / 磁盘=${index.size}`);
+
 // ===== 汇总 =====
 console.log('\n================ 结果 ================');
 let allPass = true;
