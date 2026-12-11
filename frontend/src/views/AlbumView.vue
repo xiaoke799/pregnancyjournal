@@ -89,7 +89,7 @@
       <div class="empty-icon"><AppIcon name="camera" :size="48" /></div>
       <div class="empty-text">{{ filterEmptyText }}</div>
       <n-button @click="resetFilters">查看全部</n-button>
-      <div class="empty-hint">相册里还有 {{ allPhotos.length }} 项，换个分类或标签就能看到</div>
+      <div class="empty-hint">{{ filterEmptyHint }}</div>
     </div>
 
     <!-- 时间线视图 -->
@@ -197,6 +197,7 @@
                   v-if="item.media_type !== 'video'"
                   class="card-action-btn"
                   :class="{ 'card-action-cover': item.is_cover }"
+                  :disabled="coverBusyId !== null"
                   @click.stop="toggleCover(item)"
                 >{{ item.is_cover ? '取消封面' : '设为封面' }}</button>
               </div>
@@ -210,6 +211,7 @@
     <div v-if="selectMode" class="bulk-bar">
       <div class="bulk-info">
         已选 {{ selectedIds.length }} 项
+        <span v-if="hiddenSelectedCount" class="bulk-hidden">（{{ hiddenSelectedCount }} 项不在当前筛选）</span>
         <span v-if="bulkDeleting" class="bulk-progress">· 正在删除 {{ bulkDone + 1 }}/{{ bulkTotal }}</span>
       </div>
       <div class="bulk-actions">
@@ -520,6 +522,8 @@ const bulkTotal = ref(0)
 /** 确认框已经开着：批量条上的「删除」按一次只弹一个框，连点不会叠出两个
  *  （叠出来的话，两次确认会各自跑一遍删除，第二次拿的是同一批 id） */
 const bulkConfirming = ref(false)
+/** 正在设置封面的那张（请求在飞时锁住按钮，避免连点「设上又取消」） */
+const coverBusyId = ref<string | null>(null)
 
 /** 常用标签（点一下就填进输入框，用户仍然可以自己写 —— 只是少打字） */
 const quickTags = ['孕肚', 'B超', '胎心', '四维', '第一次', '婴儿房']
@@ -646,6 +650,10 @@ function matchKeyword(item: PhotoItem): boolean {
     item.photo_type,
     typeLabelOf(item.photo_type),
     item.gestational_week != null ? `孕${item.gestational_week}周` : '',
+    // 用户嘴里的词与库里的词不是一套：相册里能点的分类叫「视频」，库里是 media_type；
+    // 界面上有个「封面」标，库里是 is_cover。不补这两句，搜「视频」「封面」会是 0 条。
+    item.media_type === 'video' ? '视频' : '照片',
+    Number(item.is_cover) === 1 ? '封面' : '',
   ].join(' ').toLowerCase()
   return words.every(w => hay.includes(w))
 }
@@ -685,6 +693,12 @@ const filterEmptyText = computed(() => {
   if (keyword.value.trim()) return `没有匹配「${keyword.value.trim()}」的内容`
   if (activeTag.value) return `没有「${activeTag.value}」标签的内容`
   return `「${activeTabLabel.value}」分类下还没有内容`
+})
+
+/** 空态下那句小字：搜索导致的「0 条」，再说「换个分类或标签」就是答非所问 */
+const filterEmptyHint = computed(() => {
+  if (keyword.value.trim()) return '关键词越短越容易搜到（可以只搜「B超」「9月」「孕27」）'
+  return `相册里还有 ${allPhotos.value.length} 项，换个分类或标签就能看到`
 })
 
 /** 清掉分类、标签与搜索（空态里给一个出口，别让人自己猜怎么回去） */
@@ -846,6 +860,16 @@ const allVisibleSelected = computed(() => {
   return vis.length > 0 && vis.every(p => selectedIds.value.includes(p.id))
 })
 
+/**
+ * 选中但不在当前筛选结果里的数量。
+ * 这个数不显示出来就是陷阱：在「全部」里选了 10 张，再切到「B超」只看到 2 张，
+ * 点删除会把这 10 张全删掉。批量条上明写一句，用户才有机会发现。
+ */
+const hiddenSelectedCount = computed(() => {
+  const vis = new Set(filteredPhotos.value.map(p => p.id))
+  return selectedIds.value.filter(id => !vis.has(id)).length
+})
+
 /** 全选范围 = 当前筛选结果，不是整个相册。搜到 3 个再全选，删的就只是这 3 个 */
 function selectAllVisible() {
   if (allVisibleSelected.value) { selectedIds.value = []; return }
@@ -877,18 +901,29 @@ function confirmBulkDelete() {
   if (videos) parts.push(`${videos} 段视频`)
   bulkConfirming.value = true
   const done = () => { bulkConfirming.value = false }
-  dialog.warning({
-    title: `删除选中的 ${picked.length} 项？`,
-    content: `${parts.join(' · ')}。文件会一起从 NAS 上删除，无法恢复。`,
-    positiveText: '删除',
-    negativeText: '取消',
-    // 破坏性操作用红色主按钮，避免顺手点成默认高亮的那个
-    positiveButtonProps: { type: 'error' },
-    onPositiveClick: () => { void doBulkDelete(ids); done() },
-    onNegativeClick: done,
-    onClose: done,
-    onMaskClick: done,
-  })
+  // 弹框本身抛错（provider 缺失等）时必须把闸门放掉，否则「删除」永远 disabled，
+  // 用户只会觉得按了没反应 —— 但也绝不能在 catch 里直接删，那是绕过确认
+  const fail = (e: unknown) => {
+    bulkConfirming.value = false
+    message.error('确认框没能打开，请刷新页面后重试')
+    console.error('[相册] 打开删除确认框失败', e)
+  }
+  try {
+    dialog.warning({
+      title: `删除选中的 ${picked.length} 项？`,
+      content: `${parts.join(' · ')}。文件会一起从 NAS 上删除，无法恢复。`,
+      positiveText: '删除',
+      negativeText: '取消',
+      // 破坏性操作用红色主按钮，避免顺手点成默认高亮的那个
+      positiveButtonProps: { type: 'error' },
+      onPositiveClick: () => { void doBulkDelete(ids); done() },
+      onNegativeClick: done,
+      onClose: done,
+      onMaskClick: done,
+    })
+  } catch (e) {
+    fail(e)
+  }
 }
 
 /**
@@ -923,8 +958,10 @@ async function doBulkDelete(ids: string[]) {
     showVideoPreview.value = false
     previewIndex.value = -1
     await loadPhotos()
-    // 删空了就自动退出选择模式：相册一张不剩时，选择模式没有任何意义
-    if (!allPhotos.value.length) exitSelectMode()
+    // 删空了就连筛选一起清掉：只退选择模式的话，搜索词还留在框里（框跟着 allPhotos
+    // 一起消失），用户接着传一张新照片，结果被上一次的搜索词过滤成 0 张 ——
+    // 看起来就是「传上去了但相册里没有」
+    if (!allPhotos.value.length) resetFilters()
   } finally {
     bulkDeleting.value = false
   }
@@ -935,14 +972,21 @@ async function doBulkDelete(ids: string[]) {
  * 前端只发一个字段 —— 前端串行请求中途失败就会留下两张封面，那种活儿不该交给界面。
  */
 async function toggleCover(item: PhotoItem) {
+  // 连点两下会「设上又取消」，最终啥也没变还各弹一次提示：请求在飞时先锁住按钮
+  if (coverBusyId.value) return
+  coverBusyId.value = item.id
   const want = Number(item.is_cover) === 1 ? 0 : 1
   try {
     await photoApi.update(item.id, { is_cover: want })
-    message.success(want ? '已设为相册封面' : '已取消封面')
-    await loadPhotos()
   } catch {
     message.error('设置封面失败')
+    return // finally 里会解锁
+  } finally {
+    coverBusyId.value = null
   }
+  message.success(want ? '已设为相册封面' : '已取消封面')
+  // 刷新失败只影响列表的新鲜度，不能说成「设置失败」—— 设置其实已经成功了
+  await loadPhotos()
 }
 
 /** 翻页 ±1；到头回绕（第一张再往左 = 最后一张），不出现「按了没反应」 */
@@ -1573,6 +1617,11 @@ onUnmounted(() => {
   min-width: 0;
 }
 .bulk-progress {
+  color: var(--text-hint);
+  font-size: 12px;
+}
+/* 「有 N 项不在当前筛选」：不喧宾夺主，但也不能被当成主计数的一部分 */
+.bulk-hidden {
   color: var(--text-hint);
   font-size: 12px;
 }

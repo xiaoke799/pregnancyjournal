@@ -167,7 +167,7 @@ const PROBE = String.raw`
     })();
   }
 
-  // 批量删全流程：选择 → 全选当前 → 删除（必须弹框）→ 取消 → 再删 → 确认
+// 批量删全流程：选择 → 全选当前 → （筛一下看提示）→ 删除（必须弹框）→ 取消 → 再删 → 确认
   function bulkFlow(next) {
     var sel = btn(document.querySelector('.album-header'), '选择');
     R.push('bulk_selectBtn=' + (sel ? 'ok' : 'missing'));
@@ -178,86 +178,25 @@ const PROBE = String.raw`
       var all = btn(document.querySelector('.bulk-bar'), '全选当前');
       if (all) all.click();
       until(function () {
-        var t = txt(document.querySelector('.bulk-info'));
-        return t.indexOf('已选 2 项') >= 0;
+        return txt(document.querySelector('.bulk-info')).indexOf('已选 2 项') >= 0;
       }, 4000, function () {
         R.push('bulk_info=' + txt(document.querySelector('.bulk-info')));
-        var del = document.querySelector('.bulk-btn-del');
-        R.push('bulk_delBtn=' + (del ? (del.disabled ? 'disabled' : 'ok') : 'missing'));
-        if (!del) return next();
-        del.click();
-        until(function () { return dlgs().length >= 1; }, 4000, function () {
-          var dlg = lastDlg();
-          R.push('confirm_dialog=yes');
-          R.push('confirm_title=' + txt(dlg && dlg.querySelector('.n-dialog__title')));
-          R.push('confirm_content=' + txt(dlg && dlg.querySelector('.n-dialog__content')));
-          R.push('confirm_delBefore=' + DEL.length);
-          R.push('confirm_cardsBefore=' + cards());
-          var cancel = btn(dlg, '取消');
-          R.push('cancelBtn=' + (cancel ? 'ok' : 'missing'));
-          R.push('dlgBtns=' + Array.prototype.slice.call(dlg ? dlg.querySelectorAll('button') : []).map(function (b) { return txt(b); }).join('|'));
-          if (cancel) cancel.click();
-          // ⚠️ 不能拿「.n-dialog 节点消失」当取消生效的证据：naive-ui 关框时先走
-          // fade-in-scale-up-transition 的离场，headless + --virtual-time-budget 下这段
-          // CSS 过渡不推进，节点会一直挂在 DOM 里（2026-12-11 实测，纯假象）。
-          // 真正要证明的是「没删东西」，以及「闸门已释放、还能再弹一次」。
-          // 取消是否生效，看两件事：一张没删、批量条上的「删除」重新变可用。
-          // 注意别在同一个 tick 里查 disabled —— Vue 的更新在微任务里，
-          // 点完立刻读会读到旧值（2026-12-11 就因此误判成「关闭后按钮卡死」）。
-          until(function () {
-            var b = document.querySelector('.bulk-btn-del');
-            return !!b && !b.disabled && DEL.length === 0 && cards() === 2;
-          }, 4000, function () {
-            R.push('afterCancel_btn=ok');
-            R.push('afterCancel_dialogNodes=' + dlgs().length);
-            R.push('afterCancel_del=' + DEL.length);
-            R.push('afterCancel_cards=' + cards());
-            var before = dlgs().length;
-            var del2 = document.querySelector('.bulk-btn-del');
-            R.push('reopen_btn=' + (del2 ? (del2.disabled ? 'disabled' : 'ok') : 'missing'));
-            if (del2) del2.click();
-            // 再点一次必须**多出一个新框**（不是旧节点还在）：这也证明 bulkConfirming 复位了
-            until(function () { return dlgs().length > before; }, 4000, function () {
-              var dlg2 = lastDlg();
-              R.push('reopen_dialog=yes');
-              var ok = btn(dlg2, '删除');
-              if (ok) ok.click();
-              until(function () { return DEL.length >= 2; }, 8000, function () {
-                until(function () { return cards() === 0; }, 8000, function () {
-                  R.push('afterConfirm_del=' + DEL.length);
-                  R.push('afterConfirm_cards=' + cards());
-                  R.push('afterConfirm_bulkBar=' + (document.querySelector('.bulk-bar') ? 'shown' : 'hidden'));
-                  R.push('afterConfirm_empty=' + txt(document.querySelector('.empty-state')).slice(0, 24));
-                  next();
-                }, function () {
-                  R.push('afterConfirm_cards=' + cards());
-                  R.push('afterConfirm_del=' + DEL.length);
-                  R.push('afterConfirm_bulkBar=' + (document.querySelector('.bulk-bar') ? 'shown' : 'hidden'));
-                  next();
-                });
-              }, function () {
-                R.push('afterConfirm_del=' + DEL.length);
-                R.push('afterConfirm_cards=' + cards());
-                next();
-              });
-            }, function () {
-              R.push('reopen_dialog=no');
-              R.push('afterConfirm_del=' + DEL.length);
-              R.push('afterConfirm_cards=' + cards());
-              next();
-            });
-          }, function () {
-            R.push('afterCancel_btn=disabled');
-            R.push('afterCancel_dialogNodes=' + dlgs().length);
-            R.push('afterCancel_del=' + DEL.length);
-            R.push('afterCancel_cards=' + cards());
-            next();
-          });
+        // 选择模式里再改筛选：选中项不能被悄悄裁掉，但必须明说「有几项不在当前筛选」
+        //（不然在「全部」里选了 10 张、切到「B超」只剩 2 张，点删除会删掉 10 张）
+        setKeyword('B超');
+        until(function () { return cards() === 1; }, 4000, function () {
+          R.push('bulk_filteredCards=' + cards());
+          R.push('bulk_infoFiltered=' + txt(document.querySelector('.bulk-info')));
+          R.push('bulk_hiddenHint=' + (/不在当前筛选/.test(txt(document.querySelector('.bulk-info'))) ? 'yes' : 'no'));
+          setKeyword('');
+          until(function () { return cards() === 2; }, 4000, function () {
+            R.push('bulk_backTo2=' + cards());
+            bulkConfirm();
+          }, bulkConfirm);
         }, function () {
-          R.push('confirm_dialog=no');
-          R.push('confirm_delBefore=' + DEL.length);
-          R.push('confirm_cardsBefore=' + cards());
-          next();
+          R.push('bulk_filteredCards=' + cards());
+          setKeyword('');
+          bulkConfirm();
         });
       }, function () {
         R.push('bulk_info=' + txt(document.querySelector('.bulk-info')));
@@ -265,6 +204,125 @@ const PROBE = String.raw`
       });
     }, function () {
       R.push('bulk_bar=hidden');
+      next();
+    });
+
+    // 公共尾巴：点「删除」→ 必须弹框 → 取消 → 再弹一次 → 确认删除
+    function bulkConfirm() {
+      var bar = document.querySelector('.bulk-bar');
+      // 批量条是 position:fixed，撑宽了不会让 document 横向滚动 —— 得量它自己
+      R.push('bulk_barOverflow=' + (bar && bar.scrollWidth > bar.clientWidth + 1 ? 'yes' : 'no'));
+      scan('bulk');
+      var del = document.querySelector('.bulk-btn-del');
+      R.push('bulk_delBtn=' + (del ? (del.disabled ? 'disabled' : 'ok') : 'missing'));
+      if (!del) return next();
+      del.click();
+      until(function () { return dlgs().length >= 1; }, 4000, function () {
+        var dlg = lastDlg();
+        R.push('confirm_dialog=yes');
+        R.push('confirm_title=' + txt(dlg && dlg.querySelector('.n-dialog__title')));
+        R.push('confirm_content=' + txt(dlg && dlg.querySelector('.n-dialog__content')));
+        R.push('confirm_delBefore=' + DEL.length);
+        R.push('confirm_cardsBefore=' + cards());
+        var cancel = btn(dlg, '取消');
+        if (cancel) cancel.click();
+        // ⚠️ 不能拿「.n-dialog 节点消失」当取消生效的证据：naive-ui 关框先走
+        // fade-in-scale-up-transition 的离场，headless + --virtual-time-budget 下这段
+        // CSS 过渡不推进，节点会一直挂在 DOM 里（2026-12-11 实测，纯假象）。
+        // 真正要证明的是「没删东西」，以及「闸门已释放、还能再弹一次」。
+        // 也别在同一个 tick 里查 disabled —— Vue 的更新在微任务里，点完立刻读是旧值。
+        until(function () {
+          var b = document.querySelector('.bulk-btn-del');
+          return !!b && !b.disabled && DEL.length === 0 && cards() === 2;
+        }, 4000, function () {
+          R.push('afterCancel_btn=ok');
+          R.push('afterCancel_dialogNodes=' + dlgs().length);
+          R.push('afterCancel_del=' + DEL.length);
+          R.push('afterCancel_cards=' + cards());
+          var before = dlgs().length;
+          var del2 = document.querySelector('.bulk-btn-del');
+          R.push('reopen_btn=' + (del2 ? (del2.disabled ? 'disabled' : 'ok') : 'missing'));
+          if (del2) del2.click();
+          // 再点一次必须**多出一个新框**（不是旧节点还在）：这也证明 bulkConfirming 复位了
+          until(function () { return dlgs().length > before; }, 4000, function () {
+            var dlg2 = lastDlg();
+            R.push('reopen_dialog=yes');
+            var ok = btn(dlg2, '删除');
+            if (ok) ok.click();
+            until(function () { return DEL.length >= 2; }, 8000, function () {
+              until(function () { return cards() === 0; }, 8000, function () {
+                R.push('afterConfirm_del=' + DEL.length);
+                R.push('afterConfirm_cards=' + cards());
+                R.push('afterConfirm_bulkBar=' + (document.querySelector('.bulk-bar') ? 'shown' : 'hidden'));
+                R.push('afterConfirm_empty=' + txt(document.querySelector('.empty-state')).slice(0, 24));
+                next();
+              }, function () {
+                R.push('afterConfirm_cards=' + cards());
+                R.push('afterConfirm_del=' + DEL.length);
+                R.push('afterConfirm_bulkBar=' + (document.querySelector('.bulk-bar') ? 'shown' : 'hidden'));
+                next();
+              });
+            }, function () {
+              R.push('afterConfirm_del=' + DEL.length);
+              R.push('afterConfirm_cards=' + cards());
+              next();
+            });
+          }, function () {
+            R.push('reopen_dialog=no');
+            R.push('afterConfirm_del=' + DEL.length);
+            R.push('afterConfirm_cards=' + cards());
+            next();
+          });
+        }, function () {
+          R.push('afterCancel_btn=disabled');
+          R.push('afterCancel_dialogNodes=' + dlgs().length);
+          R.push('afterCancel_del=' + DEL.length);
+          R.push('afterCancel_cards=' + cards());
+          next();
+        });
+      }, function () {
+        R.push('confirm_dialog=no');
+        R.push('confirm_delBefore=' + DEL.length);
+        R.push('confirm_cardsBefore=' + cards());
+        next();
+      });
+    }
+  }
+
+  /** 搜索框是受控的：改 value 后要自己派发 input，Vue 才会收到 */
+  function setKeyword(v) {
+    var inp = document.querySelector('.album-search-input');
+    if (!inp) return false;
+    inp.value = v;
+    inp.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  }
+
+  // 封面 + 「搜封面能搜到」：新增的两个搜索词（视频/封面）不是库里现成的字段，
+  // 没人点一遍就没人发现它们失效
+  function coverFlow(next) {
+    var setBtn = btn(document.querySelector('.timeline-card'), '设为封面');
+    R.push('cover_btn=' + (setBtn ? 'ok' : 'missing'));
+    if (!setBtn) return next();
+    setBtn.click();
+    until(function () { return document.querySelectorAll('.cover-flag').length === 1; }, 8000, function () {
+      R.push('cover_flags=1');
+      R.push('cover_btnText=' + (btn(document.querySelector('.timeline-card'), '取消封面') ? '取消封面' : 'none'));
+      R.push('search_input=' + (setKeyword('封面') ? 'ok' : 'missing'));
+      until(function () { return cards() === 1; }, 4000, function () {
+        R.push('search_cover_cards=' + cards());
+        setKeyword('');
+        until(function () { return cards() === 2; }, 4000, function () {
+          R.push('search_cleared_cards=' + cards());
+          next();
+        }, next);
+      }, function () {
+        R.push('search_cover_cards=' + cards());
+        setKeyword('');
+        next();
+      });
+    }, function () {
+      R.push('cover_flags=' + document.querySelectorAll('.cover-flag').length);
       next();
     });
   }
@@ -298,27 +356,29 @@ const PROBE = String.raw`
     setTimeout(function () {
       // 有照片时的布局
       scan('list');
-      bulkFlow(function () {
-        // 批量删完之后应该回到空态，正好量一次「真·空相册」
-        scan('empty');
-        // 打开上传对话框（格式提示在这里面）
-        // 按文案找「上传」按钮：相册头部 2026-12-11 起多了「选择」（批量删）按钮，
-        // 取 .album-header 的第一个 button 会点到「选择」上去，于是 formatHintVisible
-        // 永远为 no —— 那不是回归，是探针点错了按钮。
-        var up = btn(document.querySelector('.album-header'), '上传');
-        if (up) {
-          up.click();
-          setTimeout(function () {
-            var hint = document.querySelector('.format-hint');
-            R.push('formatHintVisible=' + (hint ? 'yes' : 'no'));
-            if (hint) {
-              var r = hint.getBoundingClientRect();
-              R.push('formatHintWidth=' + Math.round(r.width));
-            }
-            scan('dialog');
-            flush();
-          }, 1200);
-        } else { R.push('no-upload-btn'); scan('dialog'); flush(); }
+      coverFlow(function () {
+        bulkFlow(function () {
+          // 批量删完之后应该回到空态，正好量一次「真·空相册」
+          scan('empty');
+          // 打开上传对话框（格式提示在这里面）
+          // 按文案找「上传」按钮：相册头部 2026-12-11 起多了「选择」（批量删）按钮，
+          // 取 .album-header 的第一个 button 会点到「选择」上去，于是 formatHintVisible
+          // 永远为 no —— 那不是回归，是探针点错了按钮。
+          var up = btn(document.querySelector('.album-header'), '上传');
+          if (up) {
+            up.click();
+            setTimeout(function () {
+              var hint = document.querySelector('.format-hint');
+              R.push('formatHintVisible=' + (hint ? 'yes' : 'no'));
+              if (hint) {
+                var r = hint.getBoundingClientRect();
+                R.push('formatHintWidth=' + Math.round(r.width));
+              }
+              scan('dialog');
+              flush();
+            }, 1200);
+          } else { R.push('no-upload-btn'); scan('dialog'); flush(); }
+        });
       });
     }, 1500);
   }
@@ -406,8 +466,19 @@ const PROBE = String.raw`
     // ---- 断言 ----
     // 分两组：① 批量删的确认闸门（本轮重点）② 原有的撑宽体检（回归）
     const checks = [
+      ['点「设为封面」出现封面标', kv.cover_flags === '1'],
+      ['搜「封面」只剩那 1 张', kv.search_cover_cards === '1'],
+      ['清空搜索回到 2 张', kv.search_cleared_cards === '2'],
       ['点「选择」进得去选择模式', kv.bulk_bar === 'shown'],
       ['全选当前 = 2 项', kv.bulk_info === '已选 2 项'],
+      // 选择模式里改筛选：选中项不能被悄悄裁掉，但界面必须明说有几项不在当前筛选里
+      //（否则「全部里选 10 张、切到 B超只剩 2 张、点删除」会删掉肉眼看不见的 8 张）
+      ['选择模式里改筛选，可见只剩 1 张', kv.bulk_filteredCards === '1'],
+      ['改筛选后选中数没被裁（仍是 2 项）', /^已选 2 项/.test(kv.bulk_infoFiltered || '')],
+      ['★ 明说「有 1 项不在当前筛选」', kv.bulk_hiddenHint === 'yes'],
+      ['清空筛选可见回到 2 张', kv.bulk_backTo2 === '2'],
+      ['★ 批量条自身没被内容撑宽', kv.bulk_barOverflow === 'no'],
+      ['★ 批量条打开时页面也没横向滚动', kv.bulk_hScroll === 'no'],
       ['点删除弹出确认框', kv.confirm_dialog === 'yes'],
       ['确认框标题带数量', kv.confirm_title === '删除选中的 2 项？'],
       ['确认框正文说清不可恢复', /无法恢复/.test(kv.confirm_content || '')],
