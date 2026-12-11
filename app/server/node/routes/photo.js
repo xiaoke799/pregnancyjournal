@@ -197,6 +197,15 @@ router.post('/photos', uploadSingle('file'), async (req, res) => {
     }
     let newThumb = null;
     if (dedup.reused) {
+      // 🔴 P2-6：去重「复用」的是一条**索引里的路径**，而文件可能刚被并发删除删掉
+      //    （删除与上传之间没有锁）。这时候如果照旧插一条记录，库里就会出现一条
+      //    指向空洞的记录 —— 相册裂图，而且用户再删一次也修不回来。
+      //    文件不在了就不能复用：宁可让用户重传，也不留悬空记录。
+      if (!fs.existsSync(dedup.path)) {
+        logger.warn('photo', `去重命中的文件已不存在，放弃复用并拒绝入库: ${dedup.path}`);
+        try { await mediaDedup.forgetBlobByPath(dedup.path); } catch (e) { /* 索引自愈 */ }
+        return res.json({ code: 1001, data: null, message: '这张照片的文件在保存过程中被删除了，请重新上传' });
+      }
       destPath = dedup.path;
       newThumb = dedup.thumb || destPath;
     } else {
@@ -366,6 +375,12 @@ router.delete('/photos/:id', async (req, res) => {
     //    所以这里不能"删记录就删文件"—— 先问一句"还有没有别人指着它"（原文件和封面都算）。
     //    旧行为在去重上线后会变成"删掉第 5 条，前 4 条的相册瓦片全变成裂图"。
     const sharedRefs = await mediaDedup.otherRefCount(id, [photo.file_path, photo.thumbnail_path]);
+    // 🔴 2026-12-11 审计 P2-6（TOCTOU）：原来先 unlink 文件、最后才 DELETE 记录。
+    //    中间这段时间里：① `GET /photos/:id/file` 还能读到记录，却去开一个已经不存在文件；
+    //    ② 并发上传的去重索引里这个路径还在，可能「复用」出一个马上被删的文件，
+    //    于是新记录指向一个空洞。改成**先删记录再删文件**：记录一消失，
+    //    这两个入口就再也找不到它，文件晚 10ms 删没有任何副作用。
+    await db.run('DELETE FROM pregnancy_photo WHERE id = ?', [id]);
     if (sharedRefs > 0) {
       logger.info('photo', `DELETE /photos/${id} - 文件仍被其它 ${sharedRefs} 条记录引用，只删记录不删文件`);
     } else {
@@ -379,7 +394,6 @@ router.delete('/photos/:id', async (req, res) => {
         try { await mediaDedup.forgetBlobByPath(photo.file_path); } catch (e) { /* 索引自愈，失败不影响 */ }
       }
     }
-    await db.run('DELETE FROM pregnancy_photo WHERE id = ?', [id]);
     logger.info('photo', `DELETE /photos/${id} - deleted successfully, file=${photo.file_path}`);
     res.json({ code: 0, data: null, message: 'success' });
   } catch (e) {

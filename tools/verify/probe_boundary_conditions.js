@@ -971,6 +971,81 @@ const assert = (c, n, e) => { c ? ok(n, e) : ng(n, e); };
     assert(moveCalls === 4, '四个上传落盘点全部走 moveFileSync（相册/产检照片/产检报告/日记插图）', `${moveCalls} 处`);
   }
 
+  // ===== 2026-12-11 加固批（P2-4 / P2-7 / P2-8 / P3-1 / P3-3 / P3-5 / P3-6）=====
+  // 这一批的共同点是「同一份代码里两种口径」：读侧 realpath 了写侧没有、列表侧有体积门槛
+  // 解析侧没有、超时口径一处放宽一处死守。所以断言都是**钉具体写法**（改一个字符就红），
+  // 每条再配一个「旧写法必须已消失」的反向自检，避免只加壳不改行为也能绿。
+  {
+    const exportSrc = fs.readFileSync(path.join(SERVER_DIR, 'routes/export.js'), 'utf8');
+    const pushSrc = fs.readFileSync(path.join(SERVER_DIR, 'services/push-engine.js'), 'utf8');
+    const serverSrc = fs.readFileSync(path.join(SERVER_DIR, 'server.js'), 'utf8');
+    const cpSrc = fs.readFileSync(path.join(SERVER_DIR, 'services/open-api.js'), 'utf8');
+
+    // P3-1：写侧路径判断必须 realpath（软链不能把真实位置带出授权目录）
+    assert(/_isUnderAnyRoot[\s\S]{0,400}fs\.realpathSync/.test(exportSrc),
+      'P3-1 _isUnderAnyRoot 用 realpath 比对（软链带不出去）');
+    assert(!/function _isUnderAnyRoot\(target, roots\) \{\s*const resolved = path\.resolve\(target\);\s*return roots\.some/.test(exportSrc),
+      'P3-1 [反向] 旧的「只比字面路径」写法已消失');
+
+    // P2-4：download-dir 的遍历必须 lstat + 跳软链 + 深度/数量上限 + 把跳过数量回给调用方
+    assert(/const MAX_WALK_DEPTH = 20;/.test(exportSrc) && /const MAX_WALK_FILES = 20000;/.test(exportSrc),
+      'P2-4 目录遍历有深度与数量上限');
+    assert(/st\.isSymbolicLink\(\)\) \{ skipped\.symlink \+= 1; continue; \}/.test(exportSrc),
+      'P2-4 遍历跳过软链（不跟随）');
+    assert(/total: files\.length, skipped/.test(exportSrc),
+      'P2-4 被跳过的数量回给调用方（不静默截断）');
+    assert(!/const stat = fs\.statSync\(fp\);/.test(exportSrc),
+      'P2-4 [反向] 旧的 statSync 跟随软链写法已消失');
+
+    // P2-7：/permission-status 整段有预算、两次读并行、逐条补转有上限
+    assert(/const BUDGET_MS = 8000;/.test(exportSrc) && /const left = \(\) => Math\.max\(500, deadline - Date\.now\(\)\);/.test(exportSrc),
+      'P2-7 /permission-status 有 8s 总预算');
+    assert(/const \[aclList, semanticMapRaw\] = await Promise\.all\(/.test(exportSrc),
+      'P2-7 ACL 与语义路径并行（不再串行叠加超时）');
+    assert(/for \(const one of list\.slice\(0, 6\)\)/.test(cpSrc),
+      'P2-7 convertPaths 逐条补转最多 6 条（原来不限条数 × 2.5s）');
+    assert(!/for \(const one of list\) \{/.test(cpSrc),
+      'P2-7 [反向] 旧的「不限条数逐条重试」已消失');
+
+    // P2-8：推送响应体有字节上限（空闲超时挡不住「对端一直吐」）
+    assert(/const MAX_RESP_BYTES = 256 \* 1024;/.test(pushSrc) && /bodyBytes > MAX_RESP_BYTES/.test(pushSrc),
+      'P2-8 推送响应体超过 256KB 直接断开');
+    assert(!/res\.on\('data', \(chunk\) => \{ body \+= chunk; \}\);/.test(pushSrc),
+      'P2-8 [反向] 旧的「无上限累加」已消失');
+
+    // P3-3：DEBUG 请求体摘要必须脱敏凭据类字段
+    assert(/const SECRET_BODY_KEYS = \/\^\(code\|old_code/.test(serverSrc),
+      'P3-3 请求体摘要的敏感键名单存在');
+    assert(/if \(SECRET_BODY_KEYS\.test\(k\)\) bodyPreview\[k\] = '\[redacted\]';/.test(serverSrc),
+      'P3-3 恢复码/密钥类字段被脱敏成 [redacted]');
+
+    // P2-6：删除相册先删记录再删文件；去重复用前必须确认文件还在
+    const photoSrc = fs.readFileSync(path.join(SERVER_DIR, 'routes/photo.js'), 'utf8');
+    assert(/if \(!fs\.existsSync\(dedup\.path\)\) \{/.test(photoSrc),
+      'P2-6 去重复用前校验文件仍存在（不留悬空记录）');
+    {
+      const iDel = photoSrc.indexOf("await db.run('DELETE FROM pregnancy_photo WHERE id = ?'");
+      const iUnlink = photoSrc.indexOf('fs.unlinkSync(photo.file_path)');
+      assert(iDel > 0 && iUnlink > 0 && iDel < iUnlink,
+        'P2-6 删除顺序：先删记录、后删文件', `del@${iDel} unlink@${iUnlink}`);
+    }
+
+    // P3-5：三个破坏性入口共用一把互斥闸；同秒备份不再写进同一个目录
+    const gateCalls = (exportSrc.match(/const busy = _withDestructiveGate\(res, /g) || []).length;
+    assert(gateCalls === 3, 'P3-5 备份/恢复/一键恢复三个入口都过互斥闸', `${gateCalls} 处`);
+    assert(/while \(fs\.existsSync\(`\$\{backupDir\}-\$\{n\}`\)\) n \+= 1;/.test(exportSrc),
+      'P3-5 同秒重复备份改用带序号目录（不合并）');
+
+    // P3-6：调度器没有孕期档案时只跳当前渠道；且不允许并发跑两轮
+    assert(/if \(!pregnancy\) continue;/.test(pushSrc), 'P3-6 没有孕期档案时 continue（不再 return 掉整轮）');
+    assert(/let ticking = false;/.test(pushSrc) && /if \(ticking\) return;/.test(pushSrc) && /finally \{\s*ticking = false;/.test(pushSrc),
+      'P3-6 调度器有重入闸且必定释放');
+    // 全文件只允许 doseReminderTick 里那一处「没孕期就直接返回」（那个函数本来就没别的可做）；
+    // 调度循环里的那一处必须已经是 continue，否则 `return` 会连带跳过用药提醒。
+    const earlyReturn = (pushSrc.match(/if \(!pregnancy\) return;/g) || []).length;
+    assert(earlyReturn === 1, 'P3-6 [反向] 只剩 doseReminderTick 那一处 return', `命中 ${earlyReturn} 处`);
+  }
+
   console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
   try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (e) { /* ignore */ }
   process.exit(fail ? 1 : 0);

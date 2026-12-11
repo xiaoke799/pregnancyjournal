@@ -234,6 +234,22 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const after2 = await sessionCount();
   check('E14 一键恢复被拒后数据也没动', after2 === before, `before=${before} after=${after2}`);
 
+  // ===== P2-5：恢复码不能被备份里那份覆盖 =====
+  // 备份（E4）是在「旧码」下做的；现在把码改成新的，再恢复这份老备份：
+  //   · 修复前：app_config 整表回滚 ⇒ 码退回旧码（输新码反而 403，输旧码能恢复）
+  //   · 修复后：恢复码属于这台机器，新码继续有效，旧码不复活
+  const chg = await postJson('/api/v1/restore-code', { code: 'vnew5678', old_code: RESTORE_CODE });
+  check('E15 改码成功（前置）', !!(chg.json && chg.json.code === 0), String(chg.json && chg.json.message));
+
+  const r15 = await postJson('/api/v1/restore', { dir: dirFail, restore_code: 'vnew5678' });
+  check('E16 恢复之后「新码」仍然有效（不被备份里的旧哈希覆盖）',
+    !!(r15.json && r15.json.code === 0), String(r15.json && r15.json.message));
+
+  const r16 = await postJson('/api/v1/restore', { dir: dirFail, restore_code: RESTORE_CODE });
+  console.log('[恢复后用旧码] status=', r16.status, 'code=', r16.json && r16.json.code);
+  check('E17 恢复之后「备份里那份旧码」不复活', r16.status === 403,
+    `status=${r16.status} code=${r16.json && r16.json.code}`);
+
   // ===== 汇总 =====
   console.log('\n================ 结果 ================');
   let allPass = true;

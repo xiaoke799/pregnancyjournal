@@ -95,12 +95,17 @@ app.use((req, res, next) => {
   const userId = req.headers['x-trim-username'] || req.headers['x-trim-userid'] || '';
 
   // POST/PUT 请求：在进入路由前记录请求体摘要（便于排查字段问题）
+  // 🔴 2026-12-11 审计 P3-3：这段摘要把**所有**短字符串原样写进 app.jsonl，
+  //    于是 `code` / `old_code` / `secret`（恢复码、推送密钥）在 LOG_LEVEL=DEBUG 时明文落盘。
+  //    日志比数据库更容易被打包带走（巡检包、反馈附件），凭据不能出现在里面。
+  const SECRET_BODY_KEYS = /^(code|old_code|new_code|restore_code|secret|secret_key|password|token|access_token|app_token|api_key|key)$/i;
   if ((req.method === 'POST' || req.method === 'PUT') && req.body && Object.keys(req.body).length > 0) {
     const bodyKeys = Object.keys(req.body);
     const bodyPreview = {};
     for (const k of bodyKeys) {
       const v = req.body[k];
-      if (v === null || v === undefined) bodyPreview[k] = null;
+      if (SECRET_BODY_KEYS.test(k)) bodyPreview[k] = '[redacted]';
+      else if (v === null || v === undefined) bodyPreview[k] = null;
       else if (typeof v === 'string' && v.length > 60) bodyPreview[k] = `[${v.length} chars]`;
       else bodyPreview[k] = v;
     }

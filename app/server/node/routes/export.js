@@ -462,10 +462,25 @@ function _writeTrustedDirs(list) {
   }
 }
 
-// 判断 target 是否位于 roots 之内（用 path.resolve 后按路径段比较，避免 /a/bc 命中 /a/b）
+/**
+ * 判断 target 是否位于 roots 之内。
+ *
+ * 🔴 2026-12-11 审计 P3-1：原来只比 `path.resolve` 的前缀 —— 允许目录里放一个软链指向
+ *    `/vol1` 外面，就能带着整个后端逻辑越界（读侧的 `path-guard` 早就 realpath 了，
+ *    写侧却是「字面路径」，两侧口径不一致）。现在**字面路径与 realpath 都要落在 root 内**，
+ *    软链一旦把真实位置带出去，realpath 这一支就判 false。
+ */
 function _isUnderAnyRoot(target, roots) {
+  const candidates = [];
   const resolved = path.resolve(target);
-  return roots.some(root => resolved === root || resolved.startsWith(root + path.sep));
+  candidates.push(resolved);
+  try { candidates.push(fs.realpathSync(resolved)); } catch (e) { /* 不存在就只比字面路径 */ }
+  return roots.some((root) => {
+    let realRoot = path.resolve(root);
+    try { realRoot = fs.realpathSync(realRoot); } catch (e) { /* 同上 */ }
+    return candidates.some((c) => c === realRoot || c.startsWith(realRoot + path.sep)
+      || c === path.resolve(root) || c.startsWith(path.resolve(root) + path.sep));
+  });
 }
 
 // 表名 → 允许的列名白名单（防止 SQL 列名注入）
@@ -805,16 +820,30 @@ router.get('/export/download-dir', verifyAuth, (req, res) => {
       return res.json({ code: 1001, data: null, message: '不允许访问该目录' });
     }
     const files = [];
-    const walk = (dir, prefix = '') => {
-      for (const f of fs.readdirSync(dir)) {
+    // 🔴 2026-12-11 审计 P2-4：这里原来用 `statSync`（**跟随软链**）递归，且没有深度与数量上限。
+    //    共享目录里放一个指向 `/vol1` 的软链，这个接口就能把整卷的目录树 + 文件大小枚举出去；
+    //    软链成环还会一路递归到栈溢出（整个进程 500）。
+    //    现在：lstat 判断、软链整个跳过（与 copyDirContentsRecursive 同口径）、深度 20 层、
+    //    最多 20000 个文件；被跳过的数量**回给调用方**，不静默截断。
+    const MAX_WALK_DEPTH = 20;
+    const MAX_WALK_FILES = 20000;
+    const skipped = { symlink: 0, depth: 0, unreadable: 0, truncated: false };
+    const walk = (dir, prefix = '', depth = 0) => {
+      if (depth > MAX_WALK_DEPTH) { skipped.depth += 1; return; }
+      let entries;
+      try { entries = fs.readdirSync(dir); } catch (e) { skipped.unreadable += 1; return; }
+      for (const f of entries) {
+        if (files.length >= MAX_WALK_FILES) { skipped.truncated = true; return; }
         const fp = path.join(dir, f);
-        const stat = fs.statSync(fp);
-        if (stat.isDirectory()) { walk(fp, path.join(prefix, f)); }
-        else { files.push({ name: path.join(prefix, f), size: stat.size }); }
+        let st;
+        try { st = fs.lstatSync(fp); } catch (e) { skipped.unreadable += 1; continue; }
+        if (st.isSymbolicLink()) { skipped.symlink += 1; continue; }
+        if (st.isDirectory()) walk(fp, path.join(prefix, f), depth + 1);
+        else if (st.isFile()) files.push({ name: path.join(prefix, f), size: st.size });
       }
     };
     walk(resolved);
-    res.json({ code: 0, data: { dir: resolved, files, total: files.length }, message: 'success' });
+    res.json({ code: 0, data: { dir: resolved, files, total: files.length, skipped }, message: 'success' });
   } catch (error) {
     res.json({ code: 1001, data: null, message: error.message });
   }
@@ -1242,8 +1271,42 @@ router.get('/export/backups', verifyAuth, async (req, res) => {
   }
 });
 
+/**
+ * 破坏性入口互斥闸（P3-5）。
+ *
+ * 备份 / 恢复 / 一键恢复三个入口原来各管各的：两个恢复能同时跑（互相覆盖同一批文件），
+ * 备份和恢复也能同时跑（备份读到一半库被恢复清空）。家庭场景里「手滑点两下」比想象中常见，
+ * 而这类并发的后果不是报错，是**数据错了还报成功**。
+ *
+ * 释放挂 `res` 的 finish/close：中途任何一个 return 都不会把闸门卡死。
+ * 1 小时的兜底过期只为防「连接一直挂着」的极端情况。
+ */
+const _destructiveBusy = { name: null, since: 0 };
+const DESTRUCTIVE_STALE_MS = 60 * 60 * 1000;
+
+function _withDestructiveGate(res, name) {
+  if (_destructiveBusy.name && Date.now() - _destructiveBusy.since < DESTRUCTIVE_STALE_MS) {
+    return _destructiveBusy.name;
+  }
+  _destructiveBusy.name = name;
+  _destructiveBusy.since = Date.now();
+  const release = () => {
+    if (_destructiveBusy.name === name) {
+      _destructiveBusy.name = null;
+      _destructiveBusy.since = 0;
+    }
+  };
+  res.on('finish', release);
+  res.on('close', release);
+  return null;
+}
+
 router.post('/backup', verifyAuth, async (req, res) => {
   try {
+    const busy = _withDestructiveGate(res, '备份');
+    if (busy) {
+      return res.json({ code: 1001, data: null, message: `已经有一个「${busy}」任务在进行中，请等它结束后再操作（不要重复点击）` });
+    }
     const { dir } = req.body || {};
     log.info('export/备份', `POST /backup 开始, userDir=${dir||'(auto)'}`);
 
@@ -1327,7 +1390,16 @@ router.post('/backup', verifyAuth, async (req, res) => {
     }
 
     const ts = config.localFileTimestamp();
-    const backupDir = path.join(backupBase, `backup_${ts}`);
+    let backupDir = path.join(backupBase, `backup_${ts}`);
+    // 🔴 P3-5：时间戳只到秒。同一秒里点两下「立即备份」，两次会写进**同一个目录**，
+    //    文件互相覆盖、data.json 只剩最后一份 ⇒ 两个「成功」的备份混成半新半旧的一坨。
+    //    目录已存在就加后缀，宁可多一份也不要合并。
+    if (fs.existsSync(backupDir)) {
+      let n = 2;
+      while (fs.existsSync(`${backupDir}-${n}`)) n += 1;
+      backupDir = `${backupDir}-${n}`;
+      log.warn('备份', '同一秒内重复备份，目录已存在，改用带序号的目录', { dir: backupDir });
+    }
     // 🔴 建目录失败要自己接住（2026-12-08 真机实测抓到）：
     //    「授权范围内但不许写」的目录（例如用户自己的家目录）能过 _isUnderAnyRoot，
     //    真的 mkdir 才炸 EACCES。原来它落到外层 catch 的 `error.message`，
@@ -1664,6 +1736,10 @@ router.get('/restore/preview', verifyAuth, (req, res) => {
 
 router.post('/restore', async (req, res) => {
   try {
+    const busy = _withDestructiveGate(res, '恢复');
+    if (busy) {
+      return res.json({ code: 1001, data: null, message: `已经有一个「${busy}」任务在进行中，请等它结束后再操作（不要重复点击）` });
+    }
     const deny = await restoreCode.checkOrMessage((req.body || {}).restore_code, req.state && req.state.user_id);
     if (deny) return res.status(403).json({ code: 403, data: null, message: deny });
     const { dir } = req.body || {};
@@ -1700,6 +1776,9 @@ router.post('/restore', async (req, res) => {
     }
 
     // ====== 1. 导入数据库表数据（事务保护） ======
+    // 🔴 P2-5：恢复码属于「这台机器」，不属于备份 —— 先记下当前码，恢复完回写，
+    //    否则 app_config 整表回滚会把码退回备份里那份（早于设码就变成「没设码」）。
+    const codeSnap = await restoreCode.snapshotForRestore();
     // 路径映射表要提前取：写入时要用它放行「会被重写到允许目录」的旧路径（路径锚定），
     // 事务之外还要用它决定文件复制落点（与库内路径必须同一口径，否则又一次漂移）。
     const fileMap = importData._file_map || { album: {}, media: {}, checkup_photos: {}, checkup_reports: {}, config: {}, diary: {} };
@@ -1864,6 +1943,8 @@ router.post('/restore', async (req, res) => {
     // 写在 unlockDb() 前面等于根本没保存 —— 恢复结果只存在于内存，
     // 要等下一个 30 秒定时落盘才真正上盘，这中间重启/停止应用就前功尽弃，
     // 而接口已经回报「恢复完成」了。
+    // P2-5：把恢复前的恢复码回写（含「本机本来没设码」⇒ 不要装上备份里那个码）
+    await restoreCode.reapplyAfterRestore(codeSnap);
     db.unlockDb();
     db.saveDb();
     log.api('恢复', '全量恢复完成', { rows: totalRows, files: fileCount, dropped: droppedRows, failed: fileFailures.length });
@@ -2937,21 +3018,35 @@ router.get('/permission-status', verifyAuth, async (req, res) => {
     const lang = String(req.query.lang || 'zh-CN');
 
     const envRoots = _accessibleRoots();
-    const liveRoots = (await openApi.getSharedAccessibleFolders({ force })).map(p => path.resolve(p));
+    // 🔴 2026-12-11 审计 P2-7：这个接口最坏要串起 getSharedAccessibleFolders + checkUserACL
+    //    + 两次 convertPaths（整批失败还会逐条补），每次 2.5s 超时 —— 实测最坏 32.5s，
+    //    超过前端 30s 全局超时，于是「查个权限」也会弹「服务端可能仍在处理，请勿重复操作」。
+    //    现在给整段一个 8s 预算：每次调用只拿剩余时间，且互不依赖的两次调用并行。
+    const BUDGET_MS = 8000;
+    const deadline = Date.now() + BUDGET_MS;
+    const left = () => Math.max(500, deadline - Date.now());
+    const shareDirNow = config.SHARE_DIR ? path.resolve(config.SHARE_DIR) : '';
+
+    const [liveFolders, shareSemanticMap] = await Promise.all([
+      openApi.getSharedAccessibleFolders({ force, timeoutMs: left() }),
+      shareDirNow ? (openApi.convertPaths([shareDirNow], lang, left()) || {}) : Promise.resolve({}),
+    ]);
+    const liveRoots = liveFolders.map(p => path.resolve(p));
 
     const envSet = new Set(envRoots);
     const merged = [...new Set([...liveRoots, ...envRoots])];
 
     // 当前用户 ACL（一次批量查，避免逐目录打桩）
-    const aclList = await openApi.checkUserACL(uid, merged);
+    // 当前用户 ACL 与语义化路径互不依赖 ⇒ 并行；两次都只用剩余预算
+    const [aclList, semanticMapRaw] = await Promise.all([
+      openApi.checkUserACL(uid, merged, left()),
+      openApi.convertPaths(merged, lang, left()),
+    ]);
     const aclMap = new Map((aclList || []).map(x => [x.path, x]));
 
-    // 语义化路径：授权目录和共享目录分两批转。
-    //   应用共享目录（/vol1/@appshare/...）不是用户可见路径，混在同一批里可能让整批返回非 0，
-    //   而 convertPaths 内部已有逐条兜底，这里再分开只是为了少一次无效批次。
-    const semanticMap = (await openApi.convertPaths(merged, lang)) || {};
-    const shareDir = config.SHARE_DIR ? path.resolve(config.SHARE_DIR) : '';
-    const shareSemantic = shareDir ? ((await openApi.convertPaths([shareDir], lang)) || {})[shareDir] || '' : '';
+    const semanticMap = semanticMapRaw || {};
+    const shareDir = shareDirNow;
+    const shareSemantic = shareDir ? ((shareSemanticMap || {})[shareDir] || '') : '';
 
     const items = merged.map(p => {
       let exists = false;
@@ -3171,6 +3266,10 @@ router.get('/browse-dir', verifyAuth, (req, res) => {
 // ========== 一键恢复（自动查找最新备份） ==========
 router.post('/restore-latest', async (req, res) => {
   try {
+    const busy = _withDestructiveGate(res, '一键恢复');
+    if (busy) {
+      return res.json({ code: 1001, data: null, message: `已经有一个「${busy}」任务在进行中，请等它结束后再操作（不要重复点击）` });
+    }
     const deny = await restoreCode.checkOrMessage((req.body || {}).restore_code, req.state && req.state.user_id);
     if (deny) return res.status(403).json({ code: 403, data: null, message: deny });
     log.info('export/恢复', `POST /restore-latest 开始（一键恢复）`);
@@ -3237,6 +3336,9 @@ router.post('/restore-latest', async (req, res) => {
     // （2026-09-23 修的正是这个：本函数原先在"缺 data.json""JSON 解析失败"两个分支漏解锁。）
     // 与 POST /restore 的加锁位置保持一致，不要再往上挪。
     db.lockDb();
+
+    // P2-5：与 POST /restore 同口径 —— 先记下本机的恢复码，恢复完回写
+    const codeSnap = await restoreCode.snapshotForRestore();
 
     // ====== 1. 清空表并重新插入 + 2. 路径重写（全量事务保护） ======
     let totalRows = 0;
@@ -3399,6 +3501,8 @@ router.post('/restore-latest', async (req, res) => {
     }
 
     // 同上：必须先解锁再落盘，否则 saveDb() 被 _dbLocked 挡掉，恢复只落在内存里
+    // P2-5：先回写本机的恢复码，再解锁落盘（否则这次回写不会被保存）
+    await restoreCode.reapplyAfterRestore(codeSnap);
     db.unlockDb();
     db.saveDb();
     log.api('恢复', '一键恢复完成', { dir: latestBackup, rows: totalRows, files: fileCount, dropped: droppedRows, failed: fileFailures.length });

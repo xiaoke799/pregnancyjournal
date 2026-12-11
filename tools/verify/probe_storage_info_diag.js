@@ -72,8 +72,11 @@ function staticChecks() {
   check('前端排查区是 v-if="diag"（null 时自动收起，不白屏）', /<details v-if="diag"/.test(vue));
   check('前端读 diag 用 || null 兜底', /diag\.value = res\.data\.diag \|\| null/.test(vue));
   // 顺序也是一条契约：水位检查必须早于**第一次创建备份目录**，否则还是先落了盘再拦。
+  // 锚点用 `mkdirSync(backupDir` 而不是那句 `const backupDir = path.join(...)`：
+  // 2026-12-11 P3-5 之后目录名要避让同秒重名（`let backupDir` + while 加序号），
+  // 还钉字面量的话，改一个 `let` 就会把这条契约误判成红灯。
   const iPre = src.indexOf('const diskBefore = probeDiskUsage(backupBase);');
-  const iMk = src.indexOf('const backupDir = path.join(backupBase, `backup_${ts}`);');
+  const iMk = src.indexOf('mkdirSync(backupDir');
   check('前置水位检查早于第一次建备份目录',
     iPre > 0 && iMk > iPre, `pre=${iPre} mkdir=${iMk}`);
   const iPost = src.indexOf('备份校验失败（');

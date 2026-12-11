@@ -102,6 +102,44 @@ async function clearCode() {
 }
 
 /**
+ * 恢复前的快照 + 恢复后的回写（2026-12-11 审计 P2-5）。
+ *
+ * 问题：恢复会把 `app_config` **整表**回滚到备份里那份，于是恢复码哈希也退回去了 ——
+ *   用户「设码之后」做的那份备份被恢复时，码会变成更早的码（或者干脆变回「没设码」）。
+ *   两种结果都很糟：前者是「我输的是现在的码，它说不对」；后者是 fail-closed 的闸门
+ *   变成「必须先重设一个码」，而用户以为自己的码还好使。
+ *
+ * 语义：**恢复码属于这台机器，不属于备份。** 恢复前是什么，恢复后就还是什么 ——
+ *   备份里那个哈希一律丢弃（当前机器没设码，就保持没设码）。
+ */
+async function snapshotForRestore() {
+  const row = await db.queryOne('SELECT value FROM app_config WHERE key = ?', [KEY]);
+  return row && row.value ? row.value : null;
+}
+
+async function reapplyAfterRestore(snapValue) {
+  if (snapValue) {
+    await setCodeHash(snapValue);
+  } else {
+    // 备份里带着码、本机本来没设：不能凭空装上一个「谁也不知道的码」
+    await db.run('DELETE FROM app_config WHERE key = ?', [KEY]);
+  }
+}
+
+/** 直接写哈希（不经过 digest），回写快照用 */
+async function setCodeHash(value) {
+  const existing = await db.queryOne('SELECT id FROM app_config WHERE key = ?', [KEY]);
+  if (existing) {
+    await db.run('UPDATE app_config SET value = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?', [value, existing.id]);
+  } else {
+    await db.run(
+      'INSERT INTO app_config (id, key, value, created_at, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+      [db.generateId(), KEY, value]
+    );
+  }
+}
+
+/**
  * 路由里统一用这一句：把「没设码 / 码不对 / 格式不对 / 连错被暂停」合成一条可读的 403。
  * 返回 null 表示通过。`uid` 用来记连续失败次数（不传就记在公共桶上）。
  *
@@ -141,4 +179,8 @@ async function checkOrMessage(code, uid) {
   }
 }
 
-module.exports = { hasCode, setCode, clearCode, verify, validate, checkOrMessage, normalize, MAX_FAILS, LOCK_MS };
+module.exports = {
+  hasCode, setCode, clearCode, verify, validate, checkOrMessage, normalize,
+  snapshotForRestore, reapplyAfterRestore, setCodeHash,
+  MAX_FAILS, LOCK_MS,
+};

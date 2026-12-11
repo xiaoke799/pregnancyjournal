@@ -36,9 +36,48 @@
   此时 axios 拿到的是 `ERR_NETWORK`/`ECONNRESET` 而不是前端自己的 `ECONNABORTED`，
   旧拦截器只认后者 ⇒"服务端可能仍在处理，请勿重复操作"这句提示根本不出现。三个 code 统一翻译。
 
+- **恢复不再把「这台机器的恢复码」一起回滚**（`routes/export.js` + `services/restore-code.js`）：
+  恢复是把备份里的 `app_config` 整表灌回去，而恢复码哈希也住在这张表里 —— 于是「改过码之后
+  用一份更早的备份恢复」会把哈希退回旧值，表现为"我设的新码不管用了，旧码又能开"，最坏是
+  退回"根本没设码"。现在恢复前先 `snapshotForRestore()` 存下本机哈希，事务写完之后
+  `reapplyAfterRestore()` 再盖回去：**恢复码属于这台机器，备份里那份一律丢弃**；本机本来没设码
+  就继续保持没设码。
+- **相册删除与去重的 TOCTOU 窗口关掉**（`routes/photo.js`）：删除原来先 `unlink` 文件、最后才
+  `DELETE` 记录 —— 中间那一刻记录还在、文件已经没了（`GET /photos/:id/file` 开空、去重索引
+  还可能"复用"出一个马上被删的路径，插进一条指向空洞的新记录）。现在先删记录再删文件；
+  上传侧命中复用也先 `existsSync` 确认文件真在，不在就放弃复用并明确回
+  「文件在保存过程中被删除了，请重新上传」，**绝不留悬空记录**。
+- **`/permission-status` 最坏 32.5s 收敛进 8s 预算**（`routes/export.js` + `services/open-api.js`）：
+  逐条补转原来不限条数（几十条共享目录 = 几十次子进程），三个远端调用各自还有 7.5s 超时。
+  现在一律带 `deadline` 剩余时间做超时，ACL 查询与语义路径补转**并行**，逐条补转封顶 6 条。
+- **推送响应体加 256KB 上限**（`services/push-engine.js`）：`setTimeout` 只是空闲超时，对端
+  持续吐数据时一字节都不会触发它，内存就一路涨。现在累计超过 256KB 直接 `res.destroy()`
+  并按失败计（`settled` 保证只结算一次）。
+- **`/export/download-dir` 不再跟随软链、也不再无限递归**（`routes/export.js`）：`statSync` 会
+  顺着软链走出导出根，目录里再放个自指的链接就是无限递归。改用 `lstatSync` 跳过软链，
+  并加深度 20 / 文件数 2 万的硬上限，跳过的数量按 `symlink`/`depth`/`unreadable`/`truncated`
+  分项回传，不假装"全导出了"。
+- **备份与恢复互斥，同一秒的两次备份不再写进同一个目录**（`routes/export.js`）：`POST /backup`、
+  `/restore`、`/restore-latest` 三个入口现在共用一把 `_withDestructiveGate` 闸（释放挂 `res` 的
+  `finish`/`close`，带 1 小时兜底过期），第二个请求直接回「已经有一个「备份」任务在进行中」；
+  备份目录名撞车时追加 `-2`、`-3` 后缀。
+- **`_isUnderAnyRoot` 认真实路径**（`routes/export.js`）：原来只比 `path.resolve` 的字面结果，
+  `/vol1/photos/../..` 或软链就能绕过根目录判断。现在字面路径与 `realpathSync` 两个口径都比，
+  根自身也取真实路径。
+- **`LOG_LEVEL=DEBUG` 时不再把验证码/密钥写进日志**（`server.js`）：请求体摘要对
+  `code`/`old_code`/`new_code`/`restore_code`/`secret*`/`password`/`token*`/`api_key`/`key`
+  统一打 `[redacted]`。
+- **推送调度器「没有孕期档案」不再中断整轮**（`services/push-engine.js`）：那处 `return` 应为
+  `continue` —— 一个渠道取不到档案，后面的渠道与宝宝提醒全被跳过；同时加了 `ticking` 重入闸，
+  上一轮没跑完时不会叠第二轮。（`doseReminderTick` 里同名的那处 `return` 是对的，保留。）
 > 护栏：`probe_long_task_timeouts.js` 之前只断言"心跳之后仍能拿到完整 JSON"，从没断言
 > "心跳会重复"。本次补了 5 条 —— 重复心跳（250ms handler 内 ≥3 次）、反向用例（守卫带 `beat`
 > 只发 1 次）、三处复制调用点逐个 `await`（抽掉一个实测打红）、三码超时提示。
+> 护栏（本批）：`probe_boundary_conditions.js` 从 206 条加到 **227 条**，新增一段
+> 「2026-12-11 加固批」逐条对着上面每个修法写断言，且每条都配一条"旧写法已消失"的反向自检
+> —— 光断言新代码在，挡不住把旧代码再加回来。`e2e_restore_partial_fail.js` 加 E15–E17
+> 真跑恢复码语义（改码 → 用老备份恢复 → 新码仍能过、老码不复活）；把 `reapplyAfterRestore`
+> 开头加一句 `return;` 实测 E17 打红，还原后哈希一致。
 
 ### 变更 / Changed
 

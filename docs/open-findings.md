@@ -34,19 +34,19 @@
 | P2-11 | P2 | 钩子日志写进 `${TRIM_PKGVAR}/info.log`：钩子在启动前跑，随后启动按 5MB 轮转/重写 `info.log` ⇒ 升级痕迹（快照、抢救项）事后再也 grep 不到（12-11 15:49 升级实测：`info.log` 与 `info.log.1` 均 0 行） | `cmd/upgrade_init`、`cmd/uninstall_init`、`cmd/config_callback` | closed | `verify_silent_failures`（S2：`LOG_FILE` 必须落 `logs/`，反例=写 `info.log`） |
 | P2-2 | P2 | 恢复时文件复制失败只 `log.warn`，响应里只有成功数 | `export.js` `restoreBucketFiles()` 及两个恢复入口 | closed | `e2e_restore_partial_fail`（E5–E9：真让 `copyFileSync` 失败 ⇒ `files_failed=1` + 点名 `fail.jpg` + 文案；反向=去掉占位后必须为 0；抽掉 `onFail` 实测红 4 条） |
 | P2-3 | P2 | 三个入口读 `data.json` 无体积上限（列表侧有 8MB，真正读的时候没有）⇒ 超大文件撑爆进程 | `export.js` `/import-dir`、`/restore`、`/restore-latest` | closed | `e2e_restore_partial_fail`（E10–E14：65MB 合法 JSON ⇒ 1001 +「超过上限」，且两入口都没动数据；S5/S6 钉三处调用都走 `readBackupJson`） |
-| P2-4 | P2 | `/export/download-dir` `statSync` 跟随软链且无深度上限 ⇒ 共享目录放个软链就能枚举整卷、软链成环栈溢出 | `export.js:742-750` | open | — |
-| P2-5 | P2 | 恢复把 `app_config` 整表回滚 ⇒ 恢复码哈希退回备份里那份（早于设码就变「没设码」） | `export.js:461`、`services/restore-code.js:26` | open | — |
-| P2-6 | P2 | 相册去重的删除/上传有 TOCTOU 窗口，并发下可产生「记录指向已删文件」 | `routes/photo.js:145-252`、`348-389` | open | — |
-| P2-7 | P2 | `/permission-status` 最坏 32.5s > 前端 30s ⇒ 只读接口也弹「服务端可能仍在处理，请勿重复操作」 | `services/open-api.js:253-293`、`routes/export.js:2839-2905` | open | — |
-| P2-8 | P2 | 推送响应体无上限，`setTimeout` 只是空闲超时 ⇒ 对端持续吐数据会吃满内存 | `services/push-engine.js:411-413,449` | open | — |
+| P2-4 | P2 | `/export/download-dir` `statSync` 跟随软链且无深度上限 ⇒ 共享目录放个软链就能枚举整卷、软链成环栈溢出 | `export.js:742-750` | closed | `probe_boundary_conditions`（加固段：lstat + 跳软链 + 深度 20/2 万文件上限 + `skipped` 回传；反向=旧 statSync 写法已消失） |
+| P2-5 | P2 | 恢复把 `app_config` 整表回滚 ⇒ 恢复码哈希退回备份里那份（早于设码就变「没设码」） | `export.js:461`、`services/restore-code.js:26` | closed | `e2e_restore_partial_fail`（E15–E17：改码后恢复老备份，新码仍有效、备份里的旧码不复活；把 `reapplyAfterRestore` 改成空函数实测 E17 红） |
+| P2-6 | P2 | 相册去重的删除/上传有 TOCTOU 窗口，并发下可产生「记录指向已删文件」 | `routes/photo.js:145-252`、`348-389` | closed | `probe_boundary_conditions`（加固段：先删记录后删文件 + 去重复用前 `existsSync` 守卫；含源码顺序断言） |
+| P2-7 | P2 | `/permission-status` 最坏 32.5s > 前端 30s ⇒ 只读接口也弹「服务端可能仍在处理，请勿重复操作」 | `services/open-api.js:253-293`、`routes/export.js:2839-2905` | closed | `probe_boundary_conditions`（加固段：8s 总预算 + ACL 与语义路径并行 + 逐条补转上限 6 条；反向=旧不限条数循环已消失） |
+| P2-8 | P2 | 推送响应体无上限，`setTimeout` 只是空闲超时 ⇒ 对端持续吐数据会吃满内存 | `services/push-engine.js:411-413,449` | closed | `probe_boundary_conditions`（加固段：响应体 256KB 上限 + 超限断开；反向=旧无上限累加已消失） |
 | P2-9 | P2 | `cmd/main` 把字节当 KB：100KB 的 `info.log` 每次启动都被轮转，日志还写「> 5MB」 | `cmd/main:57-65` | closed | `verify_silent_failures`（S1a–S1e 五条，反例=旧「按量级猜单位」写法）；真机实测 100KB/1000KB/5120KB 不轮转、6000KB 轮转） |
 | P2-10 | P2 | `queryOne`/`queryAll` 抛错时 `stmt.free()` 不在 `finally`，sql.js 堆缓慢泄漏 | `db.js:1384-1407` | closed | `verify_silent_failures`（S4：`stmt.free()` 必须在 `finally`，反例=旧 `queryAll`） |
-| P3-1 | P3 | `_isUnderAnyRoot` 与 `/browse-dir` 只用 `path.resolve` 比前缀，不 realpath ⇒ 允许目录里一个软链就带到外面（读侧 `path-guard` 已 realpath，两侧口径不一致） | `export.js:421-424`、`2907-3075` | open | — |
+| P3-1 | P3 | `_isUnderAnyRoot` 与 `/browse-dir` 只用 `path.resolve` 比前缀，不 realpath ⇒ 允许目录里一个软链就带到外面（读侧 `path-guard` 已 realpath，两侧口径不一致） | `export.js:421-424`、`2907-3075` | closed | `probe_boundary_conditions`（加固段：`_isUnderAnyRoot` 用 realpath 双口径；反向=旧只比字面路径已消失） |
 | P3-2 | P3 | `/browse-dir` 对**所有**登录账号开放整卷目录名枚举（家庭共用是既定设计，但 NAS 账号 ≠ 家人） | `export.js:2983-2995` | deferred | 触发条件：应用上商店后收到「非家人账号」场景反馈，或账号体系变化时重新评估 |
-| P3-3 | P3 | `LOG_LEVEL=DEBUG` 时请求体摘要把 `code`/`old_code`/`secret` 明文写进 `app.jsonl` | `server.js:97-108` | open | — |
+| P3-3 | P3 | `LOG_LEVEL=DEBUG` 时请求体摘要把 `code`/`old_code`/`secret` 明文写进 `app.jsonl` | `server.js:97-108` | closed | `probe_boundary_conditions`（加固段：`SECRET_BODY_KEYS` + `[redacted]`） |
 | P3-4 | P3 | F2：`DashboardView.vue` 本地重复 `moodLabel`（与 `utils/format.ts` 唯一真源并存）；F3：`AddRecordDialog.vue` 用正则黑名单净化 HTML（与 `DiaryView` 白名单口径不一致） | 见左 | open | — |
-| P3-5 | P3 | 同一秒两次 `POST /backup` 复用同一目录，两次备份混成一个；三个破坏性入口各管各的闸门 | `config.js:31-35`、`export.js:1035` | open | — |
-| P3-6 | P3 | 推送调度器「没有孕期档案」时 `return`（应为 `continue`）会跳过后续渠道与用药提醒；`setInterval` 无重入保护 | `services/push-engine.js:1200,1254` | open | — |
+| P3-5 | P3 | 同一秒两次 `POST /backup` 复用同一目录，两次备份混成一个；三个破坏性入口各管各的闸门 | `config.js:31-35`、`export.js:1035` | closed | `probe_boundary_conditions`（加固段：三个入口都过 `_withDestructiveGate` + 同秒备份加序号目录） |
+| P3-6 | P3 | 推送调度器「没有孕期档案」时 `return`（应为 `continue`）会跳过后续渠道与用药提醒；`setInterval` 无重入保护 | `services/push-engine.js:1200,1254` | closed | `probe_boundary_conditions`（加固段：`continue` + 重入闸 + finally 释放；反向=只剩 doseReminderTick 一处 return） |
 | P3-7 | P3 | 产后第 N 天两套算法（首页 `utils/postpartum.ts` 本地算、月子页读后端 `countdown()`），手机与 NAS 时区不一致时差一天 | `frontend/src/utils/postpartum.ts`、`DashboardView.vue` | open | — |
 
 ## 二、发布流程类（来源：`上线前检查报告-2026-12-11.md`）

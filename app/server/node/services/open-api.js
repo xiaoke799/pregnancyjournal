@@ -200,12 +200,12 @@ let foldersCache = { at: 0, paths: null, error: null };
  * 管理员通过「应用中心 → 应用设置 → 授权目录」授给本应用的固定目录。
  * 失败时返回 []（不抛），调用方按「拿不到就退回环境变量」处理。
  */
-async function getSharedAccessibleFolders({ maxAgeMs = 8000, force = false } = {}) {
+async function getSharedAccessibleFolders({ maxAgeMs = 8000, force = false, timeoutMs } = {}) {
   const now = Date.now();
   if (!force && foldersCache.paths && now - foldersCache.at < maxAgeMs) {
     return foldersCache.paths;
   }
-  const r = await call('trim.file.getSharedAccessibleFolders', {});
+  const r = await call('trim.file.getSharedAccessibleFolders', {}, timeoutMs);
   if (!r.ok) {
     foldersCache = { at: now, paths: null, error: r.msg };
     return [];
@@ -222,12 +222,12 @@ async function getSharedAccessibleFolders({ maxAgeMs = 8000, force = false } = {
  * @returns {Promise<Array<{path: string, readable: boolean, writable: boolean, deletable: boolean}>|null>}
  *          开放 API 不可用时返回 null（调用方不要据此判定「不可写」）
  */
-async function checkUserACL(uid, paths) {
+async function checkUserACL(uid, paths, timeoutMs) {
   const uidNum = Number(uid);
   if (!Number.isFinite(uidNum) || uidNum <= 0) return null;
   const list = (Array.isArray(paths) ? paths : [paths]).filter(Boolean);
   if (!list.length) return [];
-  const r = await call('trim.file.checkUserACL', { uid: uidNum, path: list });
+  const r = await call('trim.file.checkUserACL', { uid: uidNum, path: list }, timeoutMs);
   if (!r.ok || !Array.isArray(r.data)) return null;
   // 顺序与入参一一对应（官方按数组顺序返回）。用**请求时的路径**作为 path，
   // 免得系统侧归一化（去尾斜杠等）后，调用方按原路径做 Map 查不到而误显示「未知」。
@@ -250,7 +250,7 @@ async function checkUserACL(uid, paths) {
  *
  * @returns {Promise<Record<string,string>|null>} 原路径到展示路径的映射；完全不可用时 null
  */
-async function convertPaths(paths, language = 'zh-CN') {
+async function convertPaths(paths, language = 'zh-CN', timeoutMs) {
   const list = (Array.isArray(paths) ? paths : [paths]).filter(Boolean);
   if (!list.length) return {};
   const lang = language || 'zh-CN';
@@ -279,13 +279,17 @@ async function convertPaths(paths, language = 'zh-CN') {
   };
 
   const map = {};
-  const batch = await call('trim.file.convertPath', { path: list, language: lang });
+  const batch = await call('trim.file.convertPath', { path: list, language: lang }, timeoutMs);
   merge(map, batch);
   const missing = list.filter(p => !map[p]);
   if (missing.length === list.length) {
-    // 整批失败：逐条重试，避免一条坏路径拖垮全部
-    for (const one of list) {
-      const r = await call('trim.file.convertPath', { path: one, language: lang });
+    // 整批失败：逐条重试，避免一条坏路径拖垮全部。
+    // 🔴 2026-12-11 审计 P2-7：逐条重试原来是**不限条数**的串行调用 —— 20 个授权目录
+    //    全部转不出来时就是 20 × 2.5s = 50s，`/permission-status` 远超前端 30s 超时，
+    //    用户看到的是「请求超时：服务端可能仍在处理」这种完全不相干的提示。
+    //    现在最多补 6 条：够覆盖正常的几条坏路径，也不会把整个接口拖死。
+    for (const one of list.slice(0, 6)) {
+      const r = await call('trim.file.convertPath', { path: one, language: lang }, timeoutMs);
       merge(map, r);
     }
   }

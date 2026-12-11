@@ -409,8 +409,23 @@ function sendChannelOnce(channel, cfg, textContent) {
         },
       }, (res) => {
         let body = '';
+        let bodyBytes = 0;
+        // 🔴 2026-12-11 审计 P2-8：`req.setTimeout` 只是**空闲**超时 —— 对端只要持续吐字节，
+        //    连接就永远不超时，`body += chunk` 会一直涨到内存耗尽（推送目标是用户自己填的
+        //    地址，完全可能指到一个错误的、疯狂输出流量的服务上）。
+        //    现在：累计字节上限 256KB，超了就销毁连接并按「不可识别响应」处理。
+        const MAX_RESP_BYTES = 256 * 1024;
         res.setEncoding('utf8');
-        res.on('data', (chunk) => { body += chunk; });
+        res.on('data', (chunk) => {
+          bodyBytes += Buffer.byteLength(chunk);
+          if (bodyBytes > MAX_RESP_BYTES) {
+            try { res.destroy(); } catch { /* ignore */ }
+            const e = new Error(`${channel.name}返回内容过大（超过 ${MAX_RESP_BYTES / 1024}KB），已断开`);
+            e.permanent = true;
+            return fail(e);
+          }
+          body += chunk;
+        });
         res.on('end', () => {
           // 1) HTTP 状态码必须 2xx（此前完全不看，错误页会被当成成功）
           // ⚠️ 不回显对端响应体（上线前检查 #8）：对端内容不可信，可能是 HTML 错误页
@@ -1168,7 +1183,15 @@ function restoreDoseStatesFromLog(today) {
   }
 }
 
+/** 调度器重入闸（P3-6）：一次 tick 可能超过 60s，不允许并发跑两轮 */
+let ticking = false;
+
 async function schedulerTick() {
+  // 🔴 P3-6：`setInterval(60s)` 没有重入保护 —— 一次 tick 里挨个渠道发推送（每条最长
+  //    15s 超时 + 重试），慢的时候会比 60s 还长，于是上一轮还没跑完下一轮就进来了：
+  //    同一个渠道可能被并发发两次（用户收到两条）。
+  if (ticking) return;
+  ticking = true;
   try {
     const now = new Date();
     const today = localDateStr(now);
@@ -1197,7 +1220,10 @@ async function schedulerTick() {
         if (st.attempts > 0 && Date.now() - st.lastAttemptTs < RETRY_GAP_MS) continue; // 重试冷却中
 
         const pregnancy = db.queryOne('SELECT id FROM pregnancy ORDER BY created_at DESC LIMIT 1');
-        if (!pregnancy) return;
+        // 🔴 P3-6：这里原来是 `return` —— 没有孕期档案时直接退出整个 tick，
+        //    连后面的渠道和用药提醒一起跳过（下次 tick 才会再试）。改 `continue`：
+        //    只跳过当前渠道，其他渠道与后续逻辑照常跑。
+        if (!pregnancy) continue;
 
         st.attempts++;
         st.lastAttemptTs = Date.now();
@@ -1223,6 +1249,8 @@ async function schedulerTick() {
     await doseReminderTick(now, today, nowMinutes);
   } catch (e) {
     log.error('推送', `调度器异常: ${e.message}`);
+  } finally {
+    ticking = false;
   }
 }
 
