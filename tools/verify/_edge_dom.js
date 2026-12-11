@@ -63,6 +63,29 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+/**
+ * waitFor 超时时抓一份「现场」：地址、就绪状态、body 前 400 字。
+ * 为什么：只写「没等到 #DIAG」三种完全不同的原因（页面压根没加载 / 加载了但脚本抛错 /
+ * 等错了页面）都长一个样，修法相反；2026-12-11 21:50 全量跑里
+ * 记录页统计异步那套就这么红过一次，日志里除了超时没有任何线索。
+ */
+async function domSnapshot(cdp) {
+  try {
+    const s = await cdp.evaluate(`(function () {
+      try {
+        return JSON.stringify({
+          href: location.href,
+          state: document.readyState,
+          body: (document.body ? document.body.innerHTML : '').replace(/\\s+/g, ' ').slice(0, 400)
+        });
+      } catch (e) { return 'diag fail: ' + e.message; }
+    })()`);
+    return String(s || '').slice(0, 600);
+  } catch (e) {
+    return 'diag fail: ' + e.message;
+  }
+}
+
 /** 极简 HTTP JSON 客户端（CDP 的 /json/* 端点就够用） */
 function httpJson(url, method = 'GET', timeoutMs = 5000) {
   return new Promise((resolve, reject) => {
@@ -256,7 +279,7 @@ async function openSession(opts = {}) {
             await sleep(150);
             waited += 150;
           }
-          if (waited >= wfTimeout) throw new Error(`waitFor 超时（${wfTimeout}ms）：${wf}`);
+          if (waited >= wfTimeout) throw new Error(`waitFor 超时（${wfTimeout}ms）：${wf}｜${await domSnapshot(cdp)}`);
         }
 
         if (settle > 0) await sleep(settle);   // 留给动态 import 与接口请求
@@ -346,7 +369,7 @@ async function openSession(opts = {}) {
             if (hit) break;
             await sleep(150);
           }
-          if (!hit) throw new Error(`waitFor 超时（${wfTimeout}ms）：${wf}`);
+          if (!hit) throw new Error(`waitFor 超时（${wfTimeout}ms）：${wf}｜${await domSnapshot(cdp)}`);
         }
 
         if (settle > 0) await sleep(settle);
