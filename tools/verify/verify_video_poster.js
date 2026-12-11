@@ -86,9 +86,33 @@ function sliceBetween(src, from, to) {
   return src.slice(i, j < 0 ? src.length : j);
 }
 
-const del = sliceBetween(photoSrc, "router.delete('/photos/:id'", 'DELETE FROM pregnancy_photo');
+// ⚠️ 2026-12-11：切片终点不能再用 `DELETE FROM pregnancy_photo`。
+//    删除路由为修 TOCTOU 把顺序改成了「先删库记录、再删文件」，DELETE 语句挪到了 unlink 之前 ⇒
+//    拿它当终点会把要检查的 unlink 块切在外面，报假红（红在护栏自己身上，代码是对的）。
+//    改成切到**下一条路由**（`router.get('/photos/:id/file'`），检的是整段删除逻辑。
+function deleteSlice(src) {
+  return sliceBetween(src, "router.delete('/photos/:id'", "router.get('/photos/:id/file'");
+}
+// 顺序护栏：库记录必须先删，再动文件。反过来（先 unlink 后 DELETE）中间那段时间
+// GET /file 还能读到记录却打不开文件、并发上传也可能复用一个马上被删的路径。
+function deleteOrderBroken(src) {
+  const s = deleteSlice(src);
+  const iDb = s.indexOf('DELETE FROM pregnancy_photo');
+  const iUn = s.indexOf('unlinkSync(');
+  return !(iDb >= 0 && iUn >= 0 && iDb < iUn);
+}
+
+const del = deleteSlice(photoSrc);
   ok(!!del && /thumbnail_path/.test(del) && /unlinkSync\(photo\.thumbnail_path\)/.test(del),
     '删除照片时连带删掉封面文件（封面就是 thumbnail_path）');
+  ok(!!del && /mediaDedup\.otherRefCount\(/.test(del),
+    '共享引用未归零就不删文件（去重后一份字节可能被多条记录指着）');
+  ok(!deleteOrderBroken(photoSrc), '先删库记录、再删文件（TOCTOU：不留「有记录没文件」的窗口）');
+  // 反例：把 unlink 挪到 DELETE 之前，同一条判定必须变红
+  ok(deleteOrderBroken("router.delete('/photos/:id', async (req,res)=>{ fs.unlinkSync(p); await db.run('DELETE FROM pregnancy_photo WHERE id = ?',[id]); });\nrouter.get('/photos/:id/file', ()=>{});"),
+    '反例：先删文件后删记录 → 顺序判定必须变红');
+  // 反例：删除路由整段不见了（改坏/改名）也必须红，不能因为「切不到」而静默放行
+  ok(deleteOrderBroken("router.get('/x', ()=>{})"), '反例：删除路由缺失 → 顺序判定必须变红');
 
   const thumbRoute = sliceBetween(photoSrc, "router.get('/photos/:id/thumbnail'", 'module.exports');
   ok(!!thumbRoute && /let thumbPath = photo\.thumbnail_path;/.test(thumbRoute),
