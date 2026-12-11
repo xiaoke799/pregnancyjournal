@@ -12,6 +12,9 @@ const uuidv4 = () => crypto.randomUUID();
 const logger = require('../logger');
 const { MIME_BY_EXT } = require('../services/media-types');
 const heic = require('../services/heic');
+// HEIC 转码走子进程（services/media-exec.js）：libheif 是 WASM，解码内存留在主进程里
+// 就再也收不回去（见该文件头注释）。
+const mediaExec = require('../services/media-exec');
 const pathGuard = require('../services/path-guard');
 const reportMeta = require('../services/report-meta');
 const { paging } = require('../services/paging');
@@ -304,7 +307,7 @@ router.post('/checkups/:id/photos', uploadSingle('file'), async (req, res) => {
     // HEIC/HEIF：浏览器解不开，转成同名 .jpg 供显示（原图保留不删；失败不阻断上传）
     let photoPath = destPath;
     if (heic.isHeicFile(destPath)) {
-      const conv = await heic.convertToJpeg(destPath);
+      const conv = await mediaExec.convertHeic(destPath);
       if (conv.ok) {
         photoPath = conv.jpegPath;
         logger.info('checkup', `HEIC 已转 JPEG: ${path.basename(destPath)} → ${path.basename(photoPath)}`);
@@ -521,7 +524,7 @@ router.post('/checkups/:id/reports', uploadSingle('file'), async (req, res) => {
     let reportMime = req.file.mimetype;
     let reportSize = req.file.size;
     if (heic.isHeicFile(destPath)) {
-      const conv = await heic.convertToJpeg(destPath);
+      const conv = await mediaExec.convertHeic(destPath);
       if (conv.ok) {
         reportPath = conv.jpegPath;
         // 🔴 2026-12-11：展示名不能再用盘名（`项目_日期_原名_随机8位.jpg`）。
@@ -706,7 +709,7 @@ router.post('/checkups/:id/reports/from-nas', async (req, res) => {
     let reportMime = mimeMap[ext.toLowerCase()] || 'application/octet-stream';
     let reportSize = stat.size;
     if (heic.isHeicFile(destPath)) {
-      const conv = await heic.convertToJpeg(destPath);
+      const conv = await mediaExec.convertHeic(destPath);
       if (conv.ok) {
         reportPath = conv.jpegPath;
         // 同一口径：展示名回原名（只换扩展名），盘名仍是上面 buildStoredName 的产物

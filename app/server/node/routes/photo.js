@@ -11,7 +11,9 @@ const crypto = require('crypto');
 const uuidv4 = () => crypto.randomUUID();
 const logger = require('../logger');
 const heic = require('../services/heic');
-const imageThumb = require('../services/image-thumb');
+// 解码走**子进程**（见 services/media-exec.js）：12MP 原图在进程内解码要 200MB 临时内存，
+// 且在 Node 里还不回去 —— 实测传一张就把主进程钉在 300MB（用户反馈的那个数）。
+const mediaExec = require('../services/media-exec');
 const videoPoster = require('../services/video-poster');
 const pathGuard = require('../services/path-guard');
 // 串行写队列（2026-12-11）：PUT 里是「先清同孕期其它封面，再写自己」的读-改-写，
@@ -211,11 +213,15 @@ router.post('/photos', uploadSingle('file'), async (req, res) => {
     } else {
       // HEIC/HEIF：浏览器（Chrome/Edge/Firefox）解不开，转成同名 .jpg 供显示；原图保留不删。
       // 转码失败不阻断上传 —— 原样入库，前端会给出「该格式无法预览」提示。
+      // 2026-12-11：转码和缩略图交给**同一个子进程**（withThumb）。原来是转完再起第二个
+      // 子进程去解刚写出的 jpg —— 同一个进程里顺手做掉，少一次 spawn 与一次模块加载。
+      let heicThumb = null;
       if (finalMediaType !== 'video' && heic.isHeicFile(destPath)) {
-        const conv = await heic.convertToJpeg(destPath);
+        const conv = await mediaExec.convertHeic(destPath, { withThumb: true });
         if (conv.ok) {
           logger.info('photo', `HEIC 已转 JPEG: ${path.basename(destPath)} → ${path.basename(conv.jpegPath)}`);
           destPath = conv.jpegPath;
+          heicThumb = conv.thumbPath || null;
         } else {
           logger.warn('photo', `HEIC 转码失败（保留原图，浏览器可能无法预览）: ${conv.error}`);
         }
@@ -234,7 +240,8 @@ router.post('/photos', uploadSingle('file'), async (req, res) => {
         if (poster.ok) newThumb = poster.path;
         else logger.warn('photo', `视频封面未生成（保留原文件兜底）: ${poster.reason}`);
       } else {
-        const thumb = imageThumb.makeThumbnail(destPath);
+        // HEIC 转码时已经在同一个子进程里做掉了；只有非 HEIC（或那边缩略图没成）才再起一次
+        const thumb = heicThumb || await mediaExec.makeThumbnail(destPath);
         if (thumb) newThumb = thumb;
       }
       // 内容索引登记在最后：HEIC 转码会改 destPath，登记太早会把原图路径写进索引

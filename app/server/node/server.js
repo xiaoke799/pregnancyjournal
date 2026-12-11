@@ -88,6 +88,26 @@ app.use(createLongTaskKeepalive());
 app.use(authMiddleware);
 
 let requestCount = 0;
+
+// ============ 内存水位观测 ============
+// 为什么单独记峰值：RSS 在 Node 里是**不回落的**（释放的内存留在 allocator 里不还给系统）。
+// 用户报「运行久了 300M+」时，只看当前值分不清两种完全不同的情况：
+//   ① 刚刚传完一张 12MP 原图，正处在峰值；② 峰值早过去了，水位就是降不下来。
+// 峰值 + 峰值时间点能把这两件事分开，长期观察（真机 cron 采样 /api/health）才有判据。
+// 采样 30 秒一次并 unref：既不拖住进程退出，代价也可以忽略；被访问时还会即时更新一次。
+let _peakRssMb = 0;
+let _peakRssAt = null;
+function _sampleMemory() {
+  const mu = process.memoryUsage();
+  const rss = Math.round(mu.rss / 1048576);
+  if (rss > _peakRssMb) {
+    _peakRssMb = rss;
+    _peakRssAt = new Date().toISOString();
+  }
+  return mu;
+}
+setInterval(_sampleMemory, 30000).unref?.();
+
 app.use((req, res, next) => {
   const start = Date.now();
   const reqId = ++requestCount;
@@ -175,7 +195,26 @@ app.get('/api/health', (req, res) => {
     body.routes = loadedRoutes;
     body.routes_failed = failedRoutes;
     body.db = dbHealth;
-    body.memory = Math.round(process.memoryUsage().rss / 1024 / 1024) + 'MB';
+    const mu = _sampleMemory();
+    const mb = (n) => Math.round(n / 1048576);
+    body.memory = mb(mu.rss) + 'MB'; // 旧字段保持原样：巡检脚本/前端可能已经在读它
+    // 内存明细（2026-12-11 加）：RSS 一个数说明不了「钱花在哪」。
+    //   · external / array_buffers 大 ⇒ 是 Buffer/ArrayBuffer（图片解码、导出缓冲），
+    //     不是 V8 对象泄漏 —— 这两项的典型来源就是 12MP 原图解码（每张 ~48MB RGBA）;
+    //   · heap_used 才是 JS 对象；它稳定而 rss 不降 ⇒ 是 allocator 水位，不是泄漏；
+    //   · media_worker 是解码子进程的运行统计（peak_child_mb 是它自己的峰值）。
+    body.memory_detail = {
+      rss_mb: mb(mu.rss),
+      heap_used_mb: mb(mu.heapUsed),
+      heap_total_mb: mb(mu.heapTotal),
+      external_mb: mb(mu.external),
+      array_buffers_mb: mb(mu.arrayBuffers),
+      peak_rss_mb: _peakRssMb,
+      peak_at: _peakRssAt,
+      media_worker: (() => {
+        try { return require('./services/media-exec').stats(); } catch (e) { return null; }
+      })(),
+    };
   }
   res.json(body);
 });

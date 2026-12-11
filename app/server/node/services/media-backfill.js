@@ -15,8 +15,11 @@ const fs = require('fs');
 const path = require('path');
 const logger = require('../logger');
 const config = require('../config');
-const heic = require('./heic');
 const imageThumb = require('./image-thumb');
+// 回填是本应用最集中撞内存的一处：每次启动最多 80 张缩略图 + 500 张 HEIC，
+// 全在主进程里解码的话，光是启动就能把 RSS 顶到 300MB 以上且不回落。
+// 转码/生成一律走子进程（见 media-exec.js）。
+const mediaExec = require('./media-exec');
 const videoPoster = require('./video-poster');
 
 // 识别视频用的扩展名集合（与 routes/photo.js 的 VIDEO_EXTS 同源语义；
@@ -127,7 +130,7 @@ async function _collectHeicJobs(db) {
 
 async function _convertOne(db, job) {
   const { target, row } = job;
-  const result = await heic.convertToJpeg(row.file_path);
+  const result = await mediaExec.convertHeic(row.file_path);
   if (!result.ok) {
     logger.warn('媒体补齐', `跳过 ${row.file_path}: ${result.error}`);
     return false;
@@ -185,7 +188,7 @@ async function _backfillThumbnails(db) {
       || VIDEO_EXTS.has(String(path.extname(row.file_path)).toLowerCase().slice(1));
     const t = isVideo
       ? (videoPoster.makePoster(row.file_path).path || null)
-      : imageThumb.makeThumbnail(row.file_path);
+      : await mediaExec.makeThumbnail(row.file_path);
     if (t) {
       try { db.run('UPDATE pregnancy_photo SET thumbnail_path = ? WHERE id = ?', [t, row.id]); done += 1; }
       catch (e) { failed += 1; logger.warn('媒体补齐', `缩略图写库失败 ${row.id}: ${e.message}`); }

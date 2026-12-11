@@ -8,6 +8,8 @@ const config = require('../config');
 const logger = require('../logger');
 const { paging } = require('../services/paging');
 const heic = require('../services/heic');
+// 日记插图的 HEIC 转码同样走子进程（见 services/media-exec.js）
+const mediaExec = require('../services/media-exec');
 const { moveFileSync } = require('../services/fs-move');
 // 文件路径锚定：读接口统一走 path-guard（会 realpath 解析软链），不要在本文件再写一份前缀判断
 const pathGuard = require('../services/path-guard');
@@ -147,7 +149,7 @@ router.post('/daily-records/diary-image', uploadDiaryImage, async (req, res) => 
     // 日记插图是孕期隐私：multer 落盘默认 644，收紧到 600（Linux 生效，Windows 静默）
     try { fs.chmodSync(savedPath, 0o600); } catch (e) { /* ignore */ }
     if (heic.isHeicFile(savedPath)) {
-      const conv = await heic.convertToJpeg(savedPath);
+      const conv = await mediaExec.convertHeic(savedPath);
       if (conv.ok) {
         filename = path.basename(conv.jpegPath);
         logger.info('daily-record', `日记插图 HEIC 已转 JPEG: ${path.basename(savedPath)} → ${filename}`);
