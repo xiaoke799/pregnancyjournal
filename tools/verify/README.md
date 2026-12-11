@@ -9,7 +9,7 @@
 ## 快速开始
 
 ```bash
-# 全套（88 套，跑完约 9–14 分钟；项数以运行器末尾汇总为准）
+# 全套（122 套，跑完约 9–14 分钟；项数以运行器末尾汇总为准）
 node tools/verify/run_all_suites.js
 
 # 日常：按本次改动自动选套件（闸门，红则非零退出）—— 改完代码就跑这个
@@ -132,6 +132,36 @@ tools/verify/
 等无头浏览器类脚本 —— 依赖本机装好的 Chrome/Edge，且产出是截图给人看，不适合进自动汇总。
 `wecom/e2e_push_real_server.js` 需要外部先起 smoke 服务，**有意不收**。
 
+**④ 真机（NAS）核查 —— `tools/device/`**（依赖 NAS 在线，同样**有意不进运行器**）
+
+`tools/device/nine_pages.js` = 真机页面目验，覆盖**路由表里的全部 14 页**：
+底部导航九页（首页/记录/统计/日记/相册/产检/饮食/清单/设置）+ 二级与全屏五页
+（运动指南 `#/exercise-guide`、本周变化 `#/weekly-detail`、用药/补充 `#/dose-plan`、
+宫缩计时 `#/contraction-timer`、胎动计数 `#/fetal-movement-counter`）。
+先从真接口取「这一刻的真值」（预产期、孕周、首条日记日期、照片数、产检首条登记日期、用药方案名），
+再逐页渲染核对页面上写的是不是同一份数据；`--shots=<目录>` 同时出 14 张截图存证，
+退出码 0/1/2 分别是全过 / 有失败 / 前置不满足（接口都拿不到就别硬判）。
+判据自测（不联网）：`node tools/device/nine_pages.js --selftest`。
+
+`tools/device/text_clip_scan.js` = 真机「文字被切半截」扫描（14 页 × 多档 CSS 宽度）。
+清单同样是三列（页面名 / 真 hash / 该页唯一根类名），量之前先证明落地；裁切判据排除了
+`position:absolute|fixed` 装饰子节点探出的宽度（首页三个 `.orb` 圆点就曾把 scrollWidth 撑到 526 vs 484）。
+`tools/device/recon.js` 除「库行 ↔ 磁盘文件」还数 `DANGLING_REPORTS`（检查单 → 产检外键悬空，
+合法归属含排期条目 id / `prenatal_checkup` / `custom_checkup`）。
+
+⚠️ **所有逐页脚本的页面清单都不许手抄**：`verify_device_harness` E/F 段把 `width_scan.js` 与
+`text_clip_scan.js` 的清单逐条比对 `router/index.ts`，并对齐根类名；写错一条 hash ⇒ 套件变红。
+（2026-12-09 22:40 与 2026-12-10 00:40 各栽过一次同样的坑，第二次就是因为护栏只盯了第一份脚本。）
+
+⚠️ **页面清单不许手抄**：`verify_device_audit` 会读 `frontend/src/router/index.ts`，
+路由表加一页而工具没加 ⇒ 该套件直接变红。原因是 2026-12-08 之前十几轮报告都写「九页面 9/9」，
+而真实页面有 14 个 —— 手抄的清单漏了五页，报告却一直是绿的。
+
+- 前提：网关会话会拦直连（整站返 200 + 13 字节 `invalid token`），需在 NAS 上起转发器、
+  给 `app.sock` 补 `X-Trim-*` 头；工具只连转发器，**不持有任何凭据**。
+- 为什么不进 `run_all_suites.js`：它要 NAS 在线 + 真库数据，塞进本机回归只会让「代码绿不绿」
+  变成「网线通不通」。本地产物侧的「15 个页面点不崩」由 `shot_all_pages_fuzz.js` 管。
+
 ---
 
 ## 本机（Windows 沙箱）注意事项
@@ -203,12 +233,35 @@ tools/verify/
 
 ---
 
+## 真机接口速查（踩过坑的那几条）
+
+真机 curl 模板、容易记错的参数名、裸数组/包一层的差异，都写在这里 ——
+以前这些散在历次巡检报告里，每轮都要重新试一遍（2026-12-09 起收在这）。
+
+- **模板**：`curl -s --unix-socket /vol1/@appcenter/pregnancyjournal/app.sock
+  -H 'X-Trim-Userid: 1000' -H 'X-Trim-Username: <账号>' -H 'X-Trim-Isadmin: true' http://localhost/api/v1/<path>`
+- **必须带 `pregnancy_id`**：`/dashboard`、`/daily-records`、`/diaries`、`/checkups`、`/checklists`、
+  `/dose-plans`、`/reminders`、`/contractions/sessions`、`/fetal-movements/sessions`。
+- **参数名是 `keyword` 不是 `q`**：`/diet/food-safety/search?keyword=牛奶`。
+- **`data` 是裸数组**（不是 `{list:[...]}`）：`/photos`、`/export/backups`、`/contractions/sessions`、
+  `/fetal-movements/sessions`；`/daily-records` 返回 `data.items`；`/logs` 返回 `data.entries`。
+- **导出**：CSV `/export/csv?pregnancy_id=`；相册 PDF `/export/album-pdf?pregnancy_id=`；原件 `/photos/:id/file`（支持 Range）。
+- **备份/恢复**：`POST /backup`（body `{}`）；`POST /restore`（body `{ dir, restore_code }`）；
+  `POST /restore-latest`（body `{ restore_code }`）；恢复码校验失败返回 **403**（带剩余次数），
+  业务错误一律 HTTP 200 + `{code:1001,...}`。
+- **检查单**：列表 `/checkups/:checkupId/reports`，原件下载 `/checkups/reports/:rowId/download`
+  —— 注意 `:rowId` 是数据库行 id，**不是文件名 stem**（这两个长得像，2026-12-09 曾因此误判一次 404）。
+- **健康检查**在 `/api/health`（不在 `/api/v1` 下）。
+
+---
+
 ## 相关铁律（改代码前先看）
 
 | 场景 | 必须先跑 |
 |---|---|
 | 改前端任意 `.ts` / `.vue` / 动 `api/client.ts` 的类型 | `verify_frontend_types.js`（`vue-tsc --noEmit`；**常驻类型错误会淹没真错误**，必须保持 0 处） |
 | 改前端模板 / 加页面功能 | `verify_template_vars.js`、`verify_render.js`、`verify_record_entrypoints.js`；**改记录页小弹窗**再加 `shot_record_quickmodals.js`（看风格是否与其它类型一致） |
+| 改 `week_range` / 周数单位的展示（`weekText()`、产检页周区间文案） | `verify_week_text.js`（**行为级**：从 `DashboardView.vue` 抽出 `weekText` 本体 eval 后喂 15 组输入，39 项；含「无条件拼周 / 完全不拼 / 只认 `^\d+$`」三条退化反例）+ `verify_render.js` ⑧ 组（静态+反例）。⚠️ 闸门全绿仍可能带着文案回归 —— **装完必须跑** `node tools/device/week_text_probe.js --base=http://<nas>:7799/`（判 `BAD_DOUBLE_WEEK` / `OVER2_WEEK` / `UNIT_LOST`，非零 exit 1）。2026-12-10 F7/F8 两轮都是靠它才看见「15周」变「15」 |
 | 改记录页任何字段的「提交 / 读回 / 备注写入」 | `verify_record_page_functions.js`（真后端端到端：25 类别逐类跑「建/读/部分更新/改/删」+ 写入格式与 remark 语义），再跑 `verify_record_entrypoints.js`（静态：取值域唯一真源、入口齐全） |
 | 改睡眠质量 / 心情 / 其它「多处必须一致」的字面量 | 两套都跑：`verify_record_entrypoints.js`（会红在「全前端只有 format.ts 一处映射」）+ `verify_record_page_functions.js` |
 | 改时间 / 日期显示、`utils/format.ts`、`logger.js`、日记·相册·推送记录的 `_at` 展示 | `probe_timezone_display.js`（`parseServerTime` 三分支 + 三个视图**真实函数**运行时 + 静态断言 + 旧实现反例自检）。SQLite `datetime('now')` 存的是**无时区标记的 UTC**，裸 `dayjs()` 在东八区早 8 小时；⚠️ **`push_log` 的 `pushed_at` 与 `created_at` 都是 `localStamp()` 写的本地时间**（`created_at` 由 `recordPushLog()` 显式传值，从不落到表的 UTC `DEFAULT`），两列都**不能**用 `parseServerTime`；0.0.35 曾误判 `created_at` 为 UTC，让「待推送 / 失败」记录快 8 小时（KI-002） |
@@ -216,10 +269,26 @@ tools/verify/
 | 改检查单合集导出（`export.js` 的 `/export/checkup-reports-pdf`、产检页导出按钮、后端 PDF 依赖） | `verify_checkup_reports_pdf.js`（静态契约 + 两个纯函数真跑 + **真后端导出**）。生成顺序是**先规划页序 → 再生成 → 后拼接**：目录页码、封面孕期信息与统计、总体积防护都出自同一张规划表；老数据 `file_size=0` 靠磁盘 stat 兜底；成功并入的 PDF 原件**不生成占位页**（否则 `copyPages` 会把废弃页对象留在 context，产物级判据是遍历 `/Type /Page` 字典数 === 页面树页数，检测器自带孤立页反例）；PDF 元数据带中文统计串供机读；换页 2→3 页、原件损坏降级各跑一遍。🔴 断言**不能**写 `meta?.a === meta?.b`：导出失败时两边同为 `undefined` 会假绿（本轮真实反例注入实测抓到 3 条）。夹具用两张 JPEG —— 带 alpha 的 PNG 会额外生成 `/SMask`，同样算 `/Subtype /Image`，按图片对象计数会多算 1 |
 | 改单份检查单的存储 / 查看（`routes/checkup.js`、`services/report-meta.js`、产检排期页、`api/checkup.ts`） | `verify_checkup_report_view.js`（元数据真源纯函数真跑 + 源码契约自带反例 + **真后端**：伪 PDF 上传被拒且不落盘、真 PDF/PNG 上传、列表归一字段、预览 inline / 下载 attachment / 不带参数保持老语义、中文名 RFC 5987、mime 投毒、SVG 永不 inline、越界 403、老数据 `file_size=0` 用 stat 兜底）。🔴 缩略图判据**不能**写死 `file_type === 'image'`（库里存的是扩展名，恒假）；`canInline` 只认白名单种类 + 白名单 MIME；归一字段是**读时新增**，不许覆盖 DB 的 `file_type`（迁移护栏直接查表断言 `jpg`） |
 | 改孕期纪念册 / 原始文件包（`export.js` 的两个 `/export/checkup-*`、产检页两个导出按钮、`api/export.ts`） | `verify_checkup_keepsake.js`（章节与 ZIP 路径**纯函数真跑** + 零写入源码契约与反例 + **真后端**：导出前后五张表逐行、磁盘逐文件 sha256 全量比对）。🔴 收录 `checkup_report` **和老版 `checkup_photo`**，旧数据缺列 / `file_size=0` / HEIC 兄弟 `.jpg` / 两种落盘目录一律**读时补齐**，不回写、不移动、不删除；静态零写入扫描必须连**路由调用的 helper** 一起扫（只扫路由体可被绕过，真实反例注入实测过）；空章节不出扉页，页数按预检动态算而不是写死；ZIP 清单写清来源表，文件名里的 `..` 要整段净化；体积超限前端 `over_limit` 必须提前拦，否则隐藏直链会把 1001 的 JSON 存成 `.pdf`；🔴 **两个接口的体积上限必须不同**（纪念册 300MB 要把 PDF 原件读进内存，ZIP 是流式打包 1GB）——沿用同一个上限会让「超限 → 提示去下载原始文件 → 原始文件也超限」变成死胡同，D 段用 `file_size` 虚高 400MB 的**独立 DB 副本**起真后端，验证纪念册返回 1001 JSON 而原始文件包仍是真 ZIP；🔴 候选链 `_ckImageCandidates` **不许因登记原路径失效就早退**（否则恰好漏掉最需要兜底的旧数据），`_ckPrepareSizes` 要把实际打包路径落到 `it._originPath`，让「纪念册显示 / 体积 stat / 原始文件包取回」共用同一份口径 —— A 段纯函数真跑 + C 段夹具（登记 `.heic` 已删、只剩转码 `.jpg` 仍要进 ZIP，清单如实标注「转码副本/缩略图」）；清单逐格净化制表符与换行，防伪造整行；前端除 `over_limit` 外**还要拦 `readable=0`**，E 段独立 DB 副本起真后端证明此时直链返回的是 1001 JSON，不拦就会把 JSON 存成假 `.zip` |
+| 改相册 / 检查单「按孕周分册」导出（`export.js` 的 `_weekKeyOf` / `_weekGroupName` / `_ckWeeklyPlan` / `_mergeCheckupParts` 的 `outStream` 分支） | `e2e_album_weekly_zip.js`、`e2e_checkup_weekly_zip.js`（静态契约 + 反例注入自检 + `check=1` 预检 + **真 ZIP 解包** + 每册 pdf-lib 重新打开验页数/元数据）。两条产物**共用**孕周归一与 4 周一夹口径，改 `_p2` 或 `WEEKS_PER_GROUP` 会同时打红两边；检查单每册要单独 `_ckPlanBook` 重算目录页码，不能从整本截一段；峰值锚在单册靠「合并器 `outStream` 落临时文件 + `store: true`」，改回攒 Buffer 数组会让内存随总册数涨；数据口径是 `checkup_report`（不是纪念册的 `_collectKeepsakeItems`），旧整本路由必须保留 |
+| 改 WebSocket / `server.js` 的全局异常兜底 | `probe_websocket_hardening.js`（静态契约 10 条 + 逐条反例注入 + **真子进程**：畸形 upgrade 目标 / 非 WS 路径 ×20 / `null`·标量·坏 JSON 报文 / 正常 hello 与两种 ping-pong / fnos 401 与 101 / 每一步都查进程存活）。🔴 `upgrade` 与 `message` 是 EventEmitter 回调，Express 的 error handler 一个都拦不到；`server.js` 的 `uncaughtException` 会「补落盘后 `process.exit(1)`」，所以**一条畸形请求就能让整台应用退出**。三条硬口径：解析 `new URL` 自带 try/catch、每条 return 路径都 `rejectUpgrade()` 关 socket（没有第二个 upgrade 监听者，只 return 就是永久挂 fd）、`JSON.parse('null')` 合法要先降成 raw 再读 `.type` |
+| 改备份/恢复/导出时长、`api/client.ts` 超时、`api/export.ts` 长任务封装 | `probe_long_task_timeouts.js`（7 条静态契约逐条反例 + 数值口径真解析 + 心跳真起 express 发请求 + CGI 入口已下线的反向断言）。🔴 口径基准：按孕周分册导出实测 45 张/368MB 约 **250s**，所以长任务 ≥ 300s；`client.ts` 普通请求**仍须 30s**（断网不能干等 10 分钟），只有 `/backup`·`/restore`·`/restore-latest` 显式带 `LONG_TASK_TIMEOUT`；网关 300s 读超时靠服务端 `long-task-keepalive` 心跳顶住（20s 一次，且必须接管 `res.json`）。🔴 2026-12-11：`app/ui/index.cgi` 已随官方移除该方案下线（统一网关直连 `app.sock`），原「前端 === CGI 600s」硬断言改为「包里不得出现 CGI 入口」的反向断言 —— 别把 index.cgi 又捡回来，否则长任务口径会重新分叉成两套。超时拦截器必须把 `ECONNABORTED` 翻成「服务端可能仍在处理，请勿重复操作」—— 否则用户会把还在跑的 `/restore-latest` 再点一次 |
+| 改两个恢复入口「清空哪些表」的语义（`/restore`、`/restore-latest` 里的 `ALL_TABLES` 循环） | `e2e_restore_empty_vs_missing.js`（静态接线 + **真后端** 4 组：空数组 ⇒ 清空、缺键 ⇒ 保留、非数组 ⇒ 保留、`restore-latest` 同口径）。🔴 「键在但为空」与「键不在」必须是两件事：旧实现只看 `rows.length`，把空表当缺表跳过 —— 有 `pregnancy` 外键的 13 张子表被级联清空，没有外键的 7 张（`checkup_report` / `checkup_photo` / `lab_result` / `contraction_session` …）却原样留着；「恢复成功」之后既不是备份状态也不是恢复前状态，还会造出 `checkup_id` 指向已不存在产检的悬空行（界面看不到，检查单合集导出会带上）。反向验证过：把 `DELETE` 改回 `if (rows.length > 0)`，这套当场红 5 条 |
+| 改 `tools/verify/rules.js` 的规则表 / 新增后端模块 | `verify_rule_coverage.js`（56 个后端源文件逐个 `pick()` 断言被命中、规则里引用的套件名真实存在、假路径反向自检、四条关键映射钉死、`boundary` 正则命中自证）。🔴 故意**不做** `.*` 式 catch-all：一条兜底规则就能让「覆盖率」永远绿，而「跑的是不相干套件」比「没覆盖」更危险。新增文件没挂钩 ⇒ 这套红，逼你决定它该由谁守。历史上 `boundary` 规则把 `$` 锚在整个分组末尾，`services/(paging|gestational-calculator)` 分支从未生效过 —— 写着 ≠ 生效 |
+| 改导出落点的白名单 / ACL 校验（`_exportAllowedRoots`、`_backupSearchRoots`、`services/export-write-gate.js`） | `verify_export_write_gate.js` + `e2e_export_dir.js`、`e2e_restore_dirs.js`。🔴 官方 FAQ 要求「只接受 `/vol*` 下的绝对路径，**再限制到应用已获授权、且当前用户有权访问的目录**」；写侧闸门三条分支里，「开放 API 查不到」必须**放行**（非 fnOS / socket 不通时不能把导出整体废掉），只有明确 `writable=false` 才拒；对**尚不存在**的目标目录要查它**最近已存在祖先**的 ACL（拿目标本身去问，系统只认真实路径，必回不可写） |
+| 改分册导出的临时目录 / 断连处理 / `res.on('close')` | `probe_export_abort.js`（两条分册路由各 7 条静态契约逐条反例 + **真子进程**：12 个孕周=12 本册、收到响应头即断开，preload 计数实际开了几本册）+ `e2e_album_weekly_zip.js`、`e2e_checkup_weekly_zip.js`。🔴 只 cleanup 不置 `aborted`，服务端会白烧掉剩余 N-1 本册；判据是 `!res.writableFinished`（正常完成不误判），且必须先 `destroy()` 正在写的流再删目录（Windows 句柄没关时 `rmSync` 会留残骸）。循环里 `archive.abort()` + `return`，catch 里 `aborted` 直接返回并留一条可观测日志 —— 别把客户端 EPIPE 记成导出失败 |
+| 改到点提醒 / 推送夹具的时钟 | `verify_dose_push.js` + `verify_harness_discipline.js`（R9-fixed-clock）。🔴 夹具写死「还没到点」的 `23:00`，而引擎 `CATCHUP_WINDOW_MIN=180` ⇒ 本机 23:00~次日 02:00 跑全量 CI 时它变成「已到点可补推」，套件自己假红。参考时钟必须是固定 `new Date(YYYY, M, D, h, m)`，不许用本机 `new Date()`；断言一条都不放宽 |
+| 改 `/storage-info`、授权目录诊断、鉴权分档 | `probe_storage_info_diag.js`（6 条静态契约逐条反例 + **fnos 真服务**三种身份：匿名 401 / 普通成员 `diag=null` 且响应体搜不到 `trim_env`·`app_dir_entries`·`pid`·`uid` 等 9 类指纹 / 管理员 diag 完整）+ `e2e_export_dir.js`、`verify_admin_gate.js`。🔴 挂 `verifyAuth` 不够 —— 网关已认证的家庭成员照样能拿环境指纹，必须按 `is_admin` 分档；普通成员的日常字段一个都不能少，前端 `v-if="diag"` 保证 null 时收起排查区而不是白屏 |
+| 改月子（产后 42 天）记录 / 倒计时 / `routes/postpartum.js`、`PostpartumView.vue`、`api/postpartum.ts` | `verify_postpartum.js`（**真后端**：分娩当天算第 1 天、42 天倒计时、一天一条 upsert 覆盖而非新增、未来/分娩前日期拦截、字段越界不落库、两份档案互不串数据、备份白名单含新表新列；断言器自带「会红」自检） |
 | 改前后端接口 | `verify_api_contracts.js`、`verify_upload_field_names.js` |
 | 动用药/补充方案、打卡、到点提醒 | `verify_dose_rules.js`（**纯函数 17 项**：7 天节奏串正反例，专防"静默错判该不该吃"；自带 `TZ=Asia/Shanghai`）+ `verify_dose_plan.js`（真后端：建/校验/孕周·日期·频率约束/打卡幂等/撤销/停用/删连带）+ `verify_dose_push.js`（到点只推该推的、**打卡后当天不再推**、开关生效、日志可机读） |
 | 动产检排期 json 的 id / 改 pregnancy·schedule_dates·custom_checkup·reminder 四表 | `probe_push_schedule_impact.js` |
 | 改 `saveDb` / 落盘逻辑 | `t9_verify_db_fixes.js`、`verify_db_persist.js`、`probe_write_durability.js`（**D1 端到端层**：真后端四类业务路径 → SIGKILL 硬杀 → 重启读库 + 叠加写入不盖回）、`verify_write_persist.js`（**D1 单元层**：事务时序语义 + 打桩删 markDirty 的源码级反例）、`probe_async_save_race.js` |
+| 改结构迁移 / `SCHEMA_VERSION` / `cmd/upgrade_init` | `probe_schema_version.js`（静态契约 + 真跑 `initDb` 三场景：老库版本推进、降级库报未就绪、全新库写版本；两个摘语句反例）。**回落口径**：迁移失败绝不推进 `user_version`；`upgrade_init` 只复制快照、不动原库 |
+| 改 `server.js` 启动流程 / 落盘 fsync / 自动备份 | `probe_data_safety.js`（fsync 静态契约 + 真跑 `initDb` 验每日备份幂等/保留 7 份/不碰 `backup_*` + **真起两个进程**验第二个被拒、崩溃残留锁能接管 + **恢复码闸门**：没设码/错码/改码不带旧码一律 403 且库里零写入、错码不许覆盖已有记录）。🔴 单实例锁必须在 `initDb()` 之前：`initDb` 末尾会 `saveDb()`，晚一步就会用旧快照盖掉对方的新数据。🔴 闸门断言不能只看 403：先删后写再回滚也能返回 403，必须回头查数据 |
+| 改 `server.js` 路由挂载 / 任何 `routes/*.js` | `probe_route_load_fail.js`（**故意弄坏一个路由文件**再真起服务：health 必须 `degraded` + `routes_failed=1`，坏掉那块 404 是 JSON 信封，别的模块照常 200）。🔴 路由是逐个 try/catch 挂的，一个语法错只让**那一整块功能消失**、进程照常 200 —— 2026-12-07 真实踩到（`restore-code` 语法错 ⇒ 备份/恢复/导出整块 404，服务看着一切正常） |
+| 改 `services/data-perms.js` / 启动期数据目录权限 | `probe_data_perms.js`（真建目录树、真 `chmod`、**真读回 `stat.mode`**：子目录 0700、**根目录也 0700**、文件 0600、符号链接目标不被改动、同版本跳过、换版本重扫、失败项被统计且 marker 为 `版本:partial`）。Windows 上自动转交 WSL 跑（本机 `wsl` 不在 PATH，用 `C:\Windows\System32\wsl.exe`），无 WSL 时 SKIP 不阻塞。🔴 这段迁移写了大半年却**从未被真正断言过** —— Windows 上一直 early-return；首跑即抓到真 bug：根目录没被归一（775 保持）。🔴 看门狗别只看 `failed` 计数，要读回 mode：`chmod` 在 root 下「成功」不等于权限真的变了 |
 | 改配色 / 主题令牌 | `audit_checkup_colors.py` 等 5 个配色审查脚本 + `_check_chart_ink.py` |
 | 改 `cmd/upgrade_init` | `test_upgrade_init.sh` |
+| 改打包脚本 / 签名包（`build.ps1` / `fix_fpk_modes.js`） | `verify_fpk_integrity.js`（签名后不许改包：静态断言 `-FixModes` 守卫存在 + 解包逐项比对 `checksums.json` 与实际文件必须 0 处不符 + 两个反例）。2026-12-05 事故：签名后跑权限修正重压了 `app.tgz` 却没更新清单 ⇒ 开发者中心拒收，而构建/解包验证全绿 |
 | **发版 / 改版本号 / 改 `manifest`** | `verify_pkg_versions.js`（manifest 之外的 3 处：frontend / server 的 `package.json` + `package-lock.json` 的两处自指版本）。**改完 `manifest` 必须 `cd frontend && npm run build`**（版本号被 `vite.config.ts` 的 define 烤进产物，不重建 ⇒ 包里还是旧号）；打包前 `build.ps1` Step1 会再跑一遍同一份判定（fail-closed） |
+

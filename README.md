@@ -2,7 +2,7 @@
 
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-FnOS%20x86--64%20%2F%20ARM64-8c8c8c.svg)](https://www.fnos.com/)
-[![Version](https://img.shields.io/badge/version-0.0.36-green.svg)](manifest)
+[![Version](https://img.shields.io/badge/version-0.0.38-green.svg)](manifest)
 
 > 飞牛 OS 原生应用 · 数据 100% 本地存储 · 零上云
 >
@@ -35,9 +35,9 @@
 
 ### 安装方式 / Installation
 
-从 [Releases](https://github.com/xiaoke799/pregnancyjournal/releases) 页面下载 `pregnancyjournal_v0.0.36.fpk`（约 13.0MB，以 Releases 页最新版为准），然后在飞牛 OS 的「应用中心 → 手动安装」中上传即可。
+从 [Releases](https://github.com/xiaoke799/pregnancyjournal/releases) 页面下载 `pregnancyjournal_v0.0.38.fpk`（**以 Releases 页最新版为准**；包体积随版本变化，不在此写死），然后在飞牛 OS 的「应用中心 → 手动安装」中上传即可。**只上传正式签名包，不要下载带 `.nosign` 后缀的文件。**
 
-Download `pregnancyjournal_v0.0.36.fpk` (≈13.0MB; always grab the latest on the Releases page) from [Releases](https://github.com/xiaoke799/pregnancyjournal/releases), then upload it in FnOS App Center via Manual Install.
+Download `pregnancyjournal_v0.0.38.fpk` from [Releases](https://github.com/xiaoke799/pregnancyjournal/releases) (always use the newest release; package size varies by version), then upload it in FnOS App Center via Manual Install. **Use only the signed package — never a `.nosign` build.**
 
 > 应用依赖已完整内置在安装包中，安装后无需联网下载任何组件。
 > All dependencies are bundled in the package — no network download needed after install.
@@ -60,7 +60,7 @@ Download `pregnancyjournal_v0.0.36.fpk` (≈13.0MB; always grab the latest on th
 | 🏷️ 日历标签 | 日历视图自定义标签标记 / Custom calendar tags & labels |
 | 🔔 提醒推送 | 产检、补充剂、自定义提醒 / Checkup, supplement & custom reminders |
 | 📊 数据看板 | 综合统计仪表盘 / Dashboard with comprehensive stats |
-| 📤 数据导出 | 备份与恢复、PDF导出 / Backup, restore & PDF export |
+| 📤 数据导出 | 备份与恢复（恢复需先设恢复码）、PDF导出 / Backup, restore (restore code required) & PDF export |
 | 🔗 企业微信 | 消息推送集成 / WeCom message integration |
 
 ---
@@ -201,7 +201,7 @@ fnpack build --directory <组装好的 stage 目录>
 
 ### 回归测试 / Regression Tests
 
-仓库自带一套端到端回归与核查脚本（**88 套**），位于 `tools/verify/`：
+仓库自带一套端到端回归与核查脚本（**122 套**），位于 `tools/verify/`：
 
 ```bash
 node tools/verify/run_all_suites.js              # 全套，约 6–10 分钟
@@ -226,6 +226,9 @@ node tools/verify/gate.js                        # 日常门禁：按本次改�
 - [**仓库工作流**](docs/workflow.md) / Repo workflow —— 规则怎么长、闸门怎么跑、发版怎么卡
 - [**仓库自动化**](docs/workflow-automation.md) / Automation —— PR 自动审查、自动合并、issue 自动回复
 - [issue 关闭话术](docs/issue-replies.md) / Issue closing replies —— 关闭前该说什么、什么情况不该关
+- [**参与贡献**](CONTRIBUTING.md) / Contributing —— 外部贡献者怎么进来、PR 要交什么证据
+- [行为准则](CODE_OF_CONDUCT.md) / Code of Conduct
+- [安全政策](SECURITY.md) / Security policy —— 🔴 报漏洞走私有渠道，**不要开公开 issue**
 - [**协作入口**](AGENTS.md) / Agent & contributor entry —— 改代码前先看这个
 - [**代码规范**](docs/code-standards.md) / Code standards（每条挂可执行护栏）
 - [**错题本**](LESSONS.md) / Lessons learned（带 Seen 次数，到 3 次转正）
@@ -271,3 +274,4 @@ Author: xiaoke799
 Homepage: https://github.com/xiaoke799/pregnancyjournal
 
 Acknowledgment: This project is an open-source learning initiative. All code is independently written.
+
