@@ -3,6 +3,7 @@ const path = require('path');
 const fs = require('fs');
 
 const SERVER_DIR = require('./_env').SERVER_DIR;
+const ROOT = path.resolve(SERVER_DIR, '../../..'); // SERVER_DIR = <repo>/app/server/node
 const BASE = require('./_env').TMP;
 const TMP = path.join(BASE, 'tmp_q');
 fs.rmSync(TMP, { recursive: true, force: true });
@@ -88,6 +89,18 @@ console.log('=== Q4：#17 第二次调用仍未落标记（证明「下次会重
   ok(!fs.existsSync(MARKER), '第二次调用依然尝试（未落标记 ⇒ 没有被 early-return 跳过）');
 }
 
+console.log('=== Q4b：复制失败时同样不许落标记（否则那批文件永久丢）===');
+seedLegacy();
+{
+  // 目标里放一个与源目录同名的**文件**，挡住 mkdir('uploads') ⇒ 复制必然失败。
+  // 原来单文件/单目录失败被 catch 吞掉，调用方照样落标记 ⇒ 下次启动不再重试，
+  // 没搬过去的照片就永远停在即将被覆盖的安装目录里。
+  fs.writeFileSync(path.join(TARGET, 'uploads'), 'blocker');
+  migrateStorage({ queryAll: () => [], run: () => {} });
+  ok(!fs.existsSync(MARKER), '【关键】有复制失败 → 不写标记（下次启动重试）');
+  ok(exists('myphoto.jpg'), '其余文件照常复制（失败只影响标记）');
+}
+
 console.log('=== Q5：改写成功后第二次调用应直接跳过（幂等）===');
 seedLegacy();
 {
@@ -97,6 +110,46 @@ seedLegacy();
   fs.unlinkSync(path.join(TARGET, 'myphoto.jpg'));  // 手工删掉，验证第二次不会再复制
   migrateStorage({ queryAll: () => [], run: () => {} });
   ok(!fs.existsSync(path.join(TARGET, 'myphoto.jpg')), '已迁移过 → 直接跳过，不再复制');
+}
+
+console.log('=== Q6：卸载「删除数据」必须先验路径 ===');
+{
+  const un = fs.readFileSync(path.join(SERVER_DIR, '../../cmd/uninstall_callback'), 'utf8');
+  const iGuard = un.indexOf('拒绝删除用户数据');
+  const iGuard2 = un.indexOf('不像本应用目录，拒绝删除');
+  const iRm = un.indexOf('rm -rf "${TRIM_PKGVAR}"');
+  ok(iGuard > 0 && iGuard2 > 0, '有两道路径校验（空/根路径、必须含应用名）');
+  ok(iRm > iGuard && iRm > iGuard2, '删除语句必须在校验之后执行');
+  ok(/wizard_data_action/.test(un) && /\bkeep\b/.test(un), '保留分支仍在（默认不删）');
+  // 反例：把两段守卫摘掉，顺序断言必须变红
+  const stripped = un.replace(/拒绝删除用户数据[\s\S]*?fi/, '').replace(/不像本应用目录，拒绝删除[\s\S]*?;;/, '');
+  const sRm = stripped.indexOf('rm -rf "${TRIM_PKGVAR}"');
+  const sGuard = stripped.indexOf('拒绝删除用户数据');
+  ok(!(sGuard > 0 && iRm > sGuard), '反例：摘掉守卫后「删除在检查之后」确实不成立');
+}
+
+console.log('=== Q7：cmd/* 与 app/cmd/* 两份钩子副本必须逐字节一致 ===');
+{
+  // 打包取 app/cmd，仓库根 cmd 用于手工验证与文档；两份是**物理副本**。
+  // 没有这条时它们会静默漂移：改了一处漏了另一处，测试跑的是 A、设备上装的是 B，
+  // 偏差只在「升级丢数据」时才暴露（与 L-043 同源：护栏只覆盖一半，就等于没覆盖）。
+  const rootCmd = path.join(ROOT, 'cmd');
+  const appCmd = path.join(ROOT, 'app/cmd');
+  const names = fs.readdirSync(rootCmd).filter((n) => !n.startsWith('.'));
+  let drift = [];
+  for (const n of names) {
+    const a = path.join(appCmd, n);
+    const b = path.join(rootCmd, n);
+    if (!fs.existsSync(a)) { drift.push(`${n}(缺 app/cmd 副本)`); continue; }
+    if (!fs.readFileSync(a).equals(fs.readFileSync(b))) drift.push(n);
+  }
+  ok(drift.length === 0, `${names.length} 个钩子脚本两份副本逐字节一致`,
+    drift.length ? `不一致：${drift.join(', ')}` : `${names.length} 个`);
+  // 反例：真改一个字节，比较必须能看出来（防止 equals 写反/路径指错）
+  const sample = path.join(rootCmd, names[0]);
+  const buf = fs.readFileSync(sample);
+  const tampered = Buffer.concat([buf, Buffer.from('\n# drift\n')]);
+  ok(!tampered.equals(buf), '反例：多一行注释就能被这条检查发现');
 }
 
 console.log('');

@@ -100,6 +100,51 @@ check(
 );
 
 // ==========================================================================
+console.log('\n########## G. 每个 <n-*> 组件都必须在本文件具名导入 ##########');
+// ==========================================================================
+// 【为什么需要】2026-12-08 首屏优化时发现：`main.ts` 原本有 `import naive from 'naive-ui'`
+// + `app.use(naive)` 全量注册，把 naive-ui 整个塞进首屏（入口 chunk 1.6MB / gzip 442KB）。
+// 移除后首屏降到 148KB gzip，但**必须逐文件保证组件都具名导入了** ——
+// 否则运行时 `resolveComponent` 找不到，组件静默不渲染（不是报错，是那块 UI 直接消失）。
+//
+// 🔴 真实缺口：`SettingsView.vue` 用了 `<n-time-picker>` 却没导入 `NTimePicker`，
+//    一直靠全量注册兜着。`verify_render.js` 抓不到它 —— 页面整体渲染成功，
+//    只是那一小块控件没了。静态对账是唯一能钉住这类问题的手段。
+//
+// 判据：模板里出现的 `<n-xxx-yyy>` ⇒ 本文件的 `<script setup>` 必须出现 `N` + PascalCase。
+const missingImports = [];
+for (const f of files) {
+  const src = fs.readFileSync(f, 'utf8');
+  const used = [...new Set([...src.matchAll(/<n-([a-z][a-z0-9-]*)/g)].map((m) => m[1]))];
+  if (!used.length) continue;
+  const need = used.map((u) => 'N' + u.split('-').map((x) => x[0].toUpperCase() + x.slice(1)).join(''));
+  // 只认 import 语句里的名字，避免把模板里的字符串/注释误当导入
+  const importBlock = [...src.matchAll(/import\s*\{([^}]*)\}\s*from\s*['"]naive-ui['"]/g)]
+    .map((m) => m[1]).join(',');
+  const imported = new Set([...importBlock.matchAll(/\b(N[A-Z][A-Za-z0-9]*)\b/g)].map((m) => m[1]));
+  for (const n of need) {
+    if (!imported.has(n)) {
+      missingImports.push(`${path.relative(env.REPO, f)}: <n-${used[need.indexOf(n)]}> 缺 ${n}`);
+    }
+  }
+}
+check(
+  `所有用到的 naive-ui 组件都已具名导入（${files.length} 个 .vue）`,
+  missingImports.length === 0,
+  missingImports.join('; ')
+);
+
+// 反例自检：证明这段扫描真的有区分度（否则"全绿"可能只是没扫到东西）
+{
+  const fake = '<template><n-time-picker v-model:value="t" /></template>\n'
+    + "<script setup>\nimport { NButton } from 'naive-ui'\n</script>";
+  const used = [...fake.matchAll(/<n-([a-z][a-z0-9-]*)/g)].map((m) => m[1]);
+  const block = [...fake.matchAll(/import\s*\{([^}]*)\}\s*from\s*['"]naive-ui['"]/g)].map((m) => m[1]).join(',');
+  const got = new Set([...block.matchAll(/\b(N[A-Z][A-Za-z0-9]*)\b/g)].map((m) => m[1]));
+  check('[反例] 用了 n-time-picker 但只导入 NButton 能被抓到',
+    used.length === 1 && !got.has('NTimePicker'));
+}
+
 console.log('\n########## C. 反例自检（护栏必须有区分度）##########');
 // ==========================================================================
 const bad = '<n-radio-group v-model="boostCat" size="small">';

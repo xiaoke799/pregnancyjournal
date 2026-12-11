@@ -33,6 +33,12 @@ const T = path.join(env.TMP, LABEL + '-run');
 fs.mkdirSync(OUT, { recursive: true });
 fs.mkdirSync(T, { recursive: true });
 
+// 🔴 2026-12-08：本套件原来把 `_tmp_fuzz_<page>.html` 直接写进 `app/ui/`（打进包、
+//    还会让「UI产物孤儿」判红；进程被看门狗/外壳杀掉时来不及 unlink 就永久残留）。
+//    现在给静态服务一份**临时镜像**：只读 app/ui，所有变体都落在 T 里。
+const UI_SERVE = path.join(T, 'ui-serve');
+fs.cpSync(UI_DIR, UI_SERVE, { recursive: true });
+
 const serverEnv = {
   ...process.env,
   APP_MODE: 'dev',
@@ -45,7 +51,7 @@ const serverEnv = {
   BACKUPS_DIR: path.join(T, 'backups'),
   DATA_DIR: T,
   LOG_DIR: path.join(T, 'logs'),
-  STATIC_DIR: UI_DIR,
+  STATIC_DIR: UI_SERVE,
 };
 
 function req(method, urlPath, { headers = {}, body = null } = {}) {
@@ -252,12 +258,12 @@ const PROBE = `
 
   const browser = findBrowser();
   if (!browser) { console.log('找不到 Edge/Chrome'); cleanup(); process.exit(2); }
-  const html = fs.readFileSync(path.join(UI_DIR, 'index.html'), 'utf-8');
+  const html = fs.readFileSync(path.join(UI_SERVE, 'index.html'), 'utf-8');
   const profile = path.join(T, 'edge-profile');
 
   async function runPage(p) {
     const name = `_tmp_fuzz_${p.key}.html`;
-    const variant = path.join(UI_DIR, name);
+    const variant = path.join(UI_SERVE, name);
     fs.writeFileSync(variant, html.replace('</body>', PROBE + '</body>'), 'utf-8');
     const url = `http://127.0.0.1:${PORT}${GW}/${name}#/${p.hash}`;
     const args = [
@@ -310,6 +316,15 @@ const PROBE = `
 
   fs.writeFileSync(path.join(OUT, LABEL + '.json'), JSON.stringify(results, null, 2), 'utf-8');
   console.log('\n明细: ' + path.join(OUT, LABEL + '.json'));
+
+  // 护栏：本套件绝不允许再往 app/ui 写任何东西（否则会进包、并让「UI产物孤儿」判红）
+  const leaked = fs.readdirSync(UI_DIR).filter((f) => f.startsWith('_tmp_fuzz_'));
+  if (leaked.length) {
+    fail++;
+    console.log('\n【产物卫生】 ✘ app/ui 里残留临时变体: ' + leaked.join(', '));
+  } else {
+    console.log('\n【产物卫生】 ✔ app/ui 未被写入');
+  }
   const total = PAGES.filter((x) => !only || x.key === only).length;
   const noResult = results.filter((r) => r.error === 'no-result').length;
   // ⚠️ 必须写成「N 通过 / M 失败」：run_all_suites 靠这个正则统计；

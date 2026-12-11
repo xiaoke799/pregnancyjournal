@@ -27,6 +27,7 @@ const GW = '/app/pregnancyjournal';
 const LABEL = 'plan-flow';
 const OUT = path.join(env.TMP, LABEL);
 const T = path.join(env.TMP, LABEL + '-run');
+const UI_SERVE = require('./_ui_mirror').makeUiServe(T, UI_DIR);
 
 fs.mkdirSync(OUT, { recursive: true });
 fs.mkdirSync(T, { recursive: true });
@@ -43,7 +44,7 @@ const serverEnv = {
   BACKUPS_DIR: path.join(T, 'backups'),
   DATA_DIR: T,
   LOG_DIR: path.join(T, 'logs'),
-  STATIC_DIR: UI_DIR,
+  STATIC_DIR: UI_SERVE,
 };
 
 function req(method, urlPath, { headers = {}, body = null } = {}) {
@@ -210,8 +211,8 @@ const PROBE = `
   const browser = findBrowser();
   if (!browser) { console.log('找不到 Edge/Chrome'); cleanup(); process.exit(2); }
 
-  const variant = path.join(UI_DIR, '_tmp_plan.html');
-  const html = fs.readFileSync(path.join(UI_DIR, 'index.html'), 'utf-8');
+  const variant = path.join(UI_SERVE, '_tmp_plan.html');
+  const html = fs.readFileSync(path.join(UI_SERVE, 'index.html'), 'utf-8');
   fs.writeFileSync(variant, html.replace('</body>', PROBE + '</body>'), 'utf-8');
 
   const profile = path.join(T, 'edge-profile');

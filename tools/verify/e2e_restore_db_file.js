@@ -77,6 +77,14 @@ function check(name, cond, extra) {
     await sleep(500);
   }
 
+  // 🔴 2026-12-07：/export/restore-db 这类「会覆盖整库」的接口改成恢复码闸门，
+  //    没设码一律 403。先设测试码，payload 里带上它（别改成绕过闸门）。
+  const RESTORE_CODE = 'vtest1234';
+  {
+    const arm = await req('POST', '/api/v1/restore-code', { code: RESTORE_CODE });
+    if (!(arm.json && arm.json.code === 0)) { console.error('设置恢复码失败:', arm.raw); process.exit(2); }
+  }
+
   try {
     const p = await req('POST', '/api/v1/pregnancies', { last_period_date: '2026-01-01', baby_name: '整库恢复测试' });
     const pid = p.json && p.json.data && p.json.data.id;
@@ -103,7 +111,7 @@ function check(name, cond, extra) {
       JSON.stringify(((now.json && now.json.data) || {}).note));
 
     console.log('\n########## 4. 用整库备份恢复 ##########');
-    const rs = await req('POST', '/api/v1/export/restore-db', { backup_path: bkPath });
+    const rs = await req('POST', '/api/v1/export/restore-db', { backup_path: bkPath, restore_code: RESTORE_CODE });
     check('恢复接口返回成功', rs.json && rs.json.code === 0, JSON.stringify(rs.json && rs.json.message));
 
     console.log('\n########## 5. 立即验证（恢复应马上生效，不需重启）##########');
@@ -131,7 +139,7 @@ function check(name, cond, extra) {
     console.log('\n########## 7. 恢复一个非法文件（应失败且回滚）##########');
     const junk = path.join(T, 'backups', 'backup_20990101-000000.db');
     fs.writeFileSync(junk, Buffer.from('这不是一个 SQLite 文件'));
-    const bad = await req('POST', '/api/v1/export/restore-db', { backup_path: junk });
+    const bad = await req('POST', '/api/v1/export/restore-db', { backup_path: junk, restore_code: RESTORE_CODE });
     check('非法备份文件被拒绝', !!(bad.json && bad.json.code === 1001), JSON.stringify(bad.json && bad.json.message));
     const r3 = await req('GET', `/api/v1/daily-records/${DATE}?pregnancy_id=${pid}`);
     const d3 = (r3.json && r3.json.data) || {};

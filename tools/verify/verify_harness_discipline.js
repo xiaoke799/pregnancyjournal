@@ -147,6 +147,58 @@ const RULES = [
       /没有谎报成功/.test(src)
     ),
   },
+  {
+    id: 'R9-fixed-clock',
+    // 2026-12-06：全量 CI 在本机 23:10 跑到 verify_dose_push 时红灯「收到 1 条推送 → 实际 2 条」。
+    // 夹具把「还没到点」写死成 23:00，而 CATCHUP_WINDOW_MIN=180 ⇒ 23:00~次日 02:00
+    // 之间它变成「已到点可补推」。产品没坏，是护栏被本机时钟绊倒（CS-27 的时钟版）。
+    desc: '到点提醒类夹具必须用固定参考时钟，不许拿本机 new Date() 当 now',
+    applies: (rel) => /^tools\/verify\/.*(?:dose|push|scheduler).*\.js$/.test(rel),
+    bad: (_rel, src) => {
+      const code = codeLines(src).join('\n');
+      if (!/doseReminderTick\s*\(/.test(code)) return false;   // 只钉真的调调度器的夹具
+      if (/const\s+now\s*=\s*new Date\(\s*\)/.test(code)) return true;
+      return !/const\s+now\s*=\s*new Date\(\s*20\d\d\s*,/.test(code);
+    },
+  },
+  {
+    id: 'R8-push-dynamic-port',
+    // 2026-12-06：飞书套件固定 39140，被本机 WorkBuddy 守护进程占用后
+    // `Unhandled 'error' event` 直接退出，连「N 通过 / M 失败」汇总行都没有 ⇒ 长期假红。
+    // 只钉这 5 个已改造的推送套件：其余 7 个脚本的端口要通过 PJ_TCP_PORT 传给
+    // 子进程并 waitPort() 探测，不能简单 listen(0)（存量不追，但新增固定端口不鼓励）。
+    desc: '推送套件必须 listen(0) + 运行时取端口（固定端口被占用会连汇总行都打不出）',
+    applies: (rel) => [
+      'tools/verify/wecom/test_feishu_push.js',
+      'tools/verify/wecom/test_dingtalk_push.js',
+      'tools/verify/wecom/test_bark_push.js',
+      'tools/verify/wecom/test_wecom_push.js',
+      'tools/verify/wecom/test_wecom_scheduler.js',
+    ].includes(rel),
+    bad: (_rel, src) => {
+      const code = codeLines(src).join('\n');
+      return !/mock\.listen\(\s*0\s*,/.test(code) ||
+        /\.listen\(\s*\d{4,5}\s*,/.test(code) ||
+        /\bconst\s+(?:MOCK_)?PORT\s*=\s*\d{4,5}\s*;/.test(code);
+    },
+  },
+  {
+    id: 'R10-comment-poison',
+    // 2026-12-07：export.js 的一条行注释写了「developer.fnnas.com/api/authorization」后面直接跟
+    // 一个星号，于是 `src.replace(/\/\*[\s\S]*?\*\//g, '')` 把那个斜杠加星号当成块注释开头，
+    // **一路吞掉后面的真代码**（连 `function verifyAuth` 都没了，直到下一个块注释结束符才收住）。
+    // 后果有两个，而且方向相反：
+    //   · 正向断言（"必须出现 X"）→ 假红，比如 t14 报「verifyAuth 没有 401 分支」；
+    //   · 反向断言（"不许出现 X"）→ **假绿**，检查看着通过，其实那段代码根本没被读到。
+    // 所以不能只在某条断言上打补丁：行注释里不许出现那个两字符组合。
+    // 真需要在注释里写它时，写成「斜杠 + 反斜杠 + 星号」，肉眼一样能读，剥离逻辑不会误判。
+    desc: '行注释里不许出现「斜杠+星号」（会让基于正则的注释剥离吞掉真代码：正向假红、反向假绿）',
+    applies: (rel) => /^(app\/server\/node\/|tools\/)/.test(rel) && /\.js$/.test(rel),
+    bad: (_rel, src) => stripExempt(src).split('\n').some((l) => {
+      const t = l.trim();
+      return t.startsWith('//') && t.includes('/' + '*');
+    }),
+  },
 ];
 
 function analyze(rel, src, rules = RULES) {
@@ -263,10 +315,51 @@ for (const f of files) {
 }
 ok(`全部脚本符合纪律（违规文件 ${dirty} 个）`, dirty === 0, `违规 ${dirty} 个`);
 
+// 【A1】R10 还要覆盖后端源码：注释毒化真正咬到的是 export.js / server.js 这种被静态断言
+// 反复读取的文件，而【A】只扫 tools/。这里只跑 R10 一条，不把「护栏纪律」的其它规则
+// 用到业务代码上（那些规则的口径本来就不一样）。
+const backendFiles = [];
+collectScripts(path.join(REPO, 'app', 'server', 'node'), 'app/server/node', backendFiles);
+const poisonRule = RULES.find((r) => r.id === 'R10-comment-poison');
+const poisoned = backendFiles.filter((f) => poisonRule.bad(f.rel, fs.readFileSync(f.abs, 'utf8')));
+for (const f of poisoned) console.log(`  🔴 ${f.rel}：R10-comment-poison（注释里的斜杠+星号会吞掉真代码）`);
+ok(`后端源码没有注释毒化（扫描 ${backendFiles.length} 个文件）`, poisoned.length === 0, poisoned.map((f) => f.rel));
+
 // 正向：别让「一个文件都没扫到」也全绿（L-022 空输入判通过）。
 ok('确实扫到了脚本（不是空输入假绿）', files.length >= 50, `实际 ${files.length} 个`);
 ok('bash 真源文件在扫描范围内', files.some((f) => f.rel === 'tools/verify/_env.js'));
 ok('命令端到端脚本在扫描范围内', files.some((f) => f.rel === 'tools/ci/e2e-command.js'));
+
+// ---------------------------------------------------------------------------
+// 【A1.5】套数口径：`run_all_suites.js` 里 SUITES 的条数，必须等于三份文档里写死的套数。
+//   漂移史：88 → 99 → 100 → 101 → 102，每加一套都漏改其中一处，而漏改**没有代价**，
+//   于是「README 说 100 套，实际 102 套」这种假信息可以一直挂着 —— 数字一旦没人守，
+//   读者就只能不信它。这里把写死数字的句子逐条对上实际条数；
+//   句子被改写导致匹配不到**也算红**（宁可逼人来改这一行正则，也不要悄悄放过）。
+// ---------------------------------------------------------------------------
+console.log('\n【A1.5】套数口径（文档里的数字 vs SUITES 实际条数）');
+const suiteSrc = fs.readFileSync(path.join(VERIFY_DIR, 'run_all_suites.js'), 'utf8');
+const suiteBlock = (suiteSrc.match(/const SUITES\s*=\s*\[[\s\S]*?\n\];/) || [''])[0];
+const declared = (suiteBlock.match(/^\s*\[path\.join/gm) || []).length;
+ok('SUITES 块解析成功（不是空输入假绿）', declared >= 50, `解析到 ${declared} 套`);
+
+// 第 3 项是「这句在说套数」的人话，报红时直接告诉人该去改哪句
+const COUNT_CLAIMS = [
+  ['README.md', /端到端回归与核查脚本（\*\*(\d+) 套\*\*）/, 'README 的「仓库自带一套端到端回归与核查脚本（N 套）」'],
+  ['tools/verify/README.md', /# 全套（(\d+) 套/, '本目录 README 的「# 全套（N 套」'],
+  ['docs/workflow.md', /(\d+) 套回归很强/, 'workflow 的「N 套回归很强，但跑不跑全凭人记得」'],
+  ['docs/workflow.md', /全量 (\d+) 套/, 'workflow 的「全量 N 套有意不进 CI」'],
+  ['docs/workflow.md', /\u2502 (\d+) 套 \+ gate\.js/, 'workflow 结构图里的「N 套 + gate.js」'],
+];
+for (const [rel, rx, label] of COUNT_CLAIMS) {
+  const src = fs.readFileSync(path.join(REPO, rel), 'utf8');
+  const m = src.match(rx);
+  if (!m) {
+    ok(`[套数] ${label}`, false, '文档里找不到这句了 —— 改写了这句就同步改本节的匹配规则');
+    continue;
+  }
+  ok(`[套数] ${label}`, Number(m[1]) === declared, `文档写 ${m[1]} 套，实际 ${declared} 套（${rel}）`);
+}
 
 // ---------------------------------------------------------------------------
 // 【A2】R4 增量闸门：存量不追，只拦本次新增的 process.exit(
@@ -343,6 +436,18 @@ const COUNTEREXAMPLES = [
     rel: 'tools/ci/e2e-command.js',
     src: "ok('调用了合并接口', puts.length === 1);\nscenario('403', { mergeStatus: 403 }, () => ok('没有谎报成功', true));",
     why: '只断言请求发出去了，没有结果断言',
+  },
+  {
+    id: 'R9-fixed-clock',
+    rel: 'tools/verify/verify_dose_push.js',
+    src: "const now = new Date();\nconst nowMinutes = now.getHours() * 60 + now.getMinutes();\nawait pushEngine.doseReminderTick(now, today, nowMinutes);",
+    why: '参考时钟又改回本机时间（23 点跑就多推一条）',
+  },
+  {
+    id: 'R8-push-dynamic-port',
+    rel: 'tools/verify/wecom/test_feishu_push.js',
+    src: "const PORT = 39140;\nconst BASE = `http://127.0.0.1:${PORT}`;\nawait new Promise(r => mock.listen(PORT, '127.0.0.1', r));",
+    why: '端口又写回固定值（本机进程一占就假红）',
   },
 ];
 
@@ -434,6 +539,118 @@ const GOOD = [
 for (const g of GOOD) {
   const hits = analyze(g.rel, g.src);
   ok(`[正向] ${g.rel} 判干净`, hits.length === 0, `命中 [${hits.join(', ')}]`);
+}
+
+// ---------- D. 红灯日志必须留档（否则「跑红一次 → 单跑取证」会把现场覆盖掉） ----------
+console.log('\n【D】红灯日志留档');
+function redLogGuard(src) {
+  // 判定为红之后才留档：写成「跑之前就留」等于留一份还没跑完的空文件
+  const callAt = src.search(/if \(verdict !== 'PASS'[\s\S]{0,160}?preserveRedLog\(/);
+  const defAt = src.search(/function preserveRedLog\(/);
+  const prune = /olds\.length > 5/.test(src);
+  const stamp = /log\.red-\$\{ts\}/.test(src) || /\.log\.red-/.test(src);
+  return { callAt, defAt, prune, stamp };
+}
+{
+  const g = redLogGuard(suiteSrc);
+  ok('run_all_suites 在判定为红之后调用 preserveRedLog', g.callAt > 0,
+    `callAt=${g.callAt}（负数表示没找到）`);
+  ok('preserveRedLog 有实现', g.defAt > 0, `defAt=${g.defAt}`);
+  ok('留档文件名带时间戳（不会互相覆盖）', g.stamp);
+  ok('留档只保留最近 5 份（不会无限膨胀）', g.prune);
+  // 反例：把调用删掉，检测必须变红（否则这条护栏恒绿）
+  const stripped = suiteSrc.replace(/if \(verdict !== 'PASS'[\s\S]{0,160}?preserveRedLog\(base, out\);/, '');
+  ok('[反例] 删掉留档调用后判红', redLogGuard(stripped).callAt === -1);
+}
+
+// ---------- E. 断言失败必须留证据（detail 只写 exit 码 ⇒ 下次红了还是查不出） ----------
+// 2026-12-09：selftest 的 B5 在闸门里红过一次，detail 只有 `exit=0`，
+// 「为什么没命中『模型接口 500』」完全无从判断（L-075）。
+console.log('\n【E】断言失败要留证据（不许只写退出码）');
+function evidenceGuard(src) {
+  // B5 那条 ok() 的 detail 里必须有输出证据
+  const hasEvidence = /接口 500 ⇒ 声明未运行且不阻断/.test(src) && /证据=/i.test(src);
+  // 报文级判据不能被放松成「只要未运行就行」
+  const keepsStrict = /\/模型接口 500\/\.test\(r\.out\)/.test(src);
+  // 传输层重试必须有上限，不能无限重试
+  const bounded = /attempts < 3/.test(src);
+  return { hasEvidence, keepsStrict, bounded };
+}
+{
+  const selftestSrc = fs.readFileSync(path.join(CI_DIR, 'selftest.js'), 'utf8');
+  const g = evidenceGuard(selftestSrc);
+  ok('接口 500 那条断言的 detail 带输出证据', g.hasEvidence);
+  ok('报文级判据没被放松（仍然要求出现「模型接口 500」）', g.keepsStrict);
+  ok('传输失败重试有上限（attempts < 3）', g.bounded);
+  // 反例：把证据字段删掉，必须判红（否则这条护栏恒绿）
+  const stripped = selftestSrc.replace(/证据=/g, 'detail=').replace(/, `detail=`/g, ', `');
+  ok('[反例] 删掉证据字段后判红', evidenceGuard(stripped).hasEvidence === false);
+}
+
+// ---------- F. 命令链路端到端的红灯也要能自证 ----------
+// 2026-12-09 03:07，闸门里红过一次 `斜杠命令离线端到端(/merge 写链路)`：
+// 只有 /help 与 /nonsense 两段挂掉，detail 写着 `exit=1`，之后 7 次复跑都没复现。
+// 这类红灯的价值全在「红了以后能不能读出原因」—— 而当时那个套件
+//   ① 退出码断言的 detail 只写 exit=；
+//   ② 子进程 stderr 从来进不了日志；
+//   ③ mock 连 socket 错误都没监听。
+// 于是「红了」和「看不出为什么红」是同一件事。L-075 只修了 selftest，同类问题在这里还活着。
+console.log('\n【F】命令链路红灯可诊断');
+function cmdEvidenceGuard(src) {
+  // 唯一允许的退出码 detail 写法是 why(r)：它带 stderr 尾巴
+  const withWhy = (src.match(/ok\([^\n]*why\(r\)/g) || []).length;
+  const bareExit = /`exit=\$\{r\.code\}`\)/.test(src);   // 裸 detail（helper 里的模板不会命中）
+  const stderrTail = /stderr=\$\{tail\(r\.err\)\}/.test(src);
+  const socketErr = /req\.on\('error'/.test(src) && /server\.on\('clientError'/.test(src);
+  const dump = /场景证据/.test(src) && /mock 请求轨迹/.test(src);
+  const timeoutMarked = /timedOut/.test(src) && /25s 超时被杀/.test(src);
+  return { withWhy, bareExit, stderrTail, socketErr, dump, timeoutMarked };
+}
+{
+  const src = fs.readFileSync(path.join(CI_DIR, 'e2e-command.js'), 'utf8');
+  const g = cmdEvidenceGuard(src);
+  ok('退出码断言都带 stderr 尾巴（why(r) 至少 8 处）', g.withWhy >= 8 && g.stderrTail, `why=${g.withWhy}`);
+  ok('没有只写 exit 码的断言（那等于下次红了还是查不出）', g.bareExit === false);
+  ok('mock 监听请求/畸形连接错误（出错也留痕）', g.socketErr);
+  ok('场景红了会打印请求轨迹与子进程输出', g.dump);
+  ok('超时被杀与代码抛错分开标注（排查方向相反）', g.timeoutMarked);
+  // 反例：把证据换回裸退出码，检测必须变红（否则这条护栏恒绿）
+  const stripped = src.replace(/why\(r\)/g, '`exit=${r.code}`');
+  const gs = cmdEvidenceGuard(stripped);
+  ok('[反例] 把证据换回裸 exit 码后判红', gs.withWhy === 0 || gs.bareExit === true,
+    `why=${gs.withWhy} bare=${gs.bareExit}`);
+}
+
+// ---------- G. 运行器的「红灯行」提取不能漏标记 ----------
+// 2026-12-10：闸门里 e2e-command 红过一次（39 通过 / 2 失败），日志里却只有这一行 ——
+// 因为它的失败标记是 `✘`(U+2718)，而运行器只认 `🔴|✗|[FAIL]`。红了看不见是哪两条，
+// 等于「红灯可诊断」这条铁律只在套件内部成立、到汇总层就断了。
+console.log('\n【G】运行器能捞出各种失败标记');
+function redLineFilter(src) {
+  const line = src.split('\n').find((l) => l.includes('const bad = out.split('));
+  if (!line) return null;
+  const m = line.match(/filter\(l => (\/.*?\/[a-z]*)\.test\(l\)/);
+  if (!m) return null;
+  const lit = m[1];
+  const end = lit.lastIndexOf('/');
+  return { pattern: lit.slice(1, end), flags: lit.slice(end + 1) };
+}
+{
+  const src = fs.readFileSync(path.join(VERIFY_DIR, 'run_all_suites.js'), 'utf8');
+  const f = redLineFilter(src);
+  ok('能解析出红灯行过滤器', !!f, JSON.stringify(f));
+  if (f) {
+    const rx = new RegExp(f.pattern, f.flags);
+    ok('认得 ✘（U+2718，e2e-command 的做法）', rx.test('  ✘ 某条断言'));
+    ok('认得 ✗（U+2717）', rx.test('  ✗ 某条断言'));
+    ok('认得 [FAIL]', rx.test('  [FAIL] 某条断言'));
+    ok('认得 🔴', rx.test('🔴 一行结论'));
+    ok('不把 PASS 行误当红灯', !rx.test('  ✔ 通过') && !rx.test('PASS 1s 39 通过'));
+    // 反例：把 ✘ 从过滤器里删掉，必须判红（否则这条护栏恒绿）
+    const stripped = src.replace(/✘\|/, '');
+    const f2 = redLineFilter(stripped);
+    ok('[反例] 删掉 ✘ 后判红', !!f2 && !new RegExp(f2.pattern, f2.flags).test('  ✘ 某条断言'));
+  }
 }
 
 console.log(`\n合计: ${pass} 通过 / ${fail} 失败${skipped ? ` / ${skipped} 项跳过（增量规则，pre-commit 会跑）` : ''}`);

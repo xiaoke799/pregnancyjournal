@@ -183,7 +183,14 @@ const SKIP = new Set(['id', 'pregnancy_id', 'record_date', 'created_at', 'update
   const gone = await req('GET', `${GW}/api/v1/daily-records/${DATE}?pregnancy_id=${pid}`);
   check('记录已删除（制造丢失现场）', !(gone.json && gone.json.data), '删除没生效，后面的恢复验证无意义');
 
-  const rl = await req('POST', GW + '/api/v1/restore-latest', {});
+  // 2026-12-07 起恢复要恢复码：测试库全新，先设一个再用（同时验证「设码 → 恢复」这条真实路径）
+  // 这套件会在同一进程里跑多轮，第二轮起码已存在 ⇒ 用 old_code 走「改码」分支，保持幂等
+  let setCode = await req('POST', GW + '/api/v1/restore-code', { code: 'e2epass' });
+  if (!(setCode.json && setCode.json.code === 0)) {
+    setCode = await req('POST', GW + '/api/v1/restore-code', { code: 'e2epass', old_code: 'e2epass' });
+  }
+  check('测试用恢复码已就绪（首次设置，重复运行走改码）', setCode.json && setCode.json.code === 0, JSON.stringify(setCode.json && setCode.json.message));
+  const rl = await req('POST', GW + '/api/v1/restore-latest', { restore_code: 'e2epass' });
   check('从最近备份恢复成功', rl.json && rl.json.code === 0, JSON.stringify(rl.json && rl.json.message));
 
   // 恢复会重置数据库连接，等落盘/重载

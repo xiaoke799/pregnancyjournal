@@ -175,6 +175,32 @@ function why(r) {
     console.log('\n########## 7. 服务端日志不该出现异常堆栈 ##########');
     const crashed = /Unhandled|Uncaught|ERR_INVALID|TypeError/.test(srvLog.join(''));
     check('攻击过程中服务端没有未捕获异常', !crashed, crashed ? '日志里有异常' : '');
+
+    console.log('\n########## 8. 未命中的静态资源不许被 SPA 兜底吞成 200（假正常）##########');
+    // 2026-12-08 真机发现：GET /assets/nope-123.js → 200 + text/html(index.html)。
+    // 后果：部署漏文件时浏览器报「Unexpected token '<'」，监控只看 200 也发现不了。
+    const asset404 = await req('GET', '/assets/nope-123.js');
+    check('缺失的 /assets/*.js 回 404（不是 index.html）',
+      asset404.status === 404 && !!(asset404.json && asset404.json.code === 404),
+      `status=${asset404.status} ${asset404.json ? '' : '非 JSON: ' + String(asset404.raw || '').slice(0, 40)}`);
+
+    const travAsset = await req('GET', '/assets/../../../../etc/passwd');
+    const travLeak = travAsset.raw && String(travAsset.raw).includes('root:x:0:0');
+    check('静态路径穿越：不回 index.html 也不泄露文件',
+      travAsset.status === 404 && !travLeak,
+      travLeak ? '⚠️ 读到了 /etc/passwd！' : `status=${travAsset.status}`);
+
+    const fav = await req('GET', '/favicon.ico');
+    check('缺失的 /favicon.ico 回 404（不被页面兜底）', fav.status === 404, `status=${fav.status}`);
+
+    const spa = await req('GET', '/album');
+    check('无扩展名的前端路由仍回 index.html（SPA 行为不变）',
+      spa.status === 200 && /<!DOCTYPE html>/i.test(String(spa.raw || '')),
+      `status=${spa.status}`);
+
+    const api404 = await req('GET', '/api/v1/no-such-endpoint');
+    check('未知 API 仍是 JSON 404（不被页面兜底）',
+      api404.status === 404 && !!(api404.json && api404.json.code === 404), `status=${api404.status}`);
   } catch (e) {
     fail++;
     console.log('\n[FATAL] ' + e.message);

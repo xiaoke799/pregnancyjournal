@@ -24,6 +24,8 @@ const F = {
   /** 统计卡片已抽成共享组件：记录页「统计」标签 与 独立「统计」页 都用它。
    *  ⚠️ 三围/胎心/宫缩这些统计卡现在断言这个文件，别再回 RecordView 里找（会假红）。 */
   panel: `${ROOT}/frontend/src/views/StatsView/StatsPanel.vue`,
+  /** 单张曲线卡：参考带 / 阈值线 / 越界点 / 数据列表都在这一个文件里 */
+  card: `${ROOT}/frontend/src/views/StatsView/MetricCard.vue`,
   statsPage: `${ROOT}/frontend/src/views/StatsView.vue`,
   /** 记录类别元数据（icon/label/color/addable）的唯一真源。
    *  ⚠️ 2026-10-15 起类别清单从 RecordList.vue 抽到这里（统计页也要用同一个类目色，
@@ -73,10 +75,21 @@ check('RecordView 快捷弹窗是三围（含胸/臀输入）', has('view', 'wai
 check('RecordView saveWaist 提交 bust/hip', has('view', 'payload.bust = bust') && has('view', 'payload.hip = hip'));
 check('RecordView 预览卡显示三围', has('view', "parts.push('胸' + r.bust)"));
 check('统计面板三围卡有胸/腰/臀三条曲线', has('panel', "hasData('girth')") && has('panel', "chartValues('bust')") && has('panel', "chartValues('waist')") && has('panel', "chartValues('hip')") && has('panel', ":legend=\"['胸围', '腰围', '臀围']\""));
-check('统计面板 hasData 认 bust/waist/hip', has('panel', "case 'girth': return any((r) => r.bust != null || r.waist != null || r.hip != null)"));
-// 断言「记录页统计确实指向这份共享实现」——否则卡片搬到别处就没人接上了
-check('RecordView 统计标签用共享 StatsPanel', has('view', "import StatsPanel from './StatsView/StatsPanel.vue'") && has('view', '<StatsPanel v-if="activeSubTab === \'stats\'" />'));
-check('独立统计页也用同一份 StatsPanel', has('statsPage', "import StatsPanel from './StatsView/StatsPanel.vue'") && has('statsPage', '<StatsPanel size="page" />'));
+check('统计面板 hasData 认 bust/waist/hip', has('panel', "case 'girth': return any((r) => num(r, 'bust') || num(r, 'waist') || num(r, 'hip'))"));
+// 断言「记录页统计确实指向这份共享实现」——否则卡片搬到别处就没人接上了。
+// 🔴 2026-12-08：记录页这份改成**异步**组件（defineAsyncComponent），因为静态 import
+//    会让「记录」页首屏白下载整个 echarts+zrender（488KB），而它只在切到「统计」子标签时才渲染。
+//    所以这里不能死卡 `import StatsPanel from ...` 那一行字面 —— 那会把正确优化判成红灯。
+//    改成按**意图**断言：仍然指向同一份 `./StatsView/StatsPanel.vue`（不许复制一份），
+//    且仍然受 `activeSubTab === 'stats'` 控制（不许变成无条件渲染）。
+//    异步加载是否真的生效由 `shot_record_stats_async.js` 真浏览器实测（首屏 0 个 echarts
+//    请求 + 点统计后 canvas 画出来），静态扫描证不了这件事。
+check('RecordView 统计标签用共享 StatsPanel',
+  has('view', "import('./StatsView/StatsPanel.vue')")
+  && has('view', 'StatsPanelAsync')
+  && has('view', "v-if=\"activeSubTab === 'stats'\"")
+  && !/^\s*import StatsPanel from/m.test(src.view));
+check('独立统计页也用同一份 StatsPanel', has('statsPage', "import StatsPanel from './StatsView/StatsPanel.vue'") && has('statsPage', '<StatsPanel size="page"'));
 
 // ============ 运动（统计可视化 + 强度感受落库）============
 // 【背景】运动数据一直有（类型 + 时长），但统计页 12 张卡里**从来没有运动**；
@@ -86,7 +99,7 @@ out.push('【运动：统计可视化 + 强度感受落库】');
 check('统计面板有「运动时长」卡（主曲线 exercise_duration）',
   has('panel', 'title="运动时长"') && has('panel', "hasData('exercise')") && has('panel', "chartValues('exercise_duration')"));
 check('统计面板 hasData 认 exercise（时长/类型/强度任一有值）',
-  has('panel', "case 'exercise': return any((r) => r.exercise_duration != null"));
+  has('panel', "case 'exercise': return any((r) => num(r, 'exercise_duration')"));
 check('统计面板运动卡带「运动类型」补充列',
   has('panel', "extra: 'exercise_type'") && has('panel', "extraLabel: '运动类型'"));
 check('统计面板运动表有自定义 filter（只填类型没填时长也进表格，不出现「卡片在、表 0 条」）',
@@ -706,6 +719,122 @@ if (fmtFn.includes('function isValidDateStr') && _dayjs) {
       '旧写法已能拦住全部反例 ⇒ 插件可能已装上，请复核本段');
   }
 }
+
+// —— 参考区间（血压 / 血糖 / 胎心）：阈值唯一真源 + 运行时反例 ——
+// 为什么要在这里钉：2026-12-11 给统计图加"正常带"时发现，同样的界值在
+// RecordList.vue 里另有一份手写实现（血糖餐后 1h/2h 都按 <7.8 判"正常"），
+// 而统计页按妊娠期 OGTT 的 10.0 / 8.5 —— 同一笔记录两处两种说法。
+// 阈值写成两处必长歪，所以：数字只许写在 utils/metric-ranges.ts，
+// 这里再把那个**真函数**抠出来跑压线反例（照抄一份常量就成了"假绿"，
+// 常量改了两边一起错，测不出来）。
+out.push('');
+out.push('【参考区间：阈值口径唯一真源】');
+const RANGE_FILE = `${ROOT}/frontend/src/utils/metric-ranges.ts`;
+let rangeSrc = '';
+try { rangeSrc = fs.readFileSync(RANGE_FILE, 'utf-8'); } catch { /* 缺失下面会红 */ }
+check('utils/metric-ranges.ts 存在（血压/血糖/胎心参考区间的唯一真源）', !!rangeSrc);
+check('统计页从唯一真源取区间', /from '@\/utils\/metric-ranges'/.test(src.panel) && /REF_RANGES/.test(src.panel));
+check('记录列表从唯一真源取阈值（judgeValue）',
+  /import \{[^}]*judgeValue[^}]*\} from '@\/utils\/metric-ranges'/.test(stripComments(src.list)));
+// 反例：列表里再出现硬编码界值 = 第二次长出平行实现
+const LIST_NC = stripComments(src.list);
+const localThreshold = LIST_NC.match(/(>=\s*(?:140|110|160)\b|>=\s*90\b|<\s*5\.1\b)/);
+check('记录列表不再硬写血压/血糖/胎心界值', !localThreshold,
+  localThreshold ? `又写回了 ${localThreshold[0]}` : '');
+
+// 把 judgeValue 与 REF_RANGES 当纯 JS 跑起来（两处 TS 语法需先剥：export / as RefRange）
+const judgeSrc = (rangeSrc.match(/export function judgeValue[\s\S]*?\n\}/) || [''])[0]
+  .replace('export ', '')
+  .replace(/\([^)]*\)[^{]*\{/, '(range, value) {');
+const rangesSrc = (rangeSrc.match(/export const REF_RANGES = \{[\s\S]*?\n\}/) || [''])[0]
+  .replace('export ', '')
+  .replace(/ as RefRange/g, '');
+let judgeValue = null, REF = null, judgeErr = '';
+try {
+  judgeValue = new Function(judgeSrc + '; return judgeValue')();
+  REF = new Function(rangesSrc + '; return REF_RANGES')();
+} catch (e) { judgeErr = e.message; }
+check('judgeValue / REF_RANGES 能在 node 里直接执行（没有 TS 语法残留）', !!judgeValue && !!REF, judgeErr);
+
+if (judgeValue && REF) {
+  // 界值本身也钉一下：改数字必须是一次"有人看过指南"的改动，而不是顺手调参。
+  const pinned = [
+    ['收缩压上界 = 140（≥140 即高血压）', REF.systolic.max === 140 && REF.systolic.maxInclusive === false],
+    ['舒张压上界 = 90', REF.diastolic.max === 90 && REF.diastolic.maxInclusive === false],
+    ['血糖空腹上界 = 5.3（妊娠期管理目标）', REF.glucoseFasting.max === 5.3 && REF.glucoseFasting.maxInclusive === false],
+    ['血糖 1h 上界 = 7.8', REF.glucose1h.max === 7.8 && REF.glucose1h.maxInclusive === false],
+    ['血糖 2h 上界 = 6.7', REF.glucose2h.max === 6.7 && REF.glucose2h.maxInclusive === false],
+    ['胎心区间 110~160（闭区间）', REF.fetalHeartRate.min === 110 && REF.fetalHeartRate.max === 160],
+  ];
+  const drifted = pinned.filter(([, ok]) => !ok).map(([n]) => n);
+  check(`6 个界值与指南口径一致（血压/血糖/胎心）`, drifted.length === 0, drifted.join('；'));
+
+  const cases = [
+    ['systolic', 139, 'ok'], ['systolic', 140, 'high'], ['systolic', 89, 'low'], ['systolic', 90, 'ok'],
+    ['diastolic', 89, 'ok'], ['diastolic', 90, 'high'],
+    ['glucoseFasting', 5.2, 'ok'], ['glucoseFasting', 5.3, 'high'], ['glucoseFasting', 3.2, 'low'],
+    ['glucose1h', 7.7, 'ok'], ['glucose1h', 7.8, 'high'],
+    ['glucose2h', 6.6, 'ok'], ['glucose2h', 6.7, 'high'],
+    ['fetalHeartRate', 110, 'ok'], ['fetalHeartRate', 160, 'ok'],
+    ['fetalHeartRate', 109, 'low'], ['fetalHeartRate', 161, 'high'],
+  ];
+  const wrong = cases.filter(([k, v, want]) => judgeValue(REF[k], v) !== want)
+    .map(([k, v, want]) => `${k}=${v} 期望 ${want} 实得 ${judgeValue(REF[k], v)}`);
+  check(`压线即报 / 上一档不误报（${cases.length} 例）`, wrong.length === 0, wrong.join('；'));
+  // 空值不能算越界：空串是 SQLite 空列的常见形态，判成 0 会平白多出一堆"越界"
+  check('空值 / 空串 / 非数字都按"没测"处理，不算越界',
+    judgeValue(REF.systolic, null) === 'ok' && judgeValue(REF.systolic, undefined) === 'ok'
+    && judgeValue(REF.systolic, '') === 'ok' && judgeValue(REF.systolic, NaN) === 'ok'
+    && judgeValue(null, 999) === 'ok');
+
+  // 反例自检：把 `>=` 改回 `>` 应当**漏掉压线的那一档**。
+  // 若这条不红了，说明上面的"压线即报"其实没被断言到（例如函数体被改写成了别的写法）。
+  const looseSrc = judgeSrc.replace('v >= range.max', 'v > range.max');
+  let loose = null;
+  try { loose = new Function(looseSrc + '; return judgeValue')(); } catch { /* 下面会红 */ }
+  check('反例自检：改回 `>` 确实会漏掉压线值（本段断言有意义）',
+    !!loose && loose(REF.systolic, 140) === 'ok' && loose(REF.glucoseFasting, 5.3) === 'ok');
+}
+
+// ============ 提醒明细 → 那一天 ============
+// 【背景】明细能看出「12-04 餐后1h 7.8 偏高」，下一步必然是回去看那天的备注/吃了什么。
+// 这条链路最容易静默失效：面板自己改 URL 时，嵌在记录页里**子标签不动**，
+// 用户停在同一屏，点了跟没点一样；或者只改了日期没回顶，落在一屏列表中间看不出换了天。
+out.push('');
+out.push('【提醒明细 → 跳到那天的记录】');
+check('明细行是按钮且发 open-day（面板不自己 router.push）',
+  has('panel', '@click="openDay(o.date)"') && has('panel', "emit('open-day', date)")
+  && !has('panel', "path: '/record'"));
+check('独立统计页接住 open-day → 跳记录页并带 ?date',
+  has('statsPage', '@open-day="openDay"') && has('statsPage', 'query: { date }'));
+check('记录页内嵌面板接住 open-day → 同时切子标签 + 换日期 + 回顶',
+  has('view', '@open-day="openStatDay"') && has('view', "activeSubTab.value = 'record'")
+  && has('view', 'scrollPageToTop(pageRoot.value)'));
+
+// ============ 数据列表：多列 + 越界标红 ============
+// 【背景】这张表是"复诊时逐日核对"用的，两个坑都真出过：
+//  ① `cols` 只参与了"这行算不算有数据"的过滤、没参与渲染 ⇒ 血糖表只显示空腹，
+//     某天只测了餐后 1h 的话整行是「--」，看着像那天什么都没记（数据其实在）。
+//  ② `.col-value--warn` 被 `.data-table td`（类+标签，优先级更高）压成普通字色 ⇒
+//     "类加了、颜色没变"，正常值和越界值长得一模一样。
+out.push('');
+out.push('【数据列表：多列一起显示 + 只有越界标红】');
+check('数值列会拼出 cols 的所有列（血糖表不再只显示空腹）',
+  has('panel', 'opts.cols.map((c) =>') && has('panel', "join(' / ') || '--'"));
+check('表格数值列只有越界行标红，且样式带 .data-table 前缀（否则被 td 选择器压掉）',
+  has('card', 'row.warn') && has('card', '.data-table .col-value--warn'));
+check('有参考区间的三张表都接了 warn 判据（血压/血糖/胎心）',
+  has('panel', "warn: (r: any) => judgeValue(REF_RANGES.systolic")
+  && has('panel', 'judgeValue(REF_RANGES.glucose2h')
+  && has('panel', 'judgeValue(REF_RANGES.fetalHeartRate'));
+// 注意：这段注释里就写着旧文案，断言必须先剥注释（铁律 #33），否则自己把自己绊红。
+check('"均在参考区间内"按实际测过的项拼名字，不再硬写三项',
+  has('panel', 'measuredRangeText')
+  && !stripComments(src.panel).includes('已记录的血压 / 血糖 / 胎心'));
+// 表格里「--/--」的空行不留：卡片头「起止日期 · N 条」取的就是这张表的首末行，
+// 空行会把「5 条血压」写成「7 条」
+check('数据列表会滤掉数值全空的行（血压表不再出现 --/--）',
+  has('panel', 'const noNum') && has('panel', 'return !!(row.extra || row.note)'));
 
 console.log(out.join('\n'));
 console.log(`\n合计: ${pass} 通过 / ${fail} 失败`);

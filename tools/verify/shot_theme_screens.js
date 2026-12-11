@@ -32,6 +32,7 @@ const env = require('./_env');
 const PORT = Number(process.env.PJ_TCP_PORT || 38567);
 const GW = '/app/pregnancyjournal';
 const T = fs.mkdtempSync(path.join(os.tmpdir(), 'pj-theme-'));
+const UI_SERVE = require('./_ui_mirror').makeUiServe(T, env.UI_DIR);
 const OUT = path.join(env.TMP, 'theme-shots');
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -58,18 +59,20 @@ const serverEnv = {
   BACKUPS_DIR: path.join(T, 'backups'),
   DATA_DIR: T,
   LOG_DIR: path.join(T, 'logs'),
-  STATIC_DIR: env.UI_DIR,
+  STATIC_DIR: UI_SERVE,
 };
 
-/** 擦掉 _tmp_theme_*.html（进出各一次，防残留进包 / 孤儿检查假绿） */
+// 静态服务指向临时镜像，变体只写镜像（2026-12-08 产物卫生，见 _ui_mirror.js）
+
+/** 擦掉 _tmp_theme_*.html（现在只在镜像里，防的是同一轮内的陈旧变体） */
 function cleanVariants(quiet) {
   let left = [];
   try {
-    for (const f of fs.readdirSync(env.UI_DIR)) {
+    for (const f of fs.readdirSync(UI_SERVE)) {
       if (!f.startsWith('_tmp_theme_') || !f.endsWith('.html')) continue;
-      try { fs.unlinkSync(path.join(env.UI_DIR, f)); } catch (e) { left.push(f); }
+      try { fs.unlinkSync(path.join(UI_SERVE, f)); } catch (e) { left.push(f); }
     }
-  } catch (e) { /* UI_DIR 不存在 */ }
+  } catch (e) { /* 镜像不存在（理论上不会） */ }
   if (left.length && !quiet) console.log('⚠️ 临时 html 删不掉（被占用？）：' + left.join('、'));
   return left;
 }
@@ -168,12 +171,12 @@ function shoot(browser, url, png, profile) {
   }
 
   // ── 写主题变体 html ──
-  const baseHtml = fs.readFileSync(path.join(env.UI_DIR, 'index.html'), 'utf-8');
+  const baseHtml = fs.readFileSync(path.join(UI_SERVE, 'index.html'), 'utf-8');
   const variants = {};
   for (const mode of ['dark', 'light']) {
     const name = `_tmp_theme_${mode}.html`;
     const inject = `<script>try{localStorage.setItem('pj-theme-mode','${mode}')}catch(e){}</script>`;
-    fs.writeFileSync(path.join(env.UI_DIR, name), baseHtml.replace('</body>', inject + '</body>'), 'utf-8');
+    fs.writeFileSync(path.join(UI_SERVE, name), baseHtml.replace('</body>', inject + '</body>'), 'utf-8');
     variants[mode] = name;
   }
 

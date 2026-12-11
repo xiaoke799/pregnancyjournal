@@ -28,6 +28,11 @@ const T = path.join(env.TMP, LABEL + '-run');
 fs.mkdirSync(OUT, { recursive: true });
 fs.mkdirSync(T, { recursive: true });
 
+// 🔴 2026-12-08：变体页不许再写进 app/ui（会进包，并让「UI产物孤儿」判红）——
+//    静态服务改用一份临时镜像，app/ui 只读。
+const UI_SERVE = path.join(T, 'ui-serve');
+fs.cpSync(UI_DIR, UI_SERVE, { recursive: true });
+
 // ── 从源码解析 quickTypes，避免手抄漏项 ───────────────────────────────────────
 const viewSrc = fs.readFileSync(path.join(env.REPO, 'frontend/src/views/RecordView.vue'), 'utf-8');
 const TYPES = [...viewSrc.matchAll(/\{\s*value:\s*'([a-z_]+)',\s*icon:\s*[^,]+,\s*label:\s*'([^']+)'\s*\}/g)]
@@ -50,7 +55,7 @@ const serverEnv = {
   BACKUPS_DIR: path.join(T, 'backups'),
   DATA_DIR: T,
   LOG_DIR: path.join(T, 'logs'),
-  STATIC_DIR: UI_DIR,
+  STATIC_DIR: UI_SERVE,
 };
 
 function req(method, urlPath, { headers = {}, body = null } = {}) {
@@ -243,8 +248,8 @@ const PROBE = `
   const browser = findBrowser();
   if (!browser) { console.log('找不到 Edge/Chrome'); cleanup(); process.exit(2); }
 
-  const variant = path.join(UI_DIR, '_tmp_all_types.html');
-  const html = fs.readFileSync(path.join(UI_DIR, 'index.html'), 'utf-8');
+  const variant = path.join(UI_SERVE, '_tmp_all_types.html');
+  const html = fs.readFileSync(path.join(UI_SERVE, 'index.html'), 'utf-8');
   fs.writeFileSync(variant, html.replace('</body>', PROBE.replace('__TYPES__', JSON.stringify(TYPES)) + '</body>'), 'utf-8');
 
   const profile = path.join(T, 'edge-profile');

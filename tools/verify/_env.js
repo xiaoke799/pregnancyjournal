@@ -12,6 +12,11 @@
 const path = require('path');
 const fs = require('fs');
 
+// ⚠️ 浏览器 spawn 兼容层（临时，有退役条件）：Edge 159 起 `--dump-dom` 拿不到 stdout，
+//    这里统一把这类调用转成 CDP 取 DOM，避免 11 个已注册套件齐刷假红。
+//    详见 _browser_shim.js 文件头与 LESSONS L-063；PJ_NO_BROWSER_SHIM=1 可关闭。
+try { require('./_browser_shim'); } catch (e) { /* 兼容层装不上不影响其它能力 */ }
+
 /** tools/verify 本身 */
 const VERIFY_DIR = __dirname;
 /** 仓库根 —— tools/verify 往上两级。不依赖 cwd，也不写死盘符。 */
@@ -50,11 +55,14 @@ function which(candidates) {
 }
 
 /**
- * bash —— 供 t17 跑「假 curl」的片段用。
+ * bash —— 给「需要真跑一段 shell 片段」的套件备用。
+ *
+ * 目前没有套件用它：唯二的用户 t17 已随 index.cgi 下线删除（2026-12-11）。
+ * 保留的理由是下面这条坑值得留着 —— 下一个要跑 shell 片段的套件会再踩一次：
  *
  * ⚠️ 必须用 `usr/bin/bash.exe`，**不要用 `bin/bash.exe`**：
  *   Git for Windows 的 `bin/bash.exe` 是个启动器，PATH 挂载与 MSYS 路径转换行为不同，
- *   会导致片段里 prepend 的假 curl 目录找不到 —— 表现为 t17 直接掉成 7 通过 / 9 失败
+ *   会导致片段里 prepend 的假命令目录找不到 —— 表现为断言的条数莫名其妙少一半
  *   （而子进程本身能起来，所以不会报 spawn 错误，极易误判成"测试本身有问题"）。
  */
 const BASH = which([
@@ -65,6 +73,19 @@ const BASH = which([
   '/bin/bash',
   'bash',
 ]);
+
+/**
+ * 从**后端**的 node_modules 里取一个包。
+ *
+ * 为什么需要：后端依赖（express 等）只装在 app/server/node/node_modules 下，
+ * 仓库根没有 node_modules。以前这些套件靠 `run_all_suites.js` 铺的 NODE_PATH 才能
+ * `require('express')` —— 结果 `node tools/verify/verify_admin_gate.js` 单跑直接
+ * 抛 `Cannot find module 'express'`，看上去像「应用崩了」，实际只是模块解析路径不对。
+ * 套件必须能单独跑（否则「改这块要跑哪几套」就成了空话），所以统一走这里。
+ */
+function serverRequire(name) {
+  return require(require.resolve(name, { paths: [SERVER_DIR] }));
+}
 
 module.exports = {
   REPO,
@@ -80,4 +101,5 @@ module.exports = {
   GIT,
   BASH,
   which,
+  serverRequire,
 };

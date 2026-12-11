@@ -86,7 +86,7 @@ async function waitReady(timeoutMs = 25000) {
   const t0 = Date.now();
   while (Date.now() - t0 < timeoutMs) {
     try {
-      const r = await req('GET', '/api/v1/health');
+      const r = await req('GET', '/api/health');
       if (r.status === 200) return true;
     } catch (e) { /* 还没起来 */ }
     await sleep(300);
@@ -208,7 +208,7 @@ async function waitReady(timeoutMs = 25000) {
     const p4 = up4.json?.data;
     check('转码失败也不阻断上传（返回成功）', up4.status === 200 && up4.json?.code === 0, JSON.stringify(up4.json).slice(0, 200));
     check('保留原样入库（仍是 .heic）', !!p4 && /\.heic$/i.test(p4.file_path), p4 && p4.file_path);
-    const hl = await req('GET', '/api/v1/health');
+    const hl = await req('GET', '/api/health');
     check('进程存活（转码异常没有打死服务）', hl.status === 200, String(hl.status));
 
     console.log('\n[5] 列表与日志');

@@ -98,7 +98,7 @@ const RETIRED_CS005_GBS = 'GBS(B族链球菌)筛查(新指南推荐提前至24-2
   let ready = false;
   for (let i = 0; i < 60; i++) {
     await sleep(300);
-    try { const r = await req('GET', '/api/v1/health'); if (r.status === 200) { ready = true; break; } } catch (e) { /* not up */ }
+    try { const r = await req('GET', '/api/health'); if (r.status === 200) { ready = true; break; } } catch (e) { /* not up */ }
   }
   if (!ready) {
     console.log('服务未就绪。server 输出末尾：\n' + srvLog.slice(-1500));
@@ -308,6 +308,117 @@ const RETIRED_CS005_GBS = 'GBS(B族链球菌)筛查(新指南推荐提前至24-2
   check('T8g 自定义产检可标记完成、也可取消完成',
     !!cRow1 && cRow1.is_completed === 1 && cUndo.json && cUndo.json.code === 0 && !!cRow2 && cRow2.is_completed === 0,
     `标记后=${cRow1 && cRow1.is_completed} 取消后=${cRow2 && cRow2.is_completed} code=${cUndo.json && cUndo.json.code}`);
+
+  // ---------- T9 陈旧标记（F4 写入侧：不置 1、另建一条） ----------
+  // 场景照真机来：排期 16→15 条后序号前移，某条记录写着 [cs_002]，但它自己说「8 周 / 早孕期筛查」，
+  // 而 cs_002 是 11-13 周的 NT。它已经是 is_completed=1 —— 真机上只差这一点没敢造。
+  const listMarks = async (p, tag) => {
+    const r = await req('GET', '/api/v1/checkups?pregnancy_id=' + encodeURIComponent(p) + '&page=1&page_size=200');
+    const rows = (r.json && r.json.data && (r.json.data.list || r.json.data.items)) || [];
+    return rows.filter(x => String(x.notes || '').indexOf(tag) !== -1);
+  };
+
+  const preg3 = await req('POST', '/api/v1/pregnancies', {
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ last_period_date: '2026-04-01', due_date: '2027-01-08' }),
+  });
+  let pid3 = preg3.json && preg3.json.data && preg3.json.data.id;
+  if (!pid3) { const pa = await req('GET', '/api/v1/pregnancies/active'); pid3 = pa.json && pa.json.data && pa.json.data.id; }
+  check('T9 造第三个孕期档案（隔离验证用）', !!pid3, pid3 || 'N/A');
+
+  const stale = await req('POST', '/api/v1/checkups', {
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      pregnancy_id: pid3, checkup_date: '2026-05-27', gestational_week: 8, gestational_day: 0,
+      checkup_type: '早孕期筛查', hospital: '旧记录医院',
+      notes: '从产检时间表标记完成: 早孕期筛查 [cs_002]',
+      is_completed: 1, is_recommended: 1,
+    }),
+  });
+  const staleId = stale.json && stale.json.data && stale.json.data.id;
+  check('T9a 造一条「已完成但 tag 与自述对不上」的陈旧记录（week=8 却挂 [cs_002]=11-13 周）',
+    !!staleId, staleId || `code=${stale.json && stale.json.code} msg=${stale.json && stale.json.message}`);
+
+  const s9 = await statusOf(pid3, 'cs_002');
+  check('T9b 读取侧不认领陈旧 tag：cs_002 仍为未完成', !!s9 && s9.is_completed === false,
+    s9 ? `is_completed=${s9.is_completed} completed_at=${s9.completed_at}` : 'N/A');
+  const s9c1 = await statusOf(pid3, 'cs_001');
+  check('T9c 陈旧 tag 落在周区间兜底里：week=8 命中 cs_001（6-8）→ 该条已完成',
+    !!s9c1 && s9c1.is_completed === true,
+    s9c1 ? `is_completed=${s9c1.is_completed} completed_at=${s9c1.completed_at}` : 'N/A');
+
+  const before = (await listMarks(pid3, '[cs_002]')).length;
+  const put9 = await req('PUT', '/api/v1/checkup-schedule/cs_002/complete?pregnancy_id=' + encodeURIComponent(pid3));
+  const after9 = await listMarks(pid3, '[cs_002]');
+  check('T9e 另建一条属于 cs_002 的新记录（[cs_002] 记录数 1 → 2）',
+    put9.json && put9.json.code === 0 && before === 1 && after9.length === 2,
+    `code=${put9.json && put9.json.code} before=${before} after=${after9.length}`);
+  check('T9f 新记录的周数落在 cs_002 区间（11-13），不是 8', (() => {
+    const fresh = after9.find(x => x.id !== staleId && x.is_completed === 1);
+    const w = fresh && Number(fresh.gestational_week);
+    return !!fresh && w >= 11 && w <= 13;
+  })(), (() => { const f = after9.find(x => x.id !== staleId); return f ? `week=${f.gestational_week} type=${f.checkup_type}` : 'N/A'; })());
+  const s9d = await statusOf(pid3, 'cs_002');
+  check('T9g 完成后再读：cs_002 已完成且本地当天有日期', !!s9d && s9d.is_completed === true && s9d.completed_at === localToday,
+    s9d ? `is_completed=${s9d.is_completed} completed_at=${s9d.completed_at} 今天=${localToday}` : 'N/A');
+  check('T9h 陈旧记录的原文没被改写（notes 仍指向 [cs_002]、医院仍是旧值）', (() => {
+    const old = after9.find(x => x.id === staleId);
+    return !!old && String(old.notes || '').indexOf('[cs_002]') !== -1 && old.hospital === '旧记录医院' && Number(old.gestational_week) === 8;
+  })(), '原文保留');
+
+  // T9k/T9l 写库前拒绝「未完成的陈旧记录」被顺手置 1 —— 这才是真机上那 4 条的形态。
+  // （T9a 那条为了验读取侧刻意设成 is_completed=1，已完成的记录在语义上不该被降级，所以另造一条未完成的。）
+  const stale2 = await req('POST', '/api/v1/checkups', {
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      pregnancy_id: pid3, checkup_date: '2026-06-10', gestational_week: 10, gestational_day: 0,
+      checkup_type: '早孕期筛查', notes: '从产检时间表标记完成: 早孕期筛查 [cs_004]',
+      is_completed: 0, is_recommended: 1,
+    }),
+  });
+  const stale2Id = stale2.json && stale2.json.data && stale2.json.data.id;
+  check('T9k 再造一条「未完成但 tag 错位」的陈旧记录（week=10 挂 [cs_004]=20-24 周）', !!stale2Id, stale2Id || 'N/A');
+  const before4 = (await listMarks(pid3, '[cs_004]')).length;
+  await req('PUT', '/api/v1/checkup-schedule/cs_004/complete?pregnancy_id=' + encodeURIComponent(pid3));
+  const after4 = await listMarks(pid3, '[cs_004]');
+  const old4 = after4.find(x => x.id === stale2Id);
+  check('T9l 写库前拒绝陈旧记录：这条仍未完成（is_completed 仍为 0），没被顺手置 1',
+    !!old4 && old4.is_completed === 0,
+    old4 ? `is_completed=${old4.is_completed} week=${old4.gestational_week}` : '不见了');
+  check('T9m 另建一条属于 cs_004 的新记录（记录数 1 → 2，周数落在 20-24）',
+    before4 === 1 && after4.length === 2 && (() => {
+      const fresh = after4.find(x => x.id !== stale2Id);
+      const w = fresh && Number(fresh.gestational_week);
+      return !!fresh && w >= 20 && w <= 24;
+    })(),
+    `before=${before4} after=${after4.length}`);
+  const s4 = await statusOf(pid3, 'cs_004');
+  check('T9n cs_004 显示已完成，日期为今天', !!s4 && s4.is_completed === true && s4.completed_at === localToday,
+    s4 ? `is_completed=${s4.is_completed} completed_at=${s4.completed_at}` : 'N/A');
+
+  // T9i 反例：自述吻合时必须复用老记录，不许无脑新建
+  const preg4 = await req('POST', '/api/v1/pregnancies', {
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ last_period_date: '2026-05-01', due_date: '2027-02-05' }),
+  });
+  let pid4 = preg4.json && preg4.json.data && preg4.json.data.id;
+  if (!pid4) { const pa = await req('GET', '/api/v1/pregnancies/active'); pid4 = pa.json && pa.json.data && pa.json.data.id; }
+  await req('POST', '/api/v1/checkups', {
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      pregnancy_id: pid4, checkup_date: '2026-07-20', gestational_week: 12, gestational_day: 0,
+      checkup_type: 'NT检查', notes: '从产检时间表标记完成: NT检查 [cs_002]', is_completed: 0, is_recommended: 0,
+    }),
+  });
+  const beforeFresh = (await listMarks(pid4, '[cs_002]')).length;
+  await req('PUT', '/api/v1/checkup-schedule/cs_002/complete?pregnancy_id=' + encodeURIComponent(pid4));
+  const afterFresh = await listMarks(pid4, '[cs_002]');
+  check('T9i 自述与条目吻合 → 复用原记录，不新增（1 → 1 且被置 1）',
+    beforeFresh === 1 && afterFresh.length === 1 && afterFresh[0].is_completed === 1,
+    `before=${beforeFresh} after=${afterFresh.length} is_completed=${afterFresh[0] && afterFresh[0].is_completed}`);
+  const s9e = await statusOf(pid4, 'cs_002');
+  check('T9j 复用路径下 cs_002 显示完成，日期用记录自己的日期', !!s9e && s9e.is_completed === true && s9e.completed_at === '2026-07-20',
+    s9e ? `completed_at=${s9e.completed_at}` : 'N/A');
 
   // ---------- 收尾 ----------
   const pass = results.filter(r => r.pass).length;

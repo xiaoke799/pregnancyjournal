@@ -39,6 +39,7 @@ fs.rmSync(T, { recursive: true, force: true });
 fs.mkdirSync(T, { recursive: true });
 fs.mkdirSync(OUT, { recursive: true });
 
+const UI_SERVE = require('./_ui_mirror').makeUiServe(T, UI_DIR);
 const env = {
   ...process.env,
   APP_MODE: 'dev',
@@ -51,7 +52,7 @@ const env = {
   BACKUPS_DIR: path.join(T, 'backups'),
   DATA_DIR: T,
   LOG_DIR: path.join(T, 'logs'),
-  STATIC_DIR: UI_DIR,
+  STATIC_DIR: UI_SERVE,
 };
 
 function req(method, urlPath, { headers = {}, body = null } = {}) {
@@ -400,8 +401,8 @@ const PROBE = `
   console.log('已写入记录条数:', Array.isArray(list) ? list.length : 'N/A');
 
   // ---- 生成变体 HTML（注入探针），放在静态根内，用完删 ----
-  const variant = path.join(UI_DIR, '_tmp_stats_shot.html');
-  const html = fs.readFileSync(path.join(UI_DIR, 'index.html'), 'utf-8');
+  const variant = path.join(UI_SERVE, '_tmp_stats_shot.html');
+  const html = fs.readFileSync(path.join(UI_SERVE, 'index.html'), 'utf-8');
   const probeJs = PROBE
     .replace('__MODE__', MODE)
     .replace('__TABLES__', process.env.PJ_SHOT_TABLES === '1' ? 'true' : 'false')

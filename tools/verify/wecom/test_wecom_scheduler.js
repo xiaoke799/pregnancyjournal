@@ -45,8 +45,9 @@ const mock = http.createServer((req, res) => {
     res.writeHead(404); res.end('nope');
   });
 });
-const PORT = 39125;
-const BASE = `http://127.0.0.1:${PORT}`;
+// 🔴 必须用系统分配的动态端口：固定端口会被本机其它进程占用，
+// 套件直接以 Unhandled 'error' 事件退出、连汇总行都打不出（长期假红）。
+let BASE;
 
 function writeWecomConfig(extra) {
   fs.writeFileSync(path.join(STORAGE, 'wecom.json'), JSON.stringify({
@@ -59,7 +60,8 @@ const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m %
 const nowMinutes = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
 
 (async () => {
-  await new Promise(r => mock.listen(PORT, '127.0.0.1', r));
+  await new Promise(r => mock.listen(0, '127.0.0.1', r));
+  BASE = `http://127.0.0.1:${mock.address().port}`;
   await db.initDb();
   log.init(path.join(STORAGE, 'logs'));
 

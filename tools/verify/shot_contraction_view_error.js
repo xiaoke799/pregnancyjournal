@@ -23,6 +23,7 @@ const GW = '/app/pregnancyjournal';
 const LABEL = 'contraction-error';
 const OUT = path.join(env.TMP, LABEL);
 const T = path.join(env.TMP, LABEL + '-run');
+const UI_SERVE = require('./_ui_mirror').makeUiServe(T, UI_DIR);
 
 fs.mkdirSync(OUT, { recursive: true });
 fs.mkdirSync(T, { recursive: true });
@@ -39,7 +40,7 @@ const serverEnv = {
   BACKUPS_DIR: path.join(T, 'backups'),
   DATA_DIR: T,
   LOG_DIR: path.join(T, 'logs'),
-  STATIC_DIR: UI_DIR,
+  STATIC_DIR: UI_SERVE,
 };
 
 function req(method, urlPath, { headers = {}, body = null } = {}) {
@@ -292,13 +293,13 @@ const SCENES = [
   const browser = findBrowser();
   if (!browser) { console.log('找不到 Edge/Chrome'); cleanup(); process.exit(2); }
 
-  const html = fs.readFileSync(path.join(UI_DIR, 'index.html'), 'utf-8');
+  const html = fs.readFileSync(path.join(UI_SERVE, 'index.html'), 'utf-8');
   const profile = path.join(T, 'edge-profile');
 
   /** 打开一个场景并取回探针结果 */
   async function runScene(s) {
     const name = `_tmp_err_${s.key}.html`;
-    const variant = path.join(UI_DIR, name);
+    const variant = path.join(UI_SERVE, name);
     fs.writeFileSync(variant, html.replace('</body>', probeFor(s.key) + '</body>'), 'utf-8');
     const url = `http://127.0.0.1:${PORT}${GW}/${name}#/${s.hash}`;
     const args = [

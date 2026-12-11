@@ -69,10 +69,16 @@ const items = [...navBlock[1].matchAll(/\{ path: '([^']+)', label: '([^']+)'(?:,
 out.push('');
 out.push('【导航项解析】');
 // ⚠️ 2026-10-15：新增「统计」（/stats 原来是孤儿路由，无任何导航入口）⇒ 8 → 9 项
-check(`解析出 ${items.length} 个导航项（期望 9）`, items.length === 9, `实际 ${items.length}`);
+// ⚠️ 2026-12-11：新增「月子」（/postpartum，桌面侧边栏入口；手机 tabbar 刻意不放）⇒ 9 → 10 项
+check(`解析出 ${items.length} 个导航项（期望 10）`, items.length === 10, `实际 ${items.length}`);
 check('解析出的路径与预期一致',
-  JSON.stringify(items.map((i) => i.path)) === JSON.stringify(['/', '/record', '/stats', '/diary', '/album', '/checkup-schedule', '/diet', '/checklist', '/settings']),
+  JSON.stringify(items.map((i) => i.path)) === JSON.stringify(['/', '/record', '/postpartum', '/stats', '/diary', '/album', '/checkup-schedule', '/diet', '/checklist', '/settings']),
   items.map((i) => i.path).join(','));
+// 手机端 tabbar 只有 8 项（月子/统计刻意排除），这条断言防止有人把 tabbar 一起扩到 10 —— 手机宽度不够
+const tabbarBlock = src.match(/const tabbarItems = computed\(\(\) => navItems\.filter\(i =>\s*\[([^\]]+)\]\.includes/);
+check('手机端 tabbar 独立白名单（不含月子/统计，保持 8 项）',
+  !!tabbarBlock && tabbarBlock[1].match(/'[^']+'/g).length === 8,
+  tabbarBlock ? `${tabbarBlock[1].match(/'[^']+'/g).length} 项` : '抽不到 tabbarItems');
 
 // ---------- ④ 逐路由断言 ----------
 const activeFor = (routePath) => {
@@ -96,6 +102,7 @@ const cases = [
   ['/weekly-detail', ['/']],
   ['/dose-plan', ['/']],
   ['/stats', ['/stats']],            // 2026-10-15 起它自己就是导航项了（原先无入口、只能手输 URL）
+  ['/postpartum', ['/postpartum']],  // 2026-12-11 新增月子页，桌面侧边栏第 3 项
   ['/contraction-timer', []],        // 全屏页
 ];
 for (const [p, expect] of cases) {

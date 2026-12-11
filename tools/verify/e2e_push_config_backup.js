@@ -86,6 +86,13 @@ const WECOM_URL = 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=e2e-abcd
     await sleep(500);
   }
 
+  // 🔴 2026-12-07：/restore-latest 改成恢复码闸门，没设码一律 403。先设测试码再带码恢复。
+  const RESTORE_CODE = 'vtest1234';
+  {
+    const arm = await req('POST', '/api/v1/restore-code', { code: RESTORE_CODE });
+    if (!(arm.json && arm.json.code === 0)) { console.error('设置恢复码失败:', arm.raw); process.exit(2); }
+  }
+
   try {
     // 前置：确保「安装目录」里本来没有这两个文件，后面的「没落到 ASSETS_DIR」断言才可信
     const assetsBefore = ['feishu.json', 'wecom.json'].filter((f) => fs.existsSync(path.join(ASSETS_DIR, f)));
@@ -145,7 +152,7 @@ const WECOM_URL = 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=e2e-abcd
       !fs.existsSync(feishuPath) && !fs.existsSync(wecomPath));
 
     console.log('\n########## 4. 恢复备份 ##########');
-    const rl = await req('POST', '/api/v1/restore-latest', {});
+    const rl = await req('POST', '/api/v1/restore-latest', { restore_code: RESTORE_CODE });
     check('恢复成功', rl.json && rl.json.code === 0, JSON.stringify(rl.json && rl.json.message));
 
     console.log('\n########## 5. 核对恢复结果 ##########');

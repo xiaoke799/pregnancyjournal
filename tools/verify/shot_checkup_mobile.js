@@ -35,6 +35,7 @@ fs.rmSync(T, { recursive: true, force: true });
 fs.mkdirSync(T, { recursive: true });
 fs.mkdirSync(OUT, { recursive: true });
 
+const UI_SERVE = require('./_ui_mirror').makeUiServe(T, UI_DIR);
 const env = {
   ...process.env,
   APP_MODE: 'dev',
@@ -47,7 +48,7 @@ const env = {
   BACKUPS_DIR: path.join(T, 'backups'),
   DATA_DIR: T,
   LOG_DIR: path.join(T, 'logs'),
-  STATIC_DIR: UI_DIR,
+  STATIC_DIR: UI_SERVE,
 };
 
 function req(method, urlPath, { headers = {}, body = null } = {}) {
@@ -268,7 +269,7 @@ const PROBE = `
   let ready = false;
   for (let i = 0; i < 60; i++) {
     await sleep(300);
-    try { const r = await req('GET', '/api/v1/health'); if (r.status === 200) { ready = true; break; } } catch (e) { /* not up */ }
+    try { const r = await req('GET', '/api/health'); if (r.status === 200) { ready = true; break; } } catch (e) { /* not up */ }
   }
   if (!ready) { console.log('服务未就绪:\n' + srvLog.slice(-1200)); cleanup(); process.exit(2); }
 
@@ -294,7 +295,7 @@ const PROBE = `
   });
 
   // ---- 生成变体 HTML（注入探针 + 卡片限宽），放在静态根内，用完删 ----
-  const staticDir = UI_DIR;
+  const staticDir = UI_SERVE;
   const variant = path.join(staticDir, '_tmp_shot.html');
   const html = fs.readFileSync(path.join(staticDir, 'index.html'), 'utf-8');
   const probeJs = PROBE

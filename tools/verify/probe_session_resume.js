@@ -170,13 +170,21 @@ const readCode = (p) => stripComments(readIf(p));
       /isRunning\.value = true/.test(ctc) && /currentStartTime\.value = t/.test(ctc));
     check('C5 计数器页 onMounted 会尝试接回上次计数', /onMounted\(async[\s\S]{0,200}resumeTodayIfAny/.test(fm));
 
-    // 🔴 顺序断言：计时器页 onMounted 里「先恢复、没有再新建」——
-    //    写成先 startSession 就等于没修（每次进来还是先建一条新会话）。
-    const block = ct.slice(ct.indexOf('onMounted(async () => {'));
+    // 🔴 2026-12-08 收紧：只恢复、**绝不新建**。
+    //    上一版断言是「恢复排在新建之前」，仍允许挂载时建一条；真机实测发现
+    //    「只是点开页面」也会落一条 end_time=NULL 的空会话（库里躺着 4 条，最新一条
+    //    就是点开产生的）⇒ 判据改为禁止 onMounted 出现 startSession。
+    //    用户第一次动手（开始计时/保存手动补记）由 ensureSession() 懒建，不在这里。
+    //    2026-12-09 收紧取样范围：原先 `ct.slice(indexOf('onMounted'))` 一路扫到文件结尾，
+    //    页面后面任何一处 startSession 都会误判（假阳性）；改为只取 onMounted 的配对块。
+    const { onMountedBlock } = require('./_vue_block');
+    const { block, broken } = onMountedBlock(ct);
+    check('C6a 能定位到计时器页 onMounted 块（取样范围正确）', !broken && block.length > 0 && block.endsWith('}'),
+      broken || `len=${block.length}`);
     const iResume = block.indexOf('resumeTodayIfAny');
     const iStart = block.indexOf('startSession(');
-    check('C6 计时器页 onMounted 里「恢复」必须排在「新建」之前',
-      iResume >= 0 && iStart >= 0 && iResume < iStart,
+    check('C6 计时器页 onMounted 只恢复、不得新建会话（打开页面不落记录）',
+      iResume >= 0 && iStart < 0,
       `resume@${iResume} start@${iStart}`);
   }
 

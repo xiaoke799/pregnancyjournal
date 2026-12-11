@@ -213,10 +213,21 @@ function hardKill(child) {
     check('C3 commitTransaction() 成功后也调用（事务里的写被跳过，必须补一次）',
       /db\.run\('COMMIT'\);[\s\S]{0,200}_txDepth = 0;[\s\S]{0,300}markDirty\(\);/.test(src));
     check('C4 跳过时保留脏标记，并尽快重排（不清 dirty、不干等 30 秒）',
-      /if \(_savingDb \|\| _savingDbAsync\) \{[\s\S]{0,240}setTimeout\(_flushOnce, 5\)/.test(src) &&
+      // 2026-12-07：重排动作抽成了 `_scheduleFlush(delay)`（单一退避定时器，防多处插队），
+      // 所以「跳过分支立刻再排一次」现在长这样：`if (_savingDb || _savingDbAsync) _scheduleFlush(5)`。
+      // 两条写法都认，但「跳过分支里必须真的排一次」这一点不能放宽。
+      (/if \(_savingDb \|\| _savingDbAsync\) \{[\s\S]{0,240}setTimeout\(_flushOnce, 5\)/.test(src) ||
+       /if \(_savingDb \|\| _savingDbAsync\)[^\n]*_scheduleFlush\(5\)/.test(src)) &&
       /if \(wrote\) \{ _dirty = false; return; \}/.test(src) &&
-      /if \(_dirty && !_flushScheduled\) \{[\s\S]{0,200}setTimeout\(_flushOnce, 5\)/.test(src),
+      // 2026-12-05：正常路径仍是 5ms，但「落盘失败」改成指数退避（delay 变量）。
+      // 断言拆成两半：① 正常路径确实给了 5；② 失败路径确实退了 —— 少一半都能被抓到。
+      // ⚠️ 不绑定 `if (...) {` 到 `setTimeout` 的字符距离：中间加一段注释就会撑破距离上限，
+      // 让断言红在与逻辑无关的地方。这里只认两条关键语句存在。
+      /setTimeout\(_flushOnce, delay\)/.test(src) &&
+      /: 5;/.test(src),
       '负向对照实测：只在 _savingDbAsync 时 return 会把落盘推到 30 秒兜底');
+    check('C4b 落盘失败走指数退避（磁盘满时不能 5ms 刷日志把自己写满）',
+      /_lastSaveError[\s\S]{0,120}Math\.min\(30000, 5000 \* Math\.pow\(2/.test(src));
 
     // 反例：把「跳过的分支里清掉 dirty」这个错误写法跑一遍语义，证明 C4 的断言有区分度
     let dirty = true;

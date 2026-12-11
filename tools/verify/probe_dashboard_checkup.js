@@ -13,28 +13,40 @@
  */
 const { spawn } = require('child_process');
 const http = require('http');
+const net = require('net');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+
+// ⚠️ 端口必须每轮现取空闲端口。此前写死 38506，一旦上一轮有进程没退干净，
+//    探针会**悄悄测到那个旧进程**：同样的源码，一次 7 通过、一次 5 通过/2 失败
+//    （2026-12-10 18:52 用全量回归复现，见 LESSONS L-102）。测到别人的进程 = 假绿。
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.on('error', reject);
+    s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); });
+  });
+}
 
 const ROOT = require('./_env').REPO;
 const NODE_DIR = path.join(ROOT, 'app/server/node');
 const SHIM = path.join(require('./_env').VERIFY_DIR, 'tcp_shim.js');
 const T = path.join(os.tmpdir(), 'pj-dashboard-checkup');
-const PORT = Number(process.env.PJ_TCP_PORT || 38506);
+let PORT = Number(process.env.PJ_TCP_PORT || 0);
 const GW = '/app/pregnancyjournal';
 
 fs.rmSync(T, { recursive: true, force: true });
 fs.mkdirSync(T, { recursive: true });
 
-const env = {
+const buildEnv = () => ({
   ...process.env,
   APP_MODE: 'dev', FNOS_SOCKET_PATH: path.join(T, 'a.sock'), PJ_TCP_PORT: String(PORT),
   STORAGE_DIR: T, DATABASE_PATH: path.join(T, 'pj.db'),
   PHOTOS_DIR: path.join(T, 'photos'), MEDIA_DIR: path.join(T, 'media'),
   BACKUPS_DIR: path.join(T, 'backups'), DATA_DIR: T, LOG_DIR: path.join(T, 'logs'),
   ASSETS_DIR: path.join(NODE_DIR, 'data'),
-};
+});
 
 function req(m, p, b = null) {
   return new Promise((resolve, reject) => {
@@ -58,14 +70,28 @@ function check(name, cond, extra) {
 }
 
 (async () => {
-  const child = spawn(process.execPath, ['-r', SHIM, 'server.js'], { cwd: NODE_DIR, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  if (!PORT) PORT = await freePort();
+  const child = spawn(process.execPath, ['-r', SHIM, 'server.js'], { cwd: NODE_DIR, env: buildEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
   let srvLog = '';
   child.stdout.on('data', (d) => (srvLog += d));
   child.stderr.on('data', (d) => (srvLog += d));
   const cleanup = () => { try { child.kill('SIGKILL'); } catch (e) {} };
   process.on('exit', cleanup);
 
-  for (let i = 0; i < 60; i++) { await sleep(300); try { const r = await req('GET', GW + '/api/v1/health'); if (r.status === 200) break; } catch (e) {} }
+  let ready = false;
+  for (let i = 0; i < 60; i++) {
+    await sleep(300);
+    if (child.exitCode !== null) break;              // 自己的服务没起来就别往下测
+    try { const r = await req('GET', GW + '/api/health'); if (r.status === 200) { ready = true; break; } } catch (e) {}
+  }
+  if (!ready) {
+    // 🔴 这一条是护栏：端口被占 / 服务起不来时，后续所有断言都会测到"别人"，必须直接判红
+    check('服务由本探针自己拉起（否则测到的可能是别的进程）', false,
+      child.exitCode !== null ? `子进程已退出 code=${child.exitCode}` : '健康检查超时');
+    console.log(srvLog.split('\n').slice(-5).join('\n'));
+    cleanup();
+    process.exit(1);
+  }
 
   const newPreg = async (tag) => {
     // 孕约 20 周：LMP = 今天 - 138 天
@@ -98,8 +124,16 @@ function check(name, cond, extra) {
     });
     const d = await dash(pid);
     console.log('  最近产检:', fmtLc(d.last_checkup));
-    check('B1 最近产检名字按 [cs_004] 还原为 大排畸（系统超声）', d.last_checkup?.checkup_type === '大排畸（系统超声）', fmtLc(d.last_checkup));
-    check('B2 周数还原为 20（不是旧口径的 15）', d.last_checkup?.gestational_week === 20, String(d.last_checkup?.gestational_week));
+    console.log('  产检建议:', fmtRecos(d));
+    // ⚠️ 2026-12-10 F4 改口径后，这里**必须反过来断言**：
+    //    [cs_00X] 是排期表序号不是身份，16 条改 15 条后序号整体前移。
+    //    这条记录自述「中期唐筛 / 15 周」，与 cs_004 条目（大排畸 / 20 周）双否 ⇒ 判陈旧，
+    //    展示侧不许拿它改写名字与周数。原先断言"按 [cs_004] 还原成大排畸"正是被修掉的 bug，
+    //    继续留着就是把 bug 请回来（2026-12-10 18:52 全量回归据此报红，确认为过期预期）。
+    check('B1 陈旧 [cs_004] 不得把名字改写成 大排畸（保留记录自述）', d.last_checkup?.checkup_type === '中期唐筛/无创DNA', fmtLc(d.last_checkup));
+    check('B2 陈旧 [cs_004] 不得把周数改写成 20（保留 15）', d.last_checkup?.gestational_week === 15, String(d.last_checkup?.gestational_week));
+    // 而它的"认领"也必须失效：大排畸没被这条记录标成已完成，应仍在「产检建议」里
+    check('B3 陈旧 tag 不参与完成判定：大排畸仍留在建议里', (d.recommended_todos || []).some(t => /大排畸/.test(t.name || '')), fmtRecos(d));
   }
 
   console.log('\n===== 场景 C：标记 cs_002 后立刻取消 =====');

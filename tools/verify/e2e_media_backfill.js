@@ -95,6 +95,31 @@ const { runMediaBackfill } = require(path.join(NODE_DIR, 'services/media-backfil
     "INSERT INTO checkup_report (id, checkup_id, file_path, filename, file_type, mime_type, file_size, created_at) VALUES (?, ?, ?, 'REPORT.HEIC', 'heic', 'image/heic', 9999, datetime('now'))",
     [reportId, checkupId, reportHeic]
   );
+  // 🔴 2026-12-08 真机形态：源文件已搬到 media/，封面却留在 photos/ 且那张还在 ⇒ 永远发旧封面。
+  // 造两例：① 新目录有同名文件 → 直接对上；② 新目录没有 → 指回原文件，交给回填重生成。
+  const mediaDir = path.join(T, 'media');
+  fs.mkdirSync(mediaDir, { recursive: true });
+  const movedMp4 = path.join(mediaDir, 'moved-video.mp4');
+  fs.writeFileSync(movedMp4, Buffer.from('fake-mp4'));
+  const oldDirPoster = path.join(albumDir, 'poster_moved-video.jpg');
+  const newDirPoster = path.join(mediaDir, 'poster_moved-video.jpg');
+  fs.writeFileSync(oldDirPoster, Buffer.from([0xff, 0xd8, 0xff, 0xd9, 0x01]));
+  fs.writeFileSync(newDirPoster, Buffer.from([0xff, 0xd8, 0xff, 0xd9, 0x02, 0x03]));
+  const movedId = db.generateId();
+  db.run(
+    "INSERT INTO pregnancy_photo (id, pregnancy_id, photo_type, file_path, thumbnail_path, media_type, created_at, updated_at) VALUES (?, ?, 'belly', ?, ?, 'video', datetime('now'), datetime('now'))",
+    [movedId, pregId, movedMp4, oldDirPoster]
+  );
+  const orphanMp4 = path.join(mediaDir, 'orphan-video.mp4');
+  fs.writeFileSync(orphanMp4, Buffer.from('fake-mp4-2'));
+  const orphanOldPoster = path.join(albumDir, 'poster_orphan-video.jpg');
+  fs.writeFileSync(orphanOldPoster, Buffer.from([0xff, 0xd8, 0xff, 0xd9, 0x09]));
+  const orphanId = db.generateId();
+  db.run(
+    "INSERT INTO pregnancy_photo (id, pregnancy_id, photo_type, file_path, thumbnail_path, media_type, created_at, updated_at) VALUES (?, ?, 'belly', ?, ?, 'video', datetime('now'), datetime('now'))",
+    [orphanId, pregId, orphanMp4, orphanOldPoster]
+  );
+
   db.saveDb();
 
   console.log('已构造历史数据：相册 HEIC×1、无缩略图 JPEG×1、视频缩略图 JPG×1、产检报告 HEIC×1\n');
@@ -123,6 +148,16 @@ const { runMediaBackfill } = require(path.join(NODE_DIR, 'services/media-backfil
   check('原图没被动过', fs.existsSync(plainJpeg) && plain.file_path === plainJpeg);
   const thumbSize = plain.thumbnail_path && fs.existsSync(plain.thumbnail_path) ? fs.statSync(plain.thumbnail_path).size : 0;
   check('缩略图比原图小很多', thumbSize > 0 && thumbSize < fs.statSync(plainJpeg).size, `${thumbSize} vs ${fs.statSync(plainJpeg).size}`);
+
+  console.log('\n[缩略图跟着源文件搬目录]');
+  const moved = db.queryOne('SELECT * FROM pregnancy_photo WHERE id = ?', [movedId]);
+  const orphan = db.queryOne('SELECT * FROM pregnancy_photo WHERE id = ?', [orphanId]);
+  check('新目录有同名封面 → 指到新目录那份', moved.thumbnail_path === newDirPoster,
+    `${moved.thumbnail_path}`);
+  check('不会继续发旧目录里的封面', moved.thumbnail_path !== oldDirPoster);
+  check('新目录没有封面 → 指回原文件（标记待重生成）', orphan.thumbnail_path === orphanMp4,
+    `${orphan.thumbnail_path}`);
+  check('旧目录里那张孤儿封面没被当成有效缩略图', orphan.thumbnail_path !== orphanOldPoster);
 
   console.log('\n[幂等性：再跑一次]');
   const before = JSON.stringify(db.queryOne('SELECT * FROM pregnancy_photo WHERE id = ?', [photoId]));

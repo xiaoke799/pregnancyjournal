@@ -91,7 +91,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   for (let i = 0; i < 60; i++) {
     await sleep(300);
     try {
-      const r = await req('GET', '/api/v1/health');
+      const r = await req('GET', '/api/health');
       if (r.status === 200) { ready = true; break; }
     } catch (e) { /* 还没起来 */ }
   }

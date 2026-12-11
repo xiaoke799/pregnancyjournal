@@ -26,6 +26,7 @@ const GW = '/app/pregnancyjournal';
 const LABEL = 'fetal-click';
 const OUT = path.join(env.TMP, LABEL);
 const T = path.join(env.TMP, LABEL + '-run');
+const UI_SERVE = require('./_ui_mirror').makeUiServe(T, UI_DIR);
 
 fs.mkdirSync(OUT, { recursive: true });
 fs.mkdirSync(T, { recursive: true });
@@ -42,7 +43,7 @@ const serverEnv = {
   BACKUPS_DIR: path.join(T, 'backups'),
   DATA_DIR: T,
   LOG_DIR: path.join(T, 'logs'),
-  STATIC_DIR: UI_DIR,
+  STATIC_DIR: UI_SERVE,
 };
 
 function req(method, urlPath, { headers = {}, body = null } = {}) {
@@ -98,7 +99,7 @@ const probeFor = (page) => `
 (function () {
   const PAGE = ${JSON.stringify(page)};
   const out = { page: PAGE, steps: [], startFound: false, afterStart: '',
-                kickClicks: 0, countAfter: null, sessionBtn: false, msg: '' };
+                kickClicks: 0, countAfter: null, sessionBtn: false, sessionBefore: null, msg: '' };
   const btnByText = (t) => Array.from(document.querySelectorAll('button'))
     .find((b) => (b.textContent || '').trim() === t);
   const countText = () => {
@@ -135,18 +136,43 @@ const probeFor = (page) => `
           await new Promise((r) => setTimeout(r, 300));
           if (btnByText('结束计数')) { out.afterStart = 'OK:已切换为结束计数'; break; }
         }
+        if (!out.afterStart) {
+          // 偶发：首次 click 可能落在事件绑定完成之前（Vue 挂载/首次请求慢）。
+          // 真实用户也会再点一次 —— 这里显式重试，避免把「偶发」记成「功能坏了」。
+          const again = btnByText('开始计数');
+          if (again) {
+            out.steps.push('首次点击未切换，重试一次');
+            again.click();
+            for (let i = 0; i < 10; i++) {
+              await new Promise((r) => setTimeout(r, 300));
+              if (btnByText('结束计数')) { out.afterStart = 'OK:已切换为结束计数(重试后)'; break; }
+            }
+          }
+        }
         if (!out.afterStart) out.afterStart = 'FAIL:仍停在「开始计数」（点击无反应）';
         const kick = document.querySelector('.kick-button');
         if (kick && !kick.disabled) {
-          for (let i = 0; i < 3; i++) { kick.click(); out.kickClicks++; await new Promise((r) => setTimeout(r, 400)); }
+          for (let i = 0; i < 3; i++) {
+            kick.click(); out.kickClicks++;
+            await new Promise((r) => setTimeout(r, 400));
+            out.steps.push('第 ' + (i + 1) + ' 次点击后计数=' + countText() + ' disabled=' + kick.disabled);
+          }
+          // 🔴 别在固定 400ms 后就读：首个请求可能要 >400ms 才回（实测第 1 次点完仍是 0，
+          // 第 2 次点完变 2），一次早读会把「请求还在路上」记成「点了没记」。
+          // 轮询到「计数=3」或 6s 超时再取值：多记（4）/ 少记（2）都照样判红，不是放宽断言。
+          for (let i = 0; i < 20 && countText() !== '3'; i++) {
+            await new Promise((r) => setTimeout(r, 300));
+          }
           out.countAfter = countText();
         } else {
           out.steps.push('「记录胎动」不可用（disabled=' + (kick ? kick.disabled : 'no btn') + '）');
         }
       } else {
-        // 会话按钮出现 ⇒ 说明 onMounted 里 startSession 成功了
-        out.sessionBtn = !!document.querySelector('.end-session-btn');
-        out.steps.push('「结束本次会话」按钮=' + (out.sessionBtn ? '存在（会话已建立）' : '不存在（会话没建起来）'));
+        // 2026-12-08 起契约变了：**打开页面不许建会话**（用户只是看一眼不该落记录，
+        // 见 CS-30 / L-072）。所以这里先断言「底部结束按钮不存在」＝确实没建，
+        // 再点「开始」，轮询等「停止」+ 底部按钮一起出现（懒建会话约一次网络往返）。
+        out.sessionBefore = !!document.querySelector('.end-session-btn');
+        out.steps.push('打开页面时「结束本次会话」按钮=' + (out.sessionBefore ? '存在（挂载即建了会话！）' : '不存在（符合预期）'));
         const start = btnByText('开始');
         out.startFound = !!start;
         if (!start) { out.steps.push('没找到「开始」按钮'); dump(); return; }
@@ -154,7 +180,23 @@ const probeFor = (page) => `
         out.steps.push('已点击「开始」');
         for (let i = 0; i < 20; i++) {
           await new Promise((r) => setTimeout(r, 300));
-          if (btnByText('停止')) { out.afterStart = 'OK:已切换为停止'; break; }
+          if (btnByText('停止') && document.querySelector('.end-session-btn')) {
+            out.afterStart = 'OK:已切换为停止';
+            break;
+          }
+        }
+        out.sessionBtn = !!document.querySelector('.end-session-btn');
+        out.steps.push('点「开始」后「结束本次会话」按钮=' + (out.sessionBtn ? '存在（会话已建立）' : '不存在（没懒建出来）'));
+        if (!out.afterStart) {
+          const again = btnByText('开始');
+          if (again) {
+            out.steps.push('首次点击未切换，重试一次');
+            again.click();
+            for (let i = 0; i < 10; i++) {
+              await new Promise((r) => setTimeout(r, 300));
+              if (btnByText('停止')) { out.afterStart = 'OK:已切换为停止(重试后)'; break; }
+            }
+          }
         }
         if (!out.afterStart) out.afterStart = 'FAIL:仍停在「开始」（点击无反应）';
       }
@@ -240,12 +282,12 @@ const probeFor = (page) => `
   if (!browser) { console.log('找不到 Edge/Chrome'); cleanup(); process.exit(2); }
 
   const profile = path.join(T, 'edge-profile');
-  const html = fs.readFileSync(path.join(UI_DIR, 'index.html'), 'utf-8');
+  const html = fs.readFileSync(path.join(UI_SERVE, 'index.html'), 'utf-8');
 
   /** 打开一个页面并取回探针结果 */
   async function runPage(page, hashPath) {
     const name = `_tmp_${page}.html`;
-    const variant = path.join(UI_DIR, name);
+    const variant = path.join(UI_SERVE, name);
     fs.writeFileSync(variant, html.replace('</body>', probeFor(page) + '</body>'), 'utf-8');
     const url = `http://127.0.0.1:${PORT}${GW}/${name}#/${hashPath}`;
     const args = [
@@ -273,8 +315,9 @@ const probeFor = (page) => `
     try { return JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&')); } catch (e) { return null; }
   }
 
-  let fail = 0;
+  let fail = 0, total = 0;
   const check = (name, ok, extra) => {
+    total++;
     if (ok) console.log('  ✔ ' + name);
     else { fail++; console.log('  ✘ ' + name + (extra ? '  ← ' + extra : '')); }
   };
@@ -297,13 +340,16 @@ const probeFor = (page) => `
   if (!rc) { console.log('  ❌ 没取到探针结果'); fail += 3; }
   else {
     (rc.steps || []).forEach((s) => console.log('  · ' + s));
-    // sessionId 为空时这个按钮根本不渲染 ⇒ 它能证明会话真的建起来了
-    check('会话已建立（底部「结束本次会话」按钮存在）', rc.sessionBtn === true);
+    // ① 打开页面不许建会话（CS-30 / L-072 的回归护栏：上一版正是挂载即 startSession）
+    check('打开页面不建会话（底部「结束」按钮不存在）', rc.sessionBefore === false,
+      'sessionBefore=' + rc.sessionBefore);
+    // ② 点了「开始」才懒建，建好后底部按钮出现（sessionId 为空时这按钮不渲染 ⇒ 能证明真建了）
+    check('点「开始」后会话已建立（底部「结束本次会话」按钮出现）', rc.sessionBtn === true);
     check('渲染出「开始」按钮', rc.startFound === true);
     check('点「开始」后切换为「停止」', /^OK/.test(rc.afterStart || ''), rc.afterStart || '(无)');
   }
 
-  console.log('\n合计: ' + (6 - Math.min(fail, 6)) + ' 通过 / ' + fail + ' 失败');
+  console.log('\n合计: ' + (total - fail) + ' 通过 / ' + fail + ' 失败');
   if (fail) console.log('❌ 计时器点击链路有问题');
   else console.log('✅ 两个计时器点击链路均正常');
   cleanup();

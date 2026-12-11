@@ -413,10 +413,21 @@ const BAD_FILES = [
   { re: /(^|\/)credentials?\.(json|ya?ml)$/i, why: '凭据文件' },
   { re: /\.(db|sqlite|sqlite3)$/i, why: '数据库文件 —— 里面是用户真实数据，绝不该入库' },
   { re: /\.(kdbx|keychain)$/i, why: '密码库' },
+  {
+    id: 'signing-private-key',
+    re: /\.(key|p12|pfx|jks|keystore)$/i,
+    why: '私钥 / 密钥库（含开发者证书 private key）—— 泄露等于任何人都能冒充你签名上架',
+  },
+  {
+    id: 'signing-request',
+    re: /\.(csr|p10)$/i,
+    why: '证书签名请求 —— 签名材料不随源码入库（只上传给发证平台）',
+  },
 ];
 
-function scanFileName(file) {
-  for (const r of BAD_FILES) {
+// 第二参数仅供 selftest 做「摘掉新规则必须变绿」的反例自检；生产调用永远走默认集。
+function scanFileName(file, files = BAD_FILES) {
+  for (const r of files) {
     if (r.re.test(file)) {
       return { file, line: 0, rule: 'bad-file', level: 'block', why: r.why, sample: '(文件名)', snippet: file };
     }
@@ -539,7 +550,14 @@ async function pushHits() {
 async function allHits() {
   const list = await git(['ls-files', '-z']);
   if (list.code !== 0) throw new Error('git ls-files 失败');
-  const files = list.out.split('\0').filter(Boolean);
+  // 🔴 未跟踪文件也要扫（2026-12-05）：`git add` 之前的那一步最容易把刚生成的
+  // developer.key 忘在仓库里；只看 ls-files 会报「干净」—— 而它离被提交只差一个 add。
+  // 用 --exclude-standard 跳过 gitignore/exclude，避免被本机私有目录刷屏。
+  const untracked = await git(['ls-files', '--others', '--exclude-standard', '-z']);
+  const files = [
+    ...list.out.split('\0').filter(Boolean),
+    ...(untracked.code === 0 ? untracked.out.split('\0').filter(Boolean) : []),
+  ];
   const hits = [];
   for (const f of files) {
     if (SKIP_PATH.test(f) || ALLOW_FILES.includes(f)) continue;

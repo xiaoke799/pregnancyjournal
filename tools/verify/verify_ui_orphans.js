@@ -47,7 +47,23 @@ while (queue.length) {
 
 const orphans = [...assets].filter((a) => !reachable.has(path.join('assets', a)));
 const reachableCount = assets.size - orphans.length;
-const fails = orphans.length + strays.length;
+
+// 护栏：任何套件都不许把临时变体页写进 app/ui（2026-12-08 起统一走 _ui_mirror.js）。
+// 静态扫源码即可 —— 这类污染一旦发生就是「跑完才 unlink」，被强杀就永久残留、随包发给用户。
+const uiWriters = [];
+for (const f of fs.readdirSync(__dirname).filter((n) => n.endsWith('.js'))) {
+  if (f === 'verify_ui_orphans.js') continue;
+  const src = fs.readFileSync(path.join(__dirname, f), 'utf8');
+  src.split('\n').forEach((ln, i) => {
+    if (/writeFileSync/.test(ln) && /UI_DIR/.test(ln)) uiWriters.push(`${f}:${i + 1}`);
+  });
+}
+
+const fails = orphans.length + strays.length + uiWriters.length;
+if (uiWriters.length) {
+  console.log(`⚠️ 有 ${uiWriters.length} 处套件直接往 app/ui 写文件（应改走 _ui_mirror.js）：`);
+  for (const w of uiWriters) console.log('  ' + w);
+}
 if (strays.length) {
   console.log(`⚠️ app/ui 根目录有 ${strays.length} 个「index.html 之外」的 html（调试产物，会随包发出）：`);
   for (const s of strays) console.log('  ' + s);

@@ -66,7 +66,7 @@ function check(name, cond, extra) {
   const cleanup = () => { try { child.kill('SIGKILL'); } catch (e) {} };
   process.on('exit', cleanup);
 
-  for (let i = 0; i < 60; i++) { await sleep(300); try { const r = await req('GET', '/api/v1/health'); if (r.status === 200) break; } catch (e) {} }
+  for (let i = 0; i < 60; i++) { await sleep(300); try { const r = await req('GET', '/api/health'); if (r.status === 200) break; } catch (e) {} }
 
   try {
     const H = { 'Content-Type': 'application/json' };

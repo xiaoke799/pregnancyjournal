@@ -1,5 +1,5 @@
 // 测试 #7（photo.js 目录前缀校验）端到端验证
-// 【2026-09-29 变更】原「#6 reference.js」部分随 /reference/* 接口整体下线而移除：
+// 【2026-09-29 变更】原「#6 reference.js」部分随 /reference/\* 接口整体下线而移除：
 // 7 个端点全部无活消费方（前端 api/reference.ts 只被死组件引用），故前端 api、
 // 后端路由一并删除；food-safety 数据本身仍由 routes/diet.js、routes/export.js 提供。
 const path = require('path');
@@ -22,7 +22,7 @@ process.env.MEDIA_DIR = path.join(TMP, 'media');
 process.env.DATABASE_PATH = path.join(TMP, 'pj.db');
 process.env.APP_MODE = 'dev';
 
-const express = require('express');
+const express = require('./_env').serverRequire('express');
 const db = require(path.join(SERVER_DIR, 'db.js'));
 const photoRouter = require(path.join(SERVER_DIR, 'routes', 'photo.js'));
 

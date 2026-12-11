@@ -168,7 +168,7 @@ function testContracts() {
     ['摘掉 archive.file 只读打包 ⇒ no-readonly-zip',
       s => s.replace(/archive\.file\(it\._originPath, \{ name \}\)/g, ''), 'no-readonly-zip'],
     ['删掉旧合集路由 ⇒ legacy-route-removed',
-      s => s.replace(/router\.get\('\/export\/checkup-reports-pdf',\s*verifyAuth/g,
+      s => s.replace(/router\.get\('\/export\/checkup-reports-pdf',\s*(?:verifyAuth|requireAdmin)/g,
         "router.get('/export/checkup-reports-pdf-REMOVED', verifyAuth"), 'legacy-route-removed'],
     ['删掉预检 ⇒ no-preflight',
       s => s.replace(/req\.query\.check === '1'/g, 'false'), 'no-preflight'],
@@ -502,7 +502,7 @@ async function runOverLimit() {
   try {
     let ok = false;
     for (let i = 0; i < 60 && !ok; i++) {
-      try { ok = (await req('GET', '/api/v1/health', 3000, port)).status === 200; } catch { /* wait */ }
+      try { ok = (await req('GET', '/api/health', 3000, port)).status === 200; } catch { /* wait */ }
       if (!ok) await sleep(300);
     }
     check('超限夹具服务启动', ok, bootLog.slice(-600));
@@ -562,7 +562,7 @@ async function runEmptyReadable() {
   try {
     let ok = false;
     for (let i = 0; i < 60 && !ok; i++) {
-      try { ok = (await req('GET', '/api/v1/health', 3000, port)).status === 200; } catch { /* wait */ }
+      try { ok = (await req('GET', '/api/health', 3000, port)).status === 200; } catch { /* wait */ }
       if (!ok) await sleep(300);
     }
     check('空可读夹具服务启动', ok, bootLog.slice(-600));
@@ -600,7 +600,7 @@ async function run(src) {
 
   let ready = false;
   for (let i = 0; i < 80 && !ready; i++) {
-    try { ready = (await req('GET', '/api/v1/health')).status === 200; } catch (e) { /* wait */ }
+    try { ready = (await req('GET', '/api/health')).status === 200; } catch (e) { /* wait */ }
     if (!ready) await sleep(300);
   }
   if (!ready) {
@@ -726,7 +726,7 @@ async function run(src) {
   check('越界原文件仍在原处、内容未变',
     fs.existsSync(fx.outside) && sha256(fs.readFileSync(fx.outside)) === sha256(PNG));
 
-  const health = await req('GET', '/api/v1/health');
+  const health = await req('GET', '/api/health');
   check('全部请求后服务仍存活', health.status === 200);
   cleanup();
   await runOverLimit();
@@ -751,3 +751,4 @@ async function run(src) {
   console.log(`\n=== 结果: ${PASS} 通过 / ${FAIL} 失败 ===`);
   process.exitCode = FAIL ? 1 : 0;
 })().catch(e => { console.error('FATAL', e); process.exitCode = 3; });
+

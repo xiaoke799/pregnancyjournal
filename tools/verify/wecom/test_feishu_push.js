@@ -60,8 +60,9 @@ const mock = http.createServer((req, res) => {
   });
 });
 
-const PORT = 39140;
-const BASE = `http://127.0.0.1:${PORT}`;
+// 🔴 必须用系统分配的动态端口：固定端口会被本机其它进程占用，
+// 套件直接以 Unhandled 'error' 事件退出、连汇总行都打不出（长期假红）。
+let BASE;
 
 function writeConfig(file, extra) {
   fs.writeFileSync(path.join(STORAGE, file), JSON.stringify({
@@ -72,7 +73,8 @@ function writeConfig(file, extra) {
 }
 
 (async () => {
-  await new Promise(r => mock.listen(PORT, '127.0.0.1', r));
+  await new Promise(r => mock.listen(0, '127.0.0.1', r));
+  BASE = `http://127.0.0.1:${mock.address().port}`;
   await db.initDb();
   log.init(path.join(STORAGE, 'logs'));
 
@@ -81,8 +83,8 @@ function writeConfig(file, extra) {
   app.use('/api/v1', require(path.join(APP, 'routes', 'feishu.js')));
   app.use('/api/v1', require(path.join(APP, 'routes', 'wecom.js')));
   app.use('/api/v1', require(path.join(APP, 'routes', 'push.js')));
-  const api = app.listen(39141, '127.0.0.1');
-  const API = 'http://127.0.0.1:39141/api/v1';
+  const api = await new Promise(r => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
+  const API = `http://127.0.0.1:${api.address().port}/api/v1`;
 
   async function call(method, url, body) {
     return new Promise((resolve, reject) => {

@@ -217,6 +217,12 @@ async function releaseGate(argv) {
   const code = await runSuites(['verify_pkg_versions']);
   if (code !== 0) bad++;
 
+  // 🔴 签名包完整性（2026-12-05 事故）：tag 名/版本号一致 ≠ 包能上架。
+  // 脚本的静态守卫不依赖产物（CI 里没有 fpk 也要跑）；动态逐项比对在产物存在时自动生效。
+  console.log(C.bold('\n签名包完整性（静态守卫必跑 / 有产物才做逐项比对）：'));
+  const integ = await runScripts(['tools/verify/verify_fpk_integrity.js']);
+  if (integ !== 0) bad++;
+
   if (bad) {
     console.log(C.red(`\n🔴 发版闸门未通过：${bad} 项\n`));
     process.exit(1);

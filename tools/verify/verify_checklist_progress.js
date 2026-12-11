@@ -1,0 +1,290 @@
+/**
+ * 待产清单：初始化 · 勾选 · 进度 · 自定义项 · 级联删除（真后端 · 端到端）
+ *
+ * 【为什么需要它】`/checklists/items/:id` 与 `/checklists/ensure-defaults` 在全部套件里
+ * **零引用**（2026-12-09 用 `Select-String` 在 tools/verify/*.js 里查过），
+ * 而这两条正是第 9 个页面（待产清单）的**全部交互**：
+ *   · 初始化三套默认清单（住院 / 产房 / 坐月子）
+ *   · 逐项勾选、勾选后进度条与「必带 64 项」分母同步
+ *   · 自己加一条「自定义」条目、勾上、再删掉
+ *   · 删掉整套清单时条目要跟着走（不能留孤儿条目污染进度分母）
+ *
+ * 这些路径在真机上只被手工点过，没有任何自动化护栏 —— 真机探针（probe40）能证一次，
+ * 但每次改清单都要人肉点一遍九页。本套把它们固化成断言。
+ *
+ * ⚠️ 三条口径必须钉死：
+ *   ① `ensure-defaults` **幂等**：重复调用不得重复插条目（否则分母越点越大、进度永远上不去）
+ *   ② 勾选**幂等**：同一项连点两次 true，checked 只能是 1
+ *   ③ 百分比是**四舍五入**，不是截断：1/64 ⇒ 2%（截断会得 1%），1/89 ⇒ 1%
+ *
+ * 用法：node verify_checklist_progress.js
+ */
+const fs = require('fs');
+const path = require('path');
+const http = require('http');
+const { spawn } = require('child_process');
+
+const env = require('./_env');
+const NODE_DIR = env.SERVER_DIR;
+const PORT = Number(process.env.PJ_TCP_PORT_LIST || 38561);
+const T = path.join(env.TMP, 'checklist-progress');
+fs.rmSync(T, { recursive: true, force: true });
+fs.mkdirSync(T, { recursive: true });
+
+const serverEnv = {
+  ...process.env,
+  APP_MODE: 'dev',
+  FNOS_SOCKET_PATH: path.join(T, 'a.sock'),
+  PJ_TCP_PORT: String(PORT),
+  STORAGE_DIR: T,
+  DATABASE_PATH: path.join(T, 'pj.db'),
+  PHOTOS_DIR: path.join(T, 'photos'),
+  MEDIA_DIR: path.join(T, 'media'),
+  BACKUPS_DIR: path.join(T, 'backups'),
+  DATA_DIR: T,
+  LOG_DIR: path.join(T, 'logs'),
+};
+
+function req(method, urlPath, body) {
+  return new Promise((resolve, reject) => {
+    const data = body === undefined ? null : JSON.stringify(body);
+    const headers = data ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } : {};
+    const r = http.request({ host: '127.0.0.1', port: PORT, path: urlPath, method, headers }, (res) => {
+      let d = '';
+      res.on('data', (c) => (d += c));
+      res.on('end', () => {
+        let json = null;
+        try { json = JSON.parse(d); } catch (e) { /* 非 JSON */ }
+        resolve({ status: res.statusCode, json });
+      });
+    });
+    r.on('error', reject);
+    if (data) r.write(data);
+    r.end();
+  });
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function killTree(pid) {
+  if (!pid) return;
+  try { require('child_process').execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' }); } catch (e) { /* 已退出 */ }
+}
+
+let pass = 0, fail = 0;
+const out = [];
+function check(name, cond, extra) {
+  if (cond) { pass++; out.push(`  ✔ ${name}`); }
+  else { fail++; out.push(`  ✘ ${name}${extra ? '  ← ' + extra : ''}`); }
+}
+const num = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
+
+(async () => {
+  const SHIM = path.join(env.VERIFY_DIR, 'tcp_shim.js');
+  const child = spawn(process.execPath, ['-r', SHIM, path.join(NODE_DIR, 'server.js')], {
+    cwd: NODE_DIR, env: serverEnv, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let srvLog = '';
+  child.stdout.on('data', (d) => (srvLog += d));
+  child.stderr.on('data', (d) => (srvLog += d));
+  const cleanup = () => killTree(child.pid);
+  process.on('exit', cleanup);
+  process.on('SIGINT', () => { cleanup(); process.exit(130); });
+
+  let ready = false;
+  for (let i = 0; i < 60; i++) {
+    await sleep(300);
+    try { const h = await req('GET', '/app/pregnancyjournal/api/health'); if (h.json && h.json.status === 'ok') { ready = true; break; } } catch (e) { /* 等 */ }
+  }
+  if (!ready) { console.log('服务未就绪:\n' + srvLog.slice(-1200)); cleanup(); process.exit(2); }
+
+  const API = '/app/pregnancyjournal/api/v1';
+  const p = await req('POST', API + '/pregnancies', { last_period_date: '2026-09-01' });
+  const pid = p.json && p.json.data && p.json.data.id;
+  check('建孕期', !!pid, JSON.stringify(p.json && p.json.message));
+  if (!pid) { cleanup(); process.exit(2); }
+
+  const listsOf = async () => {
+    const r = await req('GET', `${API}/checklists?pregnancy_id=${pid}`);
+    return (r.json && r.json.data) || [];
+  };
+  const progress = async () => {
+    const r = await req('GET', `${API}/checklists/progress?pregnancy_id=${pid}`);
+    return (r.json && r.json.data) || {};
+  };
+  const itemsOf = async (cid) => {
+    const r = await req('GET', `${API}/checklists/${cid}`);
+    return (r.json && r.json.data && r.json.data.items) || [];
+  };
+
+  // ========================================================================
+  console.log('\n########## A. 初始化三套默认清单（幂等）##########');
+  // ========================================================================
+  const e1 = await req('POST', API + '/checklists/ensure-defaults', { pregnancy_id: pid });
+  check('ensure-defaults 成功', e1.json && e1.json.code === 0, JSON.stringify(e1.json && e1.json.message));
+
+  let lists = await listsOf();
+  check('生成 3 套清单', lists.length === 3, `实际 ${lists.length}`);
+  const types = lists.map((l) => l.type).sort().join(',');
+  check('三套类型齐（住院/产房/坐月子）', types === 'confinement,delivery_room,hospital', types);
+
+  const totalItems = lists.reduce((s, l) => s + (l.items || []).length, 0);
+  const totalMand = lists.reduce((s, l) => s + (l.items || []).filter((i) => num(i.is_mandatory) === 1).length, 0);
+  check('条目总数 89', totalItems === 89, `实际 ${totalItems}`);
+  check('必带项 64', totalMand === 64, `实际 ${totalMand}`);
+
+  const orderOk = lists.every((l) => {
+    const so = (l.items || []).map((i) => num(i.sort_order));
+    if (!so.length) return false;
+    if (so[0] !== 0) return false;
+    for (let i = 1; i < so.length; i++) if (so[i] !== so[i - 1] + 1) return false;
+    return true;
+  });
+  check('每套 sort_order 从 0 连续递增（页面按它排序）', orderOk);
+
+  // 幂等：再调一次，条目数不能变（重复插会让分母 89 → 178，进度永远上不去）
+  const e2 = await req('POST', API + '/checklists/ensure-defaults', { pregnancy_id: pid });
+  lists = await listsOf();
+  const totalItems2 = lists.reduce((s, l) => s + (l.items || []).length, 0);
+  check('第二次 ensure-defaults 不重复插条目（幂等）', e2.json && e2.json.code === 0 && totalItems2 === totalItems,
+    `再调一次后条目数 ${totalItems2}（上一次 ${totalItems}）`);
+
+  let prog = await progress();
+  check('初始进度 0/89', num(prog.checked) === 0 && num(prog.total) === 89,
+    JSON.stringify({ total: prog.total, checked: prog.checked }));
+  check('初始必带进度 0/64', num(prog.mandatory_checked) === 0 && num(prog.mandatory_total) === 64,
+    JSON.stringify({ m_total: prog.mandatory_total, m_checked: prog.mandatory_checked }));
+
+  // ========================================================================
+  console.log('\n########## B. 勾选：幂等、取消、必带分母 ##########');
+  // ========================================================================
+  const mandItem = lists.flatMap((l) => l.items || []).find((i) => num(i.is_mandatory) === 1);
+  const freeItem = lists.flatMap((l) => l.items || []).find((i) => num(i.is_mandatory) === 0);
+  check('能取到一条必带项与一条非必带项', !!mandItem && !!freeItem);
+
+  const on1 = await req('PUT', `${API}/checklists/items/${mandItem.id}`, { is_checked: true });
+  check('勾选返回 is_checked=1', on1.json && on1.json.code === 0 && num(on1.json.data.is_checked) === 1,
+    JSON.stringify(on1.json && on1.json.message));
+
+  prog = await progress();
+  check('进度 checked=1', num(prog.checked) === 1, String(prog.checked));
+  check('百分比 1/89 → 1%', num(prog.percentage) === 1, String(prog.percentage));
+  check('必带 checked=1 且百分比 1/64 → 2%（四舍五入，不是截断）',
+    num(prog.mandatory_checked) === 1 && num(prog.mandatory_percentage) === 2,
+    JSON.stringify({ checked: prog.mandatory_checked, pct: prog.mandatory_percentage }));
+
+  // 幂等：同一项再点一次 true，不能变成 2
+  await req('PUT', `${API}/checklists/items/${mandItem.id}`, { is_checked: true });
+  prog = await progress();
+  check('重复勾同一项不重复计数（幂等）', num(prog.checked) === 1, String(prog.checked));
+
+  // 取消勾选
+  const off = await req('PUT', `${API}/checklists/items/${mandItem.id}`, { is_checked: false });
+  prog = await progress();
+  check('取消勾选落库', off.json && off.json.code === 0 && num(off.json.data.is_checked) === 0);
+  check('取消后进度回到 0', num(prog.checked) === 0 && num(prog.percentage) === 0,
+    JSON.stringify({ checked: prog.checked, pct: prog.percentage }));
+
+  // 勾一条非必带：总数动、必带分母不动
+  await req('PUT', `${API}/checklists/items/${freeItem.id}`, { is_checked: true });
+  prog = await progress();
+  check('勾非必带项：checked=1 但必带仍 0', num(prog.checked) === 1 && num(prog.mandatory_checked) === 0,
+    JSON.stringify({ checked: prog.checked, m_checked: prog.mandatory_checked }));
+  await req('PUT', `${API}/checklists/items/${freeItem.id}`, { is_checked: false });
+
+  // ========================================================================
+  console.log('\n########## C. 自定义条目：新增 → 勾选 → 删除 ##########');
+  // ========================================================================
+  const hostList = lists.find((l) => l.type === 'hospital');
+  const beforeItems = (await itemsOf(hostList.id)).length;
+  const add = await req('POST', `${API}/checklists/${hostList.id}/items`, { name: '测试自定义项', is_custom: 1 });
+  const cidItem = add.json && add.json.data;
+  check('新增自定义条目成功', !!(add.json && add.json.code === 0 && cidItem),
+    JSON.stringify(add.json && add.json.message));
+  check('is_custom=1（页面据此显示「自定义」徽标与删除按钮）', cidItem && num(cidItem.is_custom) === 1,
+    JSON.stringify(cidItem && { is_custom: cidItem.is_custom }));
+  const maxOrderBefore = Math.max(...(await itemsOf(hostList.id)).map((i) => num(i.sort_order)));
+  check('追加到末尾（sort_order = 原有最大值）',
+    cidItem && num(cidItem.sort_order) === maxOrderBefore, `sort_order=${cidItem && cidItem.sort_order} / max=${maxOrderBefore}`);
+  const afterItems = (await itemsOf(hostList.id)).length;
+  check('条目数 +1', afterItems === beforeItems + 1, `${beforeItems} → ${afterItems}`);
+
+  await req('PUT', `${API}/checklists/items/${cidItem.id}`, { is_checked: true });
+  prog = await progress();
+  check('自定义项勾选也计入进度（total 变 90）', num(prog.total) === 90 && num(prog.checked) === 1,
+    JSON.stringify({ total: prog.total, checked: prog.checked }));
+
+  const del = await req('DELETE', `${API}/checklists/items/${cidItem.id}`);
+  check('删除自定义条目成功', del.json && del.json.code === 0, JSON.stringify(del.json && del.json.message));
+  prog = await progress();
+  check('删除后分母回落 89、勾选数不再算它', num(prog.total) === 89 && num(prog.checked) === 0,
+    JSON.stringify({ total: prog.total, checked: prog.checked }));
+
+  // ========================================================================
+  console.log('\n########## D. 错误路径（不能 500，要给可读消息）##########');
+  // ========================================================================
+  const bad1 = await req('PUT', `${API}/checklists/items/${'0'.repeat(8)}-0000-0000-0000-${'0'.repeat(12)}`, { is_checked: true });
+  check('勾选不存在的条目 → code 1001 条目不存在',
+    bad1.status === 200 && bad1.json && bad1.json.code === 1001 && /条目不存在/.test(bad1.json.message || ''),
+    JSON.stringify(bad1.json && bad1.json.message));
+
+  const bad2 = await req('PUT', `${API}/checklists/items/${mandItem.id}`, {});
+  check('不传任何字段 → 1001 没有需要更新的字段',
+    bad2.json && bad2.json.code === 1001 && /没有需要更新的字段/.test(bad2.json.message || ''),
+    JSON.stringify(bad2.json && bad2.json.message));
+
+  const bad3 = await req('POST', `${API}/checklists/${hostList.id}/items`, { description: '没名字' });
+  check('新增条目不传 name → 1001 name 为必填项',
+    bad3.json && bad3.json.code === 1001 && /name/.test(bad3.json.message || ''),
+    JSON.stringify(bad3.json && bad3.json.message));
+
+  const bad4 = await req('POST', `${API}/checklists/not-a-real-id/items`, { name: 'x' });
+  check('往不存在的清单加条目 → 1001 清单不存在',
+    bad4.json && bad4.json.code === 1001 && /清单不存在/.test(bad4.json.message || ''),
+    JSON.stringify(bad4.json && bad4.json.message));
+
+  // ========================================================================
+  console.log('\n########## E. 级联：删清单不能留孤儿条目 ##########');
+  // ========================================================================
+  const itemsBeforeDelete = (await itemsOf(hostList.id)).length;
+  // 先在该套清单里留一条**具名**条目，删完整套后再直接改它 —— 条目若没被级联删掉，
+  // 这条 PUT 会成功（孤儿行仍在库里、还能写），是本套唯一能"看见"孤儿行的探针。
+  const orphan = await req('POST', `${API}/checklists/${hostList.id}/items`, { name: '级联探针', is_custom: 1 });
+  const orphanId = orphan.json && orphan.json.data && orphan.json.data.id;
+  check('放下级联探针条目', !!orphanId, JSON.stringify(orphan.json && orphan.json.message));
+  const delList = await req('DELETE', `${API}/checklists/${hostList.id}`);
+  check('删除整套清单成功', delList.json && delList.json.code === 0, JSON.stringify(delList.json && delList.json.message));
+  const gone = await req('GET', `${API}/checklists/${hostList.id}`);
+  check('删后单取该清单 → 1001 清单不存在',
+    gone.status === 200 && gone.json && gone.json.code === 1001, JSON.stringify(gone.json && gone.json.message));
+  const orphanPut = await req('PUT', `${API}/checklists/items/${orphanId}`, { is_checked: true });
+  check('删清单后条目被级联删除（PUT 探针 → 条目不存在，不是成功）',
+    orphanPut.json && orphanPut.json.code === 1001 && /条目不存在/.test(orphanPut.json.message || ''),
+    JSON.stringify(orphanPut.json && orphanPut.json.message));
+  prog = await progress();
+  // 分母 = 90（89 默认 + 1 条级联探针）- 被删整套的条目数（删前计数 + 那条探针）
+  const deletedCount = itemsBeforeDelete + 1;
+  check('进度分母扣掉整套', num(prog.total) === 90 - deletedCount,
+    `total=${prog.total}, 被删 ${deletedCount} 条`);
+  check('剩余 2 套', (await listsOf()).length === 2);
+
+  // ========================================================================
+  console.log('\n########## F. 护栏反例：断言器本身不许永远绿 ##########');
+  // ========================================================================
+  {
+    const scratch = { pass: 0, fail: 0 };
+    const fake = (cond) => { if (cond) scratch.pass++; else scratch.fail++; };
+    fake(num(prog.total) === 999999);  // 故意错
+    check('断言器对错误条件确实记失败（反例自检）', scratch.fail === 1 && scratch.pass === 0,
+      JSON.stringify(scratch));
+    fake(true);
+    check('断言器对正确条件记通过', scratch.pass === 1, JSON.stringify(scratch));
+  }
+
+  console.log('\n【逐条结果】');
+  out.forEach((l) => console.log(l));
+  console.log(`\n合计: ${pass} 通过 / ${fail} 失败`);
+  cleanup();
+  process.exit(fail ? 1 : 0);
+})().catch((e) => {
+  console.error('套件异常:', e && e.stack || e);
+  process.exit(2);
+});

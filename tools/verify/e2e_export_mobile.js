@@ -82,7 +82,7 @@ function multipart(fields, fileField, filePath, filename, contentType) {
   try {
     let ready = false;
     for (let i = 0; i < 80 && !ready; i++) {
-      try { ready = (await req('GET', '/api/v1/health')).status === 200; } catch (e) { /* wait */ }
+      try { ready = (await req('GET', '/api/health')).status === 200; } catch (e) { /* wait */ }
       if (!ready) await sleep(300);
     }
     if (!ready) { console.error('服务未启动'); process.exit(1); }
@@ -104,10 +104,11 @@ function multipart(fields, fileField, filePath, filename, contentType) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ pregnancy_id: pid, record_date: '2026-09-26', weight: 60.5, note: 'export-e2e' }),
     });
-    await req('POST', '/api/v1/diaries', {
+    const diaryRes = await req('POST', '/api/v1/diaries', {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ pregnancy_id: pid, entry_date: '2026-09-26', content: '<p>今天很有精神</p>', mood: 'happy' }),
     });
+    const diaryId = diaryRes.json?.data?.id;
     const jpegLib = require(path.join(NODE_DIR, 'node_modules/jpeg-js'));
     const W = 800, H = 600;
     const rgba = Buffer.alloc(W * H * 4);
@@ -116,6 +117,17 @@ function multipart(fields, fileField, filePath, filename, contentType) {
     fs.writeFileSync(jpg, jpegLib.encode({ data: rgba, width: W, height: H }, 85).data);
     const up = await req('POST', '/api/v1/photos', multipart({ pregnancy_id: pid, photo_type: 'belly' }, 'file', jpg, 'p.jpg', 'image/jpeg'));
     check('准备数据（记录/日记/照片）', up.json?.code === 0, JSON.stringify(up.json).slice(0, 120));
+
+    // 日记插图（2026-12-11）：PDF 只导文字的历史在这里钉住 —— 传一张真图、挂进正文、导出后必须能看见图
+    const dimg = await req('POST', '/api/v1/daily-records/diary-image', multipart({ pregnancy_id: pid }, 'file', jpg, 'p.jpg', 'image/jpeg'));
+    const dimgUrl = dimg.json?.data?.url || '';
+    check('日记插图上传成功', dimg.json?.code === 0 && /\/daily-records\/diary\//.test(dimgUrl), JSON.stringify(dimg.json).slice(0, 120));
+    const newContent = `<p>今天很有精神</p><p><img src="${dimgUrl}"></p>`;
+    const upd = await req('PUT', `/api/v1/diaries/${diaryId}`, {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: newContent }),
+    });
+    check('日记正文挂上插图', upd.json?.code === 0, JSON.stringify(upd.json).slice(0, 120));
 
     console.log('\n[1] 预检（check=1）：只数条数、不生成文件');
     for (const [name, ep] of [['CSV', 'csv'], ['日记 PDF', 'diary-pdf'], ['纪念册 PDF', 'album-pdf']]) {
@@ -142,13 +154,16 @@ function multipart(fields, fileField, filePath, filename, contentType) {
     const dpdf = await req('GET', `/api/v1/export/diary-pdf?pregnancy_id=${pid}`);
     check('日记 PDF 返回 200 且是 PDF', dpdf.status === 200 && dpdf.buf.slice(0, 5).toString('latin1') === '%PDF-', `${dpdf.status} ${dpdf.buf.slice(0, 5).toString('latin1')}`);
     check("日记 PDF 带 filename*=UTF-8''", /filename\*=UTF-8''/.test(String(dpdf.headers['content-disposition'] || '')), String(dpdf.headers['content-disposition']).slice(0, 160));
+    check('日记 PDF 真的嵌入了插图（不是只导文字）',
+      /\/DCTDecode|\/Subtype\s*\/Image/.test(dpdf.buf.toString('latin1')),
+      `size=${dpdf.buf.length} 找不到图像对象`);
 
     const apdf = await req('GET', `/api/v1/export/album-pdf?pregnancy_id=${pid}`);
     check('纪念册 PDF 返回 200 且是 PDF', apdf.status === 200 && apdf.buf.slice(0, 5).toString('latin1') === '%PDF-', `${apdf.status}`);
     check("纪念册 PDF 带 filename*=UTF-8''", /filename\*=UTF-8''/.test(String(apdf.headers['content-disposition'] || '')), String(apdf.headers['content-disposition']).slice(0, 160));
 
     console.log('\n[4] 进程存活');
-    check('服务仍然健康', (await req('GET', '/api/v1/health')).status === 200);
+    check('服务仍然健康', (await req('GET', '/api/health')).status === 200);
   } catch (e) {
     fail++;
     console.error('测试异常:', e.message);

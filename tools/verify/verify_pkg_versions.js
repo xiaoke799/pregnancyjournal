@@ -89,6 +89,23 @@ function checkVersionSync(root) {
   // 本脚本只对这三个文件负责；manifest 自身的一致性由 build.ps1 把关
   const expect = man.version;
 
+  // ── changelog（应用中心「更新说明」）的**口径** ──────────────────────────
+  // 官方 manifest 文档（fnnas-docs-main/docs/core-concepts/manifest.md「更新说明」）：
+  //   `changelog`：应用更新时或应用中心更新相关界面中展示的更新说明。
+  //   更新说明应保持简洁，并面向用户表达。
+  // 以前这里只由 build.ps1 卡「含 V<version>」，于是它逐渐长成 547 字的工程细节清单
+  // （socket 权限、X-Trim-Isadmin、CORS、退避公式…），还带「包含 0.0.37 及此前的全部更新」
+  // 这种累积段 —— 应用中心里用户看到的就是一堵术语墙。
+  // 只卡三条能机械判定的：写本版 / 简洁 / 不写累积段。面向用户与否无法机械判定，靠评审。
+  const manTxt = fs.readFileSync(path.join(root, 'manifest'), 'utf-8');
+  const clLine = (manTxt.match(/^\s*changelog\s*=\s*(.*)$/m) || [])[1] || '';
+  add(`manifest changelog 写的是本版（含 V${expect}）`, clLine.includes(`V${expect}`),
+    `前 40 字：${clLine.slice(0, 40) || '(空)'}`);
+  add('manifest changelog 简洁（≤ 400 字符）', clLine.trim().length > 0 && clLine.length <= 400,
+    `${clLine.length} 字符`);
+  add('manifest changelog 不写累积段（「及此前」）', !/及此前|及以往/.test(clLine),
+    clLine.slice(-30) || '(空)');
+
   // ① frontend/package.json
   try {
     const v = jsonVersion(root, 'frontend/package.json', (o) => o.version);

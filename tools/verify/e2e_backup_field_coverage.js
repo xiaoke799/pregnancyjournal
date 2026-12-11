@@ -150,7 +150,10 @@ function check(name, cond, extra) {
     check('日记插图也已删除（制造「恢复前不存在」）', !fs.existsSync(diaryImgPath));
 
     console.log('\n########## 4. 恢复备份 ##########');
-    const rl = await req('POST', '/api/v1/restore-latest', {});
+    // 2026-12-07 起恢复要恢复码（防误恢复）。测试库是全新的，先设一个再用它。
+    const setCode = await req('POST', '/api/v1/restore-code', { code: 'e2epass' });
+    check('测试用恢复码已设置', setCode.json && setCode.json.code === 0, JSON.stringify(setCode.json && setCode.json.message));
+    const rl = await req('POST', '/api/v1/restore-latest', { restore_code: 'e2epass' });
     check('恢复成功', rl.json && rl.json.code === 0, JSON.stringify(rl.json && rl.json.message));
 
     console.log('\n########## 5. 逐字段核对恢复结果 ##########');

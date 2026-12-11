@@ -36,6 +36,7 @@ function prepareTmpDir() {
   catch (e) { return `${base}-${process.pid}-${Date.now()}`; }
 }
 const T = prepareTmpDir();
+const UI_SERVE = require('./_ui_mirror').makeUiServe(T, UI_DIR);
 fs.mkdirSync(T, { recursive: true });
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -70,7 +71,7 @@ const serverEnv = {
   BACKUPS_DIR: path.join(T, 'backups'),
   DATA_DIR: T,
   LOG_DIR: path.join(T, 'logs'),
-  STATIC_DIR: UI_DIR,
+  STATIC_DIR: UI_SERVE,
 };
 
 function req(method, urlPath, body) {
@@ -283,8 +284,8 @@ const PROBE = `
 
   async function shot(label, opts) {
     const o = opts || {};
-    const variant = path.join(UI_DIR, `_tmp_dashcover_${label}.html`);
-    const html = fs.readFileSync(path.join(UI_DIR, 'index.html'), 'utf-8');
+    const variant = path.join(UI_SERVE, `_tmp_dashcover_${label}.html`);
+    const html = fs.readFileSync(path.join(UI_SERVE, 'index.html'), 'utf-8');
     const probeJs = PROBE
       .replace('__LABEL__', label)
       .replace('__RECORD_ONLY__', o.recordOnly ? 'true' : 'false');

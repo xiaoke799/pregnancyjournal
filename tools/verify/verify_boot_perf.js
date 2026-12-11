@@ -53,6 +53,9 @@ const child = spawn(process.execPath, ['-r', SHIM, path.join(NODE_DIR, 'server.j
     STORAGE_DIR: tmpData,
     DATABASE_PATH: path.join(tmpData, 'pregnancyjournal.db'),
     STATIC_DIR: UI,
+    // 网关模式判定需要这个变量非空（getGatewayUser.authenticated 依赖它），
+    // 否则 health 永远只回最小集，路由数断言无从谈起。
+    FNOS_SOCKET_PATH: path.join(tmpData, 'app.sock'),
     ASSETS_DIR: path.join(NODE_DIR, 'data'),
     TRIM_APPDEST: NODE_DIR,
     TRIM_PKGVAR: tmpData,
@@ -165,7 +168,14 @@ function getRaw(urlPath, headers = {}) {
     //    久而久之大家就习惯性忽略它 —— 而它本该是「包里版本号对不对」的守门员。
     assert(h.version === manifestVersion(),
       `版本号与 manifest 一致（${manifestVersion()}）`, `(实际 ${h.version})`);
-    assert(h.routes >= 20, `路由全部加载 (${h.routes})`);
+    // 🔴 本套件设 APP_MODE=fnos 且**不带**网关 Header：health 对未认证方只回最小集
+    //    （routes / pid / db 细节都故意不给）。原来这里直接断言 h.routes>=20，
+    //    在没有 Header 的请求上永远是 undefined —— 一条长期假红的断言。
+    assert(h.routes === undefined && h.pid === undefined,
+      '未认证不回路由数/pid（信息最小化）', `(routes=${h.routes})`);
+    const healthAuth = await getRaw('/app/pregnancyjournal/api/health', { 'X-Trim-Userid': '1' });
+    const ha = JSON.parse(healthAuth.body.toString('utf8'));
+    assert(ha.routes >= 20, `认证后回路由数 (${ha.routes})`);
   } else {
     ng('health 接口', `status=${health.status}`);
   }

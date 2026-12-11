@@ -42,6 +42,7 @@ function prepareTmpDir() {
   catch (e) { return `${base}-${process.pid}-${Date.now()}`; }
 }
 const T = prepareTmpDir();
+const UI_SERVE = require('./_ui_mirror').makeUiServe(T, UI_DIR);
 fs.mkdirSync(T, { recursive: true });
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -57,7 +58,7 @@ const serverEnv = {
   BACKUPS_DIR: path.join(T, 'backups'),
   DATA_DIR: T,
   LOG_DIR: path.join(T, 'logs'),
-  STATIC_DIR: UI_DIR,
+  STATIC_DIR: UI_SERVE,
 };
 
 function req(method, urlPath, body) {
@@ -347,6 +348,25 @@ const PROBE = `
       if (clean((items[i].querySelector('.row-label') || {}).textContent) === label) { row = items[i]; break; }
     }
     if (!row) return { open: false, why: '找不到「' + label + '」类别行' };
+    // 🔴 这个钩子是**判据的一部分**，不是调试残留：
+    //    弹窗一打开就渲染空态（sessions.length === 0），随后 fetch 才回来把行填上。
+    //    只等「有行 or 有空态」的话，空态先出现就被当成「渲染完成」⇒ 明明数据正常也会红。
+    //    2026-12-07 实测：同一份代码连跑两次红、第三次绿，就是这个竞态。
+    //    有了响应体才能区分两种红：「数据没回来」和「数据回来了但没渲染」。
+    window.__pjFetchLog = [];
+    if (!window.__pjFetchHooked) {
+      window.__pjFetchHooked = 1;
+      var _origFetch = window.fetch;
+      window.fetch = function (u, o) {
+        return _origFetch.apply(this, arguments).then(function (res) {
+          try {
+            var c = res.clone();
+            c.text().then(function (t) { window.__pjFetchLog.push([String(u), String(t).slice(0, 400)]); });
+          } catch (e) { /* ignore */ }
+          return res;
+        });
+      };
+    }
     (row.querySelector('.category-row') || row).click();
     var want = label + '明细';
     var dlg = null;
@@ -358,9 +378,15 @@ const PROBE = `
       }
     }
     if (!dlg) return { open: false, why: '点「' + label + '」条目没弹出明细弹窗' };
-    // 标题出来 ≠ 数据回来：等行（或空态）渲染
-    for (var w = 0; w < 40; w++) {
-      if (dlg.querySelectorAll('.sdd-row').length > 0 || dlg.querySelector('.sdd-empty')) break;
+    // 标题出来 ≠ 数据回来：先等那次 session-detail 的**响应**回来（最多 8 秒），再看行。
+    // 不这么等就分不清「接口慢」和「没渲染」（见上面那段注释）。
+    for (var w2 = 0; w2 < 55; w2++) {
+      if ((window.__pjFetchLog || []).some(function (x) { return x[0].indexOf('session-detail') >= 0; })) break;
+      await sleep(150);
+    }
+    // 响应到了再给渲染留时间（行是 v-for 出来的）
+    for (var w = 0; w < 30; w++) {
+      if (dlg.querySelectorAll('.sdd-row').length > 0) break;
       await sleep(150);
     }
     var rows = Array.prototype.map.call(dlg.querySelectorAll('.sdd-row'), function (r) { return clean(r.textContent); });
@@ -369,7 +395,10 @@ const PROBE = `
       title: modalTitle(dlg),
       summary: clean((dlg.querySelector('.sdd-summary') || {}).textContent),
       rowCount: dlg.querySelectorAll('.sdd-row').length,
-      rows: rows
+      rows: rows,
+      // 响应体一起回传：红的时候能一眼看出是「接口没数据」还是「有数据没渲染」
+      detailResp: ((window.__pjFetchLog || []).filter(function (x) { return x[0].indexOf('session-detail') >= 0; })[0] || [])[1] || '',
+      empty: clean((dlg.querySelector('.sdd-empty') || {}).textContent),
     };
     // 关闭：不断言关得掉（naive-ui 关闭有过渡动画，虚拟时钟下节点晚一步移除）
     var closeBtn = dlg.querySelector('.n-base-close');
@@ -677,8 +706,8 @@ function judge(r) {
     console.log('❌ 前置数据不对，探针结论无意义'); cleanup(); process.exit(2);
   }
 
-  const variant = path.join(UI_DIR, '_tmp_dashlink.html');
-  const html = fs.readFileSync(path.join(UI_DIR, 'index.html'), 'utf-8');
+  const variant = path.join(UI_SERVE, '_tmp_dashlink.html');
+  const html = fs.readFileSync(path.join(UI_SERVE, 'index.html'), 'utf-8');
   const probeJs = PROBE.replace('__TODAY__', today).replace(/__PID__/g, pid);
   fs.writeFileSync(variant, html.replace('</body>', probeJs + '</body>'), 'utf-8');
 

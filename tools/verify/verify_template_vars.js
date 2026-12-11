@@ -196,7 +196,7 @@ for (const file of walk(SRC)) {
   }
 
   // ---- 4. 逐个确认在 script 里被定义 ----
-  // 不剥注释：正则剥 JS 注释会把字符串/正则里的 /* // 误当注释，砍掉大片代码（见 isDefined 注释）
+  // 不剥注释：正则剥 JS 注释会把字符串/正则里的 /\* 和 // 误当注释，砍掉大片代码（见 isDefined 注释）
   const script = scriptRaw;
   // props 字段在模板里可直接用，等价于局部变量
   for (const n of collectProps(script)) locals.add(n);

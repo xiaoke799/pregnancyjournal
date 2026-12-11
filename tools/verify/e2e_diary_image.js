@@ -84,11 +84,25 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   try {
     let ready = false;
     for (let i = 0; i < 80 && !ready; i++) {
-      try { ready = (await req('GET', '/api/v1/health')).status === 200; } catch (e) { /* wait */ }
+      try { ready = (await req('GET', '/api/health')).status === 200; } catch (e) { /* wait */ }
       if (!ready) await sleep(300);
     }
     if (!ready) { console.error('服务未启动'); process.exit(1); }
     console.log('服务已启动\n');
+
+    // 🔴 2026-12-07：/restore 改成恢复码闸门，没设码一律 403。先设测试码再带码恢复。
+    const RESTORE_CODE = 'vtest1234';
+    {
+      // ⚠️ 本文件的 req 第三个参数是「options」，不是 body —— 得自己序列化放进去
+      const arm = await req('POST', '/api/v1/restore-code', {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: RESTORE_CODE }),
+      });
+      if (!(arm.json && arm.json.code === 0)) {
+        console.error('设置恢复码失败:', JSON.stringify(arm.json));
+        process.exit(2);
+      }
+    }
 
     const diaryDir = path.join(T, 'photos', 'diary');
 
@@ -138,7 +152,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       check('先删掉本地插图（模拟重装后）', !fs.existsSync(target));
       const rs = await req('POST', '/api/v1/restore', {
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ dir: bkDir }),
+        body: JSON.stringify({ dir: bkDir, restore_code: RESTORE_CODE }),
       });
       check('恢复接口返回成功', rs.status === 200 && rs.json?.code === 0, JSON.stringify(rs.json).slice(0, 160));
       check('插图文件被恢复回来（文件名不变）', fs.existsSync(target), target);

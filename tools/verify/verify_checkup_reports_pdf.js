@@ -91,9 +91,9 @@ function staticChecks() {
   const pkg = JSON.parse(fs.readFileSync(path.join(NODE_DIR, 'package.json'), 'utf8'));
   const codes = audit(src, pkg);
   check('合规源码静态审计无红', codes.length === 0, codes.join(','));
-  check('路由走 verifyAuth（日常功能不锁管理员）',
+  check('路由走 verifyAuth（导出属日常功能，只锁恢复）',
     /router\.get\('\/export\/checkup-reports-pdf',\s*verifyAuth/.test(src));
-  check('未误挂 requireAdmin',
+  check('未误挂 requireAdmin（导出不锁管理员）',
     !/router\.get\('\/export\/checkup-reports-pdf',\s*requireAdmin/.test(src));
   check('按孕周 → 日期 → 创建时间排序',
     /_sortWeek - b._sortWeek/.test(src) && /_sortDate\.localeCompare/.test(src));
@@ -311,7 +311,7 @@ async function run() {
   try {
     let ready = false;
     for (let i = 0; i < 80 && !ready; i++) {
-      try { ready = (await req('GET', '/api/v1/health')).status === 200; } catch { /* wait */ }
+      try { ready = (await req('GET', '/api/health')).status === 200; } catch { /* wait */ }
       if (!ready) await sleep(300);
     }
     console.log('\n=== B. 真后端导出 ===');
@@ -361,7 +361,7 @@ async function run() {
     // ⚠️ 不能写 meta?.a === meta?.b：导出失败时 meta 为 null，两边都是 undefined 会假绿。
     check('context 里没有「复制了却没挂载」的孤立页对象',
       !!meta && meta.dictPages === meta.pages, `dictPages=${meta?.dictPages} pages=${meta?.pages}`);
-    check('导出后进程存活', (await req('GET', '/api/v1/health')).status === 200);
+    check('导出后进程存活', (await req('GET', '/api/health')).status === 200);
 
     // ---- 换页场景：原件变 3 页，规划表与目录页码必须跟着变 ----
     console.log('\n=== C. 换页场景：PDF 原件 2 页 → 3 页 ===');
@@ -392,7 +392,7 @@ async function run() {
       dMeta?.subject);
     check('降级后仍无孤立页对象', !!dMeta && dMeta.dictPages === dMeta.pages,
       `dictPages=${dMeta?.dictPages} pages=${dMeta?.pages}`);
-    check('降级后进程仍存活', (await req('GET', '/api/v1/health')).status === 200);
+    check('降级后进程仍存活', (await req('GET', '/api/health')).status === 200);
   } finally {
     child.kill();
     await sleep(400);

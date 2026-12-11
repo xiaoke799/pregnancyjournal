@@ -58,8 +58,9 @@ const mock = http.createServer((req, res) => {
   });
 });
 
-const PORT = 39160;
-const BASE = `http://127.0.0.1:${PORT}`;
+// 🔴 必须用系统分配的动态端口：固定端口会被本机其它进程占用，
+// 套件直接以 Unhandled 'error' 事件退出、连汇总行都打不出（长期假红）。
+let BASE;
 
 function writeConfig(extra) {
   fs.writeFileSync(path.join(STORAGE, 'bark.json'), JSON.stringify({
@@ -70,7 +71,8 @@ function writeConfig(extra) {
 }
 
 (async () => {
-  await new Promise(r => mock.listen(PORT, '127.0.0.1', r));
+  await new Promise(r => mock.listen(0, '127.0.0.1', r));
+  BASE = `http://127.0.0.1:${mock.address().port}`;
   await db.initDb();
   log.init(path.join(STORAGE, 'logs'));
 
@@ -78,8 +80,8 @@ function writeConfig(extra) {
   app.use(express.json());
   app.use('/api/v1', require(path.join(APP, 'routes', 'bark.js')));
   app.use('/api/v1', require(path.join(APP, 'routes', 'push.js')));
-  const api = app.listen(39161, '127.0.0.1');
-  const API = 'http://127.0.0.1:39161/api/v1';
+  const api = await new Promise(r => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
+  const API = `http://127.0.0.1:${api.address().port}/api/v1`;
 
   async function call(method, url, body) {
     return new Promise((resolve, reject) => {
@@ -154,7 +156,7 @@ function writeConfig(extra) {
 
   // ========== 6. 自建服务器 http:// + SSRF 加固（2026-09-30 上线前检查 #8） ==========
   // 本机/内网地址保存被拒：推送由服务端发起，不拒就等于把 NAS 当跳板打内网。
-  r = await call('POST', '/bark/config', { webhook_url: 'http://127.0.0.1:' + PORT + '/barkkey1' });
+  r = await call('POST', '/bark/config', { webhook_url: BASE + '/barkkey1' });
   check('本机地址(127.0.0.1) 保存被拒绝（SSRF 加固）', r.code !== 0, JSON.stringify(r));
   r = await call('POST', '/bark/config', { webhook_url: 'http://192.168.1.50:8080/key' });
   check('内网地址(192.168.x) 保存被拒绝', r.code !== 0, JSON.stringify(r));
@@ -162,7 +164,7 @@ function writeConfig(extra) {
   r = await call('POST', '/bark/config', { webhook_url: 'http://bark-selfhosted.example.com:8080/key' });
   check('公网域名自建地址(http) 允许保存', r.code === 0, JSON.stringify(r));
   // 历史已存配置（绕过保存校验直接落盘）→ 发送链路不二次校验，仍应能推
-  writeConfig({ webhook_url: 'http://127.0.0.1:' + PORT + '/barkkey1' });
+  writeConfig({ webhook_url: BASE + '/barkkey1' });
   hits.byPath['/barkkey1'] = 0;
   r = await call('POST', '/bark/daily-push', { pregnancy_id: P1 });
   check('已存配置仍能推送成功（发送链路不二次校验）', r.code === 0 && hits.byPath['/barkkey1'] === 1, JSON.stringify(r));

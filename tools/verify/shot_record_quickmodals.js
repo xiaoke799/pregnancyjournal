@@ -84,6 +84,7 @@ function prepareTmpDir() {
   }
 }
 const T = prepareTmpDir();
+const UI_SERVE = require('./_ui_mirror').makeUiServe(T, UI_DIR);
 fs.mkdirSync(T, { recursive: true });
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -99,7 +100,7 @@ const serverEnv = {
   BACKUPS_DIR: path.join(T, 'backups'),
   DATA_DIR: T,
   LOG_DIR: path.join(T, 'logs'),
-  STATIC_DIR: UI_DIR,
+  STATIC_DIR: UI_SERVE,
 };
 
 function req(method, urlPath, { headers = {}, body = null } = {}) {
@@ -417,8 +418,8 @@ const PROBE = `
     headers: H, body: JSON.stringify({ pregnancy_id: pid, record_date: dstr(0), weight: 64.2 }),
   });
 
-  const variant = path.join(UI_DIR, '_tmp_quickmodal.html');
-  const html = fs.readFileSync(path.join(UI_DIR, 'index.html'), 'utf-8');
+  const variant = path.join(UI_SERVE, '_tmp_quickmodal.html');
+  const html = fs.readFileSync(path.join(UI_SERVE, 'index.html'), 'utf-8');
   const probeJs = PROBE
     .replace('__TYPES__', JSON.stringify(ALL_TYPES))
     .replace('__SHOT__', SHOT_TYPE);

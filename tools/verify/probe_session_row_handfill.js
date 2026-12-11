@@ -43,6 +43,7 @@ function prepareTmpDir() {
   catch (e) { return `${base}-${process.pid}-${Date.now()}`; }
 }
 const T = prepareTmpDir();
+const UI_SERVE = require('./_ui_mirror').makeUiServe(T, UI_DIR);
 fs.mkdirSync(T, { recursive: true });
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -58,7 +59,7 @@ const serverEnv = {
   BACKUPS_DIR: path.join(T, 'backups'),
   DATA_DIR: T,
   LOG_DIR: path.join(T, 'logs'),
-  STATIC_DIR: UI_DIR,
+  STATIC_DIR: UI_SERVE,
 };
 
 function req(method, urlPath, body) {
@@ -285,8 +286,8 @@ const PROBE = `
   const browser = findBrowser();
   if (!browser) { console.log('找不到 Edge/Chrome'); cleanup(); process.exit(2); }
 
-  const variant = path.join(UI_DIR, '_tmp_sessionrow.html');
-  const html = fs.readFileSync(path.join(UI_DIR, 'index.html'), 'utf-8');
+  const variant = path.join(UI_SERVE, '_tmp_sessionrow.html');
+  const html = fs.readFileSync(path.join(UI_SERVE, 'index.html'), 'utf-8');
   const probeJs = PROBE.replace('__DA__', DA).replace('__DB__', DB).replace('__DC__', DC);
   fs.writeFileSync(variant, html.replace('</body>', probeJs + '</body>'), 'utf-8');
 

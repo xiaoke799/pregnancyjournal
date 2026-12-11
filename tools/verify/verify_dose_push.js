@@ -98,17 +98,23 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     process.exit(1);
   }
 
-  const now = new Date();
   const pad = (n) => String(n).padStart(2, '0');
-  const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const localDay = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  // 🔴 固定参考时钟，不许用本机 new Date()（CS-27 的时钟版）。
+  //    夹具里写死「还没到点」的 23:00，一旦本机跑在 23:00~次日 02:00，
+  //    doseReminderTick 的 CATCHUP_WINDOW_MIN=180 会把它判成「到点且可补推」，
+  //    于是多推一条、套件自己红 —— 产品没坏，是护栏被本机时钟绊倒。
+  const now = new Date(2026, 5, 15, 10, 30, 0);
+  const today = localDay(now);
   const nowHm = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
   const nowMinutes = now.getHours() * 60 + now.getMinutes();
-  const lmp = new Date(Date.now() - 140 * 86400000).toISOString().slice(0, 10);
+  const lmp = localDay(new Date(now.getTime() - 140 * 86400000));
+  const due = localDay(new Date(now.getTime() + 140 * 86400000));
 
   db.run(
     `INSERT OR REPLACE INTO pregnancy (id, last_period_date, due_date, is_active, baby_name, created_at, updated_at)
      VALUES (?, ?, ?, 1, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
-    ['dose-push-1', lmp, new Date(Date.now() + 140 * 86400000).toISOString().slice(0, 10), '推送探针']
+    ['dose-push-1', lmp, due, '推送探针']
   );
 
   const pushEngine = require(path.join(SERVER_DIR, 'services/push-engine'));

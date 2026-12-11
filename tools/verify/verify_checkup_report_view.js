@@ -309,7 +309,7 @@ async function run() {
 
   let ready = false;
   for (let i = 0; i < 80 && !ready; i++) {
-    try { ready = (await req('GET', '/api/v1/health')).status === 200; } catch (e) { /* wait */ }
+    try { ready = (await req('GET', '/api/health')).status === 200; } catch (e) { /* wait */ }
     if (!ready) await sleep(300);
   }
   if (!ready) {
@@ -412,7 +412,7 @@ async function run() {
   const outside = await pick('outside.pdf', '?preview=1');
   check('越界路径仍被 pathGuard 拒绝（403）', outside?.status === 403, `status=${outside?.status}`);
 
-  const health = await req('GET', '/api/v1/health');
+  const health = await req('GET', '/api/health');
   check('全部请求后服务仍存活', health.status === 200);
   cleanup();
 }

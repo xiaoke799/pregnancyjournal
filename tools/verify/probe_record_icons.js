@@ -28,13 +28,14 @@ fs.rmSync(T, { recursive: true, force: true });
 fs.mkdirSync(T, { recursive: true });
 fs.mkdirSync(OUT, { recursive: true });
 
+const UI_SERVE = require('./_ui_mirror').makeUiServe(T, UI_DIR);
 const env = {
   ...process.env,
   APP_MODE: 'dev', FNOS_SOCKET_PATH: path.join(T, 'a.sock'), PJ_TCP_PORT: String(PORT),
   STORAGE_DIR: T, DATABASE_PATH: path.join(T, 'pj.db'),
   PHOTOS_DIR: path.join(T, 'photos'), MEDIA_DIR: path.join(T, 'media'),
   BACKUPS_DIR: path.join(T, 'backups'), DATA_DIR: T, LOG_DIR: path.join(T, 'logs'),
-  STATIC_DIR: UI_DIR,
+  STATIC_DIR: UI_SERVE,
 };
 
 function req(m, p, b = null) {
@@ -119,13 +120,13 @@ const PROBE = `
   const cleanup = () => { try { child.kill('SIGKILL'); } catch (e) {} };
   process.on('exit', cleanup);
 
-  for (let i = 0; i < 60; i++) { await sleep(300); try { const r = await req('GET', GW + '/api/v1/health'); if (r.status === 200) break; } catch (e) {} }
+  for (let i = 0; i < 60; i++) { await sleep(300); try { const r = await req('GET', GW + '/api/health'); if (r.status === 200) break; } catch (e) {} }
 
   const H = { 'Content-Type': 'application/json' };
   await req('POST', GW + '/api/v1/pregnancies', { headers: H, body: JSON.stringify({ last_period_date: '2026-05-10' }) });
 
-  const variant = path.join(UI_DIR, '_tmp_record_icons.html');
-  const html = fs.readFileSync(path.join(UI_DIR, 'index.html'), 'utf-8');
+  const variant = path.join(UI_SERVE, '_tmp_record_icons.html');
+  const html = fs.readFileSync(path.join(UI_SERVE, 'index.html'), 'utf-8');
   fs.writeFileSync(variant, html.replace('</body>', PROBE + '</body>'), 'utf-8');
 
   const browser = findBrowser();

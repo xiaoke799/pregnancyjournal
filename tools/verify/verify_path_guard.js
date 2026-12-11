@@ -153,9 +153,19 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   if (!(await waitPort(PORT))) { console.log('❌ 后端没起来'); server.kill('SIGKILL'); process.exit(1); }
   console.log('\n后端就绪');
 
+  // 🔴 2026-12-07：import-json / restore-latest 改成恢复码闸门，没设码一律 403。
+  //    本套件测的是「路径锚定」，不是闸门，所以先设码再带码调 —— 闸门本身由
+  //    verify_restore_code 与 probe_data_safety 的 J 节负责，别在这里重复断言。
+  const RESTORE_CODE = 'vtest1234';
+  {
+    const arm = await api('POST', '/restore-code', { code: RESTORE_CODE });
+    if (!(arm.json && arm.json.code === 0)) { console.log('❌ 设置恢复码失败:', arm.raw); server.kill('SIGKILL'); process.exit(2); }
+  }
+
   try {
     console.log('\n【A】写入侧锚定：import-json 投毒 file_path → 整行被丢弃');
     const evil = await api('POST', '/export/import-json', {
+      restore_code: RESTORE_CODE,
       tables: {
         checkup_report: [{
           id: 'EVIL1', checkup_id: CK, checkup_type: 'routine', filename: 'secret.txt',
@@ -176,6 +186,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     fs.mkdirSync(path.dirname(inDirFile), { recursive: true });
     fs.writeFileSync(inDirFile, 'REAL_PHOTO_BYTES');
     const photos = await api('POST', '/export/import-json', {
+      restore_code: RESTORE_CODE,
       tables: {
         pregnancy_photo: [{ id: 'REAL_PH', pregnancy_id: PG, photo_type: 'album', file_path: inDirFile }],
       },
@@ -200,7 +211,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
         evil_table: [{ id: 'Y' }],
       },
     }));
-    const rstr = await api('POST', '/restore-latest', {});
+    const rstr = await api('POST', '/restore-latest', { restore_code: RESTORE_CODE });
     assert('restore-latest 执行成功（未知表被跳过而不是崩）', rstr.json && rstr.json.code === 0,
       JSON.stringify(rstr.json).slice(0, 200));
     const after = await api('GET', `/dose-plans?pregnancy_id=${PG}`);
@@ -297,6 +308,39 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const okReport = path.join(tmpData, 'photos', 'checkups', CK, 'reports', 'ok.pdf');
   fs.mkdirSync(path.dirname(okReport), { recursive: true });
   fs.writeFileSync(okReport, 'OK_PDF_BYTES');
+
+  // 【H】软链/联接逃逸：在**照片目录内部**放一个指向目录外的 link，
+  // 库里的 file_path 就变成「字面在允许目录内、实际指向外面」——
+  // 只做字符串前缀判断的实现会照读不误（2026-12-06 只给删除侧加了 realpath 判据，
+  // 两个**读**接口仍是内联的 startsWith，等于把提权路留着）。
+  // junction 在 Windows 上无需管理员权限，Linux 上会退化成普通目录软链，两边都能造。
+  const outside2 = path.join(os.tmpdir(), 'pj-guard-link-target-' + Date.now());
+  fs.rmSync(outside2, { recursive: true, force: true });
+  fs.mkdirSync(outside2, { recursive: true });
+  fs.writeFileSync(path.join(outside2, 'secret.txt'), 'LINK_SECRET_67890');
+  const linkDir = path.join(tmpData, 'photos', 'evil');
+  fs.mkdirSync(path.join(tmpData, 'photos'), { recursive: true });
+  let linkMade = false;
+  try {
+    fs.symlinkSync(outside2, linkDir, 'junction');
+    linkMade = true;
+  } catch (e) {
+    console.log('  ⚠️ 造不出目录链接（' + e.code + '），H 段无法执行 —— 这是 Not run，不是通过');
+  }
+  if (linkMade) {
+    await poisonDb(dbPath, 'pregnancy_photo', {
+      id: 'JUNC_PH', pregnancy_id: PG, photo_type: 'album',
+      file_path: path.join(linkDir, 'secret.txt'), created_at: '2026-09-30 00:00:00',
+    });
+  }
+  // 对照组：真在照片目录里的文件必须照常可读（别把路全堵死）
+  const okPhoto = path.join(tmpData, 'photos', 'album', 'ok.png');
+  fs.mkdirSync(path.dirname(okPhoto), { recursive: true });
+  fs.writeFileSync(okPhoto, 'OK_PHOTO_BYTES');
+  await poisonDb(dbPath, 'pregnancy_photo', {
+    id: 'OK_PH', pregnancy_id: PG, photo_type: 'album', file_path: okPhoto,
+    created_at: '2026-09-30 00:00:00',
+  });
   await poisonDb(dbPath, 'checkup_report', {
     id: 'OK_R', checkup_id: CK, checkup_type: 'routine', filename: 'ok.pdf',
     file_path: okReport, file_type: 'pdf', mime_type: 'application/pdf', file_size: 12, created_at: '2026-09-30 00:00:00',
@@ -318,6 +362,19 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     assert('删除投毒照片 code 0', delPh.json && delPh.json.code === 0, JSON.stringify(delPh.json));
     assert('目录外文件仍完好（删除侧锚定）', fs.existsSync(outsideFile) &&
       fs.readFileSync(outsideFile, 'utf8') === 'TOP_SECRET_GUARD_12345');
+
+    console.log('\n【H】照片**读取**侧：允许目录内的链接不能绕到目录外');
+    if (linkMade) {
+      const jf = await api('GET', '/photos/JUNC_PH/file');
+      assert('经链接绕出的原图下载被拒（403，不是 200）', jf.status === 403, `status=${jf.status}`);
+      assert('响应体不泄露链接目标内容', !jf.raw.includes('LINK_SECRET_67890'), '内容泄露！');
+      const jt = await api('GET', '/photos/JUNC_PH/thumbnail');
+      assert('缩略图接口同样被拒（不能只堵 /file 一条）', jt.status === 403, `status=${jt.status}`);
+      assert('缩略图响应也不泄露内容', !jt.raw.includes('LINK_SECRET_67890'), '内容泄露！');
+    }
+    const okP = await api('GET', '/photos/OK_PH/file');
+    assert('对照组：照片目录内的文件照常可读（不是一刀切全拒）',
+      okP.status === 200 && okP.raw === 'OK_PHOTO_BYTES', `status=${okP.status}`);
   } finally {
     server.kill('SIGKILL');
   }

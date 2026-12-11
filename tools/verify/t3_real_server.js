@@ -17,7 +17,7 @@ process.env.MEDIA_DIR = path.join(TMP, 'media');
 process.env.DATABASE_PATH = path.join(TMP, 'pj.db');
 process.env.APP_MODE = 'dev';
 
-const express = require('express');
+const express = require('./_env').serverRequire('express');
 const db = require(path.join(SERVER_DIR, 'db.js'));
 const habitRouter = require(path.join(SERVER_DIR, 'routes', 'habit-checkin.js'));
 

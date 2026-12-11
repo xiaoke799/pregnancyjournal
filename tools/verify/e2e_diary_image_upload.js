@@ -15,6 +15,7 @@
  * 用法：node e2e_diary_image_upload.js
  */
 const http = require('http');
+const net = require('net');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -93,15 +94,26 @@ const PNG = Buffer.from(
 );
 
 (async () => {
-  const srvLog = [];
-  const child = spawn(process.execPath, ['-r', SHIM, path.join(NODE_DIR, 'server.js')], { cwd: NODE_DIR, env });
-  child.stdout.on('data', (d) => srvLog.push(String(d)));
-  child.stderr.on('data', (d) => srvLog.push(String(d)));
-
-  for (let i = 0; i < 40; i++) {
-    try { const h = await req('GET', '/api/health'); if (h.json && h.json.status === 'ok') break; } catch {}
-    await sleep(500);
+  // 服务需要能重启一次（第 6 步要模拟「上传中进程被硬杀」，重启后验启动清理），
+  // 所以起服务这件事必须抽成函数，而不是内联写死。
+  let srvLog = [];
+  function startServer() {
+    srvLog = [];
+    const c = spawn(process.execPath, ['-r', SHIM, path.join(NODE_DIR, 'server.js')], { cwd: NODE_DIR, env });
+    c.stdout.on('data', (d) => srvLog.push(String(d)));
+    c.stderr.on('data', (d) => srvLog.push(String(d)));
+    return c;
   }
+  async function waitHealthy() {
+    for (let i = 0; i < 40; i++) {
+      try { const h = await req('GET', '/api/health'); if (h.json && h.json.status === 'ok') return true; } catch {}
+      await sleep(500);
+    }
+    return false;
+  }
+
+  let child = startServer();
+  await waitHealthy();
 
   try {
     console.log('\n########## 1. 用正确字段名 file 上传（修复后应成功）##########');
@@ -122,6 +134,17 @@ const PNG = Buffer.from(
     check('落盘内容与上传字节一致',
       fs.existsSync(savedPath) && Buffer.compare(fs.readFileSync(savedPath), PNG) === 0,
       fs.existsSync(savedPath) ? `尺寸 ${fs.statSync(savedPath).size}B` : '文件不存在');
+
+    // CS-25 #8：上传先落 .upload-tmp，再 rename 进最终目录。
+    // 直接写最终目录的实现（原 diary 路由）也能通过上面两条断言 —— 区别只在**中断**时才暴露，
+    // 所以这里盯的事是「临时目录里没有残留、最终目录里没有多余文件」。
+    const tmpDir = path.join(T, '.upload-tmp');
+    const leftovers = fs.existsSync(tmpDir) ? fs.readdirSync(tmpDir) : [];
+    check('上传成功后 .upload-tmp 无残留（说明文件是 rename 走的）',
+      leftovers.length === 0, leftovers.join(', ') || '(空)');
+    const diaryFiles = fs.readdirSync(path.join(PHOTOS, 'diary'));
+    check('最终目录里只有本次这一张（没有半截文件混进来）',
+      diaryFiles.length === 1, diaryFiles.join(', '));
 
     console.log('\n########## 2. 取回图片（前端插进日记用的就是这个地址）##########');
     const got = await req('GET', url, { raw: true });
@@ -155,6 +178,50 @@ const PNG = Buffer.from(
     const unexpected = srvLog.join('').match(/Unexpected field/g);
     check('服务端日志里不再出现 Unexpected field（除第 3 步的对照外）',
       !unexpected || unexpected.length <= 1, `出现 ${unexpected ? unexpected.length : 0} 次`);
+
+    // ============ 5. 上传中途进程被硬杀：半截文件绝不能进最终目录 ============
+    // 这是「先落 .upload-tmp 再 rename」唯一有区分度的证明。
+    // 只断客户端 socket 是**测不出来**的：实测 multer 在请求报错时会自己 unlink，
+    // 两种实现的最终目录都干净（第一版断言因此两边都绿，等于没测）。
+    // 真正会留下残骸的是进程直接消失（kill -9 / 容器被回收 / 断电）：没有人执行 unlink。
+    console.log('\n########## 5. 上传中途硬杀进程（模拟断电/容器回收）##########');
+    const diaryDir = path.join(PHOTOS, 'diary');
+    const before = fs.readdirSync(diaryDir).sort();
+    const sock = await new Promise((resolve) => {
+      const boundary = '----wbcut' + Date.now();
+      const head = Buffer.from(
+        `POST /api/v1/daily-records/diary-image HTTP/1.1\r\n` +
+        `Host: 127.0.0.1:${PORT}\r\n` +
+        `Content-Type: multipart/form-data; boundary=${boundary}\r\n` +
+        `Content-Length: ${10 * 1024 * 1024}\r\n\r\n` +
+        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="cut.png"\r\n` +
+        `Content-Type: image/png\r\n\r\n`
+      );
+      const s = net.connect(PORT, '127.0.0.1', () => { s.write(head); s.write(PNG); resolve(s); });
+      s.on('error', () => resolve(s));
+    });
+    await sleep(400);                       // 让 multer 真的把文件建出来并写进第一段
+    child.kill('SIGKILL');                   // 不走优雅退出：没有任何清理机会
+    try { sock.destroy(); } catch (e) { /* ignore */ }
+    await sleep(600);
+    const rightAfterKill = fs.readdirSync(diaryDir).sort();
+    check('硬杀瞬间：最终目录里没有被写了一半的图',
+      rightAfterKill.length === before.length,
+      `前 ${before.length} 个 → 后 ${rightAfterKill.length} 个：${rightAfterKill.filter((f) => !before.includes(f)).join(', ') || '(无新增)'}`);
+    const tmpAfterKill = fs.existsSync(tmpDir) ? fs.readdirSync(tmpDir) : [];
+    check('硬杀的残骸落在 .upload-tmp（这是唯一能启动清理的位置）',
+      tmpAfterKill.length > 0,
+      `.upload-tmp: ${tmpAfterKill.join(', ') || '(空)'}`);
+
+    // 重启：db.js 启动时清空 .upload-tmp；最终目录不受影响
+    child = startServer();
+    await waitHealthy();
+    const tmpAfterRestart = fs.existsSync(tmpDir) ? fs.readdirSync(tmpDir) : [];
+    check('重启后 .upload-tmp 里的中断残骸被清掉', tmpAfterRestart.length === 0,
+      tmpAfterRestart.join(', ') || '(空)');
+    const finalFiles = fs.readdirSync(diaryDir).sort();
+    check('重启后最终目录仍只有正常上传的那几张', finalFiles.length === before.length,
+      finalFiles.join(', '));
   } catch (e) {
     fail++;
     console.log('\n[FATAL] ' + e.message);

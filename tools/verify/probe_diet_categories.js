@@ -31,6 +31,7 @@ const UI_DIR = env.UI_DIR;
 const PORT = Number(process.env.PJ_TCP_PORT || 38641);
 const GW = '/app/pregnancyjournal';
 const T = path.join(env.TMP, 'diet-categories');
+const UI_SERVE = require('./_ui_mirror').makeUiServe(T, UI_DIR);
 fs.mkdirSync(T, { recursive: true });
 
 const serverEnv = {
@@ -45,7 +46,7 @@ const serverEnv = {
   BACKUPS_DIR: path.join(T, 'backups'),
   DATA_DIR: T,
   LOG_DIR: path.join(T, 'logs'),
-  STATIC_DIR: UI_DIR,
+  STATIC_DIR: UI_SERVE,
 };
 
 function req(method, urlPath, body) {
@@ -168,9 +169,9 @@ const PROBE = `<script>
 
   await req('POST', GW + '/api/v1/pregnancies', { last_period_date: '2026-01-01' });
 
-  const html = fs.readFileSync(path.join(UI_DIR, 'index.html'), 'utf-8');
+  const html = fs.readFileSync(path.join(UI_SERVE, 'index.html'), 'utf-8');
   const name = '_tmp_dietcats.html';
-  fs.writeFileSync(path.join(UI_DIR, name), html.replace('</body>', PROBE + '</body>'), 'utf-8');
+  fs.writeFileSync(path.join(UI_SERVE, name), html.replace('</body>', PROBE + '</body>'), 'utf-8');
   const url = `http://127.0.0.1:${PORT}${GW}/${name}#/diet`;
   const args = ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
     '--hide-scrollbars', '--mute-audio', '--disable-extensions',
@@ -186,7 +187,7 @@ const PROBE = `<script>
     pr.stderr.on('data', (d) => (o += d));
     pr.on('close', () => { clearTimeout(wd); fin(); });
   });
-  try { fs.unlinkSync(path.join(UI_DIR, name)); } catch (e) { /* ignore */ }
+  try { fs.unlinkSync(path.join(UI_SERVE, name)); } catch (e) { /* ignore */ }
 
   const m = dom.match(/<div id="DIAG"[^>]*>(.*?)<\/div>/s);
   if (!m) {

@@ -12,6 +12,9 @@
  *   2. 备份目录结构：视频进 files/media/、图片进 files/album/；data.json._file_map 对应分流
  *   3. 删掉文件 + 记录后恢复 → 视频真的回到 MEDIA_DIR 且记录路径指向它（不再依赖自愈）
  *   4. 向后兼容：**旧布局**备份（视频在 files/album/、_file_map.album）仍能恢复、不丢文件
+ *   5. 检查报告（2026-12-09）：恢复后 checkup_report.file_path 必须落在
+ *      PHOTOS_DIR/checkup_reports —— 与 copyDirFiles 的落点同目录，恢复完立刻可下载，
+ *      不靠启动时的「路径自愈」兜底
  *
  * 用法：node e2e_video_backup.js
  */
@@ -113,6 +116,14 @@ const under = (p, dir) => !!p && path.resolve(p).startsWith(path.resolve(dir) + 
     await sleep(500);
   }
 
+  // 🔴 2026-12-07：/restore 改成了恢复码闸门（防误点），没设码一律 403。
+  //    这里先设测试码，恢复 payload 带上它；不许绕过闸门来让套件变绿。
+  const RESTORE_CODE = 'vtest1234';
+  {
+    const arm = await req('POST', '/api/v1/restore-code', { code: RESTORE_CODE });
+    if (!(arm.json && arm.json.code === 0)) { console.error('设置恢复码失败:', arm.raw); process.exit(2); }
+  }
+
   try {
     const p = await req('POST', '/api/v1/pregnancies', { last_period_date: '2026-01-01', baby_name: '视频备份测试' });
     const pid = p.json && p.json.data && p.json.data.id;
@@ -149,13 +160,28 @@ const under = (p, dir) => !!p && path.resolve(p).startsWith(path.resolve(dir) + 
     check('data.json 的 _file_map.media 记录了视频', !!(raw && raw._file_map && raw._file_map.media && raw._file_map.media[vRow.file_path]));
     check('data.json 的 _file_map.album 记录了图片', !!(raw && raw._file_map && raw._file_map.album && raw._file_map.album[iRow.file_path]));
 
+    // 🔴 2026-12-08：视频封面在备份里必须跟视频同目录（files/media），否则恢复时
+    //    files/album → PHOTOS_DIR 会把封面搬回 photos/、thumbnail_path 跟着漂。
+    //    这条只断分流规则本身，不依赖本机有没有 ffmpeg（假 mp4 抽不出帧就不连锁断言）。
+    const thumbBucketFor = require(path.join(NODE_DIR, 'routes/export'))._thumbBucketFor;
+    check('视频封面归入 files/media（与视频同目录）', typeof thumbBucketFor === 'function' && thumbBucketFor({ media_type: 'video' }) === 'media');
+    check('图片缩略图归入 files/album（与照片同目录）', typeof thumbBucketFor === 'function' && thumbBucketFor({ media_type: 'image' }) === 'album');
+
+    // 🔴 2026-12-09 用户拍板「视频封面不用多帧择优」：现状就是 ffmpeg 抽一帧（-frames:v 1），
+    //    不做「事后再多抽几帧挑最清楚的」——那要先在设备上确认 ffmpeg、还要人回头看图判断，
+    //    成本远大于收益。这条钉住「仍是一帧」，防止有人以「更美观」为名悄悄改成多帧拼接。
+    const posterSrc = fs.readFileSync(path.join(NODE_DIR, 'services/video-poster.js'), 'utf-8');
+    check('抽帧仍是单帧（-frames:v 1）', /'-frames:v',\s*'1'/.test(posterSrc));
+    check('没有多帧择优/帧混合（无 select= / tblend / merge）',
+      !/select=/.test(posterSrc) && !/tblend/.test(posterSrc) && !/\bmergeFrames\b/.test(posterSrc));
+
     console.log('\n########## 3. 删掉记录与文件 → 恢复 → 视频必须回到 MEDIA_DIR ##########');
     await req('DELETE', `/api/v1/photos/${vRow.id}`);
     await req('DELETE', `/api/v1/photos/${iRow.id}`);
     check('删除后视频文件已不在磁盘', !fs.existsSync(vRow.file_path));
     check('删除后图片文件已不在磁盘', !fs.existsSync(iRow.file_path));
 
-    const rl = await req('POST', '/api/v1/restore', { dir: bkDir });
+    const rl = await req('POST', '/api/v1/restore', { dir: bkDir, restore_code: RESTORE_CODE });
     check('恢复成功', rl.json && rl.json.code === 0, JSON.stringify(rl.json && rl.json.message));
 
     const list = await req('GET', `/api/v1/photos?pregnancy_id=${pid}`);
@@ -167,6 +193,18 @@ const under = (p, dir) => !!p && path.resolve(p).startsWith(path.resolve(dir) + 
       rv ? rv.file_path : 'no row');
     check('图片文件恢复到 PHOTOS_DIR', !!ri && under(ri.file_path, PHOTOS_DIR) && fs.existsSync(ri.file_path),
       ri ? ri.file_path : 'no row');
+    // 封面若真的存在（本机有 ffmpeg 时才会抽帧），必须与视频同在 MEDIA_DIR，
+    // 且不能在 PHOTOS_DIR 里再留一份 —— 那是「备份→恢复」重造路径漂移的直接证据。
+    if (rv && rv.thumbnail_path && rv.thumbnail_path !== rv.file_path) {
+      const thumbName = path.basename(rv.thumbnail_path);
+      check('视频封面恢复到 MEDIA_DIR', under(rv.thumbnail_path, MEDIA_DIR) && fs.existsSync(rv.thumbnail_path), rv.thumbnail_path);
+      check('PHOTOS_DIR 里没有重复的视频封面', !fs.existsSync(path.join(PHOTOS_DIR, thumbName)), thumbName);
+    } else {
+      console.log('  [SKIP] 本机未抽帧（无 ffmpeg/假 mp4），封面落点靠真机 + 分流规则断言覆盖');
+      // 未抽帧时不许把 thumbnail_path 留成一个不存在的 `thumb_*.jpg`（见过真机 404）
+      check('未抽帧时 thumbnail_path 回退到原文件', !!rv && rv.thumbnail_path === rv.file_path && fs.existsSync(rv.thumbnail_path),
+        rv ? rv.thumbnail_path : 'no row');
+    }
 
     console.log('\n########## 4. 向后兼容：旧布局备份（视频放在 files/album/）仍可恢复 ##########');
     const oldDir = path.join(AUTH_DIR, 'backup_OLD_LAYOUT');
@@ -185,11 +223,72 @@ const under = (p, dir) => !!p && path.resolve(p).startsWith(path.resolve(dir) + 
     };
     fs.writeFileSync(path.join(oldDir, 'data.json'), JSON.stringify(oldBackup, null, 2));
 
-    const rl2 = await req('POST', '/api/v1/restore', { dir: oldDir });
+    const rl2 = await req('POST', '/api/v1/restore', { dir: oldDir, restore_code: RESTORE_CODE });
     check('旧布局备份恢复不报错', rl2.json && rl2.json.code === 0, JSON.stringify(rl2.json && rl2.json.message));
     const oldLanded = fs.existsSync(path.join(PHOTOS_DIR, oldVName)) || fs.existsSync(oldPath);
     check('旧布局的视频文件没有丢（落在 PHOTOS_DIR，可由自愈找回）', oldLanded,
       'photos=' + fs.existsSync(path.join(PHOTOS_DIR, oldVName)) + ' media=' + fs.existsSync(oldPath));
+
+    console.log('\n########## 5. 检查报告：恢复后 file_path 必须与文件落点是同一处 ##########');
+    // 🔴 2026-12-09 真机抓到：/restore 与 /restore-latest 都把 checkup_report.file_path
+    //    重写成 PHOTOS_DIR/<basename>，而文件实际被复制到 PHOTOS_DIR/checkup_reports/<basename>
+    //    —— 差一层目录 ⇒ 恢复后检查单下载 404，只能等下次启动被 media-backfill「路径自愈」。
+    //    这条用例只断言「恢复完就能用」，判据是**库内路径 == 文件真实落点**，而不是某个写死的目录。
+    // 🔴 2026-12-09 第二轮：恢复改成「同机原路径就是原位」（见 export.js restoreTargetFor），
+    //    所以同一个文件恢复到哪儿由它自己原来的路径决定，这里收紧成**逐字相等 + 不许留第二份**：
+    //    老行为会平铺一份到 PHOTOS_DIR/checkup_reports/（真机上正是那批孤儿副本的来源）。
+    //    checkup_report 故意不声明外键（见 db.js 注释），所以这份最小备份只需一行。
+    const ckDir = path.join(AUTH_DIR, 'backup_REPORT_LAYOUT');
+    fs.mkdirSync(path.join(ckDir, 'files', 'checkup_reports'), { recursive: true });
+    const ckName = 'rep_' + Date.now() + '.pdf';
+    const ckBuf = Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<<>>\n%%EOF\n');
+    fs.writeFileSync(path.join(ckDir, 'files', 'checkup_reports', ckName), ckBuf);
+    // 备份时的「旧绝对路径」：真实上传落在 PHOTOS_DIR/checkups/<checkup_id>/reports/
+    const ckOldAbs = path.join(PHOTOS_DIR, 'checkups', 'ck_e2e', 'reports', ckName);
+    const ckId = 'rep_e2e_' + Date.now();
+    fs.writeFileSync(path.join(ckDir, 'data.json'), JSON.stringify({
+      version: '2.1.0', exported_at: new Date().toISOString(), app_name: 'pregnancyjournal',
+      tables: {
+        checkup_report: [{
+          id: ckId, checkup_id: 'ck_e2e', checkup_type: 'ultrasound', filename: ckName,
+          file_path: ckOldAbs, file_type: 'pdf', mime_type: 'application/pdf',
+          file_size: ckBuf.length, report_category: 'B超', created_at: '2026-09-20',
+        }],
+      },
+      file_manifest: { total: 1, by_type: { checkup_reports: 1 } },
+      _file_map: { album: {}, media: {}, checkup_photos: {}, checkup_reports: { [ckOldAbs]: ckName }, config: {} },
+    }, null, 2));
+    check('前提：该报告文件当前不在磁盘（结论只可能来自这次恢复）', !fs.existsSync(ckOldAbs));
+
+    const rl3 = await req('POST', '/api/v1/restore', { dir: ckDir, restore_code: RESTORE_CODE });
+    check('含检查报告的备份恢复成功', rl3.json && rl3.json.code === 0, JSON.stringify(rl3.json && rl3.json.message));
+
+    const repRes = await req('GET', '/api/v1/checkups/ck_e2e/reports');
+    const repRow = ((repRes.json && repRes.json.data) || []).find((x) => x.id === ckId);
+    const repPath = repRow && repRow.file_path;
+    check('恢复后 file_path 指向真实存在的文件（不再靠重启自愈）',
+      !!repPath && fs.existsSync(repPath), String(repPath));
+    check('恢复后 file_path 逐字回到原路径（库内路径 == 文件真实落点）',
+      !!repPath && repPath === ckOldAbs, `${repPath} vs ${ckOldAbs}`);
+    check('恢复没在 PHOTOS_DIR 根或 checkup_reports/ 留下同内容副本',
+      !fs.existsSync(path.join(PHOTOS_DIR, 'checkup_reports', ckName)) &&
+      !fs.existsSync(path.join(PHOTOS_DIR, ckName)), ckName);
+    const dl = await req('GET', `/api/v1/checkups/reports/${ckId}/download`);
+    check('恢复后立刻能下载原件（200，不用重启）', dl.status === 200, 'status=' + dl.status);
+
+    // /restore-latest 里有第二份「路径重写」实现（历史重复代码），必须同一口径。
+    // 把这份备份的 mtime 推到未来，确保它就是 restore-latest 会选中的最新一份。
+    const future = new Date(Date.now() + 120000);
+    fs.utimesSync(ckDir, future, future);
+    const rl4 = await req('POST', '/api/v1/restore-latest', { restore_code: RESTORE_CODE });
+    const rl4Dir = String((rl4.json && rl4.json.data && rl4.json.data.backup_dir) || '');
+    check('一键恢复选中这份报告备份并成功',
+      !!(rl4.json && rl4.json.code === 0) && rl4Dir.includes('backup_REPORT_LAYOUT'), rl4Dir);
+    const repRes2 = await req('GET', '/api/v1/checkups/ck_e2e/reports');
+    const repRow2 = ((repRes2.json && repRes2.json.data) || []).find((x) => x.id === ckId);
+    check('一键恢复后 file_path 同样逐字回到原路径且文件存在',
+      !!repRow2 && repRow2.file_path === ckOldAbs && fs.existsSync(repRow2.file_path),
+      String(repRow2 && repRow2.file_path));
   } catch (e) {
     fail++;
     console.log('\n[FATAL] ' + e.message);

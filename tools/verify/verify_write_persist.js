@@ -195,8 +195,22 @@ async function runChildUntilKilled(tag, mark, useStub) {
   const flushBody = strip(body('_flushOnce'));
   // 跳过分支（事务中/写盘中/锁定）必须**保留** _dirty：清了就退回 30 秒窗口
   assert(flushBody.length > 0, '能解析出 _flushOnce 函数体');
-  assert(!/_txDepth > 0[\s\S]{0,200}?_dirty = false/.test(flushBody), '_flushOnce 的跳过分支不清脏标记（否则回到最多等 30 秒）');
-  assert(/setTimeout\(_flushOnce/.test(flushBody), '被跳过/没写成时会尽快重排（不死等 30 秒）');
+  // ⚠️ 这里原来写成「`_txDepth > 0` 之后 200 个字符内不许出现 `_dirty = false`」——
+  //    它其实在量**注释有多长**：把跳过分支的注释写短一点就会假红（2026-12-07 就红过一次），
+  //    而真把 `_dirty = false` 挪进跳过分支、中间塞 200 字注释，它反而会绿。
+  //    改成按结构切：只截「跳过分支」本体（从 if 到它的 return），在里面断言不许清脏。
+  const skipIdx = flushBody.indexOf('if (_txDepth > 0');
+  const skipReturnIdx = skipIdx >= 0 ? flushBody.indexOf('return;', skipIdx) : -1;
+  const skipBody = skipIdx >= 0 && skipReturnIdx > skipIdx ? flushBody.slice(skipIdx, skipReturnIdx) : '';
+  assert(skipBody.length > 0, '能切出 _flushOnce 的跳过分支');
+  assert(!/_dirty\s*=\s*false/.test(skipBody), '_flushOnce 的跳过分支不清脏标记（否则回到最多等 30 秒）');
+  // 反过来也要守住：脏标记只能由**成功**路径清掉，整个函数里必须还有这个动作
+  assert(/_dirty\s*=\s*false/.test(flushBody), '_flushOnce 的成功路径仍然清脏标记');
+  // 「尽快重排」拆成了两半：_flushOnce 里决定重排，_scheduleFlush 里真正挂定时器。
+  // 两半都要在，少一半都是「只会死等 30 秒兜底」。
+  assert(/_scheduleFlush\(/.test(flushBody), '被跳过/没写成时 _flushOnce 会重排（不死等 30 秒）');
+  const schedBody = strip(body('_scheduleFlush'));
+  assert(/setTimeout\(_flushOnce/.test(schedBody), '重排确实挂了定时器（_scheduleFlush → setTimeout(_flushOnce)）');
 
   const mdBody = strip(body('markDirty'));
   assert(/if \(_flushScheduled\) return/.test(mdBody), 'markDirty 合并语义：已排过就不重复排（批量写只落一次盘）');

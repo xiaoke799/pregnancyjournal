@@ -37,6 +37,8 @@ const GW = '/app/pregnancyjournal';
 
 fs.rmSync(T, { recursive: true, force: true });
 fs.mkdirSync(T, { recursive: true });
+// 镜像必须在清空 T 之后建，否则会被上面的 rmSync 顺手删掉（EXIT3 现场）
+const UI_SERVE = require('./_ui_mirror').makeUiServe(T, UI_DIR);
 
 const env = {
   ...process.env,
@@ -45,7 +47,7 @@ const env = {
   PHOTOS_DIR: path.join(T, 'photos'), MEDIA_DIR: path.join(T, 'media'),
   BACKUPS_DIR: path.join(T, 'backups'), DATA_DIR: T, LOG_DIR: path.join(T, 'logs'),
   ASSETS_DIR: path.join(NODE_DIR, 'data'),
-  STATIC_DIR: UI_DIR,
+  STATIC_DIR: UI_SERVE,
 };
 
 function req(m, p, b = null) {
@@ -189,8 +191,8 @@ const PROBE = `
   };
   await req('POST', GW + '/api/v1/pregnancies', { last_period_date: dstr(-162), due_date: dstr(118) });
 
-  variant = path.join(UI_DIR, '_tmp_cursor.html');
-  const html = fs.readFileSync(path.join(UI_DIR, 'index.html'), 'utf-8');
+  variant = path.join(UI_SERVE, '_tmp_cursor.html');
+  const html = fs.readFileSync(path.join(UI_SERVE, 'index.html'), 'utf-8');
   fs.writeFileSync(variant, html.replace('</body>', PROBE + '</body>'), 'utf-8');
 
   const profile = path.join(T, 'edge-profile');
