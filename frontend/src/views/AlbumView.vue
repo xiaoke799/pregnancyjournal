@@ -899,6 +899,9 @@ function confirmBulkDelete() {
   const parts: string[] = []
   if (photoCount) parts.push(`${photoCount} 张照片`)
   if (videos) parts.push(`${videos} 段视频`)
+  // 删到封面照片要说一声：导出的纪念相册封面页会退回纯文字，用户在 PDF 里才发现就晚了
+  const coverCount = picked.filter(p => Number(p.is_cover) === 1).length
+  const coverTip = coverCount ? `其中 ${coverCount} 张是纪念相册的封面。` : ''
   bulkConfirming.value = true
   const done = () => { bulkConfirming.value = false }
   // 弹框本身抛错（provider 缺失等）时必须把闸门放掉，否则「删除」永远 disabled，
@@ -911,7 +914,7 @@ function confirmBulkDelete() {
   try {
     dialog.warning({
       title: `删除选中的 ${picked.length} 项？`,
-      content: `${parts.join(' · ')}。文件会一起从 NAS 上删除，无法恢复。`,
+      content: `${parts.join(' · ')}。${coverTip}文件会一起从 NAS 上删除，无法恢复。`,
       positiveText: '删除',
       negativeText: '取消',
       // 破坏性操作用红色主按钮，避免顺手点成默认高亮的那个
@@ -1060,9 +1063,11 @@ function confirmDeletePhoto(item: PhotoItem) {
   const week = item.gestational_week != null ? ` · 孕${item.gestational_week}周` : ''
   const rawNote = String(item.note || '').trim()
   const note = rawNote ? ` · ${rawNote.length > 20 ? `${rawNote.slice(0, 20)}…` : rawNote}` : ''
+  // 这张是纪念相册封面时要点明：删完导出的封面页会退回纯文字，事后在 PDF 里发现就晚了
+  const coverTip = Number(item.is_cover) === 1 ? '这是纪念相册的封面。' : ''
   dialog.warning({
     title: `删除这${isVideo ? '段视频' : '张照片'}？`,
-    content: `${when}${week}${note}。文件会一起从 NAS 上删除，无法恢复。`,
+    content: `${when}${week}${note}。${coverTip}文件会一起从 NAS 上删除，无法恢复。`,
     positiveText: '删除',
     negativeText: '取消',
     onPositiveClick: () => { void deletePhoto(item) },

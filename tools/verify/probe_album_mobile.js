@@ -216,8 +216,12 @@ const PROBE = String.raw`
       var del = document.querySelector('.bulk-btn-del');
       R.push('bulk_delBtn=' + (del ? (del.disabled ? 'disabled' : 'ok') : 'missing'));
       if (!del) return next();
+      // ⚠️ 基线要取「点之前」有几个框：naive-ui 关框的离场过渡在 headless 下不推进，
+      // 之前那个单张删除的旧节点会一直挂在 DOM 里；用「>= 1」会立刻命中旧节点、
+      // 读到上一个框的标题（本轮实测：confirm_title 读成「删除这张照片？」）
+      var beforeBulk = dlgs().length;
       del.click();
-      until(function () { return dlgs().length >= 1; }, 4000, function () {
+      until(function () { return dlgs().length > beforeBulk; }, 4000, function () {
         var dlg = lastDlg();
         R.push('confirm_dialog=yes');
         R.push('confirm_title=' + txt(dlg && dlg.querySelector('.n-dialog__title')));
@@ -327,7 +331,24 @@ const PROBE = String.raw`
             on.click();
             until(function () { return document.querySelectorAll('.cover-flag').length === 1; }, 8000, function () {
               R.push('cover_back=1');
-              next();
+              // 单张删除封面照片：正文里要提一句，否则用户是在导出的 PDF 里才发现封面没了
+              var coverCard = null;
+              document.querySelectorAll('.timeline-card').forEach(function (c) {
+                if (c.querySelector('.cover-flag')) coverCard = c;
+              });
+              var delOne = coverCard && btn(coverCard, '删除');
+              R.push('singleDelBtn=' + (delOne ? 'ok' : 'missing'));
+              if (!delOne) return next();
+              var beforeDlg = dlgs().length;
+              delOne.click();
+              until(function () { return dlgs().length > beforeDlg; }, 4000, function () {
+                var d1 = lastDlg();
+                R.push('singleDel_title=' + txt(d1 && d1.querySelector('.n-dialog__title')));
+                R.push('singleDel_coverTip=' + (/封面/.test(txt(d1 && d1.querySelector('.n-dialog__content'))) ? 'yes' : 'no'));
+                var cancel1 = btn(d1, '取消');
+                if (cancel1) cancel1.click();
+                next();
+              }, function () { R.push('singleDel_dialog=no'); next(); });
             }, next);
           }, function () {
             R.push('cover_off=' + document.querySelectorAll('.cover-flag').length);
@@ -489,6 +510,8 @@ const PROBE = String.raw`
       ['清空搜索回到 2 张', kv.search_cleared_cards === '2'],
       ['点「取消封面」后封面标消失', kv.cover_off === 'yes'],
       ['再点「设为封面」又能设回来', kv.cover_back === '1'],
+      ['单张删除封面那张时正文说清「这是封面」', kv.singleDel_coverTip === 'yes'],
+      ['批量删除正文也提到封面', /封面/.test(kv.confirm_content || '')],
       ['点「选择」进得去选择模式', kv.bulk_bar === 'shown'],
       ['全选当前 = 2 项', kv.bulk_info === '已选 2 项'],
       // 选择模式里改筛选：选中项不能被悄悄裁掉，但界面必须明说有几项不在当前筛选里
