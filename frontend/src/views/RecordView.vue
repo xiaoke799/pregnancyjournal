@@ -1667,8 +1667,8 @@ function toggleSuppItem(s: string) {
   margin: 4px 2px 8px;
   padding: 8px 10px;
   border-radius: 10px;
-  background: var(--error-bg, #fdf2f2);
-  color: var(--error-text, #b42318);
+  background: var(--bg-tint-danger);
+  color: var(--error-ink);
   font-size: 12px;
   line-height: 1.5;
 }

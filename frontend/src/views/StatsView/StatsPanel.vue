@@ -987,8 +987,8 @@ button.alert-chip:focus-visible,
   margin: 8px 0;
   padding: 8px 10px;
   border-radius: 10px;
-  background: var(--error-bg, #fdf2f2);
-  color: var(--error-text, #b42318);
+  background: var(--bg-tint-danger);
+  color: var(--error-ink);
   font-size: 12px;
   line-height: 1.5;
 }
