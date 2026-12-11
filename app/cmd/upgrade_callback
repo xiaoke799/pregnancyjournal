@@ -1,5 +1,8 @@
 #!/bin/bash
-# 孕程记 - 升级后回调：运行数据库迁移 + 安装依赖
+# 孕程记 - 升级后回调：安装/更新 Node 依赖
+# ⚠️ 这里**不做**数据库迁移：迁移由 server 启动时按 db.js 的 schema version 自动执行
+#    （原注释写「运行数据库迁移」，与实现不符，排查升级问题时会把人带偏）。
+#    改本文件时必须同步 app/cmd/upgrade_callback（t16 有逐字节一致性断言）。
 
 LOG_FILE="${TRIM_TEMP_LOGFILE:-/tmp/pregnancyjournal-upgrade.log}"
 mkdir -p "$(dirname "${LOG_FILE}")" 2>/dev/null

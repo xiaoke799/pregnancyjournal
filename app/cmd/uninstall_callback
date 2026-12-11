@@ -18,7 +18,22 @@ log_msg "进程清理完成"
 
 case "${wizard_data_action}" in
     delete)
-        log_msg "User chose to delete all data"
+        # 🔴 删除是**不可逆**的，先验路径再动手：
+        #   · 空值 / 根路径 ⇒ 环境变量异常，删下去可能伤到别的应用或系统；
+        #   · 路径里不含应用名 ⇒ 不像本应用的 PKGVAR，宁可保留也不删。
+        # 用户明确选了「删除数据」，但"明确意图"不等于"路径正确"。
+        if [ -z "${TRIM_PKGVAR}" ] || [ "${TRIM_PKGVAR}" = "/" ]; then
+            log_msg "ERROR: TRIM_PKGVAR 异常（空或根路径），拒绝删除用户数据: '${TRIM_PKGVAR}'"
+            exit 0
+        fi
+        case "${TRIM_PKGVAR}" in
+            *pregnancyjournal*) ;;
+            *)
+                log_msg "ERROR: TRIM_PKGVAR 不像本应用目录，拒绝删除: ${TRIM_PKGVAR}"
+                exit 0
+                ;;
+        esac
+        log_msg "User chose to delete all data: ${TRIM_PKGVAR}"
         rm -rf "${TRIM_PKGVAR}" 2>/dev/null
         ;;
     keep|"")
