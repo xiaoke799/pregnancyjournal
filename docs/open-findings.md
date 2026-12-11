@@ -48,6 +48,8 @@
 | P3-5 | P3 | 同一秒两次 `POST /backup` 复用同一目录，两次备份混成一个；三个破坏性入口各管各的闸门 | `config.js:31-35`、`export.js:1035` | closed | `probe_boundary_conditions`（加固段：三个入口都过 `_withDestructiveGate` + 同秒备份加序号目录） |
 | P3-6 | P3 | 推送调度器「没有孕期档案」时 `return`（应为 `continue`）会跳过后续渠道与用药提醒；`setInterval` 无重入保护 | `services/push-engine.js:1200,1254` | closed | `probe_boundary_conditions`（加固段：`continue` + 重入闸 + finally 释放；反向=只剩 doseReminderTick 一处 return） |
 | P3-7 | P3 | 产后第 N 天两套算法（首页 `utils/postpartum.ts` 本地算、月子页读后端 `countdown()`），手机与 NAS 时区不一致时差一天 | `frontend/src/utils/postpartum.ts`、`DashboardView.vue` | closed | `verify_postpartum`（前端改 `Date.UTC` 日历数 + 首页用后端 `today`；反例=不再出现 `diff(…,'day')`/`startOf('day')`） |
+| P2-12 | P2 | 记录页取数失败被吞成「这一天还没有记录」：`fetchRecords` 是 `catch { /* ignore */ }`，且只有 `code===0` 才赋值 ⇒ 断网/500/网关掐断时列表空着，用户读到的是"我的数据没了" | `frontend/src/views/RecordView.vue` | closed | `verify_record_page_functions`（recordsError 存在、失败写入原因、反例=不再有静默 catch、页面有提示+重试、code!==0 也算失败） |
+| P2-13 | P2 | 统计面板同一类：`loadData` 的 catch 只 `console.error`，`allRecords` 保持空 ⇒ 图表区空着且**空态文案照常显示**（"暂无数据，先去记录一些吧"），把"没加载出来"伪装成"没记过" | `frontend/src/views/StatsView/StatsPanel.vue` | closed | `verify_record_page_functions`（loadError 与空态互斥、失败有提示+重试、反例=catch 不再只打 console） |
 
 ## 二、发布流程类（来源：`上线前检查报告-2026-12-11.md`）
 

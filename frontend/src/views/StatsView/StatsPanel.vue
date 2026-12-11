@@ -56,8 +56,14 @@
       <span class="loading-spinner"></span> 加载中...
     </div>
 
+    <!-- 加载失败：不能说成「暂无数据」（那是让用户以为自己没记过） -->
+    <div v-if="loadError" class="stats-error">
+      <span class="stats-error-text">{{ loadError }}</span>
+      <n-button size="tiny" @click="loadData">重试</n-button>
+    </div>
+
     <!-- 空状态 -->
-    <div v-if="!loading && records.length === 0" class="empty-state">
+    <div v-if="!loading && !loadError && records.length === 0" class="empty-state">
       <span class="empty-icon">📈</span>
       <span class="empty-text">
         {{ period !== 'all' && allRecords.length > 0 ? '该时段暂无记录，可切换到「孕期全部」' : '暂无数据，先去记录一些吧' }}
@@ -218,6 +224,8 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+// 重试按钮要具名导入：本项目没有全局注册 naive-ui（见 verify_naive_vmodel）
+import { NButton } from 'naive-ui'
 import { usePregnancyStore } from '@/stores/pregnancy'
 import { dailyRecordApi } from '@/api/daily-record'
 import dayjs from 'dayjs'
@@ -260,6 +268,8 @@ const PERIODS: Array<{ value: Period; label: string; days: number | null; short:
 ]
 
 const loading = ref(false)
+// 加载失败要说出来；空态与失败态必须分开，否则「没加载出来」会伪装成「没记过」
+const loadError = ref('')
 /** 该孕期的全部记录（一次取回，切时段在本地过滤 —— 顺带让「孕期增重」的基准稳定） */
 const allRecords = ref<any[]>([])
 /**
@@ -348,6 +358,7 @@ async function loadData() {
   const pid = await ensurePregnancyId()
   if (!pid) return
   loading.value = true
+  loadError.value = ''
   try {
     // 不传日期区间：一次取回该孕期全部记录，时段切换不再重复请求
     const res: any = await dailyRecordApi.list(pid, { page_size: 1000 })
@@ -356,6 +367,9 @@ async function loadData() {
       const list = Array.isArray(data?.list) ? data.list : (Array.isArray(data) ? data : [])
       list.sort((a: any, b: any) => (a.record_date || '').localeCompare(b.record_date || ''))
       allRecords.value = list
+    } else {
+      // 后端明确报错也不能落成「暂无数据」
+      loadError.value = res.message || '统计加载失败'
     }
     // 每天「次数最高的那一次会话」——同样一次取回（胎动 / 宫缩曲线只取一个点用）。
     // 取不到就退化成「全部用手填值」，不能因为这一个请求失败就让整页统计空白。
@@ -366,8 +380,12 @@ async function loadData() {
       console.error('[Stats] session-daily error:', e)
       sessionDaily.value = {}
     }
-  } catch (e) {
+  } catch (e: any) {
+    // 2026-12-11（第三轮审查）：原来只 console.error ⇒ 图表区空着，用户读到的是"我没有数据"。
     console.error('[Stats] load error:', e)
+    loadError.value = e?.response?.status
+      ? `统计加载失败（HTTP ${e.response.status}）`
+      : '统计没能加载出来，可能是网络或服务暂时不可用'
   } finally {
     loading.value = false
   }
@@ -960,6 +978,24 @@ button.alert-chip:focus-visible,
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.stats-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--error-bg, #fdf2f2);
+  color: var(--error-text, #b42318);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.stats-error-text {
+  flex: 1;
+  min-width: 0;
 }
 
 .loading-state,

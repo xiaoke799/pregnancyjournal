@@ -53,6 +53,11 @@
 
     <!-- ====== 4. 记录分类列表（独立滚动区域）====== -->
     <div class="list-section">
+      <!-- 加载失败不能显示成"这天没记录"：给出原因 + 就地重试 -->
+      <div v-if="recordsError" class="records-error">
+        <span class="records-error-text">{{ recordsError }}</span>
+        <n-button size="tiny" @click="fetchRecords">重试</n-button>
+      </div>
       <!-- 每次会话的明细（计数器 / 计时器产生的原始记录）**不在这里铺开**——
            用户反馈「上面放多了、显示不好操作」。改为点下方「胎动」「宫缩」条目
            弹出明细框（SessionDetailDialog），页面只留主要数据 -->
@@ -1047,8 +1052,15 @@ const previewItems = computed<PreviewItem[]>(() => {
 })
 
 // ====== 数据加载 ======
+// 🔴 2026-12-11（第三轮审查）：加载失败原来是 `catch { /* ignore */ }` + 只在 code===0 时赋值
+//    ⇒ 断网/后端 500/网关掐断时，`currentRecords` 保持空数组，页面显示「这一天还没有记录」。
+//    用户看到的不是"加载失败"，是"我的数据没了" —— 这正是本项目反复修的那类静默失败，
+//    只不过这次在**记录主页面**上。现在失败要说出来，并给一个就地重试。
+const recordsError = ref('')
+
 async function fetchRecords() {
   if (!pregnancyStore.currentPregnancy?.id) return
+  recordsError.value = ''
   try {
     const res: any = await dailyRecordApi.getByDate(
       pregnancyStore.currentPregnancy.id,
@@ -1056,8 +1068,16 @@ async function fetchRecords() {
     )
     if (res.code === 0) {
       currentRecords.value = res.data ? [res.data] : []
+    } else {
+      // 后端明确拒绝（如孕期档案不存在）：同样不能装作"当天没记录"
+      recordsError.value = res.message || '记录加载失败'
     }
-  } catch { /* ignore errors silently */ }
+  } catch (e: any) {
+    // axios 的 message 对用户没意义（"Network Error"），给一句能照做的
+    recordsError.value = e?.response?.status
+      ? `记录加载失败（HTTP ${e.response.status}）`
+      : '记录没能加载出来，可能是网络或服务暂时不可用'
+  }
 }
 
 watch([() => selectedDate.value, () => pregnancyStore.currentPregnancy?.id], ([date, pid]) => {
@@ -1640,6 +1660,24 @@ function toggleSuppItem(s: string) {
 }
 
 /* ====== 4. 列表区域：独立滚动 ====== */
+.records-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 2px 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--error-bg, #fdf2f2);
+  color: var(--error-text, #b42318);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.records-error-text {
+  flex: 1;
+  min-width: 0;
+}
+
 .list-section {
   flex: 1;
   min-height: 0;

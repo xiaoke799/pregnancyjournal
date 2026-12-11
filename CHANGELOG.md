@@ -84,6 +84,12 @@
   浏览器日期）。
 - **首页心情文案并回收口**（`views/DashboardView.vue`）：原来又抄了一份 `['', '很差', …, '很好']`，
   与 `utils/format` 的 `MOOD_OPTIONS` 同义重复 —— 将来只改一处就会出现同一格数据两种说法。
+- **记录页和统计页不再把「加载失败」显示成「没有数据」**（`views/RecordView.vue`、`views/StatsView/StatsPanel.vue`）：
+  记录页的 `fetchRecords` 是 `catch { /* ignore errors silently */ }` 且只有 `code===0` 才赋值 ——
+  断网 / 500 / 网关掐断时列表空着，用户看到的是「这一天还没有记录」，等于告诉他数据没了。
+  统计页更直接：catch 里只 `console.error`，图表空着的同时**空态文案照常显示**
+  （"暂无数据，先去记录一些吧"），把"没加载出来"伪装成"没记过"。
+  现在两页都区分「失败」与「空」，失败给一句原因 + 就地重试按钮，`code!==0` 也按失败处理。
 > 护栏（本批）：`probe_boundary_conditions.js` 从 206 条加到 **227 条**，新增一段
 > 「2026-12-11 加固批」逐条对着上面每个修法写断言，且每条都配一条"旧写法已消失"的反向自检
 > —— 光断言新代码在，挡不住把旧代码再加回来。`e2e_restore_partial_fail.js` 加 E15–E17

@@ -381,6 +381,27 @@ function killTree(pid) {
   check(`${userCols.length} 个用户列全部在更新白名单里（漏登记 ⇒ 编辑改不动且不报错）`,
     missingUpdate.length === 0, '漏登记: ' + missingUpdate.join(','));
 
+  // ---- 静默失败：记录页取数失败不能显示成「这天没记录」----
+  // 2026-12-11 第三轮审查：fetchRecords 原来是个空的 catch（注释写着 ignore errors silently），
+  // 且只有 code===0 才赋值
+  // ⇒ 断网 / 500 / 网关掐断时列表空着，用户读到的是"我的记录没了"。
+  const recordViewSrc = fs.readFileSync(path.join(ROOT, 'frontend/src/views/RecordView.vue'), 'utf-8');
+  check('记录页有加载失败状态（recordsError）', /const recordsError = ref\(''\)/.test(recordViewSrc));
+  check('失败时把原因写进状态（不是只 catch 不管）',
+    /recordsError\.value = /.test(recordViewSrc));
+  check('[反例] 取数不再静默吞异常', !/catch \{ \/\* ignore errors silently \*\/ \}/.test(recordViewSrc));
+  check('失败在页面上有一条可见提示 + 重试按钮',
+    /v-if="recordsError"/.test(recordViewSrc) && /@click="fetchRecords">重试</.test(recordViewSrc));
+  check('后端拒绝（code!==0）也算失败，不装作空列表',
+    /else \{\s*\n\s*\/\/[^\n]*\n\s*recordsError\.value = res\.message/.test(recordViewSrc));
+
+  // 统计面板同一类问题：只 console.error ⇒ 图表区空着 = 用户以为自己没记过
+  const statsSrc = fs.readFileSync(path.join(ROOT, 'frontend/src/views/StatsView/StatsPanel.vue'), 'utf-8');
+  check('统计面板区分「加载失败」与「暂无数据」', /const loadError = ref\(''\)/.test(statsSrc));
+  check('统计空态在失败时不显示', /v-if="!loading && !loadError && records\.length === 0"/.test(statsSrc));
+  check('统计面板失败时给出提示 + 重试', /v-if="loadError"/.test(statsSrc) && /@click="loadData">重试</.test(statsSrc));
+  check('[反例] 统计面板的 catch 不再只打 console', !/catch \(e\) \{\s*\n\s*console\.error\('\[Stats\] load error:', e\)\s*\n\s*\}/.test(statsSrc));
+
   console.log(`\n合计: ${pass} 通过 / ${fail} 失败`);
   fs.writeFileSync(path.join(OUT, 'report.json'), JSON.stringify({ pass, fail, findings }, null, 2), 'utf-8');
   console.log('明细: ' + path.join(OUT, 'report.json'));
