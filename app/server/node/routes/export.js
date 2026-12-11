@@ -4,39 +4,101 @@ const db = require('../db');
 const config = require('../config');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const log = require('../logger');
+const { escapeCsv } = require('../services/csv.js');
 const PDFDocument = require('pdfkit');
 // pdfkit 只能「生成」新页，不能把已有 PDF 的页面并进来；检查单合集里用户上传的 PDF
 // 原报告靠 pdf-lib 的 copyPages 按序拼接（纯 JS、无原生依赖）。
 const { PDFDocument: PdfLibDocument, StandardFonts, rgb } = require('pdf-lib');
 const pathGuard = require('../services/path-guard');
+const diaryImages = require('../services/diary-images');
+// fnOS 开放 API（授权目录实时查询 / 按用户查文件权限 / 语义化路径）。
+// 官方文档：developer.fnnas.com/api/authorization/\*。所有能力都允许不可用，调用方必须降级。
+const openApi = require('../services/open-api');
+// 导出落点的「当前用户能不能写」判定（纯函数，三条分支见模块注释）
+const writeGate = require('../services/export-write-gate');
 const gestationalCalculator = require('../services/gestational-calculator');
 const reportMeta = require('../services/report-meta');
 const archiver = require('archiver');
+// 恢复码：会覆盖数据的那 5 条接口先校验口令（防误恢复），见文件头注释
+const restoreCode = require('../services/restore-code');
+// 忘记恢复码的「清空」出口是本文件唯一挂管理员闸门的路由，用【具名】引入（别改成整体 require）
 const { requireAdmin } = require('../middleware/auth');
+// app_config 的写都排队，避免与其它配置写撞车
+const { serialize } = require('../services/write-queue');
 
 // ============================================================================
-// 「整体性 / 破坏性」操作的管理员闸门（2026-09-30 上架前加固 B2）
+// 破坏性操作的闸门（2026-12-07 定版：**身份闸门 → 恢复码**）
 //
-// 本文件的接口分两档，**不要混**：
-//   🔴 需管理员（requireAdmin）——备份/恢复/导入/整库覆盖、整份数据导出、目录浏览与下载、
-//      改授权目录。这些要么能把**全部数据抹掉/覆盖**，要么能把**整份数据拿走**、
-//      要么能翻看/下载 NAS 上任意目录。
-//   🟢 不需要（仅 verifyAuth）——`/export/csv`、`/export/diary-pdf`、`/export/album-pdf`
-//      这三条是**日常功能**：导出一段时间的 CSV、把某篇日记/某个相册做成 PDF。
-//      它们的产出就是用户在应用里本来就能看到的内容 ⇒ 拦了只会让家人用不了正常功能。
+// 本文件的接口只分两档，**不要混**：
+//   🔴 会覆盖/抹掉现有数据 ⇒ 必须带对**恢复码**（不是管理员）：
+//      /restore、/restore-latest、/export/import-json、/export/import-dir、/export/restore-db。
+//      这五条都走 `services/restore-code.js` 的 `checkOrMessage()`：
+//      没设过码 ⇒ 拒绝（fail-closed）；码不对 ⇒ 403 且**一行数据都不动**。
+//   🟢 其余全部只 verifyAuth —— 备份、导出（CSV / 日记 PDF / 相册 / 检查单）、目录浏览与下载、
+//      信任授权目录、`/backup-db`。这些不动现有数据，属于日常功能，给家人用。
 //
-// 判定口径见 `middleware/auth.js` 的 requireAdmin（dev 放行 / 网关身份要求 is_admin /
-// 直连本机内网视为可信 / 其余 403）。**可见性与日常操作零变化**，只堵「抹掉/整份拿走」。
-// 挂闸门的路由：/export/full、/export/with-photos、/export/category、
-//   /export/import-json、/export/import-dir、/export/backup-db、/export/restore-db、
-//   /export/download-dir、/export/backups、/backup、/restore、/restore-latest、
-//   /trust-dir、/browse-dir
+// 为什么不用 requireAdmin：家里共用一台 NAS，谁都不是外人；真实事故是「手滑点了恢复，
+//   整库被旧备份盖掉」，而不是「有人越权」。用口令挡误触，比用身份挡更贴合实际。
+//   （早先两版收口都试过管理员闸门，家人恢复不了自己的数据，反而成了障碍。）
+//
+// 仍保留管理员判定的地方（两处，都不参与「能不能恢复」的判断）：
+//   - `/restore-code/reset`：**忘记恢复码**的出路。fail-closed 的代价是「忘了就永远恢复不了」，
+//     所以给管理员留一个「清空恢复码」的出口。清空后**仍然不能恢复**（回到「没设码」），
+//     必须先重设一个码 —— 出口只解开死锁，不拆闸门。
+//   - `/permission-status` 的 `is_admin`、`/storage-info` 的 `diag`：诊断信息的可见性，
+//     与「能不能恢复」无关。
+// 🟡 /storage-info 只需 verifyAuth（日常字段：默认备份落点 / 授权目录 / 手动目录），
+//    但它的 `diag` 含环境指纹（pid/uid/gid、Node 版本、TRIM_* 原始值、安装目录文件名），
+//    由 `_canSeeDiagnostics(req)` 单独分档：只有管理员拿得到，普通成员回 null。
 // ============================================================================
 
-// 导入/恢复端点的最大请求体大小（100MB），防止内存耗尽
-const MAX_PAYLOAD_BYTES = 100 * 1024 * 1024;
+// 导入/恢复端点的最大请求体大小（50MB），防止内存耗尽
+// ⚠️ 必须与 `server.js` 里 `express.json({ limit: '50mb' })` **保持一致**。
+// 原来这里写 100MB，而 express 在 50MB 就已经 413 —— 用户传 60MB 备份时看到的是
+// 「服务器内部错误」，而不是这一行的「导入数据过大」提示，两个上限各说各话。
+const MAX_PAYLOAD_BYTES = 50 * 1024 * 1024;
+const MAX_PAYLOAD_MB = Math.round(MAX_PAYLOAD_BYTES / 1024 / 1024);
 
+// 相册 PDF 的内存口径（2026-12-06 压测）：峰值 RSS ≈ 源字节 × 2.1。
+// pdfkit 必须把每张图的字节作为文档级 XObject 留着，bufferPages 关不掉；
+// 整本导出按「全库」判上限，按周分册按「单册」判 —— 两处共用同一组常量。
+const SRC_BYTES_LIMIT = 400 * 1024 * 1024;   // 约 80 张 5MB 原图
+const PEAK_FACTOR = 2.1;
+
+// 备份前置水位线（2026-12-08 加）：真机上单份完整备份约 380 MB，20G 数据盘写成 4 份就 99% 满。
+// 盘满时后置校验只会回「备份校验失败，已删除损坏文件」，用户已经白等几分钟；
+// 而且复制过程会顺手吃掉应用自己写库/写日志的空间。留 300 MB 缓冲，够一次小备份或一次回滚。
+const MIN_FREE_BYTES_FOR_BACKUP = (() => {
+  // 允许环境变量覆盖，只为护栏能造出「水位不足」的真实场景；
+  // 生产不设这个变量，永远走 300 MB 默认线。
+  const mb = Number(process.env.PJ_MIN_FREE_FOR_BACKUP_MB);
+  return Number.isFinite(mb) && mb > 0 ? Math.floor(mb * 1024 * 1024) : 300 * 1024 * 1024;
+})();
+
+/**
+ * 探一个路径所在文件系统的容量（best-effort）。
+ * 宿主机不支持 statfs（老 Node / 特殊挂载）时回 null，调用方必须按「查不到就放行」处理 ——
+ * 与 `/permission-status` 的降级口径一致：不能因为探不到就把「不能写」当结论。
+ */
+function probeDiskUsage(p) {
+  try {
+    if (!fs.statfsSync) return null;
+    const st = fs.statfsSync(p);
+    const total = Number(st.blocks) * Number(st.bsize);
+    const free = Number(st.bavail) * Number(st.bsize);
+    if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(free)) return null;
+    return {
+      path: p,
+      total_bytes: total,
+      free_bytes: free,
+      used_pct: Math.round(((total - free) / total) * 1000) / 10,
+    };
+  } catch (e) {
+    return null;
+  }
+}
 // 认证中间件：fnOS 部署下由统一网关（app 级 authMiddleware）注入已认证身份。
 // ⚠️ 原实现是彻底的空操作（只打个 dev 日志就 next()），等于没有校验；
 //    这里补一道「必须存在已认证身份」的兜底，避免该中间件退化成摆设：
@@ -61,13 +123,16 @@ const ALL_TABLES = [
   'checklist_item', 'reminder', 'fetal_movement_session', 'fetal_movement',
   'habit_checkin', 'supplement_checkin', 'app_config', 'schedule_dates',
   'dose_plan', 'dose_checkin',
+  // 月子每日恢复记录（2026-12-11）。与 daily_record 分表，恢复时按本表整表替换；
+  // 老备份没有这张表 ⇒ 按「缺表跳过」处理，不会清掉现有月子数据。
+  'postpartum_record',
   // 推送流水（设置页「推送记录」与手动重试都读它）。补入备份：
   //  · 纯新增 —— 老备份里没有这张表，恢复时按「缺表跳过」处理，不会清空现有记录；
   //  · 新备份恢复时按「恢复至该备份状态」语义整表替换，与其它表一致。
   'push_log',
 ];
 
-// 恢复备份里的 files/config/* 时的落点分流：
+// 恢复备份里的 files/config/\* 时的落点分流：
 //  · 可写状态文件（企业微信配置、推送状态）→ config.DATA_DIR（持久化目录）
 //  · 内置只读知识库（菜谱/食材安全/产检计划）→ config.ASSETS_DIR（安装目录，写失败仅告警）
 // ⚠️ 每新增一个「用户在界面上填写、存在 DATA_DIR 的配置文件」都必须登记进来，
@@ -127,8 +192,25 @@ function restoreConfigDir(srcConfigDir) {
   return n;
 }
 
+// 读一张表进备份/导出。
+// 🔴 2026-12-11 修（台账 P2-1）：旧实现 `catch { return [] }` 把「读失败」和「表是空的」
+//    混成同一件事 ⇒ 数据库读出错（锁超时、页损坏、SQL 变)时备份**少一整张表**仍然报成功，
+//    用户拿到一份「看起来完整」的备份，恢复后才发现数据缺一块。
+//    现在只对**表不存在**（老库结构漂移，属于预期）降级为空数组，其余错误一律抛出，
+//    由路由的 catch 转成非 0 的业务码 —— 备份失败必须失败，不许静默残缺。
 function readTable(table) {
-  try { return db.queryAll(`SELECT * FROM ${table}`); } catch (e) { log.warn('导出', `读取表 ${table} 失败`, { error: e.message }); return []; }
+  try {
+    return db.queryAll(`SELECT * FROM ${table}`);
+  } catch (e) {
+    const msg = String((e && e.message) || e || '');
+    const missingTable = /no such table/i.test(msg);
+    if (!missingTable) {
+      log.error('导出', `读取表 ${table} 失败（不是缺表，按失败处理）`, { error: msg });
+      throw e;
+    }
+    log.warn('导出', `表 ${table} 不存在，按 0 行处理（老库结构漂移）`, { error: msg });
+    return [];
+  }
 }
 
 // 备份/导出可能的落点。**必须与 /backup、/export/backups、/restore-latest 的候选目录保持一致**，
@@ -155,7 +237,10 @@ function _splitPathList(raw) {
 
 // 用户在「飞牛应用中心 → 孕程记 → 设置 → 授权目录」里添加的文件夹。
 // 系统通过 TRIM_DATA_ACCESSIBLE_PATHS 注入，manifest 的 disable_authorization_path=false
-// 就是打开这个入口的开关（我们已经是 false）。**授权是用户动作，应用无权代替**，所以这里只读环境变量。
+// 就是打开这个入口的开关（我们已经是 false）。**授权是用户动作，应用无权代替**。
+// ⚠️ 环境变量只在进程启动时注入一次 ⇒ 用户中途授权后这里读不到（老版本必须重启应用）。
+//    真正的解法是运行时调开放 API `trim.file.getSharedAccessibleFolders`（见 /permission-status
+//    与 services/open-api.js）。本函数保留为「开放 API 不可用时」的同步兜底。
 function _accessibleRoots() {
   return _splitPathList(process.env.TRIM_DATA_ACCESSIBLE_PATHS).map(p => path.resolve(p));
 }
@@ -204,11 +289,82 @@ function _backupSearchRoots() {
   return [...new Set(roots)];
 }
 
+// ===== 备份「快照元信息」：真实体积 / 行数 / 文件数 / 内容时间（2026-12-08 04:40 轮）=====
+// 起因是两个都只有真机才看得见的坑：
+//  ① 旧 GET /export/backups 直接 `statSync(目录)`，size 恒为 4096（目录项本身的大小）。
+//     真机上 576KB / 576KB / 380MB 三份备份在接口里长得一模一样，谁也判断不出「备份吃了多少盘」。
+//  ② created_at 取目录 mtime ⇒ 把旧备份 `cp` 进备份目录，mtime 就变成「现在」，
+//     /restore-latest 会认定它是最新的，静默把三个月前的数据盖回来。
+//     （12-08 03:00 那次「9 月备份被恢复进生产库」，机制上是同一个错误。）
+// 口径：内容时间以 data.json 的 `exported_at` 为准；缺 data.json / JSON 损坏（真·损坏备份）才退回 mtime，
+// 这样损坏备份仍然能被 restore-latest 选中并给出「备份数据损坏」的明确报错，而不是被静默跳过。
+const _BACKUP_META_MAX_JSON = 8 * 1024 * 1024; // 超过 8MB 的 data.json 不解析（只报体积与时间）
+
+function _dirBytes(dir) {
+  let total = 0;
+  const stack = [dir];
+  while (stack.length) {
+    const cur = stack.pop();
+    let entries = [];
+    try { entries = fs.readdirSync(cur, { withFileTypes: true }); } catch { continue; }
+    for (const e of entries) {
+      const fp = path.join(cur, e.name);
+      if (e.isDirectory()) { stack.push(fp); continue; }
+      try { total += fs.statSync(fp).size; } catch { /* 单个文件读不到就不计入 */ }
+    }
+  }
+  return total;
+}
+
+function _backupMeta(dirPath) {
+  const meta = { size: 0, rows: null, files: null, snapshot_at: null, data_ok: false };
+  try { meta.size = _dirBytes(dirPath); } catch { /* 留 0 */ }
+  try {
+    const st = fs.statSync(path.join(dirPath, 'data.json'));
+    if (st.size > 0 && st.size <= _BACKUP_META_MAX_JSON) {
+      const raw = JSON.parse(fs.readFileSync(path.join(dirPath, 'data.json'), 'utf-8'));
+      if (raw && raw.tables && typeof raw.tables === 'object') {
+        meta.data_ok = true;
+        let rows = 0;
+        for (const v of Object.values(raw.tables)) { if (Array.isArray(v)) rows += v.length; }
+        meta.rows = rows;
+        const fmTotal = raw.file_manifest ? Number(raw.file_manifest.total) : NaN;
+        meta.files = Number.isFinite(fmTotal) ? fmTotal : null;
+        if (typeof raw.exported_at === 'string' && !Number.isNaN(Date.parse(raw.exported_at))) {
+          meta.snapshot_at = raw.exported_at;
+        }
+      }
+    }
+  } catch { /* 缺 data.json / 坏 JSON：下面退回 mtime */ }
+  if (!meta.snapshot_at) {
+    try { meta.snapshot_at = fs.statSync(dirPath).mtime.toISOString(); } catch { /* 留 null */ }
+  }
+  return meta;
+}
+
+/** 排序/挑「最新」的唯一键。列表与 restore-latest 必须共用，否则「列表第一份」≠「实际会被恢复的那份」。 */
+function _backupSortKey(meta) {
+  const t = Date.parse(meta && meta.snapshot_at);
+  return Number.isNaN(t) ? 0 : t;
+}
+
 // 排查用：把「应用进程实际看到的环境」摊开。
 // 背景：用户在飞牛应用中心给应用添加了授权目录，但应用这边读不到 —— 到底是
 // ①环境变量根本没下发、②下发了下发成了别的名字、③还是应用启动早于授权（环境变量只在进程启动时注入）
 // 光看代码猜不出来，必须让应用自己把真实值报出来。只回传 TRIM_* 路径/版本/用户名，
 // 任何像 token/secret 的键一律打码，避免凭据外泄。
+/**
+ * 诊断信息只给管理员（dev 模式放行，与 middleware/auth.js 的 requireAdmin 同一口径）。
+ * 🔴 `_buildDiagnostics()` 回的是 pid/uid/gid、Node 版本、全部 TRIM_* 环境变量原始值、
+ *    应用安装目录与共享目录的文件名列表、网关注入的授权路径 —— 这些对排查
+ *    「授权目录没下发」有用，但**不是每个家庭成员账号都该看到的环境指纹**。
+ *    与 `/api/health` 的「匿名只回最小集」是同一条口径，别再让 `/storage-info` 当后门。
+ */
+function _canSeeDiagnostics(req) {
+  if (config.APP_MODE === 'dev') return true;
+  return (req.state || {}).is_admin === 'true';
+}
+
 function _buildDiagnostics() {
   const trimKeys = Object.keys(process.env).filter(k => k.startsWith('TRIM_')).sort();
   const envDump = {};
@@ -291,16 +447,23 @@ function _isUnderAnyRoot(target, roots) {
 // 加字段时务必同步这里，否则用户「恢复一次备份」就会静默少数据。
 // 曾经漏掉：daily_record 的三围（bust/waist/hip）、diary_entry.title、reminder.priority。
 const TABLE_COLUMNS = {
-  pregnancy: ['id','last_period_date','conception_date','due_date','is_active','baby_name','created_at','updated_at'],
+  pregnancy: ['id','last_period_date','conception_date','due_date','is_active','baby_name','delivery_date','delivery_type','created_at','updated_at'],
   prenatal_checkup: ['id','pregnancy_id','checkup_date','gestational_week','gestational_day','checkup_type','weight','blood_pressure','fetal_heart_rate','fundal_height','abdominal_circumference','hospital','notes','is_completed','is_recommended','created_at','updated_at'],
   custom_checkup: ['id','pregnancy_id','name','items','checkup_date','notes','is_completed','created_at','updated_at'],
   checkup_photo: ['id','checkup_id','file_path','thumbnail_path','note','created_at'],
   checkup_report: ['id','checkup_id','checkup_type','filename','file_path','file_type','mime_type','file_size','report_category','sub_item','created_at'],
   lab_result: ['id','checkup_id','category','item_name','value','unit','reference_min','reference_max','status','updated_at','created_at'],
   daily_record: ['id','pregnancy_id','record_date','weight','fetal_heart_rate','body_temperature','bust','waist','hip','blood_glucose_fasting','blood_glucose_1h','blood_glucose_2h','mood','mood_note','stool','stool_record','note','blood_pressure_systolic','blood_pressure_diastolic','sleep_hours','sleep_quality','symptoms','exercise_type','exercise_duration','exercise_intensity','diet_note','medication','edema_level','vaginal_discharge','skin_condition','urination_frequency','hcg_value','hcg_weeks','uric_acid','uric_acid_period','supplement_record','intimacy_note','plan_text','plan_date','is_plan_done','water_intake','habit_text','contraction_count','contraction_interval','contraction_duration','contraction_pain','fetal_movement_count','fetal_movement_duration','intimacy_record','created_at','updated_at'],
+  // 月子每日恢复记录：列必须与 db.js 建表字段一一对应。
+  // 漏登记 = 恢复备份后这些列被永久置空（CS-05），verify_backup_schema_coverage 会拦。
+  postpartum_record: ['id','pregnancy_id','record_date','lochia_amount','lochia_color','wound_pain','breast_condition','body_temperature','weight','sleep_hours','mood','note','created_at','updated_at'],
   contraction_session: ['id','pregnancy_id','session_date','start_time','end_time','total_count','avg_duration','avg_interval','notes','created_at'],
   contraction: ['id','session_id','start_time','end_time','duration','interval_from_prev','created_at'],
-  pregnancy_photo: ['id','pregnancy_id','checkup_id','photo_type','gestational_week','gestational_day','milestone_type','file_path','thumbnail_path','note','media_type','created_at','updated_at'],
+  // tags：2026-12-11 相册自定义标签。白名单漏登记 = 恢复后所有标签被永久置空，
+  // 所以加列的同一次改动必须同步这里（verify_backup_schema_coverage 会当场拦）。
+  // is_cover：同一天加的「纪念相册封面」标记，同理必须登记 —— 漏了的话恢复后
+  // 封面静默变回「没设」，用户只会觉得"我明明选过"。
+  pregnancy_photo: ['id','pregnancy_id','checkup_id','photo_type','gestational_week','gestational_day','milestone_type','file_path','thumbnail_path','note','tags','media_type','is_cover','created_at','updated_at'],
   diary_entry: ['id','pregnancy_id','entry_date','gestational_week','title','content','mood','image_urls','created_at','updated_at'],
   checklist: ['id','pregnancy_id','type','name','created_at'],
   checklist_item: ['id','checklist_id','name','description','category','is_checked','is_custom','is_mandatory','sort_order','created_at'],
@@ -346,10 +509,17 @@ function guardRowPaths(table, row, fileMap) {
   return bad;
 }
 
+/**
+ * 把一批行写进表。返回 {count, failed, dropped}。
+ * ⚠️ 原来单行失败只 `log.warn` 后继续、且只返回成功数 —— 调用方据此以为「导入了 N 条」，
+ * 实际上有行被悄悄丢掉，库里是**半新半旧**的状态。失败数必须传出，
+ * 由调用方决定整体回滚（见三个导入入口）。
+ */
 function writeTable(table, rows, fileMap) {
-  if (!rows || rows.length === 0) return 0;
+  if (!rows || rows.length === 0) return { count: 0, failed: 0, dropped: 0 };
   let count = 0;
   let droppedRows = 0;
+  let failed = 0;
   for (const row of rows) {
     const sanitized = sanitizeColumns(table, row);
     if (!sanitized || Object.keys(sanitized).length === 0) continue;
@@ -357,10 +527,16 @@ function writeTable(table, rows, fileMap) {
     const keys = Object.keys(sanitized);
     const placeholders = keys.map(() => '?').join(',');
     const sql = `INSERT OR REPLACE INTO ${table} (${keys.join(',')}) VALUES (${placeholders})`;
-    try { db.run(sql, keys.map(k => sanitized[k])); count++; } catch (e) { log.warn('导入', `${table} 行导入失败`, { error: e.message }); }
+    try {
+      db.run(sql, keys.map(k => sanitized[k]));
+      count++;
+    } catch (e) {
+      failed++;
+      log.warn('导入', `${table} 行导入失败（调用方应整体回滚）`, { error: e.message });
+    }
   }
   if (droppedRows) log.warn('安全', `导入路径锚定：${table} 丢弃 ${droppedRows} 行越界路径记录`);
-  return count;
+  return { count, failed, dropped: droppedRows };
 }
 
 function copyFile(src, destDir) {
@@ -386,6 +562,61 @@ function copyDirFiles(srcDir, destDir) {
       if (fs.statSync(src).isFile()) { fs.copyFileSync(src, dest); count++; }
     }
   } catch (e) { log.warn('文件', `复制目录失败 ${srcDir} → ${destDir}`, { error: e.message }); }
+  return count;
+}
+
+/**
+ * 恢复时「文件该落在哪」的唯一判据（2026-12-09 真机对账逼出来的修法）。
+ *
+ * 症状：上传把照片写进 `photos/album/YYYY/MM/`，恢复却把同名文件平铺回 `photos/` 根，
+ * 数据库里的路径也被改写成扁平路径 ⇒ 每恢复一次，原分层目录里就多留一份**没有任何
+ * DB 行引用**的同内容副本（真机实测 5 个 / 约 6.3 MB，md5 与在用文件逐一相同）。
+ * 而且 `photos/` 根同时存在「旧的扁平记录」与「新的分层记录」两套口径，越恢复越乱。
+ *
+ * 修法：原路径仍然合法（落在应用允许目录内，即同一台机器 / 同一个数据布局）时，
+ * **原路径就是最终落点** —— 恢复退化成「覆盖回原位」，不搬动用户的目录结构，也不会
+ * 复制出第二份。只有跨机器迁移（旧路径不属于本机允许目录）才回退到「根目录 + 文件名」
+ * 的老行为，迁移兼容性不变。
+ */
+function restoreTargetFor(oldPath, mappedName, rootDir) {
+  const name = mappedName ? String(mappedName) : '';
+  if (!name) return null;
+  if (oldPath && typeof oldPath === 'string' && pathGuard.isAllowed(oldPath)) return oldPath;
+  return path.join(rootDir, name);
+}
+
+/**
+ * 把备份里 `files/<bucket>/` 下的文件逐个放回它该在的位置（不再整目录平铺到根）。
+ * 文件的原路径从 `_file_map` 按文件名反查；反查不到（旧版备份 / 未登记）才平铺到 rootDir。
+ * 递归遍历：备份里的 files/<bucket>/ 允许有子目录（新旧两种布局都认）。
+ */
+function restoreBucketFiles(restoreDir, bucket, mapObj, rootDir) {
+  const srcDir = path.join(restoreDir, 'files', bucket);
+  if (!fs.existsSync(srcDir)) return 0;
+  const oldPathByName = new Map();
+  for (const [oldPath, name] of Object.entries(mapObj || {})) {
+    if (!name) continue;
+    const bn = path.basename(String(name));
+    if (!oldPathByName.has(bn)) oldPathByName.set(bn, oldPath);
+  }
+  let count = 0;
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const src = path.join(dir, entry.name);
+      if (entry.isDirectory()) { walk(src); continue; }
+      if (!entry.isFile()) continue;
+      const target = restoreTargetFor(oldPathByName.get(entry.name), entry.name, rootDir);
+      if (!target) continue;
+      try {
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.copyFileSync(src, target);
+        // 权限跟随备份（备份统一 0600）：孕程相册不该出现 0644 的副本
+        try { fs.chmodSync(target, fs.statSync(src).mode & 0o777); } catch (e) { /* Windows 静默 */ }
+        count++;
+      } catch (e) { log.warn('恢复', `复制文件失败 ${src} → ${target}`, { error: e.message }); }
+    }
+  };
+  try { walk(srcDir); } catch (e) { log.warn('恢复', `遍历备份文件失败 ${srcDir}`, { error: e.message }); }
   return count;
 }
 
@@ -421,7 +652,7 @@ function prepareInsertStatement(table, sampleRow) {
   };
 }
 
-router.post('/export/full', requireAdmin, async (req, res) => {
+router.post('/export/full', verifyAuth, async (req, res) => {
   try {
     log.api('导出', '全量JSON导出开始');
     const exportData = { version: '1.0.0', exported_at: new Date().toISOString(), tables: {} };
@@ -444,7 +675,7 @@ router.post('/export/full', requireAdmin, async (req, res) => {
   }
 });
 
-router.post('/export/with-photos', requireAdmin, async (req, res) => {
+router.post('/export/with-photos', verifyAuth, async (req, res) => {
   try {
     log.api('导出', '全量+原图导出开始');
     const timestamp = config.localFileTimestamp();
@@ -511,7 +742,7 @@ router.post('/export/with-photos', requireAdmin, async (req, res) => {
   }
 });
 
-router.get('/export/download-dir', requireAdmin, (req, res) => {
+router.get('/export/download-dir', verifyAuth, (req, res) => {
   try {
     const exportDir = req.query.dir;
     if (!exportDir || !fs.existsSync(exportDir)) {
@@ -540,39 +771,71 @@ router.get('/export/download-dir', requireAdmin, (req, res) => {
   }
 });
 
-router.post('/export/import-json', requireAdmin, async (req, res) => {
+router.post('/export/import-json', async (req, res) => {
   try {
-    const importData = req.body;
-    if (!importData || !importData.tables) {
-      return res.json({ code: 1001, data: null, message: '无效的导入数据' });
+    const deny = await restoreCode.checkOrMessage((req.body || {}).restore_code, req.state && req.state.user_id);
+    if (deny) return res.status(403).json({ code: 403, data: null, message: deny });
+    // 🔴 兼容两种形状：`/export/full` 下载出来的是 `{code, data:{tables}}`（带信封），
+    // 而这里原来只认顶层 `{tables}` —— 于是「导出→再导入」这条最自然的路径反而走不通，
+    // 报「无效的导入数据」。两种都收，旧备份文件不用改。
+    const raw = req.body || {};
+    const importData = raw.tables ? raw : (raw.data && raw.data.tables ? raw.data : null);
+    if (!importData) {
+      return res.json({ code: 1001, data: null, message: '无效的导入数据（缺少 tables）' });
     }
     // 防止超大 payload 导致内存耗尽
     const payloadSize = JSON.stringify(importData).length;
     if (payloadSize > MAX_PAYLOAD_BYTES) {
-      return res.json({ code: 1001, data: null, message: `导入数据过大（${Math.round(payloadSize / 1024 / 1024)}MB），超过限制` });
+      return res.json({ code: 1001, data: null, message: `导入数据过大（${Math.round(payloadSize / 1024 / 1024)}MB），上限 ${MAX_PAYLOAD_MB}MB；请改用「导出到目录」后做目录导入` });
     }
     log.api('导入', 'JSON导入开始', { version: importData.version });
 
+    // 🔴 整个导入放在一个事务里：任何一行写失败就整体回滚。
+    // 没有事务时，中途失败会留下「前几张表已导入、后面的没有」的半新半旧状态，
+    // 而接口可能仍报「导入完成 N 条」——用户以为成功了，数据其实缺了一块。
     let totalRows = 0;
+    let failedRows = 0;
+    let droppedRows = 0;
     const results = {};
-    for (const [table, rows] of Object.entries(importData.tables)) {
-      if (ALL_TABLES.includes(table) && Array.isArray(rows)) {
-        const count = writeTable(table, rows);
-        results[table] = count;
-        totalRows += count;
+    db.beginTransaction();
+    try {
+      // 按 ALL_TABLES 的**声明顺序**（pregnancy 在最前）遍历，保证外键父行先写；
+      // 不依赖 JSON 键顺序 —— 用户手工编辑/重排过的备份也能导入。
+      for (const table of ALL_TABLES) {
+        const rows = importData.tables[table];
+        if (Array.isArray(rows)) {
+          const r = writeTable(table, rows);
+          results[table] = r.count;
+          totalRows += r.count;
+          failedRows += r.failed;
+          droppedRows += r.dropped;
+        }
       }
+      if (failedRows > 0) throw new Error(`${failedRows} 行写入失败`);
+      db.commitTransaction();
+    } catch (e) {
+      db.rollbackTransaction();
+      log.error('导入', 'JSON导入失败，已整体回滚', { error: e.message });
+      return res.json({ code: 1001, data: null, message: `导入失败，已整体回滚（原有数据未被修改）: ${e.message}` });
     }
     db.saveDb();
-    log.api('导入', `JSON导入完成`, { totalRows, tables: Object.keys(results).length });
-    res.json({ code: 0, data: { imported: true, total_rows: totalRows, results }, message: `导入完成: ${totalRows} 条记录` });
+    log.api('导入', `JSON导入完成`, { totalRows, tables: Object.keys(results).length, dropped: droppedRows });
+    res.json({
+      code: 0,
+      data: { imported: true, total_rows: totalRows, dropped_rows: droppedRows, results },
+      message: `导入完成: ${totalRows} 条记录`
+        + (droppedRows ? `（另有 ${droppedRows} 条因文件路径不在本机允许目录内被跳过）` : ''),
+    });
   } catch (error) {
     log.error('导入', 'JSON导入失败', { error: error.message });
     res.json({ code: 1001, data: null, message: error.message });
   }
 });
 
-router.post('/export/import-dir', requireAdmin, async (req, res) => {
+router.post('/export/import-dir', async (req, res) => {
   try {
+    const deny = await restoreCode.checkOrMessage((req.body || {}).restore_code, req.state && req.state.user_id);
+    if (deny) return res.status(403).json({ code: 403, data: null, message: deny });
     const importDir = req.query.dir || req.body.dir;
     if (!importDir || !fs.existsSync(importDir)) {
       return res.json({ code: 1001, data: null, message: '导入目录不存在' });
@@ -589,14 +852,31 @@ router.post('/export/import-dir', requireAdmin, async (req, res) => {
     }
     const importData = JSON.parse(fs.readFileSync(dataFile, 'utf-8'));
 
+    // 与 /import-json 同口径：数据库写入整体事务化，一行失败就全回滚。
+    // 文件复制无法跨盘回滚，所以先确保库是完整的；文件失败会在返回里体现（孤儿文件无害）。
     let totalRows = 0;
+    let failedRows = 0;
+    let droppedRows = 0;
     const results = {};
-    for (const [table, rows] of Object.entries(importData.tables || {})) {
-      if (ALL_TABLES.includes(table) && Array.isArray(rows)) {
-        const count = writeTable(table, rows);
-        results[table] = count;
-        totalRows += count;
+    db.beginTransaction();
+    try {
+      // 同上：按声明顺序写，保证外键父行（pregnancy）先落库
+      for (const table of ALL_TABLES) {
+        const rows = importData.tables[table];
+        if (Array.isArray(rows)) {
+          const r = writeTable(table, rows);
+          results[table] = r.count;
+          totalRows += r.count;
+          failedRows += r.failed;
+          droppedRows += r.dropped;
+        }
       }
+      if (failedRows > 0) throw new Error(`${failedRows} 行写入失败`);
+      db.commitTransaction();
+    } catch (e) {
+      db.rollbackTransaction();
+      log.error('导入', '目录导入失败，已整体回滚', { error: e.message });
+      return res.json({ code: 1001, data: null, message: `目录导入失败，已整体回滚（原有数据未被修改）: ${e.message}` });
     }
 
     let photoCount = 0;
@@ -651,15 +931,20 @@ router.post('/export/import-dir', requireAdmin, async (req, res) => {
     } catch {}
 
     db.saveDb();
-    log.api('导入', `目录导入完成`, { totalRows, photos: photoCount });
-    res.json({ code: 0, data: { imported: true, total_rows: totalRows, photos: photoCount, results }, message: `导入完成: ${totalRows} 条记录, ${photoCount} 张照片` });
+    log.api('导入', `目录导入完成`, { totalRows, photos: photoCount, dropped: droppedRows });
+    res.json({
+      code: 0,
+      data: { imported: true, total_rows: totalRows, photos: photoCount, dropped_rows: droppedRows, results },
+      message: `导入完成: ${totalRows} 条记录, ${photoCount} 张照片`
+        + (droppedRows ? `（另有 ${droppedRows} 条因文件路径不在本机允许目录内被跳过）` : ''),
+    });
   } catch (error) {
     log.error('导入', '目录导入失败', { error: error.message });
     res.json({ code: 1001, data: null, message: error.message });
   }
 });
 
-router.post('/export/category', requireAdmin, async (req, res) => {
+router.post('/export/category', verifyAuth, async (req, res) => {
   try {
     const { category, pregnancy_id } = req.body || {};
     if (!category) {
@@ -727,7 +1012,7 @@ router.post('/export/category', requireAdmin, async (req, res) => {
   }
 });
 
-router.post('/export/backup-db', requireAdmin, async (req, res) => {
+router.post('/export/backup-db', verifyAuth, async (req, res) => {
   try {
     const dbPath = config.DATABASE_PATH;
     if (!fs.existsSync(dbPath)) {
@@ -744,15 +1029,39 @@ router.post('/export/backup-db', requireAdmin, async (req, res) => {
     const timestamp = config.localFileTimestamp();
     const backupPath = path.join(backupsDir, `backup_${timestamp}.db`);
     fs.copyFileSync(dbPath, backupPath);
+    // 🔴 备份完必须**自己打开验证一遍**：磁盘写满 / 复制中断会留下半截文件，
+    // 而只看 size>0 会照报「备份成功」——直到用户真要恢复时才发现是坏文件。
+    const verifyErr = db.probeDbFile(fs.readFileSync(backupPath));
+    if (verifyErr) {
+      try { fs.unlinkSync(backupPath); } catch (e) { /* 删不掉也比留着坏文件强 */ }
+      log.error('备份', `备份校验失败，已删除坏文件: ${verifyErr}`, { path: backupPath });
+      return res.json({ code: 1001, data: null, message: `备份校验失败（${verifyErr}），已删除损坏文件。请检查磁盘空间后重试` });
+    }
     const size = fs.statSync(backupPath).size;
-    log.api('备份', `数据库备份完成`, { path: backupPath, size });
+    // 备份里同样是孕期健康数据：权限收紧到仅应用用户可读写
+    try { fs.chmodSync(backupPath, 0o600); } catch (e) { /* Windows 上静默 */ }
+    log.api('备份', `数据库备份完成（已校验）`, { path: backupPath, size });
     res.json({ code: 0, data: { backup_path: backupPath, size, created_at: new Date().toISOString() }, message: '备份成功' });
   } catch (error) {
     res.json({ code: 1001, data: null, message: error.message });
   }
 });
 
-router.post('/export/restore-db', requireAdmin, async (req, res) => {
+// 防并发：两个管理员同时点「恢复」时，两边都会各自备份当前库再覆盖 ——
+// 后完成的那次会用「对方恢复了一半的库」当回滚点，互相踩。加个模块级闸门，第二个直接拒绝。
+let _restoringDb = false;
+
+router.post('/export/restore-db', async (req, res) => {
+  // 恢复码必须在**置锁之前**验：码错了直接退回，否则 `_restoringDb` 会一直为 true，
+  // 之后所有人（包括知道码的人）都恢复不了，只能重启进程才能解开。
+  {
+    const deny = await restoreCode.checkOrMessage((req.body || {}).restore_code, req.state && req.state.user_id);
+    if (deny) return res.status(403).json({ code: 403, data: null, message: deny });
+  }
+  if (_restoringDb) {
+    return res.json({ code: 1001, data: null, message: '正在恢复中，请等上一次恢复完成后再试' });
+  }
+  _restoringDb = true;
   try {
     const backupPath = req.body.backup_path || req.query.backup_path;
     if (!backupPath || !fs.existsSync(backupPath)) {
@@ -769,6 +1078,14 @@ router.post('/export/restore-db', requireAdmin, async (req, res) => {
     }
     const dbPath = config.DATABASE_PATH;
     const backupsDirForPre = path.join(config.DATA_DIR || '.', 'backups');
+
+    // 🔴 覆盖当前库**之前**先验一遍备份：坏文件一旦盖上去，
+    // 就只能靠回滚副本和 reloadFromFile 的异常来兜 —— 那是第二道防线，不该当第一道。
+    const precheckErr = db.probeDbFile(fs.readFileSync(resolvedBackup));
+    if (precheckErr) {
+      log.error('恢复', `备份文件校验未通过，未做任何改动: ${precheckErr}`, { path: resolvedBackup });
+      return res.json({ code: 1001, data: null, message: `备份文件校验未通过（${precheckErr}），当前数据未做任何改动` });
+    }
 
     const timestamp = config.localFileTimestamp();
     const preRestore = path.join(backupsDirForPre, `pre_restore_${timestamp}.db`);
@@ -802,14 +1119,26 @@ router.post('/export/restore-db', requireAdmin, async (req, res) => {
     }
     db.unlockDb();
 
+    // 回滚副本只留最近 5 份：每恢复一次就堆一份整库，不清理会慢慢吃满持久目录
+    try {
+      const olds = fs.readdirSync(backupsDirForPre)
+        .filter((n) => /^pre_restore_.*\.db$/i.test(n))
+        .sort();
+      for (const n of olds.slice(0, Math.max(0, olds.length - 5))) {
+        fs.unlinkSync(path.join(backupsDirForPre, n));
+      }
+    } catch (e) { log.warn('恢复', `清理旧回滚副本失败: ${e.message}`); }
+
     log.api('恢复', `数据库恢复完成（已重载内存）`, { from: backupPath });
     res.json({ code: 0, data: { restored: true, pre_restore_backup: preRestore }, message: '恢复成功，已立即生效（无需重启）' });
   } catch (error) {
     res.json({ code: 1001, data: null, message: error.message });
+  } finally {
+    _restoringDb = false;
   }
 });
 
-router.get('/export/backups', requireAdmin, async (req, res) => {
+router.get('/export/backups', verifyAuth, async (req, res) => {
   try {
     // 与「备份」及「一键恢复」保持一致：搜 _backupSearchRoots()
     // （含用户授权目录 / 手动确认目录）——否则导出到授权目录的备份在这里看不到。
@@ -822,28 +1151,42 @@ router.get('/export/backups', requireAdmin, async (req, res) => {
           .filter(f => f.startsWith('backup_'))
           .map(f => {
             const fp = path.join(base, f);
-            try { var stat = fs.statSync(fp); return { name: f, path: fp, size: stat.size, created_at: stat.mtime.toISOString() }; }
-            catch { return null; }
+            try {
+              const st = fs.statSync(fp);
+              if (!st.isDirectory()) return null; // backup_ 也可能是文件，不是备份
+              const meta = _backupMeta(fp);
+              return {
+                name: f,
+                path: fp,
+                size: meta.size,              // 真实占用（递归求和），不是目录项大小
+                created_at: st.mtime.toISOString(),
+                snapshot_at: meta.snapshot_at, // 内容时间（data.json 的 exported_at），排序/挑最新都用它
+                rows: meta.rows,               // 备份里的记录行数；损坏备份为 null
+                files: meta.files,
+                data_ok: meta.data_ok,
+              };
+            } catch { return null; }
           })
           .filter(Boolean);
         allBackups.push(...dirs);
       } catch {}
     }
-    // 去重（同一目录可能同时命中多个搜索范围），再按时间倒序
+    // 去重（同一目录可能同时命中多个搜索范围），再按**内容时间**倒序（与 /restore-latest 同一把尺子）
     const seenPaths = new Set();
     const uniqueBackups = allBackups.filter((b) => {
       if (seenPaths.has(b.path)) return false;
       seenPaths.add(b.path);
       return true;
     });
-    uniqueBackups.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    uniqueBackups.sort((a, b) => _backupSortKey(b) - _backupSortKey(a)
+      || String(b.name).localeCompare(String(a.name)));
     res.json({ code: 0, data: uniqueBackups, message: 'success' });
   } catch (error) {
     res.json({ code: 1001, data: null, message: error.message });
   }
 });
 
-router.post('/backup', requireAdmin, async (req, res) => {
+router.post('/backup', verifyAuth, async (req, res) => {
   try {
     const { dir } = req.body || {};
     log.info('export/备份', `POST /backup 开始, userDir=${dir||'(auto)'}`);
@@ -859,10 +1202,35 @@ router.post('/backup', requireAdmin, async (req, res) => {
         return res.json({
           code: 1003,
           data: null,
-          message: `不允许导出到该目录：${backupBase}\n请先在「飞牛应用中心 → 孕程记 → 设置 → 授权目录」里添加这个文件夹，再回到本页面选择。`,
+          // ⚠️ 文案里不能带绝对路径：带 /vol1 的 message 会被 server.js 出口脱敏整句换成
+          //    「操作失败，请稍后重试」，这段「去哪里授权」的引导就白写了（LESSONS L-057）。
+          message: '不允许导出到这个文件夹：它不在应用的授权范围内。请先在「飞牛应用中心 → 孕程记 → 设置 → 授权目录」里添加该文件夹，再回到本页面选择。',
         });
       }
       log.info('export/备份', `使用用户指定目录: ${backupBase}`);
+      // 第二道闸（官方 FAQ：不能只凭「路径在 /vol* 之下」就认定授权）：
+      // 落点若只靠整卷兜底进来（不在授权目录/共享目录/备份落点/手动确认目录之内），
+      // 再问一次开放 API「当前登录的飞牛账号对这个目录有没有写权限」。
+      // 降级口径与 /permission-status 一致：查不到（null）就放行，由系统 ACL 兜底；
+      // 只有明确回「不可写」才拒，绝不因为「查不到」把正常导出挡死。
+      if (!_isUnderAnyRoot(backupBase, _backupSearchRoots())) {
+        const uid = req.state && req.state.user_id;
+        const probeRoot = writeGate.nearestExisting(backupBase);
+        const acl = await openApi.checkUserACL(uid, [probeRoot]).catch(() => null);
+        const gate = writeGate.decideWriteGate({
+          explicit: false,
+          aclRow: Array.isArray(acl) ? acl[0] : null,
+        });
+        if (!gate.allow) {
+          log.warn('备份', `当前账号对 ${backupBase} 无写权限（ACL），拒绝导出`);
+          return res.json({
+            code: 1003,
+            data: null,
+            // 同样不带绝对路径（见上一条注释）：会被出口脱敏整句替换掉。
+            message: '当前登录的飞牛账号在这个文件夹里没有写权限。请换一个文件夹，或先在飞牛文件管理器里给自己开权限；也可以直接用应用默认的备份位置。',
+          });
+        }
+      }
     } else {
       // 按优先级尝试可写目录：
       // ① 应用共享目录（用户可在文件管理器看到并取走备份）
@@ -882,9 +1250,42 @@ router.post('/backup', requireAdmin, async (req, res) => {
         return res.json({ code: 1001, data: null, message: '无法创建备份目录，请检查存储权限' });
       }
     }
+    // 🔴 前置水位检查（2026-12-08 真机撞到数据盘 99% 满之后补上）。
+    //    只有后置校验是不够的：盘满时它能报「备份校验失败，已删除损坏文件」，
+    //    但用户已经白等几分钟的复制，而且复制期间应用自己写库/写日志的空间也被吃掉。
+    //    所以在**第一次创建备份目录之前**先探一次盘；探不到（statfs 不可用）就放行，
+    //    绝不因为「查不到」就拒绝备份 —— 与 /permission-status 的降级口径一致。
+    const diskBefore = probeDiskUsage(backupBase);
+    if (diskBefore && diskBefore.free_bytes < MIN_FREE_BYTES_FOR_BACKUP) {
+      const freeMb = Math.floor(diskBefore.free_bytes / 1048576);
+      const needMb = Math.floor(MIN_FREE_BYTES_FOR_BACKUP / 1048576);
+      log.warn('export/备份', `磁盘空间不足，拒绝备份: ${backupBase} 剩余 ${freeMb}MB`);
+      return res.json({
+        code: 1001,
+        data: { free_bytes: diskBefore.free_bytes, need_bytes: MIN_FREE_BYTES_FOR_BACKUP },
+        // ⚠️ 文案里**不能带绝对路径**：server.js 的出口脱敏会把含 /vol1 的 message
+        //    整句换成「操作失败，请稍后重试」，用户就看不到「磁盘满」这个真实原因了
+        //    （2026-12-08 护栏 C 段真链路抓到）。路径只进日志。
+        message: `磁盘剩余空间不足：备份目录所在存储空间只剩 ${freeMb} MB，备份至少需要 ${needMb} MB。请先清理旧备份或换一个存储空间再试。`,
+      });
+    }
+
     const ts = config.localFileTimestamp();
     const backupDir = path.join(backupBase, `backup_${ts}`);
-    fs.mkdirSync(backupDir, { recursive: true });
+    // 🔴 建目录失败要自己接住（2026-12-08 真机实测抓到）：
+    //    「授权范围内但不许写」的目录（例如用户自己的家目录）能过 _isUnderAnyRoot，
+    //    真的 mkdir 才炸 EACCES。原来它落到外层 catch 的 `error.message`，
+    //    里面带绝对路径 ⇒ 被出口脱敏换成「操作失败，请稍后重试」，用户完全不知道该做什么。
+    try {
+      fs.mkdirSync(backupDir, { recursive: true });
+    } catch (mkErr) {
+      log.error('备份', `创建备份目录失败: ${backupBase}`, { error: mkErr.message });
+      return res.json({
+        code: 1002,
+        data: null,
+        message: '无法在这个文件夹里创建备份目录：应用对该位置没有写权限。请在「飞牛应用中心 → 孕程记 → 设置 → 授权目录」里把该文件夹加入授权，或换一个位置（例如默认的共享备份目录）。',
+      });
+    }
 
     log.api('备份', '全量备份开始', { dir: backupDir });
 
@@ -911,6 +1312,10 @@ router.post('/backup', requireAdmin, async (req, res) => {
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       try {
         if (srcPath !== dest) fs.copyFileSync(srcPath, dest);
+        // 🔴 copyFileSync 会**沿用源文件的 mode**（libuv 的行为），包里 assets/\*.json
+        //    是 775 ⇒ 备份里的 files/config/\*.json 也是 775（真机实测，代码里从没有 775）。
+        //    备份含着孕期健康数据与推送密钥，权限只能由我们定、不能跟着源文件漂。
+        try { fs.chmodSync(dest, 0o600); } catch (e) { /* Windows 上静默 */ }
         return fileName;
       } catch (e) { log.warn('文件', `复制文件失败 ${srcPath} → ${dest}`, { error: e.message }); return null; }
     }
@@ -941,10 +1346,24 @@ router.post('/backup', requireAdmin, async (req, res) => {
       }
       // 我们自己生成的 `_thumb.jpg` 缩略图是**可再生**的派生文件，不进备份（否则每份备份都会
       // 白白大出几十上百 MB）；恢复之后由 services/media-backfill.js 自动补回来。
+      // 🔴 映射值必须**逐字等于**包里实际的文件名：恢复时用 `path.join(目标目录, 映射值)`
+      //    当最终路径。原实现写 `thumb_${fn}`、文件却按 basename 存 ⇒ 视频缩略图
+      //    （thumb_xxx.jpg，不以 `_thumb.jpg` 结尾，逃过了上面的派生过滤）恢复后指向
+      //    `thumb_thumb_xxx.jpg` 这个从不存在的名字，缩略图 404 直到下次重启被自愈。
       const isDerivedThumb = /_thumb\.jpg$/i.test(p.thumbnail_path || '');
       if (p.thumbnail_path && p.thumbnail_path !== p.file_path && !isDerivedThumb && fs.existsSync(p.thumbnail_path)) {
-        const fn = copyToBackup(p.thumbnail_path, 'album');
-        if (fn) { exportData._file_map.album[p.thumbnail_path] = `thumb_${fn}`; albumCount++; }
+        // 🔴 视频封面（poster_<uuid>.jpg）必须跟着视频进 files/media（2026-12-08 数据层排查抓到）：
+        //    原来无条件塞 files/album，恢复时 files/album → PHOTOS_DIR、thumbnail_path 也被
+        //    改写到 PHOTOS_DIR —— 视频本体在 media/、封面却在 photos/，正是上一轮
+        //    healThumbPaths 要治的那种漂移，被「备份→恢复」这条链路每次重新造出来。
+        //    图片仍走 album（它的缩略图本来就与照片同目录）。
+        const bucket = thumbBucketFor(p);
+        const fn = copyToBackup(p.thumbnail_path, bucket);
+        if (fn) {
+          exportData._file_map[bucket][p.thumbnail_path] = fn;
+          // isVideo 的作用域在上面那个 if 里，这里只能按 bucket 记账
+          if (bucket === 'media') mediaCount++; else albumCount++;
+        }
       }
     }
     trackCount('album', albumCount);
@@ -960,7 +1379,8 @@ router.post('/backup', requireAdmin, async (req, res) => {
       }
       if (cp.thumbnail_path && cp.thumbnail_path !== cp.file_path && fs.existsSync(cp.thumbnail_path)) {
         const fn = copyToBackup(cp.thumbnail_path, 'checkup_photos');
-        if (fn) { exportData._file_map.checkup_photos[cp.thumbnail_path] = `thumb_${fn}`; count++; }
+        // 同上：映射值 = 实际文件名，不能加前缀（否则恢复后指向不存在的路径）
+        if (fn) { exportData._file_map.checkup_photos[cp.thumbnail_path] = fn; count++; }
       }
     }
     trackCount('checkup_photos', count); count = 0;
@@ -1023,6 +1443,10 @@ router.post('/backup', requireAdmin, async (req, res) => {
     trackCount('config', configCount);
 
     fs.writeFileSync(path.join(backupDir, 'data.json'), JSON.stringify(exportData, null, 2));
+    // 备份包整体权限收敛（目录 0700 / 文件 0600）：data.json 里是最全的一份健康数据，
+    // 不能让默认 umask（644）决定它的可见范围。
+    try { fs.chmodSync(path.join(backupDir, 'data.json'), 0o600); } catch (e) { /* Windows 静默 */ }
+    try { fs.chmodSync(backupDir, 0o700); } catch (e) { /* Windows 静默 */ }
 
     let totalRows = 0;
     const stats = {};
@@ -1049,13 +1473,147 @@ router.post('/backup', requireAdmin, async (req, res) => {
   }
 });
 
-router.post('/restore', requireAdmin, async (req, res) => {
+// ============================================================================
+// 恢复码（2026-12-07）：恢复前的「二次确认」，挡误点，不挡人
+//
+// 四条口子：
+//   GET  /restore-code/status  → 有没有设过码（前端据此显示「设置」还是「修改」）
+//   POST /restore-code         → 设置 / 修改（修改必须带 old_code，否则等于把闸门白送掉）
+//   POST /restore-code/reset   → **忘记码的唯一出路**：清空（仅管理员）。清空后仍不能恢复，
+//                                必须先重设一个 —— 出口只解死锁，不拆闸门
+//   恢复类 5 条                → 入参带 restore_code，由 checkOrMessage 统一判
+// 码本身只存 sha256，不落明文（app_config 会随备份导出，明文等于把确认变成自动通过）。
+// ============================================================================
+router.get('/restore-code/status', async (req, res) => {
   try {
+    res.json({ code: 0, data: { has_code: await restoreCode.hasCode() }, message: 'success' });
+  } catch (error) {
+    res.json({ code: 1001, data: null, message: error.message });
+  }
+});
+
+router.post('/restore-code', (req, res) => serialize(async () => {
+  try {
+    const { code, old_code } = req.body || {};
+    const uid = req.state && req.state.user_id;
+    if (await restoreCode.hasCode()) {
+      const deny = await restoreCode.checkOrMessage(old_code, uid);
+      if (deny) {
+        return res.status(403).json({ code: 403, data: null, message: '原恢复码不对，未修改（' + deny + '）' });
+      }
+    }
+    const bad = restoreCode.validate(code);
+    if (bad) return res.json({ code: 1001, data: null, message: bad });
+    await restoreCode.setCode(code);
+    log.api('恢复码', '恢复码已更新');
+    res.json({ code: 0, data: { has_code: true }, message: '恢复码已保存' });
+  } catch (error) {
+    res.json({ code: 1001, data: null, message: error.message });
+  }
+}));
+
+/**
+ * 清空恢复码（忘记码时的唯一出路）。**仅管理员**。
+ * ⚠️ 清空 ≠ 放行：`has_code=false` 之后 checkOrMessage 仍然拒绝恢复，必须先重设。
+ *    所以这个接口的存在不降低「误点恢复」的防护强度，只是不让用户被一个忘掉的码锁死。
+ */
+router.post('/restore-code/reset', requireAdmin, (req, res) => serialize(async () => {
+  try {
+    if (!(await restoreCode.hasCode())) {
+      return res.json({ code: 0, data: { has_code: false }, message: '还没有设置恢复码，无需重置' });
+    }
+    await restoreCode.clearCode();
+    const who = (req.state && req.state.username) || '';
+    log.api('恢复码', `恢复码已被管理员清空${who ? '（' + who + '）' : ''}：需重新设置后才能恢复数据`);
+    res.json({ code: 0, data: { has_code: false }, message: '恢复码已清空：请重新设置一个恢复码，之后才能恢复数据' });
+  } catch (error) {
+    res.json({ code: 1001, data: null, message: error.message });
+  }
+}));
+
+/**
+ * GET /restore/preview —— 恢复**前**把「要覆盖成什么样」摆出来（只读，不动任何数据）。
+ *
+ * 【为什么需要】2026-12-08 巡检记下的真实缺口：`POST /restore`（指定目录恢复）对
+ * 「这是一份三个月前的旧备份」没有任何提示 —— 用户手滑选错就静默覆盖，界面只回
+ * 「恢复完成：155 条记录」。`/restore-latest` 早已在成功消息里带了
+ * `snapshot_at` / `snapshot_age_days` 与旧快照警告，但那是**覆盖之后**才看到的，
+ * 只能算事后告知；`/restore` 则连这个都没有。
+ *
+ * 这个接口让前端能在**覆盖之前**做二次确认。口径与 `/restore`、`/restore-latest`
+ * 共用 `_backupMeta()`（同一个「快照时间/行数/体积」判据），避免三处各算一套。
+ *
+ * 🔴 只读：不加恢复码校验（它不改动任何数据，与 GET /export/backups 同档），
+ *    但路径范围校验照旧 —— 不允许拿它探测备份范围之外的目录。
+ */
+router.get('/restore/preview', verifyAuth, (req, res) => {
+  try {
+    const dir = (req.query || {}).dir;
+    if (!dir) return res.json({ code: 1001, data: null, message: '请指定备份目录路径' });
+    const restoreDir = path.resolve(String(dir));
+    if (!fs.existsSync(restoreDir)) {
+      return res.json({ code: 1001, data: null, message: '这个备份目录不存在（可能已被移走或删掉）。请在备份列表里重新选一个可用的。' });
+    }
+    if (!_isUnderAnyRoot(restoreDir, _backupSearchRoots())) {
+      return res.json({ code: 1001, data: null, message: '不允许查看该目录，超出备份目录范围' });
+    }
+    if (!fs.existsSync(path.join(restoreDir, 'data.json'))) {
+      return res.json({ code: 1001, data: null, message: '目录中没有 data.json 文件' });
+    }
+
+    const meta = _backupMeta(restoreDir);
+    const snapshotAt = meta.snapshot_at;
+    const snapshotAgeDays = snapshotAt
+      ? Math.floor((Date.now() - Date.parse(snapshotAt)) / 86400000)
+      : null;
+    // 当前库里有多少行：让用户看到「会被替换掉多少」。只读 COUNT，不锁库。
+    let currentRows = null;
+    try {
+      let n = 0;
+      for (const t of ALL_TABLES) {
+        try { n += db.queryOne(`SELECT COUNT(*) AS c FROM ${t}`).c; } catch { /* 缺表跳过 */ }
+      }
+      currentRows = n;
+    } catch { /* 库未就绪就留 null，前端按「未知」显示 */ }
+
+    // 旧快照警告的门槛与 /restore-latest 保持一致（7 天），别两处各定一个数
+    const isOld = snapshotAgeDays !== null && snapshotAgeDays >= 7;
+    res.json({
+      code: 0,
+      data: {
+        backup_dir: restoreDir,
+        backup_name: path.basename(restoreDir),
+        snapshot_at: snapshotAt,
+        snapshot_age_days: snapshotAgeDays,
+        is_old_snapshot: isOld,
+        rows: meta.rows,
+        files: meta.files,
+        size: meta.size,
+        data_ok: meta.data_ok,
+        current_rows: currentRows,
+      },
+      message: isOld
+        ? `这是一份 ${snapshotAgeDays} 天前的旧快照（${meta.rows == null ? '行数未知' : meta.rows + ' 条记录'}）。恢复后这段时间的新记录不在里面，现有数据会被它整体覆盖。`
+        : (meta.rows == null ? '备份可恢复，但读不到行数摘要。' : `备份含 ${meta.rows} 条记录，恢复后现有数据会被它整体覆盖。`),
+    });
+  } catch (error) {
+    log.error('恢复', '恢复预检失败', { error: error.message });
+    res.json({ code: 1001, data: null, message: error.message });
+  }
+});
+
+router.post('/restore', async (req, res) => {
+  try {
+    const deny = await restoreCode.checkOrMessage((req.body || {}).restore_code, req.state && req.state.user_id);
+    if (deny) return res.status(403).json({ code: 403, data: null, message: deny });
     const { dir } = req.body || {};
     log.info('export/恢复', `POST /restore 开始, dir=${dir}`);
     if (!dir) return res.json({ code: 1001, data: null, message: '请指定恢复目录路径' });
     const restoreDir = path.resolve(dir);
-    if (!fs.existsSync(restoreDir)) return res.json({ code: 1001, data: null, message: '目录不存在: ' + restoreDir });
+    if (!fs.existsSync(restoreDir)) {
+      log.warn('export/恢复', `恢复目录不存在: ${restoreDir}`);
+      return res.json({ code: 1001, data: null, message: '这个备份目录不存在（可能已被移走或删掉）。请在备份列表里重新选一个可用的。' });
+    }
     // 路径安全校验：沿用「备份搜索范围」（= 备份落点 ∪ 授权目录 ∪ 手动确认目录 ∪ 共享目录），
     // 与 POST /backup 的可写范围、GET /export/backups 的可见范围三方对齐；
     // 否则会出现「导出到授权目录成功 → 列表能看见 → 点恢复却说超出范围」。
@@ -1081,35 +1639,60 @@ router.post('/restore', requireAdmin, async (req, res) => {
     }
 
     // ====== 1. 导入数据库表数据（事务保护） ======
+    // 路径映射表要提前取：写入时要用它放行「会被重写到允许目录」的旧路径（路径锚定），
+    // 事务之外还要用它决定文件复制落点（与库内路径必须同一口径，否则又一次漂移）。
+    const fileMap = importData._file_map || { album: {}, media: {}, checkup_photos: {}, checkup_reports: {}, config: {}, diary: {} };
     let totalRows = 0;
+    let droppedRows = 0;
     const results = {};
     try {
       db.beginTransaction();
-      // 路径映射表要提前取：写入时要用它放行「会被重写到允许目录」的旧路径（路径锚定）
-      const fileMap = importData._file_map || { album: {}, media: {}, checkup_photos: {}, checkup_reports: {}, config: {} };
-      for (const [table, rows] of Object.entries(importData.tables || {})) {
-        if (ALL_TABLES.includes(table) && Array.isArray(rows)) {
-          // 与 /restore-latest 保持一致：**先清空该表再按备份写入**（=「恢复到该备份的状态」）。
-          // 原实现只做 INSERT OR REPLACE（合并语义）：备份之后新建的记录不会消失，
-          // 用户会以为"我恢复过了"却发现数据没变回去 —— 两个恢复入口语义不同，极易误解。
-          // 空数组时跳过（与 /restore-latest 一致）：旧版备份里缺的表/空表不应把现有数据清空。
-          if (rows.length > 0) db.run(`DELETE FROM ${table}`);
-          const count = writeTable(table, rows, fileMap);
-          results[table] = count;
-          totalRows += count;
+      // 按声明顺序写（父表在前）：恢复是 DELETE + 重写，顺序错会撞外键
+      for (const table of ALL_TABLES) {
+        // 🔴 「键是否存在」≠「行数是否为 0」（2026-12-11 审计 P1-2）。
+        //   键在、值是空数组 ⇒ 备份当时这张表就是空的 ⇒ 必须照常 DELETE（= 恢复成备份状态）
+        //   键不在          ⇒ 老版本备份根本没导出这张表 ⇒ 跳过，不许把现有数据清空
+        // 原先只看 rows.length，把这两种情况混成一件：「空表」被当成「缺表」跳过。后果不对称 ——
+        //   有 pregnancy 外键的 13 张子表会被 DELETE FROM pregnancy 的级联清空，
+        //   没有外键的 7 张（checkup_report / checkup_photo / lab_result / contraction_session …）
+        //   却原样留着 ⇒「恢复成功」之后既不是备份状态也不是恢复前状态，还会造出
+        //   checkup_id 指向已不存在产检的悬空行（界面上看不到，检查单合集导出却会全带上）。
+        const present = Object.prototype.hasOwnProperty.call(importData.tables, table);
+        if (!present) continue;                 // 老备份缺表：保持现有数据
+        const rows = importData.tables[table];
+        if (!Array.isArray(rows)) {             // 备份里写坏了：同样保持，但要留痕
+          log.warn('恢复', `tables.${table} 不是数组，已跳过该表（保持现有数据）`);
+          continue;
         }
+        // 与 /restore-latest 保持一致：**先清空该表再按备份写入**（=「恢复到该备份的状态」）。
+        // 原实现只做 INSERT OR REPLACE（合并语义）：备份之后新建的记录不会消失，
+        // 用户会以为"我恢复过了"却发现数据没变回去 —— 两个恢复入口语义不同，极易误解。
+        db.run(`DELETE FROM ${table}`);
+        const r = writeTable(table, rows, fileMap);
+        results[table] = r.count;
+        totalRows += r.count;
+        // 被路径锚定丢掉的行不算「失败」（路径在本机本来就读不到，写了也是坏行），
+        // 但**绝不能静默**：恢复会先清空该表，用户必须知道少了几行。
+        droppedRows += r.dropped;
+        // 🔴 这里是「先 DELETE 再写入」：writeTable 静默跳过的行必须让整个事务回滚，
+        // 否则就是「表被清空、只写回一部分」——比不恢复更糟。
+        if (r.failed > 0) throw new Error(`${table}: ${r.failed} 行写入失败（该表已清空，必须回滚）`);
       }
 
       // ====== 2. 路径映射表（跨机器迁移核心） ======
 
       // ====== 3. 重写数据库中的绝对路径 → 本机路径 ======
+      // 口径与文件复制完全一致：同一台机器上原路径合法 ⇒ 不改写（原路径就是原位），
+      // 跨机器才按「根目录 + 文件名」改写。
       function rewriteTablePaths(table, pathColumn, mapObj, newBaseDir) {
         const rows = db.queryAll(`SELECT id, ${pathColumn} FROM ${table}`);
         for (const row of rows) {
           const oldPath = row[pathColumn];
           if (oldPath && mapObj[oldPath]) {
-            const newPath = path.join(newBaseDir, mapObj[oldPath]);
-            db.run(`UPDATE ${table} SET ${pathColumn} = ? WHERE id = ?`, [newPath, row.id]);
+            const newPath = restoreTargetFor(oldPath, mapObj[oldPath], newBaseDir);
+            if (newPath && newPath !== oldPath) {
+              db.run(`UPDATE ${table} SET ${pathColumn} = ? WHERE id = ?`, [newPath, row.id]);
+            }
           }
         }
       }
@@ -1117,11 +1700,22 @@ router.post('/restore', requireAdmin, async (req, res) => {
       // 3a. 先缓存视频的路径映射（在通用重写前读取原始旧路径）
       // 新版备份把视频放进 _file_map.media；旧备份把视频也放在 _file_map.album —— 两者都要认。
       const videoPathUpdates = [];
-      const videoRows = db.queryAll('SELECT id, file_path FROM pregnancy_photo WHERE media_type = \'video\'');
+      const videoThumbUpdates = [];
+      const videoRows = db.queryAll('SELECT id, file_path, thumbnail_path FROM pregnancy_photo WHERE media_type = \'video\'');
       for (const r of videoRows) {
         const mapped = (fileMap.media && fileMap.media[r.file_path]) || (fileMap.album && fileMap.album[r.file_path]);
         if (r.file_path && mapped) {
-          videoPathUpdates.push({ id: r.id, newPath: path.join(config.MEDIA_DIR, mapped) });
+          const target = restoreTargetFor(r.file_path, mapped, config.MEDIA_DIR);
+          if (target && target !== r.file_path) videoPathUpdates.push({ id: r.id, newPath: target });
+        }
+        // 🔴 视频封面也要落到 MEDIA_DIR（2026-12-08）：通用重写只认 album ⇒ 封面被搬到
+        //    PHOTOS_DIR，视频本体却在 MEDIA_DIR，恢复一次就制造一次路径漂移。
+        //    只认 media 映射（新版备份）；旧备份的封面在 files/album 里，保持原行为，
+        //    由启动时的 healThumbPaths 再对齐。
+        const mappedThumb = fileMap.media && fileMap.media[r.thumbnail_path];
+        if (r.thumbnail_path && mappedThumb) {
+          const target = restoreTargetFor(r.thumbnail_path, mappedThumb, config.MEDIA_DIR);
+          if (target && target !== r.thumbnail_path) videoThumbUpdates.push({ id: r.id, newPath: target });
         }
       }
 
@@ -1133,11 +1727,21 @@ router.post('/restore', requireAdmin, async (req, res) => {
       for (const v of videoPathUpdates) {
         db.run('UPDATE pregnancy_photo SET file_path = ? WHERE id = ?', [v.newPath, v.id]);
       }
+      for (const vt of videoThumbUpdates) {
+        db.run('UPDATE pregnancy_photo SET thumbnail_path = ? WHERE id = ?', [vt.newPath, vt.id]);
+      }
       // 产检照片
       rewriteTablePaths('checkup_photo', 'file_path', fileMap.checkup_photos, config.PHOTOS_DIR);
       rewriteTablePaths('checkup_photo', 'thumbnail_path', fileMap.checkup_photos, config.PHOTOS_DIR);
-      // 检查报告
-      rewriteTablePaths('checkup_report', 'file_path', fileMap.checkup_reports, config.PHOTOS_DIR);
+      // 检查报告：基准必须是 **files/checkup_reports 落地的那一层**（见下面 4c 的
+      // copyDirFiles → PHOTOS_DIR/checkup_reports），不是 PHOTOS_DIR 根。
+      // 🔴 2026-12-09 真机实测：这里原来写 config.PHOTOS_DIR，而文件被复制到
+      //    PHOTOS_DIR/checkup_reports/ ⇒ 恢复完成后 checkup_report.file_path 指向一个
+      //    不存在的文件，检查单页下载 404，直到下次启动被 media-backfill 的「路径自愈」
+      //    按 basename 找回来才恢复（日志里那条 `路径自愈: xxx.pdf → …/checkup_reports/…pdf`
+      //    就是它）。恢复接口自己就会重写路径，不该靠重启兜底。
+      rewriteTablePaths('checkup_report', 'file_path', fileMap.checkup_reports,
+        path.join(config.PHOTOS_DIR, 'checkup_reports'));
 
       db.commitTransaction();
     } catch (txError) {
@@ -1148,34 +1752,25 @@ router.post('/restore', requireAdmin, async (req, res) => {
     }
 
     // ====== 4. 复制文件到本机对应目录 ======
+    // ⚠️ 一律走 restoreBucketFiles（按 _file_map 回原位），**不再 copyDirFiles 平铺到根**：
+    //    平铺会让 `photos/album/YYYY/MM/` 里的原文件变成无人引用的副本，恢复一次多一份。
+    //    库内路径（上面第 3 步）与本步落点必须同一判据，否则又是「记录指向一个不存在的文件」。
     let fileCount = 0;
 
-    // 4a. 相册照片 files/album/ → PHOTOS_DIR
-    const srcAlbumDir = path.join(restoreDir, 'files', 'album');
-    if (fs.existsSync(srcAlbumDir)) {
-      fileCount += copyDirFiles(srcAlbumDir, config.PHOTOS_DIR);
-    }
+    // 4a. 相册照片 files/album/ → PHOTOS_DIR（原路径合法则回原位）
+    fileCount += restoreBucketFiles(restoreDir, 'album', fileMap.album, config.PHOTOS_DIR);
 
     // 4a-2. 相册视频 files/media/ → MEDIA_DIR
-    // 新版备份把视频分流到此处；旧备份的视频仍在 files/album/ 里（会被 4a 复制到 PHOTOS_DIR，
-    // 再由 media-backfill 按文件名自愈）。两种布局都兼容，不会丢视频。
-    const srcMediaDir = path.join(restoreDir, 'files', 'media');
-    if (fs.existsSync(srcMediaDir)) {
-      fileCount += copyDirFiles(srcMediaDir, config.MEDIA_DIR);
-    }
+    // 新版备份把视频分流到此处；旧备份的视频仍在 files/album/ 里（随 4a 按 album 映射回原位，
+    // 旧路径合法时直接落回 media/ 原处，跨机器时才平铺到 PHOTOS_DIR 并由 media-backfill 自愈）。
+    fileCount += restoreBucketFiles(restoreDir, 'media', fileMap.media, config.MEDIA_DIR);
 
     // 4b. 产检照片 files/checkup_photos/ → PHOTOS_DIR
-    const srcCkPhotoDir = path.join(restoreDir, 'files', 'checkup_photos');
-    if (fs.existsSync(srcCkPhotoDir)) {
-      fileCount += copyDirFiles(srcCkPhotoDir, config.PHOTOS_DIR);
-    }
+    fileCount += restoreBucketFiles(restoreDir, 'checkup_photos', fileMap.checkup_photos, config.PHOTOS_DIR);
 
-    // 4c. 检查报告 files/checkup_reports/ → PHOTOS_DIR/checkup_reports/
-    const srcReportDir = path.join(restoreDir, 'files', 'checkup_reports');
-    if (fs.existsSync(srcReportDir)) {
-      const destReportDir = path.join(config.PHOTOS_DIR, 'checkup_reports');
-      fileCount += copyDirFiles(srcReportDir, destReportDir);
-    }
+    // 4c. 检查报告 files/checkup_reports/ → PHOTOS_DIR/checkup_reports/（未登记的平铺兜底仍在这里）
+    fileCount += restoreBucketFiles(restoreDir, 'checkup_reports', fileMap.checkup_reports,
+      path.join(config.PHOTOS_DIR, 'checkup_reports'));
 
     // 4d. 配置文件 files/config/ → 按类型分流（可写状态 → DATA_DIR；内置资源 → ASSETS_DIR）
     const srcConfigDir = path.join(restoreDir, 'files', 'config');
@@ -1183,10 +1778,8 @@ router.post('/restore', requireAdmin, async (req, res) => {
 
     // 4d-2. 日记插图 files/diary/ → PHOTOS_DIR/diary/
     // 文件名必须保持原样：日记正文里的 <img src> 存的就是这个文件名，改名会让插图全部失效。
-    const srcDiaryDir = path.join(restoreDir, 'files', 'diary');
-    if (fs.existsSync(srcDiaryDir)) {
-      fileCount += copyDirFiles(srcDiaryDir, path.join(config.PHOTOS_DIR, 'diary'));
-    }
+    fileCount += restoreBucketFiles(restoreDir, 'diary', fileMap.diary || {},
+      path.join(config.PHOTOS_DIR, 'diary'));
 
     // 4e. 兼容旧版备份结构（files/ 直接递归复制）
     const legacyFilesDir = path.join(restoreDir, 'files');
@@ -1209,11 +1802,27 @@ router.post('/restore', requireAdmin, async (req, res) => {
     // 而接口已经回报「恢复完成」了。
     db.unlockDb();
     db.saveDb();
-    log.api('恢复', '全量恢复完成', { rows: totalRows, files: fileCount });
+    log.api('恢复', '全量恢复完成', { rows: totalRows, files: fileCount, dropped: droppedRows });
+    // 🔴 与 /restore-latest 同一口径：必须说清「恢复的是哪一份、什么时候的快照」。
+    //    2026-12-08 巡检记下的缺口 —— 这里原来只回「恢复完成: 155 条记录」，
+    //    用户恢复完根本不知道是三个月前的还是昨晚的，手滑选错也看不出来。
+    //    （预检接口 GET /restore/preview 负责「覆盖前」确认，这里负责「覆盖后」告知。）
+    const doneMeta = _backupMeta(restoreDir);
+    const snapshotAt = doneMeta.snapshot_at;
+    const snapshotAgeDays = snapshotAt
+      ? Math.floor((Date.now() - Date.parse(snapshotAt)) / 86400000)
+      : null;
     res.json({
       code: 0,
-      data: { total_rows: totalRows, files: fileCount, results },
+      data: {
+        total_rows: totalRows, files: fileCount, dropped_rows: droppedRows, results,
+        backup_dir: restoreDir, backup_name: path.basename(restoreDir),
+        snapshot_at: snapshotAt, snapshot_age_days: snapshotAgeDays,
+      },
       message: `恢复完成: ${totalRows} 条记录, ${fileCount} 个文件`
+        + (snapshotAt ? `（来自 ${path.basename(restoreDir)}，快照时间 ${String(snapshotAt).slice(0, 16).replace('T', ' ')}${snapshotAgeDays && snapshotAgeDays >= 1 ? `，距今 ${snapshotAgeDays} 天` : ''}）` : `（来自 ${path.basename(restoreDir)}）`)
+        + (snapshotAgeDays && snapshotAgeDays >= 7 ? `。⚠️ 这是一份 ${snapshotAgeDays} 天前的旧快照：恢复后这段时间的新记录不在里面，旧数据已由本次覆盖。` : '')
+        + (droppedRows ? `（另有 ${droppedRows} 条记录因文件路径不在本机允许目录内被跳过，未写入）` : ''),
     });
   } catch (error) {
     db.unlockDb();
@@ -1271,14 +1880,7 @@ const CSV_FIELDS = [
   { key: 'intimacy_record', label: '爱爱详情' },
 ];
 
-function escapeCsv(val) {
-  if (val == null) return '';
-  const s = String(val);
-  if (s.includes(',') || s.includes('"') || s.includes('\n') || s.includes('\r')) {
-    return '"' + s.replace(/"/g, '""') + '"';
-  }
-  return s;
-}
+// CSV 转义（含公式注入防护）已抽到 services/csv.js，便于单独测试
 
 router.get('/export/csv', verifyAuth, async (req, res) => {
   try {
@@ -1408,6 +2010,44 @@ function registerChineseFont(doc, font) {
 // ========== 日记 PDF 导出（真正 PDF） ==========
 // 注意：当前实现在内存中累积全部 PDF chunk 后发送。若数据量极大（数百篇长日记/照片），
 // 可能占用较多内存。后续可考虑改用流式响应（pipe）以降低内存峰值。
+// ---- 日记 PDF 插图（2026-12-11）----
+// 日记正文里的图是 TipTap 内联 <img>，此前 PDF 只导文字 —— 用户「导出来给家里人看」时，
+// 最想看的恰恰是那几张照片。三级上限（单张/单篇/全篇）与相册、合集同一套思路：
+// 不设总量闸门，一本带 200 张图的日记能直接把 NAS 内存打爆（历史事故的同类形态）。
+const DIARY_PDF_MAX_IMAGE_BYTES = 15 * 1024 * 1024;   // 单张 15MB
+const DIARY_PDF_MAX_TOTAL_BYTES = 120 * 1024 * 1024;  // 全篇图片总量 120MB（相册闸门是 300MB）
+const DIARY_PDF_MAX_IMAGES = 9;                       // 单篇最多 9 张（再多也不像日记了）
+
+/** 从正文 HTML 里按出现顺序取 <img src> —— 口径统一在 services/diary-images（删除清盘也用同一份） */
+function _diaryImageSrcs(content) {
+  return diaryImages.srcsFromContent(content);
+}
+
+/**
+ * <img src> → 磁盘文件（不存在/不合法返回 null）。
+ *
+ * 只认 diary 目录下的「纯文件名」：正文 content 可能来自导入/恢复的备份 JSON，
+ * src 里塞 `../../etc/passwd` 时绝不能让 PDF 把数据目录外的文件嵌进去下载出去 ——
+ * 与相册 `_albumImageCandidates` 同一判据（pathGuard 是闸门，fs.existsSync 不是）。
+ * pdfkit 只吃 JPEG/PNG，webp/heic 一律跳过（HEIC 上传时已转 JPEG 并存原图）。
+ */
+function _diaryImageFile(src) {
+  try {
+    const base = diaryImages.fileNameOf(src);
+    if (!base) return null;
+    if (!/\.(jpe?g|png)$/i.test(base)) return null; // pdfkit 只吃 JPEG/PNG
+    const full = diaryImages.filePathOf(base);
+    if (!full) return null;
+    if (!pathGuard.isAllowed(full)) return null;
+    if (!fs.existsSync(full)) return null;
+    const size = fs.statSync(full).size;
+    if (!size || size > DIARY_PDF_MAX_IMAGE_BYTES) return null;
+    return { file: full, size };
+  } catch (e) {
+    return null;
+  }
+}
+
 router.get('/export/diary-pdf', verifyAuth, async (req, res) => {
   try {
     const pregnancyId = req.query.pregnancy_id;
@@ -1466,6 +2106,24 @@ router.get('/export/diary-pdf', verifyAuth, async (req, res) => {
 
     const moodMap = { '1': '😢 很差', '2': '😔 不好', '3': '😐 一般', '4': '😊 不错', '5': '😄 很好' };
 
+    // 孕周：新保存的日记已落库；改版前的老日记是 0，这里按 LMP 兜底算
+    // （PDF 是给家里人看的成品，不能因为老数据就整栏空着）。
+    const weekCache = new Map();
+    const weekOf = (row) => {
+      const pid = row && row.pregnancy_id;
+      if (!pid) return 0;
+      if (!weekCache.has(pid)) {
+        const p = db.queryOne('SELECT last_period_date FROM pregnancy WHERE id = ?', [pid]);
+        weekCache.set(pid, p && p.last_period_date ? p.last_period_date : '');
+      }
+      const lmp = weekCache.get(pid);
+      if (!lmp) return 0;
+      const age = gestationalCalculator.calculateGestationalAge(lmp, row.entry_date);
+      return age.valid ? age.weeks : 0;
+    };
+    let diaryImgBytes = 0;
+    let diaryImgSkipped = 0;
+
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
       const plainText = extractTextFromTiptap(row.content);
@@ -1475,7 +2133,8 @@ router.get('/export/diary-pdf', verifyAuth, async (req, res) => {
 
       // 日期标签（圆角矩形背景）
       const dateStr = String(row.entry_date || '');
-      const weekStr = row.gestational_week ? String(row.gestational_week) : '';
+      const weekNum = Number(row.gestational_week) || weekOf(row) || 0;
+      const weekStr = weekNum ? `孕${weekNum}周` : '';
       const moodStr = row.mood ? (moodMap[row.mood] || row.mood) : '';
 
       // 绘制日期背景条
@@ -1515,6 +2174,40 @@ router.get('/export/diary-pdf', verifyAuth, async (req, res) => {
       doc.restore();
 
       doc.moveDown(0.8);
+
+      // ---- 插图（按正文顺序，单篇最多 9 张，全篇总量封顶）----
+      let placed = 0;
+      let skipped = 0;
+      for (const src of _diaryImageSrcs(row.content)) {
+        if (placed >= DIARY_PDF_MAX_IMAGES) { skipped += 1; continue; }
+        const hit = _diaryImageFile(src);
+        if (!hit) { skipped += 1; continue; }
+        if (diaryImgBytes + hit.size > DIARY_PDF_MAX_TOTAL_BYTES) { skipped += 1; continue; }
+        try {
+          const img = doc.openImage(hit.file);
+          const maxW = CW - 18;
+          // 单张最高 260pt：再高一张图就占满整页，后面的日记全被挤到下一页
+          const maxH = Math.min(260, PH - MT - MB - 40);
+          const scale = Math.min(1, maxW / img.width, maxH / img.height);
+          const w = Math.max(1, img.width * scale);
+          const h = Math.max(1, img.height * scale);
+          if (doc.y + h > PH - MB - 20) doc.addPage();
+          doc.image(hit.file, ML + 14, doc.y, { width: w, height: h });
+          doc.y += h + 8;
+          diaryImgBytes += hit.size;
+          placed += 1;
+        } catch (e) {
+          skipped += 1;
+          log.warn('日记PDF导出', `插图跳过: ${path.basename(hit.file)} ${e.message}`);
+        }
+      }
+      diaryImgSkipped += skipped;
+      if (skipped) {
+        doc.font(bodyFont).fontSize(9).fillColor('#999')
+          .text(`（本篇另有 ${skipped} 张图未嵌入：仅支持 JPEG/PNG，或超出体积/张数上限）`,
+            ML + 14, doc.y, { width: CW - 18 });
+        doc.moveDown(0.4);
+      }
 
       // 条目间分隔线
       if (i < rows.length - 1) {
@@ -1558,7 +2251,7 @@ router.get('/export/diary-pdf', verifyAuth, async (req, res) => {
         res.setHeader('Content-Disposition', `attachment; filename="pregnancyjournal-diary-${config.localToday()}.pdf"; filename*=UTF-8''${encodeURIComponent(filename)}`);
         res.setHeader('Content-Length', pdfBuf.length);
         res.send(pdfBuf);
-        log.api('日记PDF导出', '成功', { count: rows.length, size: pdfBuf.length });
+        log.api('日记PDF导出', '成功', { count: rows.length, size: pdfBuf.length, image_bytes: diaryImgBytes, images_skipped: diaryImgSkipped });
       } catch (e) {
         // 客户端断开时 setHeader/send 会抛 ERR_HTTP_HEADERS_SENT，绝不能让它在回调里冒泡
         log.error('日记PDF导出', '响应失败', { error: e.message });
@@ -1573,36 +2266,47 @@ router.get('/export/diary-pdf', verifyAuth, async (req, res) => {
   }
 });
 
-// ========== 纪念相册 PDF 导出 ==========
-// 注意：同 diary-pdf，大量照片时内存占用较高，后续可改用流式响应优化
-router.get('/export/album-pdf', verifyAuth, async (req, res) => {
-  try {
-    const pregnancyId = req.query.pregnancy_id;
+/**
+ * 相册 PDF 的图片候选：登记原路径 → 缩略图，**且必须落在应用允许目录内**。
+ * 与检查单合集 `_ckImageCandidates` 同一判据：file_path 可能被 import/restore 投毒
+ * （写侧已用 guardRowPaths 拦，读侧仍要再查一次 —— 否则一条投毒行就能把数据目录之外的
+ * 本地图片嵌进 PDF 下载出去）。不能用 fs.existsSync 当唯一闸门。
+ */
+function _albumImageCandidates(p) {
+  const out = [];
+  for (const cand of [p && p.file_path, p && p.thumbnail_path]) {
+    if (!cand) continue;
+    const q = path.resolve(String(cand));
+    if (out.includes(q)) continue;
+    if (pathGuard.isAllowed(q)) out.push(q);
+  }
+  return out;
+}
 
-    let sql = 'SELECT * FROM pregnancy_photo WHERE media_type IS NULL OR media_type != \'video\'';
-    const params = [];
-    if (pregnancyId) { sql += ' AND pregnancy_id = ?'; params.push(pregnancyId); }
-    sql += ' ORDER BY gestational_week ASC, gestational_day ASC, created_at ASC';
-
-    const stmt = db.getDb().prepare(sql);
-    if (params.length) stmt.bind(params);
-    const photos = [];
-    while (stmt.step()) photos.push(stmt.getAsObject());
-    stmt.free();
-
-    // 轻量预检（手机端下载前先问一句「有没有数据」）：只回报条数，不生成文件
-    if (req.query.check === '1') {
-      return res.json({ code: 0, data: { count: photos.length }, message: 'success' });
-    }
-
-    if (photos.length === 0) {
-      return res.json({ code: 1001, data: null, message: '没有可导出的照片' });
-    }
-
-    const font = findChineseFont();
+/**
+ * 生成一本相册 PDF：整本导出与「按孕周分册」共用同一套版式。
+ * ⚠️ pdfkit 必须把每张图的字节作为文档级 XObject 留着，bufferPages 关不掉这部分。
+ * 但**输出**那一份可以省：
+ *   · opts.outStream 给了 → chunk 直接写文件流（带背压），不再 chunks[] + concat，
+ *     也不返回大 Buffer ⇒ 分册导出峰值只锚在单本周册；
+ *   · 没给 → 返回整本 Buffer（整本导出要一次性 res.send，保持原行为）。
+ */
+function _buildAlbumPdf(photos, font, opts = {}) {
+  return new Promise((resolve, reject) => {
+    const title = opts.title || '📷 孕程纪念相册';
+    const subtitle = opts.subtitle || `共 ${photos.length} 张珍贵瞬间`;
+    const epilogue = opts.epilogue || '— 全文完 —';
+    const outStream = opts.outStream || null;
     const doc = new PDFDocument({ size: 'A4', margins: { top: 45, bottom: 45, left: 45, right: 45 }, bufferPages: true });
     const chunks = [];
-    doc.on('data', chunk => chunks.push(chunk));
+    if (outStream) {
+      outStream.on('error', reject);
+      outStream.on('finish', () => resolve(null));
+      // 用标准流管线交给 Node 处理背压；自己 pause/resume pdfkit 会在 drain 竞态下卡住。
+      doc.pipe(outStream);
+    } else {
+      doc.on('data', chunk => chunks.push(chunk));
+    }
 
     const fontOk = registerChineseFont(doc, font);
 
@@ -1613,11 +2317,36 @@ router.get('/export/album-pdf', verifyAuth, async (req, res) => {
 
     // ---- 封面 ----
     doc.fontSize(32).font(fontName).fillColor('#7b1fa2')
-      .text('📷 孕程纪念相册', 0, 200, { align: 'center', width: PW });
+      .text(title, 0, 200, { align: 'center', width: PW });
     doc.moveDown(0.8);
     doc.fontSize(13).fillColor('#666').font(fontName)
-      .text(`共 ${photos.length} 张珍贵瞬间`, { align: 'center', width: PW });
+      .text(subtitle, { align: 'center', width: PW });
     doc.text(`生成时间：${new Date().toLocaleString('zh-CN')}`, { align: 'center', width: PW });
+
+    // ---- 封面照片（2026-12-11）----
+    // 用户没指定封面时这段整块跳过，输出与老版本逐字节同构（e2e_album_pdf 断言
+    // 「恰好 1 张图片」用的就是没设封面的数据，换实现时别顺手把封面也画上去）。
+    if (opts.coverPhoto) {
+      const coverH = 300;
+      const coverY = Math.min(Math.round(doc.y) + 26, PH - MB - coverH - 10);
+      let coverDone = false;
+      for (const imgPath of _albumImageCandidates(opts.coverPhoto)) {
+        if (!fs.existsSync(imgPath)) continue;
+        try {
+          doc.image(imgPath, ML, coverY, { fit: [CW, coverH], align: 'center', valign: 'center' });
+          coverDone = true;
+          break;
+        } catch (e) {
+          log.warn('相册PDF', `封面嵌入失败，尝试下一个候选: ${path.basename(imgPath)} (${e.message})`);
+        }
+      }
+      if (!coverDone) {
+        // 封面图放不进去不是致命问题：留一行说明，别让整次导出失败
+        doc.font(fontName).fontSize(10).fillColor('#bbb')
+          .text('[封面照片无法放进 PDF]', 0, coverY + coverH / 2, { align: 'center', width: PW });
+      }
+    }
+
     doc.moveDown(3);
 
     doc.addPage();
@@ -1655,8 +2384,7 @@ router.get('/export/album-pdf', verifyAuth, async (req, res) => {
       // 依次尝试：原图 → 缩略图。
       // pdfkit 只能嵌 JPEG / PNG（其它格式直接抛 Unknown image format），所以 WebP/GIF/BMP/AVIF 这类
       // 原图嵌不进去时，退而用我们的 JPEG 缩略图 —— 总比整页留个「图片无法加载」的框强。
-      const candidates = [photo.file_path, photo.thumbnail_path]
-        .filter((p, i, arr) => !!p && arr.indexOf(p) === i);
+      const candidates = _albumImageCandidates(photo);
       let embedded = false;
       for (const imgPath of candidates) {
         if (!fs.existsSync(imgPath)) continue;
@@ -1694,7 +2422,7 @@ router.get('/export/album-pdf', verifyAuth, async (req, res) => {
     // ---- 尾页 ----
     doc.addPage();
     doc.fontSize(22).font(fontName).fillColor('#7b1fa2')
-      .text('— 全文完 —', 0, 300, { align: 'center', width: PW });
+      .text(epilogue, 0, 300, { align: 'center', width: PW });
     doc.moveDown(2);
     doc.fontSize(11).fillColor('#999')
       .text(`共 ${photos.length} 张照片`, { align: 'center', width: PW });
@@ -1708,43 +2436,312 @@ router.get('/export/album-pdf', verifyAuth, async (req, res) => {
           ML, PH - 35, { align: 'center', width: CW });
     }
 
-    // ⚠️ 同日记 PDF：回调在 try/catch 之外，必须自带保护（详见上方注释）
-    doc.on('error', (e) => {
-      log.error('相册PDF导出', 'pdfkit 流错误', { error: e.message });
-      if (!res.headersSent) {
-        try { res.json({ code: 1001, data: null, message: e.message }); } catch (_) { /* 客户端已断开 */ }
-      }
-    });
-
-    doc.end();
+    doc.on('error', reject);
 
     doc.on('end', () => {
-      try {
-        const pdfBuf = Buffer.concat(chunks);
-        const filename = `孕程记_纪念相册_${config.localToday()}.pdf`;
-        res.setHeader('Content-Type', 'application/pdf');
-        // 中文名用 RFC 5987 的 filename*（否则浏览器显示一串 %E5%AD…）
-        res.setHeader('Content-Disposition', `attachment; filename="pregnancyjournal-album-${config.localToday()}.pdf"; filename*=UTF-8''${encodeURIComponent(filename)}`);
-        res.setHeader('Content-Length', pdfBuf.length);
-        res.send(pdfBuf);
-        log.api('相册PDF导出', '成功', { count: photos.length, size: pdfBuf.length });
-      } catch (e) {
-        log.error('相册PDF导出', '响应失败', { error: e.message });
-        if (!res.headersSent) {
-          try { res.json({ code: 1001, data: null, message: e.message }); } catch (_) { /* ignore */ }
-        }
-      }
+      if (!outStream) resolve(Buffer.concat(chunks));
     });
+    doc.end();
+  });
+}
+
+// ========== 纪念相册 PDF 导出 ==========
+// 注意：同 diary-pdf，大量照片时内存占用较高，后续可改用流式响应优化
+router.get('/export/album-pdf', verifyAuth, async (req, res) => {
+  try {
+    const pregnancyId = req.query.pregnancy_id;
+
+    let sql = 'SELECT * FROM pregnancy_photo WHERE media_type IS NULL OR media_type != \'video\'';
+    const params = [];
+    if (pregnancyId) { sql += ' AND pregnancy_id = ?'; params.push(pregnancyId); }
+    sql += ' ORDER BY gestational_week ASC, gestational_day ASC, created_at ASC';
+
+    const stmt = db.getDb().prepare(sql);
+    if (params.length) stmt.bind(params);
+    const photos = [];
+    while (stmt.step()) photos.push(stmt.getAsObject());
+    stmt.free();
+
+    // 🔴 内存护栏（2026-12-06 压测得出）：相册 PDF 的峰值 RSS ≈ 输出 PDF 体积 × 2.05
+    // （实测 30/60/90 张 5.4MB 原图 → 415/736/1038MB；PNG 走流式解码，不线性，另说）。
+    // pdfkit 必须把每张图片的字节作为文档级 XObject 保留，`bufferPages` 关不掉这部分，
+    // 所以「内存 ≈ 输出大小」是 PDF 的本质。NAS 常见 4GB：一次性导 300 张 5MB 照片 ≈ 3.2GB，
+    // 会把整台 NAS 拖到 OOM。这里按**原图累计字节**给出上限并明确说怎么绕过去。
+    let srcBytes = 0;
+    for (const p of photos) {
+      if (srcBytes > SRC_BYTES_LIMIT) break;     // 已超就不必再 stat 了
+      srcBytes += _albumFileSize(p);             // 越界路径按 0 计（与 _buildAlbumPdf 读的口径一致）
+    }
+    const overLimit = srcBytes > SRC_BYTES_LIMIT;
+
+    // 轻量预检（手机端下载前先问一句「有没有数据」）：只回报统计，不生成文件
+    if (req.query.check === '1') {
+      return res.json({
+        code: 0,
+        data: {
+          count: photos.length,
+          src_bytes: srcBytes,
+          over_limit: overLimit,
+          est_peak_mb: Math.round((srcBytes * PEAK_FACTOR) / 1024 / 1024),
+        },
+        message: 'success',
+      });
+    }
+
+    if (photos.length === 0) {
+      return res.json({ code: 1001, data: null, message: '没有可导出的照片' });
+    }
+    if (overLimit) {
+      return res.json({
+        code: 1001,
+        data: { count: photos.length, src_bytes: srcBytes, est_peak_mb: Math.round((srcBytes * PEAK_FACTOR) / 1024 / 1024) },
+        message: `照片总大小 ${Math.round(srcBytes / 1024 / 1024)}MB，一次导出预计占用约 ${Math.round((srcBytes * PEAK_FACTOR) / 1024 / 1024)}MB 内存，可能拖垮 NAS。请分批导出（每次约 80 张以内，可用孕期周数筛选）`,
+      });
+    }
+
+    // 封面照片（2026-12-11）：用户在相册里「设为封面」的那张。
+    // 没设 / 那张已被删 ⇒ coverPhoto 为 null，页面行为与以前完全一致（纯文字封面），
+    // 不给导出新增失败路径。视频不会出现在这份列表里（上面 SQL 已排除 media_type='video'，
+    // PUT 也拒绝把视频设为封面），所以这里不必再判 media_type。
+    const coverPhoto = photos.find((p) => Number(p.is_cover) === 1) || null;
+    const font = findChineseFont();
+    const pdfBuf = await _buildAlbumPdf(photos, font, { coverPhoto });
+    const filename = `孕程记_纪念相册_${config.localToday()}.pdf`;
+    res.setHeader('Content-Type', 'application/pdf');
+    // 中文名用 RFC 5987 的 filename*（否则浏览器显示一串 %E5%AD…）
+    res.setHeader('Content-Disposition', `attachment; filename="pregnancyjournal-album-${config.localToday()}.pdf"; filename*=UTF-8''${encodeURIComponent(filename)}`);
+    res.setHeader('Content-Length', pdfBuf.length);
+    res.send(pdfBuf);
+    log.api('相册PDF导出', '成功', { count: photos.length, size: pdfBuf.length });
   } catch (error) {
     log.error('相册PDF导出', '失败', { error: error.message });
     res.json({ code: 1001, data: null, message: error.message });
   }
 });
 
+// ========== 相册「按孕周分册」导出（周册 + 每 4 孕周一组，流式 ZIP） ==========
+//
+// 口径（2026-12-06 定稿，别和 CK_CHAPTERS 混）：
+//   · 周册 = 一个 gestational_week 一本 PDF；分组目录 = 每 4 孕周一个文件夹
+//     （第 01–04 周 … 第 37–40 周），是**均匀归档**，不是纪念册的孕早/中/晚叙事章节。
+//   · 一夹 = 4 孕周 = 28 天，不是日历月（40 孕周 = 280 天，比 9 个自然月长）。
+//   · 服务端只归档、不合并 PDF：把「合成单文件月册」留给用户，省掉 pdf-lib copyPages、
+//     字体子集重复嵌入、页码重排与整本驻留。
+//   · 峰值锚在**单本周册**：逐本 _buildAlbumPdf → 落临时文件 → archive.file() 流式读，
+//     任何时刻内存里只有一本；ZIP 由 archiver 流式写出，不持 Buffer 数组。
+const WEEK_MAX = 45;
+const WEEKS_PER_GROUP = 4;
+const _p2 = (n) => String(n).padStart(2, '0');
+
+/**
+ * 孕周归一（相册 / 检查单两种分册产物共用的唯一真源）：
+ * 空 / 0 / 非数 / 超范围一律归到「未标注孕周」，绝不进文件名或 SQL。
+ */
+function _weekKeyOf(v) {
+  const w = Number(v);
+  return Number.isFinite(w) && w >= 1 && w <= WEEK_MAX ? Math.floor(w) : null;
+}
+
+function _albumWeekOf(p) { return _weekKeyOf(p && p.gestational_week); }
+
+function _weekGroupName(week) {
+  const g = Math.floor((week - 1) / WEEKS_PER_GROUP);
+  return `第 ${_p2(g * WEEKS_PER_GROUP + 1)}–${_p2((g + 1) * WEEKS_PER_GROUP)} 周`;
+}
+
+function _albumFileSize(p) {
+  // 只统计「允许目录内、真实存在」的原图：越界路径既不计入内存闸门，也不会被读进 PDF
+  const fp = p && p.file_path ? path.resolve(String(p.file_path)) : '';
+  if (!fp || !pathGuard.isAllowed(fp)) return 0;
+  try { return fs.statSync(fp).size; } catch (e) { return 0; }
+}
+
+/** 单周超过 SRC_BYTES_LIMIT 时按字节自适应拆册（单张就超限也独占一册，不会死循环）。 */
+function _splitAlbumByBytes(photos) {
+  const parts = [];
+  let cur = [];
+  let bytes = 0;
+  for (const p of photos) {
+    const sz = _albumFileSize(p);
+    if (cur.length && bytes + sz > SRC_BYTES_LIMIT) { parts.push({ photos: cur, bytes }); cur = []; bytes = 0; }
+    cur.push(p);
+    bytes += sz;
+  }
+  if (cur.length) parts.push({ photos: cur, bytes });
+  return parts;
+}
+
+function _collectAlbumPhotos(pregnancyId) {
+  let sql = 'SELECT * FROM pregnancy_photo WHERE media_type IS NULL OR media_type != \'video\'';
+  const params = [];
+  if (pregnancyId) { sql += ' AND pregnancy_id = ?'; params.push(pregnancyId); }
+  sql += ' ORDER BY gestational_week ASC, gestational_day ASC, created_at ASC';
+  const stmt = db.getDb().prepare(sql);
+  if (params.length) stmt.bind(params);
+  const rows = [];
+  while (stmt.step()) rows.push(stmt.getAsObject());
+  stmt.free();
+  return rows;
+}
+
+/** 只做分组与 stat，不解析图片、不生成文件（手机端 check=1 预检用）。 */
+function _albumWeeklyPlan(photos) {
+  const byWeek = new Map();
+  for (const p of photos) {
+    const w = _albumWeekOf(p);
+    if (!byWeek.has(w)) byWeek.set(w, []);
+    byWeek.get(w).push(p);
+  }
+  const weeks = [...byWeek.keys()]
+    .sort((a, b) => (a === null ? 1 : b === null ? -1 : a - b))
+    .map((w) => {
+      const list = byWeek.get(w);
+      const parts = _splitAlbumByBytes(list);
+      const bytes = parts.reduce((s, x) => s + x.bytes, 0);
+      return {
+        week: w,
+        group: w === null ? '未标注孕周' : _weekGroupName(w),
+        photos: list.length,
+        parts,
+        bytes,
+        est_peak_mb: Math.round((parts.reduce((m, x) => Math.max(m, x.bytes), 0) * PEAK_FACTOR) / 1024 / 1024),
+      };
+    });
+  const groups = [];
+  for (const w of weeks) {
+    let g = groups.find((x) => x.name === w.group);
+    if (!g) { g = { name: w.group, weeks: 0, photos: 0, files: 0 }; groups.push(g); }
+    g.weeks++;
+    g.photos += w.photos;
+    g.files += w.parts.length;
+  }
+  return { weeks, groups };
+}
+
+/**
+ * GET /export/album-weekly-zip —— 按孕周分册的相册 ZIP
+ *   ?check=1  轻量预检：只回报分组/册数/体积，不生成任何文件
+ * 不需要 requireAdmin：产出就是用户在应用里本来就能看到的照片（见文件头鉴权分档）。
+ */
+router.get('/export/album-weekly-zip', verifyAuth, async (req, res) => {
+  let tmp = '';
+  let aborted = false;
+  let pendingStream = null;
+  try {
+    const photos = _collectAlbumPhotos(req.query.pregnancy_id);
+    const plan = _albumWeeklyPlan(photos);
+    const totalBytes = plan.weeks.reduce((s, w) => s + w.bytes, 0);
+    const totalFiles = plan.weeks.reduce((s, w) => s + w.parts.length, 0);
+
+    if (req.query.check === '1') {
+      return res.json({
+        code: 0,
+        data: {
+          count: photos.length,
+          total_bytes: totalBytes,
+          total_files: totalFiles,
+          weeks: plan.weeks.map((w) => ({
+            week: w.week, group: w.group, photos: w.photos,
+            parts: w.parts.length, src_bytes: w.bytes, est_peak_mb: w.est_peak_mb,
+          })),
+          groups: plan.groups,
+        },
+        message: 'success',
+      });
+    }
+    if (!photos.length) return res.json({ code: 1001, data: null, message: '没有可导出的照片' });
+
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pj-album-weekly-'));
+    // 客户端中断 / 响应结束都要清：临时目录只放本次生成的周册，不影响用户数据。
+    // 🔴 writableFinished=false 的 close 只可能是客户端断开（正常完成是 true）。
+    //    这时必须置 aborted：否则「清理完临时目录」之后循环还在逐本生成，
+    //    一本 8MB 的册要几秒，45 张/15 册能白烧 250s CPU（反复点取消就成了放大器）。
+    //    先 destroy 正在写的流，再删目录 —— Windows 上句柄没关时 rmSync 会失败留残骸。
+    const cleanup = () => {
+      if (!res.writableFinished) aborted = true;
+      if (pendingStream) {
+        try { pendingStream.destroy(); } catch (e) { /* ignore */ }
+        pendingStream = null;
+      }
+      try { if (tmp) fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { /* ignore */ }
+    };
+    res.on('close', cleanup);
+
+    const filename = `孕程记_纪念相册_按孕周分册_${config.localToday()}.zip`;
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition',
+      `attachment; filename="pregnancyjournal-album-weekly-${config.localToday()}.zip"; filename*=UTF-8''${encodeURIComponent(filename)}`);
+
+    const archive = archiver('zip', { zlib: { level: 6 } });
+    archive.on('warning', (e) => log.warn('相册按孕周分册', `打包警告：${e.message}`));
+    archive.on('error', (e) => {
+      log.error('相册按孕周分册', '打包失败', { error: e.message });
+      if (!res.headersSent) res.status(500).json({ code: 1001, data: null, message: e.message });
+      else res.destroy(e);
+    });
+    archive.pipe(res);
+
+    const font = findChineseFont();
+    const cell = (s) => String(s == null ? '' : s).replace(/[\r\n\t]/g, ' ').slice(0, 200);
+    const lines = ['序号\t归档路径\t孕周\t照片数\t原图字节\t说明'];
+    let seq = 0;
+    let made = 0;
+    for (const w of plan.weeks) {
+      const base = w.week === null ? '未标注孕周' : `第 ${_p2(w.week)} 周`;
+      for (let i = 0; i < w.parts.length; i++) {
+        // 断连后最多把手上这一本写完（Node 单线程，同步渲染中途收不到 close 事件），
+        // 但绝不再开下一本；archive.abort() 释放排队中的 file() 任务。
+        if (aborted) {
+          log.warn('相册按孕周分册', '客户端已断开，停止生成剩余分册');
+          try { archive.abort(); } catch (e) { /* ignore */ }
+          return;
+        }
+        const part = w.parts[i];
+        const bookName = `${base}${i ? ` (${i + 1})` : ''}.pdf`;
+        const tmpFile = path.join(tmp, `book-${++seq}.pdf`);
+        const ws = fs.createWriteStream(tmpFile);
+        pendingStream = ws;
+        // 🔴 流式写临时文件：不产生整本 Buffer，也就不会有「N 本册的 Buffer 等 GC」堆积。
+        await _buildAlbumPdf(part.photos, font, {
+          title: w.week === null ? '📷 未标注孕周' : `📷 第 ${_p2(w.week)} 周`,
+          subtitle: `共 ${part.photos.length} 张珍贵瞬间`,
+          epilogue: '— 本册完 —',
+          outStream: ws,
+        });
+        pendingStream = null;
+        const name = `${w.group}/${bookName}`;
+        // PDF 里已是 JPEG，再压缩只会白烧 CPU（实测 level 6 让 45 张跑 4 分钟）⇒ store。
+        archive.file(tmpFile, { name, store: true });   // 流式只读，不把全部周册握在内存里
+        lines.push([seq, cell(name), cell(base), part.photos.length, part.bytes,
+          i ? `该周超过 ${Math.round(SRC_BYTES_LIMIT / 1024 / 1024)}MB，自动拆为第 ${i + 1} 册` : ''].join('\t'));
+        made++;
+      }
+    }
+    lines.push('');
+    lines.push(`共 ${plan.weeks.length} 个孕周 / ${plan.groups.length} 个分组 / ${made} 本册；每 ${WEEKS_PER_GROUP} 孕周一组（28 天），不是日历月。`);
+    lines.push('服务端只归档不合并 PDF；如需单文件月册，请用桌面端 PDF 工具自行合并。');
+    archive.append(Buffer.from('\uFEFF' + lines.join('\r\n'), 'utf8'), { name: '清单.txt' });
+    await archive.finalize();
+    log.api('相册按孕周分册', '成功', { weeks: plan.weeks.length, files: made, total_bytes: totalBytes });
+  } catch (error) {
+    if (pendingStream) { try { pendingStream.destroy(); } catch (e) { /* ignore */ } }
+    if (aborted) {
+      // 客户端断开不是导出失败
+      log.warn('相册按孕周分册', '客户端已断开，停止生成剩余分册');
+      return;   // 别把 EPIPE 记成产品错误
+    }
+    log.error('相册按孕周分册', '失败', { error: error.message });
+    if (!res.headersSent) {
+      if (tmp) { try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { /* ignore */ } }
+      res.json({ code: 1001, data: null, message: error.message });
+    } else res.destroy(error);
+  }
+});
+
 // 校验并记住一个「手动指定的导出目录」。
 // 只接受真实可写的目录：做一次真实写入再删除，写不进去就明确告诉用户
 // 「应用没有这个目录的写权限」以及该去哪里授权，而不是让他导出时才发现失败。
-router.post('/trust-dir', requireAdmin, async (req, res) => {
+router.post('/trust-dir', verifyAuth, async (req, res) => {
   try {
     const { dir } = req.body || {};
     if (!dir || typeof dir !== 'string' || !dir.trim()) {
@@ -1753,12 +2750,14 @@ router.post('/trust-dir', requireAdmin, async (req, res) => {
     const target = path.resolve(dir.trim());
 
     if (!fs.existsSync(target)) {
-      return res.json({ code: 1001, data: null, message: `目录不存在：${target}` });
+      log.warn('导出', `手动目录不存在: ${target}`);
+      return res.json({ code: 1001, data: null, message: '这个文件夹不存在。请确认它还在、路径没写错（建议用文件管理器复制完整路径再粘贴）。' });
     }
     let isDir = false;
     try { isDir = fs.statSync(target).isDirectory(); } catch (e) { /* 下面统一报错 */ }
     if (!isDir) {
-      return res.json({ code: 1001, data: null, message: `这不是一个目录：${target}` });
+      log.warn('导出', `手动指定的不是目录: ${target}`);
+      return res.json({ code: 1001, data: null, message: '填写的路径指向的是一个文件，不是文件夹。请改成文件夹路径。' });
     }
 
     const probe = path.join(target, `.pj_write_test_${Date.now()}`);
@@ -1770,7 +2769,7 @@ router.post('/trust-dir', requireAdmin, async (req, res) => {
       return res.json({
         code: 1002,
         data: null,
-        message: `应用没有「${target}」的写权限。请在「飞牛应用中心 → 孕程记 → 设置 → 授权目录」里把该文件夹加入授权，或换一个位置。`,
+        message: '应用没有这个文件夹的写权限。请在「飞牛应用中心 → 孕程记 → 设置 → 授权目录」里把该文件夹加入授权，或换一个位置。',
       });
     }
 
@@ -1788,7 +2787,7 @@ router.post('/trust-dir', requireAdmin, async (req, res) => {
 
 // 设置页首屏用：告诉前端「默认备份落在哪」「用户授权了哪些目录」。
 // 目的是让上层能区分两种状态——还没授权（给操作引导）/ 已授权（直接列出来可选）。
-router.get('/storage-info', (req, res) => {
+router.get('/storage-info', verifyAuth, (req, res) => {
   try {
     const shareDir = config.SHARE_DIR || '';
     const shareBackups = shareDir ? path.join(shareDir, 'backups') : '';
@@ -1828,10 +2827,15 @@ router.get('/storage-info', (req, res) => {
         authorized_dirs: authorizedDirs,
         // 用户手动指定、写入测试通过的目录
         trusted_dirs: _readTrustedDirs(),
+        // 备份落点所在盘的水位（2026-12-08 加）。真机上 20G 盘被 4 份 380MB 备份打到 99%，
+        // 备份直接失败而界面没有任何预兆；这里给前端一个可显示的数字，探不到就是 null。
+        disk: probeDiskUsage(defaultBackupDir || shareBackups || (shareDir || '.')),
         // manifest 的 disable_authorization_path=false ⇒ 应用设置页有「授权目录」入口
         authorization_enabled: true,
-        // 授权目录读不到时的排查依据，界面上有个「点这里排查」可以直接看
-        diag: _buildDiagnostics(),
+        // 授权目录读不到时的排查依据，界面上有个「点这里排查」可以直接看。
+        // 🔴 只给管理员：前端是 v-if="diag"，普通成员拿到 null ⇒ 排查区自动收起，
+        //    上面这几个日常字段（默认落点 / 授权目录 / 手动目录）一个都不少。
+        diag: _canSeeDiagnostics(req) ? _buildDiagnostics() : null,
       },
       message: 'success',
     });
@@ -1841,9 +2845,96 @@ router.get('/storage-info', (req, res) => {
   }
 });
 
-router.get('/browse-dir', requireAdmin, (req, res) => {
+/**
+ * 「我能导出到哪儿、以谁的身份写」——文件导出的权限体检（2026-12-07 按官方文档重做）。
+ *
+ * 老实现的三个硬伤，全部来自「只信启动时注入的环境变量」：
+ *   ① 用户在应用中心授权目录后**必须重启应用**才生效（环境变量只在启动时注入一次）；
+ *   ② 判定能不能写，用的是**应用用户**（package user）的 ACL，不是**当前登录用户**的权限
+ *      —— 官方文档原话：「应用拥有文件访问权限，不代表当前用户也有权限」，
+ *      于是会出现「导出成功、用户自己在文件管理里打不开」的假成功；
+ *   ③ 界面直接展示 `/vol1/1000/xxx`，用户对不上号。
+ *
+ * 现在按官方开放 API 补齐（声明见 config/resource 的 api-scope）：
+ *   - `trim.file.getSharedAccessibleFolders`：运行时拿授权目录 ⇒ 不必重启；
+ *   - `trim.file.checkUserACL`：按当前用户 uid 判 readable / writable；
+ *   - `trim.file.convertPath`：转成「存储空间1/xxx 的文件/yyy」这类展示路径。
+ *
+ * 🔴 降级原则：开放 API 不可用（非 fnOS、socket 不通、token 缺失、scope 未生效）时，
+ *    接口照样返回 200，`open_api.available=false` + 退回环境变量结果，
+ *    绝不因为「查不到」就把「不能写」当成结论 —— 前端据此只是少显示一个徽标。
+ */
+router.get('/permission-status', verifyAuth, async (req, res) => {
   try {
-    let dirPath = req.query.path || '/';
+    const uid = req.state && req.state.user_id;
+    const force = String(req.query.refresh || '') === '1';
+    const lang = String(req.query.lang || 'zh-CN');
+
+    const envRoots = _accessibleRoots();
+    const liveRoots = (await openApi.getSharedAccessibleFolders({ force })).map(p => path.resolve(p));
+
+    const envSet = new Set(envRoots);
+    const merged = [...new Set([...liveRoots, ...envRoots])];
+
+    // 当前用户 ACL（一次批量查，避免逐目录打桩）
+    const aclList = await openApi.checkUserACL(uid, merged);
+    const aclMap = new Map((aclList || []).map(x => [x.path, x]));
+
+    // 语义化路径：授权目录和共享目录分两批转。
+    //   应用共享目录（/vol1/@appshare/...）不是用户可见路径，混在同一批里可能让整批返回非 0，
+    //   而 convertPaths 内部已有逐条兜底，这里再分开只是为了少一次无效批次。
+    const semanticMap = (await openApi.convertPaths(merged, lang)) || {};
+    const shareDir = config.SHARE_DIR ? path.resolve(config.SHARE_DIR) : '';
+    const shareSemantic = shareDir ? ((await openApi.convertPaths([shareDir], lang)) || {})[shareDir] || '' : '';
+
+    const items = merged.map(p => {
+      let exists = false;
+      let appCanWrite = false;
+      try { exists = fs.existsSync(p); } catch { /* 忽略 */ }
+      try { fs.accessSync(p, fs.constants.R_OK | fs.constants.W_OK); appCanWrite = true; } catch { /* 忽略 */ }
+      const acl = aclMap.get(p) || null;
+      return {
+        path: p,
+        name: path.basename(p) || p,
+        semantic: semanticMap[p] || '',
+        source: envSet.has(p) && liveRoots.includes(p) ? 'runtime+startup' : (liveRoots.includes(p) ? 'runtime' : 'startup'),
+        exists,
+        app_can_write: appCanWrite,
+        // null = 开放 API 不可用，前端不要据此画「只读」
+        user_can_read: acl ? acl.readable === true : null,
+        user_can_write: acl ? acl.writable === true : null,
+      };
+    });
+
+    res.json({
+      code: 0,
+      data: {
+        uid,
+        // 只用来决定「诊断信息给不给」（后端 diag 字段本身也会被裁成 null）；
+        // 备份 / 导出 / 恢复的可见性不再依赖它 —— 恢复由恢复码把关，见文件头。
+        is_admin: _canSeeDiagnostics(req),
+        items,
+        env_count: envRoots.length,
+        live_count: liveRoots.length,
+        share_dir: shareDir,
+        share_semantic: shareSemantic,
+        open_api: openApi.status(),
+        // 给界面直接用的一句话，省得前端再拼
+        hint: items.length
+          ? ''
+          : '还没有授权目录。到「飞牛应用中心 → 孕程记 → 应用设置 → 授权目录」添加一个文件夹后，点「刷新授权目录」即可，无需重启应用。',
+      },
+      message: 'success',
+    });
+  } catch (error) {
+    log.error('导出台账', error.message);
+    res.json({ code: 1001, data: null, message: error.message });
+  }
+});
+
+router.get('/browse-dir', verifyAuth, (req, res) => {
+  try {
+    let dirPath = req.query.path || '/'
 
     // 先解码 URL 编码（防止 %2e%2e 等编码绕过）
     try { dirPath = decodeURIComponent(dirPath); } catch {}
@@ -1853,7 +2944,14 @@ router.get('/browse-dir', requireAdmin, (req, res) => {
     // 安全校验 1：禁止路径遍历和敏感目录访问
     const normalized = path.normalize(dirPath).replace(/\\/g, '/');
     const sensitivePatterns = ['/etc/', '/proc', '/sys/', '/dev/', 'C:\\Windows\\', 'C:\\Program Files', 'C:\\ProgramData'];
-    const isSensitive = sensitivePatterns.some(p => normalized.startsWith(p) || normalized.toLowerCase().startsWith(p.toLowerCase()));
+    // ⚠️ normalized 里的分隔符已被统一成 '/'，所以比对前必须把模式也改成 '/'。
+    //    原实现直接拿 'C:\\Windows\\'（实际是 C:\Windows\）去比 'C:/Windows/...' —— 永不相等，
+    //    Windows 上这条敏感目录闸一直是**摆设**（只剩后面的「超出授权范围」在兜）。
+    const lowerPath = normalized.toLowerCase();
+    // 两边都按「前缀 + 结尾分隔符」比较：`C:\Windows` 这个写法没有结尾斜杠，
+    // 光换成 '/' 仍会与 'c:/windows/' 比不中（本套件第一次跑就被这条抓住）。
+    const isSensitive = sensitivePatterns.some(
+      (p) => (lowerPath + '/').startsWith(p.replace(/\\/g, '/').toLowerCase()));
     if (isSensitive) {
       return res.json({ code: 1001, data: null, message: '不允许访问系统敏感目录' });
     }
@@ -2004,28 +3102,33 @@ router.get('/browse-dir', requireAdmin, (req, res) => {
   }
 });
 
-module.exports = router;
-
 // ========== 一键恢复（自动查找最新备份） ==========
-router.post('/restore-latest', requireAdmin, async (req, res) => {
+router.post('/restore-latest', async (req, res) => {
   try {
+    const deny = await restoreCode.checkOrMessage((req.body || {}).restore_code, req.state && req.state.user_id);
+    if (deny) return res.status(403).json({ code: 403, data: null, message: deny });
     log.info('export/恢复', `POST /restore-latest 开始（一键恢复）`);
     // 与 GET /export/backups 共用同一份搜索范围（含用户授权目录 / 手动确认目录），
     // 否则「导出备份到指定位置」产生的备份在这里找不到。
     const candidates = _backupSearchRoots();
 
     let latestBackup = null;
+    let latestKey = -1;
     for (const base of candidates) {
       if (!fs.existsSync(base)) continue;
       try {
-        const dirs = fs.readdirSync(base)
-          .filter(name => name.startsWith('backup_'))
-          .map(name => ({ name, mtime: fs.statSync(path.join(base, name)).mtime }))
-          .sort((a, b) => b.mtime - a.mtime);
-        if (dirs.length > 0) {
-          const candidate = path.join(base, dirs[0].name);
-          // 取所有候选中最新的
-          if (!latestBackup || fs.statSync(candidate).mtime > fs.statSync(latestBackup).mtime) {
+        const dirs = fs.readdirSync(base).filter(name => name.startsWith('backup_'));
+        for (const name of dirs) {
+          const candidate = path.join(base, name);
+          try { if (!fs.statSync(candidate).isDirectory()) continue; } catch { continue; }
+          // 🔴 与 GET /export/backups 同一把尺子：按 data.json 的 exported_at 判新旧，
+          //    不按目录 mtime。用 mtime 的话，用户把旧备份 `cp` 进来（抢救/整理时很常见），
+          //    它的 mtime 就是「现在」⇒ 一键恢复静默拿三个月前的数据盖掉当前数据。
+          //    损坏备份（缺 data.json / 坏 JSON）在 _backupMeta 里退回 mtime，
+          //    仍然会被选中，然后在这里后面的校验里明确报「备份数据损坏」。
+          const key = _backupSortKey(_backupMeta(candidate));
+          if (key > latestKey) {
+            latestKey = key;
             latestBackup = candidate;
           }
         }
@@ -2036,6 +3139,13 @@ router.post('/restore-latest', requireAdmin, async (req, res) => {
       return res.json({ code: 1001, data: null, message: '未找到任何备份，请先创建备份' });
     }
     log.api('恢复', '一键恢复开始', { dir: latestBackup });
+    // 把「恢复的是哪一份、什么时候的快照」一并算出来：成功消息里要说清楚，
+    // 否则用户恢复完只看到「155 条记录」，根本不知道是三个月前的还是昨晚的。
+    const pickedMeta = _backupMeta(latestBackup);
+    const snapshotAt = pickedMeta.snapshot_at;
+    const snapshotAgeDays = snapshotAt
+      ? Math.floor((Date.now() - Date.parse(snapshotAt)) / 86400000)
+      : null;
 
     // 读取 data.json
     const dataFile = path.join(latestBackup, 'data.json');
@@ -2063,41 +3173,59 @@ router.post('/restore-latest', requireAdmin, async (req, res) => {
 
     // ====== 1. 清空表并重新插入 + 2. 路径重写（全量事务保护） ======
     let totalRows = 0;
+    let droppedRows = 0;
     const results = {};
     let restoreOk = false;
+    // 路径映射表要提前取：写入时要用它放行「会被重写到允许目录」的旧路径（路径锚定），
+    // 事务之外还要用它决定文件复制落点（与库内路径必须同一口径）。
+    const fileMap = importData._file_map || { album: {}, media: {}, checkup_photos: {}, checkup_reports: {}, config: {}, diary: {} };
 
     try {
       db.beginTransaction();
 
-      // 路径映射表要提前取：写入时要用它放行「会被重写到允许目录」的旧路径（路径锚定）
-      const fileMap = importData._file_map || { album: {}, media: {}, checkup_photos: {}, checkup_reports: {}, config: {} };
-
-      for (const [table, rows] of Object.entries(importData.tables)) {
-        if (!Array.isArray(rows) || rows.length === 0) continue;
-        // 表名白名单（2026-09-30 上线前检查 #12）：/restore 有校验而这里曾漏掉 ——
-        // DELETE FROM ${table} 直接拼 data.json 里的表名，备份被投毒时可拼进任意
-        // 表名/语句片段（如 "dose_plan WHERE 1=1"）造成数据破坏。未知表一律跳过。
-        if (!ALL_TABLES.includes(table)) {
-          log.warn('安全', `restore-latest 跳过未知表: ${table}`);
+      // 🔴 与 /import-json、/import-dir、/restore 同口径：按 ALL_TABLES 的声明顺序
+      //    （父表 pregnancy 在最前）遍历，不依赖 data.json 的键顺序。
+      //    原来用 Object.entries(importData.tables)：子表排在前面时，先 DELETE 再 INSERT
+      //    会撞外键约束 → 整本恢复报「FOREIGN KEY constraint failed」并回滚。
+      //    表名白名单语义不变（2026-09-30 上线前检查 #12）：ALL_TABLES 本身就是白名单，
+      //    DELETE FROM ${table} 只拼这里的常量，备份里多出来的表名自然被忽略 ——
+      //    但要留痕，别让投毒表名静默消失（原实现在这里有 warn，换顺序时不能顺手丢掉）。
+      for (const t of Object.keys(importData.tables)) {
+        if (!ALL_TABLES.includes(t)) log.warn('安全', `restore-latest 跳过未知表: ${t}`);
+      }
+      for (const table of ALL_TABLES) {
+        // 「键在但为空」= 备份当时就是空的 ⇒ 必须 DELETE（恢复成备份状态）；
+        // 「键不在」= 老备份没导出这张表 ⇒ 跳过，保持现有数据。
+        // 与 POST /restore 同一口径（2026-12-11 审计 P1-2），两处不许再各自解释一遍。
+        const present = Object.prototype.hasOwnProperty.call(importData.tables, table);
+        if (!present) continue;
+        const rows = importData.tables[table];
+        if (!Array.isArray(rows)) {
+          log.warn('恢复', `restore-latest: tables.${table} 不是数组，已跳过该表（保持现有数据）`);
           continue;
         }
         try {
           db.run(`DELETE FROM ${table}`);
+          let inserted = 0;
           if (rows.length > 0) {
             // 使用白名单过滤列名，防止备份数据包含恶意/多余列
             const sanitizedRows = rows.map(r => sanitizeColumns(table, r)).filter(Boolean)
               .filter((sr) => guardRowPaths(table, sr, fileMap) === 0);
-            const droppedRows = rows.length - sanitizedRows.length;
-            if (droppedRows > 0) log.warn('安全', `restore-latest 路径锚定：${table} 丢弃 ${droppedRows} 行越界路径记录`);
+            const dropped = rows.length - sanitizedRows.length;
+            if (dropped > 0) log.warn('安全', `restore-latest 路径锚定：${table} 丢弃 ${dropped} 行越界路径记录`);
             if (sanitizedRows.length > 0) {
               const insertStmt = prepareInsertStatement(table, sanitizedRows[0]);
               for (const row of sanitizedRows) {
                 db.run(insertStmt.sql, insertStmt.params(row));
               }
             }
+            inserted = sanitizedRows.length;
+            droppedRows += dropped;
           }
-          results[table] = rows.length;
-          totalRows += rows.length;
+          // 回报「真正写进去的行数」，不是备份里声明的行数 —— 两者在路径锚定丢弃后不相等，
+          // 用 rows.length 会让用户以为全恢复了（实际少了几行）。
+          results[table] = inserted;
+          totalRows += inserted;
         } catch (e) {
           results[table] = `ERROR: ${e.message}`;
           throw e; // 任一表失败则整体回滚
@@ -2110,12 +3238,20 @@ router.post('/restore-latest', requireAdmin, async (req, res) => {
       // 先缓存视频的路径映射（在通用重写前读取原始旧路径）
       // 新版备份把视频放进 _file_map.media；旧备份把视频也放在 _file_map.album —— 两者都要认。
       const videoUpdates = [];
+      const videoThumbUpdates = [];
       try {
-        const vids = db.queryAll("SELECT id, file_path FROM pregnancy_photo WHERE media_type = 'video'");
+        const vids = db.queryAll("SELECT id, file_path, thumbnail_path FROM pregnancy_photo WHERE media_type = 'video'");
         for (const v of vids) {
           const mapped = (fileMap.media && fileMap.media[v.file_path]) || (fileMap.album && fileMap.album[v.file_path]);
           if (v.file_path && mapped) {
-            videoUpdates.push({ id: v.id, newPath: path.join(config.MEDIA_DIR, mapped) });
+            const target = restoreTargetFor(v.file_path, mapped, config.MEDIA_DIR);
+            if (target && target !== v.file_path) videoUpdates.push({ id: v.id, newPath: target });
+          }
+          // 视频封面回到 MEDIA_DIR（与 /restore 同步，2026-12-08）
+          const mappedThumb = fileMap.media && fileMap.media[v.thumbnail_path];
+          if (v.thumbnail_path && mappedThumb) {
+            const target = restoreTargetFor(v.thumbnail_path, mappedThumb, config.MEDIA_DIR);
+            if (target && target !== v.thumbnail_path) videoThumbUpdates.push({ id: v.id, newPath: target });
           }
         }
       } catch {}
@@ -2126,7 +3262,10 @@ router.post('/restore-latest', requireAdmin, async (req, res) => {
           for (const row of rows) {
             const oldPath = row[col];
             if (oldPath && mapObj[oldPath]) {
-              db.run(`UPDATE ${table} SET ${col} = ? WHERE id = ?`, [path.join(baseDir, mapObj[oldPath]), row.id]);
+              const newPath = restoreTargetFor(oldPath, mapObj[oldPath], baseDir);
+              if (newPath && newPath !== oldPath) {
+                db.run(`UPDATE ${table} SET ${col} = ? WHERE id = ?`, [newPath, row.id]);
+              }
             }
           }
         } catch {}
@@ -2138,9 +3277,15 @@ router.post('/restore-latest', requireAdmin, async (req, res) => {
       for (const vu of videoUpdates) {
         db.run("UPDATE pregnancy_photo SET file_path = ? WHERE id = ?", [vu.newPath, vu.id]);
       }
+      for (const vt of videoThumbUpdates) {
+        db.run("UPDATE pregnancy_photo SET thumbnail_path = ? WHERE id = ?", [vt.newPath, vt.id]);
+      }
       rewritePaths('checkup_photo', 'file_path', fileMap.checkup_photos, config.PHOTOS_DIR);
       rewritePaths('checkup_photo', 'thumbnail_path', fileMap.checkup_photos, config.PHOTOS_DIR);
-      rewritePaths('checkup_report', 'file_path', fileMap.checkup_reports, config.PHOTOS_DIR);
+      // 检查报告：与 /restore 同一口径 —— 基准是 files/checkup_reports 的落点目录
+      // （见下面「文件恢复」段的 PHOTOS_DIR/checkup_reports），写 PHOTOS_DIR 根会造出不存在的路径。
+      rewritePaths('checkup_report', 'file_path', fileMap.checkup_reports,
+        path.join(config.PHOTOS_DIR, 'checkup_reports'));
 
       db.commitTransaction();
       restoreOk = true;
@@ -2152,20 +3297,19 @@ router.post('/restore-latest', requireAdmin, async (req, res) => {
     }
 
     // ====== 3. 文件恢复（按类型分发到正确目录，与 restore 一致） ======
+    // ⚠️ 与 /restore 同步（2026-12-09）：一律 restoreBucketFiles 按 _file_map 回原位，
+    //    不再 copyDirFiles 平铺到根 —— 否则「上传落分层目录 / 恢复落根」每次恢复多留一份孤儿副本。
     let fileCount = 0;
 
-    // 相册照片 → PHOTOS_DIR
-    const srcAlbum = path.join(latestBackup, 'files', 'album');
-    if (fs.existsSync(srcAlbum)) fileCount += copyDirFiles(srcAlbum, config.PHOTOS_DIR);
-    // 相册视频 → MEDIA_DIR（新版备份的分流目录；旧备份的视频在 files/album/ 里，靠自愈兜底）
-    const srcMedia = path.join(latestBackup, 'files', 'media');
-    if (fs.existsSync(srcMedia)) fileCount += copyDirFiles(srcMedia, config.MEDIA_DIR);
+    // 相册照片 → PHOTOS_DIR（原路径合法则回原位）
+    fileCount += restoreBucketFiles(latestBackup, 'album', fileMap.album, config.PHOTOS_DIR);
+    // 相册视频 → MEDIA_DIR（新版备份的分流目录；旧备份的视频在 files/album/ 里，随 album 映射处理）
+    fileCount += restoreBucketFiles(latestBackup, 'media', fileMap.media, config.MEDIA_DIR);
     // 产检照片 → PHOTOS_DIR
-    const srcCkPhoto = path.join(latestBackup, 'files', 'checkup_photos');
-    if (fs.existsSync(srcCkPhoto)) fileCount += copyDirFiles(srcCkPhoto, config.PHOTOS_DIR);
-    // 检查报告 → PHOTOS_DIR/checkup_reports/
-    const srcReport = path.join(latestBackup, 'files', 'checkup_reports');
-    if (fs.existsSync(srcReport)) fileCount += copyDirFiles(srcReport, path.join(config.PHOTOS_DIR, 'checkup_reports'));
+    fileCount += restoreBucketFiles(latestBackup, 'checkup_photos', fileMap.checkup_photos, config.PHOTOS_DIR);
+    // 检查报告 → PHOTOS_DIR/checkup_reports/（未登记的平铺兜底仍在这里）
+    fileCount += restoreBucketFiles(latestBackup, 'checkup_reports', fileMap.checkup_reports,
+      path.join(config.PHOTOS_DIR, 'checkup_reports'));
     // 配置文件 → 按类型分流（可写状态 → DATA_DIR；内置资源 → ASSETS_DIR）
     const srcConfig = path.join(latestBackup, 'files', 'config');
     fileCount += restoreConfigDir(srcConfig);
@@ -2173,11 +3317,9 @@ router.post('/restore-latest', requireAdmin, async (req, res) => {
     // 日记插图 → PHOTOS_DIR/diary/
     // 文件名必须保持原样：日记正文的 <img src> 存的就是这个文件名，改名会让插图全部失效。
     // ⚠️ 这一步原来只在 /restore 里有、/restore-latest 漏了 ⇒ 用户用「一键恢复」时
-    // 日记正文回来了但插图全 404（同一功能两个平行实现、改一处漏一处的老毛病）。
-    const srcDiaryDir = path.join(latestBackup, 'files', 'diary');
-    if (fs.existsSync(srcDiaryDir)) {
-      fileCount += copyDirFiles(srcDiaryDir, path.join(config.PHOTOS_DIR, 'diary'));
-    }
+    //    日记正文回来了但插图全 404（同一功能两个平行实现、改一处漏一处的老毛病）。
+    fileCount += restoreBucketFiles(latestBackup, 'diary', fileMap.diary || {},
+      path.join(config.PHOTOS_DIR, 'diary'));
 
     // 兼容旧版备份（无 _file_map 时递归复制）
     const filesDir = path.join(latestBackup, 'files');
@@ -2188,11 +3330,19 @@ router.post('/restore-latest', requireAdmin, async (req, res) => {
     // 同上：必须先解锁再落盘，否则 saveDb() 被 _dbLocked 挡掉，恢复只落在内存里
     db.unlockDb();
     db.saveDb();
-    log.api('恢复', '一键恢复完成', { dir: latestBackup, rows: totalRows, files: fileCount });
+    log.api('恢复', '一键恢复完成', { dir: latestBackup, rows: totalRows, files: fileCount, dropped: droppedRows });
     res.json({
       code: 0,
-      data: { restored_rows: totalRows, files: fileCount, backup_dir: latestBackup, results },
-      message: `恢复完成：${totalRows} 条记录，${fileCount} 个文件（来自 ${path.basename(latestBackup)}）`
+      data: {
+        restored_rows: totalRows, files: fileCount, dropped_rows: droppedRows,
+        backup_dir: latestBackup, backup_name: path.basename(latestBackup),
+        snapshot_at: snapshotAt, snapshot_age_days: snapshotAgeDays,
+        results,
+      },
+      message: `恢复完成：${totalRows} 条记录，${fileCount} 个文件`
+        + (snapshotAt ? `（来自 ${path.basename(latestBackup)}，快照时间 ${String(snapshotAt).slice(0, 16).replace('T', ' ')}${snapshotAgeDays && snapshotAgeDays >= 1 ? `，距今 ${snapshotAgeDays} 天` : ''}）` : `（来自 ${path.basename(latestBackup)}）`)
+        + (snapshotAgeDays && snapshotAgeDays >= 7 ? `。⚠️ 这是一份 ${snapshotAgeDays} 天前的旧快照：恢复后这段时间的新记录不在里面，旧数据已由本次覆盖。` : '')
+        + (droppedRows ? `；另有 ${droppedRows} 条记录因文件路径不在本机允许目录内被跳过` : ''),
     });
   } catch (error) {
     db.unlockDb();
@@ -2227,6 +3377,12 @@ const CK_L = 45, CK_R = 45, CK_T = 50, CK_B = 50;
 const CK_CW = CK_PW - CK_L - CK_R;
 const CK_TOC_PER_PAGE = 22;
 const CK_MAX_SINGLE = 50 * 1024 * 1024;    // 与上传上限一致
+// 300MB 的依据（2026-12-06 实测）：pdf-lib `copyPages` 的峰值 RSS ≈ 原文件体积 × **2.1**
+//（5 / 10 / 20 份 5.4MB PDF → 峰值 160 / 237 / 307MB，增量 71 / 149 / 217MB）。
+// 优化前是 3.2×（94/179/323MB）：所有原件被缓存在 it._pdfDoc 上常驻 + 输出后又 Buffer.from
+// 复制了一整本。改成「逐份加载→复制→释放 + 零拷贝输出」后降到 2.1，已是理论下限
+//（输出字节 + save() 序列化副本，PDF 必须整本驻留）。
+// 300MB 对应峰值约 630MB，4GB NAS 安全。
 const CK_MAX_TOTAL = 300 * 1024 * 1024;    // 防御：整本一次性驻留内存的上限
 // 🔴 原始文件包是 archiver 流式打包，不会把全部文件读进内存 ⇒ 不能沿用 PDF 的 300MB 闸门。
 //    否则「超限 → 提示去下载原始文件 → 原始文件也超限」成死胡同，整个孕期攒的照片一张都拿不出来。
@@ -2553,10 +3709,13 @@ async function _ckPlanBook(items, opts = {}) {
         try {
           const bytes = fs.readFileSync(it._path);
           if (bytes.slice(0, 5).toString('latin1') === '%PDF-') {
-            const doc = await PdfLibDocument.load(bytes);
+            // 🔴 只取页数，**不缓存 PDFDocument**（2026-12-06 压测）：
+            //    原实现把所有原件解析后挂在 it._pdfDoc 上，合并期常驻内存 = N × 解剖开销
+            //    （实测 20 份 5.4MB PDF 峰值系数 3.2×）。改成合并时逐份加载、用完即弃。
+            const doc = await PdfLibDocument.load(bytes, { updateMetadata: false });
             const n = doc.getPageCount();
             if (n > 0) {
-              it._pdfDoc = doc;
+              it._pdfPages = n;
               span = n;
               ok = true;
               pdfOriginals++;
@@ -2586,6 +3745,8 @@ async function _ckPlanBook(items, opts = {}) {
   return {
     entries, coverPages, tocPages, totalPages, basePageCount: basePage,
     style: opts.style || 'collection',
+    // 周册会给每本单独起书名；不传时与旧「整本」口径逐字一致。
+    bookTitle: opts.bookTitle || (opts.style === 'keepsake' ? '孕程记 · 孕期纪念册' : '孕程记 · 产检检查单合集'),
     chapters: opts.chapters || [],
     stats: {
       total: contentCount,
@@ -2738,7 +3899,7 @@ function _buildCheckupBasePdf(items, font, plan) {
         _ckDrawKeepsakeCover(doc, F, plan);
       } else {
       doc.font(F).fontSize(28).fillColor('#7b1fa2')
-        .text('孕程记 · 产检检查单合集', 0, 200, { align: 'center', width: CK_PW });
+        .text(plan.bookTitle || '孕程记 · 产检检查单合集', 0, 200, { align: 'center', width: CK_PW });
       doc.font(F).fontSize(13).fillColor('#666')
         .text(`共 ${s.total} 份检查报告 · 合计 ${plan.totalPages} 页`, 0, 250, { align: 'center', width: CK_PW });
       if (plan.pregnancy.text) {
@@ -2800,8 +3961,12 @@ function _buildCheckupBasePdf(items, font, plan) {
   });
 }
 
-/** ② pdf-lib 按规划顺序拼页：图片/提示页来自 base.pdf，PDF 报告直接复制原页。 */
-async function _mergeCheckupParts(baseBuf, items, plan) {
+/**
+ * ② pdf-lib 按规划顺序拼页：图片/提示页来自 base.pdf，PDF 报告直接复制原页。
+ *    opts.outStream 给「按孕周分册」用：整本书写完就直接落临时文件，不返回 Buffer，
+ *    于是任何时刻内存里只有**一册**（不传时保持整本导出的旧行为）。
+ */
+async function _mergeCheckupParts(baseBuf, items, plan, opts = {}) {
   const baseDoc = await PdfLibDocument.load(baseBuf);
   if (baseDoc.getPageCount() !== plan.basePageCount) {
     throw new Error(`检查单合集页序不一致：base.pdf ${baseDoc.getPageCount()} 页，规划 ${plan.basePageCount} 页`);
@@ -2815,9 +3980,16 @@ async function _mergeCheckupParts(baseBuf, items, plan) {
   let merged = 0, failed = 0;
   for (const e of plan.entries) {
     const it = items[e.index];
-    if (e.kind === 'pdf' && it._pdfDoc) {
-      const pages = await out.copyPages(it._pdfDoc, it._pdfDoc.getPageIndices());
+    if (e.kind === 'pdf' && it._pdfPages > 0) {
+      // 逐份加载 → 复制 → 立刻释放：峰值只保留「当前这一份原件」。
+      // 页数必须与预探测一致，否则说明文件在导出期间被换过 —— 直接报错，不出一本页码错乱的书。
+      let src = await PdfLibDocument.load(fs.readFileSync(it._path), { updateMetadata: false });
+      if (src.getPageCount() !== it._pdfPages) {
+        throw new Error(`PDF 原件在导出期间发生变化（页数 ${src.getPageCount()} ≠ ${it._pdfPages}），请重新导出：${it.filename}`);
+      }
+      const pages = await out.copyPages(src, src.getPageIndices());
       pages.forEach(pg => out.addPage(pg));
+      src = null;
       merged++;
     } else {
       out.addPage(basePages[e.basePage]);
@@ -2832,7 +4004,7 @@ async function _mergeCheckupParts(baseBuf, items, plan) {
 
   const s = plan.stats;
   // 文档元数据：既是 PDF 阅读器里给用户看的属性，也是护栏能机读的规划结果。
-  out.setTitle(plan.style === 'keepsake' ? '孕程记 · 孕期纪念册' : '孕程记 · 产检检查单合集');
+  out.setTitle(plan.bookTitle || (plan.style === 'keepsake' ? '孕程记 · 孕期纪念册' : '孕程记 · 产检检查单合集'));
   out.setAuthor('孕程记');
   const chapterInfo = plan.style === 'keepsake' && plan.chapters.length
     ? ` · 章节 ${plan.chapters.length} 个(照片 ${s.photos} 张)` : '';
@@ -2849,7 +4021,20 @@ async function _mergeCheckupParts(baseBuf, items, plan) {
       font: helv, color: rgb(0.72, 0.72, 0.72),
     });
   });
-  return { buf: Buffer.from(await out.save()), merged, failed, pages: n };
+  // 🔴 零拷贝：out.save() 已是完整字节，再 Buffer.from(uint8) 会**复制整本书**
+  //    （300MB 的书就是白吃 300MB）。Buffer.from(arrayBuffer, offset, length) 只是视图。
+  const saved = await out.save();
+  const buf = Buffer.from(saved.buffer, saved.byteOffset, saved.byteLength);
+  if (opts.outStream) {
+    // 一册写完立刻交给文件流；等 finish 再返回，保证下一册开跑前这一册已不再被引用。
+    await new Promise((resolve, reject) => {
+      opts.outStream.on('error', reject);
+      opts.outStream.on('finish', resolve);
+      opts.outStream.end(buf);
+    });
+    return { buf: null, merged, failed, pages: n };
+  }
+  return { buf, merged, failed, pages: n };
 }
 
 /**
@@ -2906,6 +4091,197 @@ router.get('/export/checkup-reports-pdf', verifyAuth, async (req, res) => {
   } catch (error) {
     log.error('检查单合集导出', '失败', { error: error.message });
     if (!res.headersSent) res.json({ code: 1001, data: null, message: error.message });
+  }
+});
+
+// ============================================================================
+// 检查单合集「按孕周分册」导出（与相册共用归档口径，流式 ZIP）
+//
+// 口径（2026-12-06 定稿，别和 CK_CHAPTERS 的孕早/中/晚叙事章节混）：
+//   · 一个孕周一本册，每 4 孕周一个文件夹；推不出孕周的统一进「未标注孕周」。
+//   · 每本册是一本**完整的小合集**（封面 + 目录 + 图片/提示页 + PDF 原件原页），
+//     目录页码由 _ckPlanBook 按这一册单独规划，不是从整本页码里截一段。
+//   · 峰值锚在单册：逐本「规划 → base.pdf → copyPages → 落临时文件 → archive.file()」，
+//     任何时刻内存里只有一册；单周超过 CK_WEEK_BYTES_LIMIT 会自动拆册。
+//   · 服务端逐册归档、不合成整本；整本导出仍由旧路由 /export/checkup-reports-pdf 提供。
+// ============================================================================
+// 单册原文件字节上限：合并期峰值 ≈ 原文件 × 2.1（2026-12-06 实测），120MB ⇒ 约 250MB；
+// 上传单份上限 CK_MAX_SINGLE 是 50MB ⇒ 任何一份原件都必然装得进某一册，不会卡死循环。
+const CK_WEEK_BYTES_LIMIT = 120 * 1024 * 1024;
+const CK_PEAK_FACTOR = 2.1;
+
+function _ckItemSize(it) {
+  return Math.max(Number(it && it.file_size) || 0, Number(it && it._size) || 0);
+}
+
+/** 与相册 _splitAlbumByBytes 同构；单份就超限时也独占一册，不会死循环。 */
+function _splitCheckupByBytes(items) {
+  const parts = [];
+  let cur = [], bytes = 0;
+  for (const it of items) {
+    const sz = _ckItemSize(it);
+    if (cur.length && bytes + sz > CK_WEEK_BYTES_LIMIT) { parts.push({ items: cur, bytes }); cur = []; bytes = 0; }
+    cur.push(it);
+    bytes += sz;
+  }
+  if (cur.length) parts.push({ items: cur, bytes });
+  return parts;
+}
+
+/** 与相册 _albumWeeklyPlan 同构：只分组 + stat，不读文件内容、不解析 PDF。 */
+function _ckWeeklyPlan(items) {
+  const byWeek = new Map();
+  for (const it of items) {
+    const w = _weekKeyOf(it._sortWeek);
+    if (!byWeek.has(w)) byWeek.set(w, []);
+    byWeek.get(w).push(it);
+  }
+  const weeks = [...byWeek.keys()]
+    .sort((a, b) => (a === null ? 1 : b === null ? -1 : a - b))
+    .map((w) => {
+      const list = byWeek.get(w);
+      const parts = _splitCheckupByBytes(list);
+      const bytes = parts.reduce((s, x) => s + x.bytes, 0);
+      return {
+        week: w,
+        group: w === null ? '未标注孕周' : _weekGroupName(w),
+        reports: list.length,
+        parts,
+        bytes,
+        pdf_count: list.filter((i) => i._isPdf).length,
+        est_peak_mb: Math.round((parts.reduce((m, x) => Math.max(m, x.bytes), 0) * CK_PEAK_FACTOR) / 1024 / 1024),
+      };
+    });
+  const groups = [];
+  for (const w of weeks) {
+    let g = groups.find((x) => x.name === w.group);
+    if (!g) { g = { name: w.group, weeks: 0, reports: 0, files: 0 }; groups.push(g); }
+    g.weeks++;
+    g.reports += w.reports;
+    g.files += w.parts.length;
+  }
+  return { weeks, groups };
+}
+
+/**
+ * GET /export/checkup-weekly-zip —— 按孕周分册的检查单合集 ZIP
+ *   ?check=1  轻量预检：只回报分组/册数/体积，不生成任何文件
+ * 不需要 requireAdmin：产出就是用户在应用里本来就能看到的检查单（见文件头鉴权分档）。
+ */
+router.get('/export/checkup-weekly-zip', verifyAuth, async (req, res) => {
+  let tmp = '';
+  let aborted = false;
+  let pendingStream = null;
+  try {
+    const items = _collectCheckupReports();
+    _ckPrepareSizes(items);
+    const plan = _ckWeeklyPlan(items);
+    const totalBytes = plan.weeks.reduce((s, w) => s + w.bytes, 0);
+    const totalFiles = plan.weeks.reduce((s, w) => s + w.parts.length, 0);
+    const overLimit = totalBytes > CK_MAX_ZIP_TOTAL;
+
+    if (req.query.check === '1') {
+      return res.json({
+        code: 0,
+        data: {
+          count: items.length,
+          pdf_count: items.filter((i) => i._isPdf).length,
+          image_count: items.filter((i) => !i._isPdf).length,
+          total_bytes: totalBytes,
+          total_files: totalFiles,
+          over_limit: overLimit,
+          weeks: plan.weeks.map((w) => ({
+            week: w.week, group: w.group, reports: w.reports,
+            parts: w.parts.length, src_bytes: w.bytes, est_peak_mb: w.est_peak_mb,
+          })),
+          groups: plan.groups,
+        },
+        message: 'success',
+      });
+    }
+    if (!items.length) return res.json({ code: 1001, data: null, message: '还没有上传检查单，先去产检页上传几份再导出' });
+    if (overLimit) {
+      return res.json({
+        code: 1001, data: null,
+        message: `检查单合计约 ${(totalBytes / 1024 / 1024).toFixed(0)} MB，超过单次打包上限，请分批保存或下载原始文件包`,
+      });
+    }
+
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pj-checkup-weekly-'));
+    // 与相册分册同一口径：客户端断开时先关正在写的流、删临时目录，并置 aborted
+    // 让生成循环尽快收手（否则 20 份/15 册会在没人下载的情况下白跑完）。
+    const cleanup = () => {
+      if (!res.writableFinished) aborted = true;
+      if (pendingStream) {
+        try { pendingStream.destroy(); } catch (e) { /* ignore */ }
+        pendingStream = null;
+      }
+      try { if (tmp) fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { /* ignore */ }
+    };
+    res.on('close', cleanup);
+
+    const filename = `孕程记_检查单合集_按孕周分册_${config.localToday()}.zip`;
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition',
+      `attachment; filename="pregnancyjournal-checkup-weekly-${config.localToday()}.zip"; filename*=UTF-8''${encodeURIComponent(filename)}`);
+
+    const archive = archiver('zip', { zlib: { level: 6 } });
+    archive.on('warning', (e) => log.warn('检查单按孕周分册', `打包警告：${e.message}`));
+    archive.on('error', (e) => {
+      log.error('检查单按孕周分册', '打包失败', { error: e.message });
+      if (!res.headersSent) res.status(500).json({ code: 1001, data: null, message: e.message });
+      else res.destroy(e);
+    });
+    archive.pipe(res);
+
+    const font = findChineseFont();
+    const cell = (s) => String(s == null ? '' : s).replace(/[\r\n\t]/g, ' ').slice(0, 200);
+    const lines = ['序号\t归档路径\t孕周\t份数\t原件字节\t并入PDF原页\t降级\t说明'];
+    let seq = 0, made = 0;
+    for (const w of plan.weeks) {
+      const base = w.week === null ? '未标注孕周' : `第 ${_p2(w.week)} 周`;
+      for (let i = 0; i < w.parts.length; i++) {
+        if (aborted) {
+          log.warn('检查单按孕周分册', '客户端已断开，停止生成剩余分册');
+          try { archive.abort(); } catch (e) { /* ignore */ }
+          return;
+        }
+        const part = w.parts[i];
+        const bookName = `${base}${i ? ` (${i + 1})` : ''}.pdf`;
+        const tmpFile = path.join(tmp, `book-${++seq}.pdf`);
+        const ws = fs.createWriteStream(tmpFile);
+        pendingStream = ws;
+        const onePlan = await _ckPlanBook(part.items, { bookTitle: `孕程记 · 检查单合集 · ${base}` });
+        const { buf: baseBuf } = await _buildCheckupBasePdf(part.items, font, onePlan);
+        const { merged, failed } = await _mergeCheckupParts(baseBuf, part.items, onePlan, { outStream: ws });
+        pendingStream = null;
+        const name = `${w.group}/${bookName}`;
+        // 册内已含压缩过的 PDF 原件 / JPEG，再压缩只会白烧 CPU ⇒ store。
+        archive.file(tmpFile, { name, store: true });   // 流式只读，不把全部周册握在内存里
+        lines.push([seq, cell(name), cell(base), part.items.length, part.bytes,
+          merged, failed, i ? `该周超过 ${Math.round(CK_WEEK_BYTES_LIMIT / 1024 / 1024)}MB，自动拆为第 ${i + 1} 册` : ''].join('\t'));
+        made++;
+      }
+    }
+    lines.push('');
+    lines.push(`共 ${plan.weeks.length} 个孕周 / ${plan.groups.length} 个分组 / ${made} 本册；每 ${WEEKS_PER_GROUP} 孕周一组（28 天），不是日历月。`);
+    lines.push('每册是独立的完整合集（封面 + 目录 + 报告页），目录页码按本册单独编号。');
+    lines.push('服务端逐册归档、不合成整本 PDF；如需单文件合集，请用旧版「检查单合集」导出或桌面端 PDF 工具自行合并。');
+    archive.append(Buffer.from('\uFEFF' + lines.join('\r\n'), 'utf8'), { name: '清单.txt' });
+    await archive.finalize();
+    log.api('检查单按孕周分册', '成功', { weeks: plan.weeks.length, files: made, total_bytes: totalBytes });
+  } catch (error) {
+    if (pendingStream) { try { pendingStream.destroy(); } catch (e) { /* ignore */ } }
+    if (aborted) {
+      // 客户端断开不是导出失败
+      log.warn('检查单按孕周分册', '客户端已断开，停止生成剩余分册');
+      return;   // 别把 EPIPE 记成产品错误
+    }
+    log.error('检查单按孕周分册', '失败', { error: error.message });
+    if (!res.headersSent) {
+      if (tmp) { try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { /* ignore */ } }
+      res.json({ code: 1001, data: null, message: error.message });
+    } else res.destroy(error);
   }
 });
 
@@ -3070,3 +4446,24 @@ router.get('/export/checkup-reports-zip', verifyAuth, async (req, res) => {
     if (!res.headersSent) res.json({ code: 1001, data: null, message: error.message });
   }
 });
+
+// ⚠️ 导出必须放在文件末尾：本文件有 20 条路由，中途导出虽然在语法上没错
+//    （导出的是同一个 router 引用），但会让后来的人在「导出点之后」新增路由时
+//    误以为已经接不上，也让「这个模块到底挂了哪些路由」无法一眼看全。
+module.exports = router;
+
+/**
+ * 相册缩略图/封面在备份里的归属目录：视频 → media（与视频本体同目录），
+ * 其余 → album（与照片本体同目录）。
+ * 🔴 2026-12-08 数据层排查：原来无条件放 album，恢复后视频封面被写进 PHOTOS_DIR、
+ *    thumbnail_path 也指过去 ⇒ 每做一次「备份→恢复」就重新制造一次路径漂移
+ *    （视频在 media/、封面在 photos/，还留下 5 份重复文件）。
+ */
+function thumbBucketFor(photo) {
+  return photo && photo.media_type === 'video' ? 'media' : 'album';
+}
+// 供套件断言这条分流规则（不改变路由行为）
+router._thumbBucketFor = thumbBucketFor;
+
+
+

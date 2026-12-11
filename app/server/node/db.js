@@ -30,6 +30,8 @@ let _txDepth = 0;
 // 上一轮写盘失败），靠它重试。两道闸共用 saveDbAsync 的互斥与 _writeSeq 机制。
 let _dirty = false;
 let _flushScheduled = false;
+// 退避重试的定时器句柄（同一时刻只允许一个，防止多处插队把退避废掉）
+let _retryTimer = null;
 /**
  * 业务写入计数（run 成功后 +1）。
  *
@@ -45,11 +47,27 @@ let _writeCount = 0;
 // 最近一次落盘失败。原来只 console.error —— 数据目录运行期消失后每次落盘都静默失败，
 // 接口照常报成功，排查只能靠翻控制台。现在记下来并经 /api/health 暴露。
 let _lastSaveError = null;
+// 连续落盘失败次数 —— 用于失败退避（见 _flushOnce）。
+// 磁盘满时如果每 5ms 重试一次，会不停写 error 日志，而日志就在同一块盘上：
+// 越写越满、直到把进程拖死。失败必须退避，不能拿"快照过期"的节奏去重试故障。
+let _saveFailStreak = 0;
+// 磁盘剩余空间不足的标志（落盘前预检）。落盘失败后才告警太晚 —— 那一刻写入已经丢了，
+// 只能在接口报成功之后靠 health 补救；提前示警能让用户先去清空间。
+let _diskLow = false;
+let _diskFreeBytes = null;
+const DISK_MIN_BYTES = 10 * 1024 * 1024; // 至少 10MB 余量
 // 启动自检结果：ok=false 表示库不可用（损坏且无备份可用）；recovered_from 表示已回退到备份
 let _dbHealth = { ok: true, reason: null, preserved_path: null, recovered_from: null };
 // 外键强制是否可用：只有当 checkup_id 那三张错误外键被修掉之后才允许打开。
 // 修不掉就把外键强制关掉（退回老行为），绝不能因此让「产检报告上传」失效。
 let _fkEnforceAllowed = true;
+
+// 数据库结构版本（SQLite 原生 `PRAGMA user_version`，存在文件头、不占表）。
+// 为什么需要：migrateDb 只按「列在不在」判断，回答不了「这个库是哪一代」，
+// 也无法识别**降级安装**（拿新版本的库去跑更老的应用）—— 前者让迁移无法证明完整，
+// 后者可能让旧代码写坏新结构。规则：**只在迁移全部成功时**才写新版本；
+// 失败就保持旧值，下次启动重试（迁移本身幂等）。
+const SCHEMA_VERSION = 1;
 
 const SCHEMA = `
 PRAGMA journal_mode=WAL;
@@ -65,6 +83,10 @@ CREATE TABLE IF NOT EXISTS pregnancy (
   due_date TEXT NOT NULL,
   is_active INTEGER NOT NULL DEFAULT 1,
   baby_name TEXT,
+  -- 分娩信息（2026-12-11 月子模块）：分娩前两列都是 NULL。
+  -- 「产后第几天」= 本地日历天差 + 1，唯一计算出处是 routes/postpartum.js 的 countdown()。
+  delivery_date TEXT,
+  delivery_type TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -238,7 +260,9 @@ CREATE TABLE IF NOT EXISTS pregnancy_photo (
   file_path TEXT NOT NULL,
   thumbnail_path TEXT,
   note TEXT,
+  tags TEXT,
   media_type TEXT DEFAULT 'photo',
+  is_cover INTEGER DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   FOREIGN KEY (pregnancy_id) REFERENCES pregnancy(id) ON DELETE CASCADE
@@ -418,6 +442,28 @@ CREATE TABLE IF NOT EXISTS push_log (
   channel TEXT DEFAULT 'wecom'
 );
 
+-- 月子期每日恢复记录（产后 42 天专用，2026-12-11）。
+-- 与 daily_record 分表而不是加列：月子记录的生命周期、统计口径、页面都独立，
+-- 混进日常记录会让「孕期体重曲线」把产后数据也画进去。
+-- (pregnancy_id, record_date) 唯一 —— 同一天重复保存必须覆盖，不能长出第二条。
+CREATE TABLE IF NOT EXISTS postpartum_record (
+  id TEXT PRIMARY KEY,
+  pregnancy_id TEXT NOT NULL,
+  record_date TEXT NOT NULL,
+  lochia_amount TEXT,
+  lochia_color TEXT,
+  wound_pain INTEGER,
+  breast_condition TEXT,
+  body_temperature REAL,
+  weight REAL,
+  sleep_hours REAL,
+  mood INTEGER,
+  note TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (pregnancy_id) REFERENCES pregnancy(id) ON DELETE CASCADE
+);
+
 -- ============ 索引 ============
 -- 此前一条索引都没有：热查询全部走全表扫描，记录攒到几百上千行后明显变慢。
 -- 覆盖列表/详情/看板最常用的「按孕期 + 日期」「按父记录 id」两类过滤。
@@ -441,6 +487,8 @@ CREATE INDEX IF NOT EXISTS idx_fetal_movement_session ON fetal_movement (session
 CREATE INDEX IF NOT EXISTS idx_reminder_preg_date ON reminder (pregnancy_id, trigger_date);
 CREATE INDEX IF NOT EXISTS idx_checklist_preg ON checklist (pregnancy_id);
 CREATE INDEX IF NOT EXISTS idx_push_log_created ON push_log (created_at);
+-- 月子记录：一天一条（upsert 依赖它兜底，避免并发双击插出两行）
+CREATE UNIQUE INDEX IF NOT EXISTS idx_postpartum_record_preg_date ON postpartum_record (pregnancy_id, record_date);
 `;
 
 function getDb() {
@@ -631,6 +679,12 @@ function migrateDb() {
     reminder: {
       priority: "medium",          // dashboard 提醒事件优先级（HIGH/MEDIUM/LOW）
     },
+    pregnancy: {
+      // 2026-12-11 月子模块：分娩日期 / 分娩方式。老库由这里补列，
+      // 新库在 SCHEMA 里已声明（类型按声明取 TEXT，别改成一律 TEXT 之外的写法）。
+      delivery_date: null,
+      delivery_type: null,
+    },
     daily_record: {
       waist: null,                 // 腰围记录（v0.0.28 新增）
       bust: null,                  // 胸围（v0.0.29 新增，与 waist/hip 合称三围）
@@ -641,9 +695,19 @@ function migrateDb() {
       payload: null,               // 推送正文（重试时原样重发，v0.0.28 新增）
       channel: 'wecom',            // 推送渠道 wecom/feishu（v0.0.28 新增；老记录归为企业微信）
     },
+    pregnancy_photo: {
+      // 相册自定义标签（2026-12-11 用户反馈后新增）：逗号连接的文本，空值 NULL。
+      // 归一/拆分口径只在 services/photo-tags.js 一处，别在路由里再写一份。
+      tags: null,
+      // 纪念相册封面（2026-12-11 新增）：1 = 用户指定的封面照片，同一孕期最多一张。
+      // 互斥由 PUT /photos/:id 保证（设 1 时先把同孕期其它记录清 0），
+      // 导出 PDF 时封面页用它，没设就保持原来的纯文字封面。
+      is_cover: 0,
+    },
   };
 
   let migrated = 0;
+  let failed = 0;
   for (const [table, cols] of Object.entries(tableCols)) {
     try {
       const existing = queryAll(`PRAGMA table_info(${table})`);
@@ -660,11 +724,15 @@ function migrateDb() {
             migrated++;
             log.migrate(`添加列 ${col} → ${table}`);
           } catch (e) {
+            // ⚠️ 失败必须计数并向上暴露：原来只打日志，随后照样写 user_version，
+            // 于是「迁移没做完」被记成「已是最新结构」，下次启动不再重试。
+            failed++;
             log.error(`迁移失败 ${table}.${col}: ${e.message}`);
           }
         }
       }
     } catch (e) {
+      failed++;
       log.error(`迁移检查表 ${table} 失败: ${e.message}`);
     }
   }
@@ -674,14 +742,32 @@ function migrateDb() {
     db.run(`UPDATE app_config SET updated_at = ? WHERE updated_at IS NULL`, [now]);
   } catch (e) {}
   if (migrated > 0) {
-    log.migrate(`完成: 共迁移 ${migrated} 个字段`);
+    log.migrate(`完成: 共迁移 ${migrated} 个字段${failed ? `，失败 ${failed} 项` : ''}`);
   } else {
-    log.db('无需迁移');
+    log.db(failed ? `无需迁移，但有 ${failed} 项检查失败` : '无需迁移');
   }
+  return { migrated, failed };
 }
 
 /** 执行建表语句 + 结构迁移。initDb 与 reloadFromFile 共用（两条语句都幂等）。 */
 function applySchemaAndMigrate() {
+  // 先读库 structures 版本（SQLite 原生，存在文件头，损坏库可能读不出 → 当作 0）。
+  let libVersion = 0;
+  try {
+    const v = db.exec('PRAGMA user_version');
+    libVersion = (v[0] && v[0].values[0][0]) || 0;
+  } catch (e) {
+    log.warn('数据库', `读取结构版本失败（按 0 处理）: ${e.message}`);
+  }
+  // 降级安装：库比应用新。旧代码不认识新列，继续写入可能让新数据回退，
+  // 所以明确标记「未就绪」而不是装作正常；但不阻断启动 —— 用户还要进来导出/恢复。
+  if (libVersion > SCHEMA_VERSION) {
+    const msg = `数据库结构版本 ${libVersion} 高于当前应用支持的 ${SCHEMA_VERSION}（疑似用更老的应用打开新库）`;
+    log.error('数据库', `${msg} —— 请勿继续录入，先升级到匹配的应用版本，或用升级前备份恢复`);
+    _dbHealth.ok = false;
+    if (!_dbHealth.reason) _dbHealth.reason = msg;
+  }
+
   // ⚠️ 必须在「执行 SCHEMA（含 PRAGMA foreign_keys=ON）」之前做：
   //    此刻连接级外键开关还是默认的 OFF，重建表不会被任何外键约束干扰。
   //    全新库里这三张表还不存在 ⇒ 直接跳过，由下面的 SCHEMA 建成干净定义。
@@ -722,7 +808,24 @@ function applySchemaAndMigrate() {
   if (!_fkEnforceAllowed) {
     try { db.run('PRAGMA foreign_keys = 0'); log.warn('数据库', '外键强制已关闭（checkup_id 外键修复未成功）'); } catch (e) { /* ignore */ }
   }
-  migrateDb();
+
+  const mig = migrateDb();
+  if (mig.failed > 0) {
+    // 迁移没做完：**绝不写新版本号**。保持旧值，下次启动会重试（ADD COLUMN 幂等），
+    // 否则「半迁移」会被永久记成「已是最新」，再也不会自愈。
+    const msg = `结构迁移有 ${mig.failed} 项失败（已迁移 ${mig.migrated} 项）`;
+    log.error('数据库', `${msg} —— 结构可能不完整，请查看 info.log 并按需用备份恢复`);
+    _dbHealth.ok = false;
+    if (!_dbHealth.reason) _dbHealth.reason = msg;
+  } else if (libVersion < SCHEMA_VERSION) {
+    try {
+      db.run(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+      log.migrate(`结构版本 ${libVersion} → ${SCHEMA_VERSION}`);
+    } catch (e) {
+      // 写版本失败不致命（迁移已成功、数据正确），但要让排查看得到
+      log.error('数据库', `写入结构版本失败: ${e.message}`);
+    }
+  }
 }
 
 /**
@@ -792,7 +895,11 @@ function _probeDbFile(buffer) {
   }
 }
 
-/** 找出最近的整库备份 backup_*.db（由 POST /export/backup-db 写出），供启动自检兜底。 */
+/**
+ * 找出最近的整库备份，供启动自检兜底。
+ * 认三类：用户手动备份 `backup_*`、每日自动备份 `auto-*`、升级前快照 `pre-upgrade-*`。
+ * ⚠️ 只认 backup_ 时，自动备份等于白做 —— 损坏恢复会报「没有可用备份」。
+ */
 function _newestDbBackup() {
   const dirs = [path.join(config.DATA_DIR || '', 'backups'), config.BACKUPS_DIR];
   const found = [];
@@ -801,7 +908,7 @@ function _newestDbBackup() {
     let names = [];
     try { names = fs.readdirSync(base); } catch (e) { continue; }
     for (const n of names) {
-      if (!/^backup_.*\.db$/i.test(n)) continue;
+      if (!/^(backup_|auto-|pre-upgrade-|pre_restore_).*\.db$/i.test(n)) continue;
       const fp = path.join(base, n);
       try {
         const st = fs.statSync(fp);
@@ -809,8 +916,74 @@ function _newestDbBackup() {
       } catch (e) { /* 单个文件读不到就跳过 */ }
     }
   }
+  // 按时间倒序，**逐个探活**，返回第一个真正可用的。
+  // 原来只取 found[0]：最新那份若恰好是复制中断的半截文件，就会直接判「没有可用备份」
+  // 并以空库启动 —— 而更早那份明明还能用。
   found.sort((a, b) => b.mtime - a.mtime);
-  return found[0] || null;
+  for (const f of found) {
+    try {
+      const err = _probeDbFile(fs.readFileSync(f.path));
+      if (!err) return f;
+      log.warn('数据库', `备份不可用，继续找更早的: ${f.path}（${err}）`);
+    } catch (e) {
+      log.warn('数据库', `备份读取失败，跳过: ${f.path}（${e.message}）`);
+    }
+  }
+  return null;
+}
+
+/**
+ * 每日自动整库备份 —— 用户从不手动备份时的最后一道回退。
+ *
+ * 【为什么需要】损坏自检会回退到「最近的备份」，但本项目此前只有用户手动
+ * `POST /export/backup-db` 才产生 `backup_*.db`。也就是说：**从没点过备份的用户，
+ * 一旦库损坏就是空库启动**（原文件虽保全，但普通用户不会手工抢救）。
+ *
+ * 【口径】
+ *   · 每天最多一份 `auto-YYYY-MM-DD.db`，存在即跳过（幂等）；
+ *   · 先 saveDb() 保证磁盘快照是最新的，再复制；复制后再 fsync；
+ *   · 只保留最近 7 份，只清自己生成的 `auto-*`，**不碰**用户手动备份；
+ *   · 任何失败都只告警，绝不影响业务（备份是兜底，不是主路径）。
+ */
+function runAutoBackup() {
+  if (!db || _dbLocked || _savingDb || _savingDbAsync || _txDepth > 0) return false;
+  try {
+    const dir = config.BACKUPS_DIR;
+    if (!dir) return false;
+    fs.mkdirSync(dir, { recursive: true });
+    const d = new Date();
+    const p2 = (n) => String(n).padStart(2, '0');
+    const day = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+    const dest = path.join(dir, `auto-${day}.db`);
+    if (fs.existsSync(dest) && fs.statSync(dest).size > 0) return false; // 今天已备过
+
+    saveDb(); // 同步落盘，确保复制到的是最新快照
+    if (_lastSaveError) {
+      log.warn('数据库', `自动备份跳过：落盘失败（${_lastSaveError.message}）`);
+      return false;
+    }
+    fs.copyFileSync(config.DATABASE_PATH, dest);
+    try { _fsyncPathSync(dest); } catch (e) { /* 快照刷盘失败不致命，下次会覆盖 */ }
+    try { fs.chmodSync(dest, 0o600); } catch (e) { /* 备份同样含健康数据，权限尽力收紧 */ }
+    // 复制也可能被磁盘满截断：坏快照留着会占位，还可能被启动回退选中（现在虽会跳过，但没必要留）
+    const bakErr = _probeDbFile(fs.readFileSync(dest));
+    if (bakErr) {
+      try { fs.unlinkSync(dest); } catch (e) { /* 删不掉也比留着坏文件强 */ }
+      log.error('数据库', `每日自动备份校验失败，已删除坏文件: ${bakErr}`);
+      return false;
+    }
+    log.db(`每日自动备份完成: ${dest}`);
+
+    // 只保留最近 7 份 auto-*（按文件名排序 = 按日期排序）
+    const olds = fs.readdirSync(dir).filter((n) => /^auto-\d{4}-\d{2}-\d{2}\.db$/.test(n)).sort();
+    for (const n of olds.slice(0, Math.max(0, olds.length - 7))) {
+      try { fs.unlinkSync(path.join(dir, n)); } catch (_) { /* 删不掉就留着 */ }
+    }
+    return true;
+  } catch (e) {
+    log.warn('数据库', `每日自动备份失败（不影响使用）: ${e.message}`);
+    return false;
+  }
 }
 
 async function initDb() {
@@ -822,6 +995,29 @@ async function initDb() {
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
+
+  // 清理上次崩溃/断电残留的临时落盘文件：它们永远不该被读，只会占空间。
+  // 只删这两个精确后缀，绝不碰库文件本身或备份。
+  for (const suffix of ['.tmp', '.tmp-async']) {
+    const p = dbPath + suffix;
+    try {
+      if (fs.existsSync(p)) { fs.unlinkSync(p); log.db(`已清理残留临时文件: ${p}`); }
+    } catch (e) { log.warn('数据库', `清理残留临时文件失败: ${p}（${e.message}）`); }
+  }
+
+  // 清理上传临时目录：成功上传的文件都会被 rename 走，留在 .upload-tmp 的只可能是
+  // 中断/异常残留（含隐私照片、且默认 644）。只认这个专用目录，
+  // **绝不动历史 `uploads/`** —— 那里可能还有老版本的用户数据。
+  try {
+    const upTmp = path.join(config.DATA_DIR || '', '.upload-tmp');
+    if (config.DATA_DIR && fs.existsSync(upTmp)) {
+      let n = 0;
+      for (const f of fs.readdirSync(upTmp)) {
+        try { fs.unlinkSync(path.join(upTmp, f)); n++; } catch (e) { /* 单个删不掉就跳过 */ }
+      }
+      if (n > 0) log.db(`已清理上传临时文件 ${n} 个`);
+    }
+  } catch (e) { log.warn('数据库', `清理上传临时目录失败: ${e.message}`); }
 
   const dbExists = fs.existsSync(dbPath);
   log.db(`数据库${dbExists ? '已存在' : '新建'}: ${dbPath}`);
@@ -910,6 +1106,8 @@ async function initDb() {
   // 历史媒体补齐：HEIC 转 JPEG（浏览器解不开 HEIC）+ 给老照片补缩略图（异步、幂等、失败不影响启动）
   try { require('./services/media-backfill').startMediaBackfill(module.exports); } catch (e) { log.warn('媒体补齐', e.message); }
   saveDb();
+  // 每日自动备份：库不健康时**不备** —— 否则会把空库/坏库覆盖成「今天的备份」。
+  if (_dbHealth.ok) runAutoBackup();
   if (_dbHealth.ok) {
     log.db('数据库就绪');
   } else {
@@ -922,6 +1120,8 @@ async function initDb() {
   // 兜底定时落盘：正常情况下写入已由 markDirty 的合并落盘即时写出（见 _flushOnce），
   // 这里兜住被跳过的场景（事务中、恢复期、写盘进行中、上一轮写盘失败）。
   setInterval(() => { saveDbAsync().catch((e) => console.error('[db] 定时落盘失败:', e.message)); }, 30000);
+  // 跨天仍不重启也要有当天备份：每 6 小时检查一次（runAutoBackup 自己幂等）。
+  setInterval(() => { if (_dbHealth.ok) runAutoBackup(); }, 6 * 60 * 60 * 1000);
 }
 
 /**
@@ -942,8 +1142,60 @@ function _reapplyConnectionPragmas() {
   } catch (e) { /* 连接刚重建，失败不影响落盘 */ }
 }
 
+/**
+ * 把文件内容真正刷到磁盘。
+ * ⚠️ `fs.writeFileSync` 只把数据交给内核缓存就返回 —— 断电/内核崩溃时，
+ * 「接口已报成功」的那次写入可能根本没落到盘上。用户数据大于天，库文件必须 fsync。
+ * 代价是每次落盘多一次磁盘同步（NAS 上几毫秒）；当前已是「一批写合并一次落盘」，可接受。
+ */
+function _fsyncPathSync(p) {
+  let fd;
+  try {
+    fd = fs.openSync(p, 'r+');
+    fs.fsyncSync(fd);
+  } finally {
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch (_) { /* ignore */ } }
+  }
+}
+
+/** 目录项也要刷（rename 只是改了目录项，断电可能丢）。Windows 不支持对目录 fsync，忽略。 */
+function _fsyncDirSync(dir) {
+  let fd;
+  try {
+    fd = fs.openSync(dir, 'r');
+    fs.fsyncSync(fd);
+  } catch (e) {
+    /* Linux 之外的平台通常 EPERM/EISDIR：目录 fsync 不是所有平台都支持，忽略 */
+  } finally {
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch (_) { /* ignore */ } }
+  }
+}
+
+/** 落盘前预检剩余空间：不足只**告警**，不影响本次尝试（写失败还有 _lastSaveError 兜底）。 */
+function _checkDiskSpace() {
+  try {
+    const st = fs.statfsSync(path.dirname(config.DATABASE_PATH));
+    const free = Number(st.bavail) * Number(st.bsize);
+    _diskFreeBytes = free;
+    let need = DISK_MIN_BYTES;
+    try { need = Math.max(need, fs.statSync(config.DATABASE_PATH).size * 2 + 5 * 1024 * 1024); } catch (e) { /* 库还不存在 */ }
+    const low = free < need;
+    if (low && !_diskLow) {
+      log.warn('数据库', `磁盘剩余空间不足（${Math.round(free / 1024 / 1024)}MB，建议至少 ${Math.round(need / 1024 / 1024)}MB）—— 落盘可能失败`);
+    } else if (!low && _diskLow) {
+      log.db('磁盘空间已恢复充足');
+    }
+    _diskLow = low;
+  } catch (e) {
+    // 平台不支持 statfs 时静默：预检是锦上添花，不能让它在老文件系统上反噬落盘
+    _diskFreeBytes = null;
+    _diskLow = false;
+  }
+}
+
 function saveDb() {
   if (!db) return;
+  _checkDiskSpace();
   // 恢复等批量操作期间跳过自动保存，避免写入半完成状态
   // ⚠️ 这里**只看 _savingDb（同步路径）**，绝不能把 _savingDbAsync 也算进来：
   // 异步定时器在 await 写盘期间会让出事件循环，那段窗口里业务调用 saveDb()
@@ -963,12 +1215,22 @@ function saveDb() {
     const buffer = Buffer.from(data);
     const tmpPath = config.DATABASE_PATH + '.tmp';
     fs.writeFileSync(tmpPath, buffer);
+    _fsyncPathSync(tmpPath);          // 内容必须先落盘，再换名（否则断电得到 0 字节新库）
     fs.renameSync(tmpPath, config.DATABASE_PATH);
+    _fsyncDirSync(path.dirname(config.DATABASE_PATH)); // rename 改的是目录项，也要刷
+    // 库里有孕期健康数据：只给应用运行用户读写（Linux 生效；Windows 上静默无害）。
+    // 注意 chmod 必须在 rename 之后 —— rename 保留的是 tmp 的权限（默认 644）。
+    try { fs.chmodSync(config.DATABASE_PATH, 0o600); } catch (e) { /* 权限收紧失败不阻断落盘 */ }
     _writeSeq += 1; // 落盘成功才计数：异步那轮靠它判断自己的快照是不是已经过期
     _lastSaveError = null;
+    _saveFailStreak = 0;
   } catch (e) {
     // ⚠️ 原来只 console.error：数据目录运行期消失后，之后每次落盘都静默失败，
     // 接口照常报成功，用户以为记上了。现在写进错误日志，并经 /api/health 暴露。
+    // 🔴 失败次数必须在这里也 +1：退避时长是按 `_saveFailStreak` 算的，而同步路径
+    //    （备份/恢复前的 saveDb()、30 秒定时器兜底）失败时原来不计账 ⇒ 计数永远停在
+    //    上一次异步失败的数值上，退避就卡在 10s 不再增长（真机实测 5→10→10→10→10）。
+    _saveFailStreak += 1;
     _lastSaveError = { at: new Date().toISOString(), message: e.message };
     try { log.error('数据库', `落盘失败（数据可能丢失）: ${e.message}`, { path: config.DATABASE_PATH }); } catch (_) { /* 日志不反噬业务 */ }
     console.error('Failed to save DB:', e.message);
@@ -993,6 +1255,7 @@ function saveDb() {
  */
 async function saveDbAsync() {
   if (!db) return false;
+  _checkDiskSpace();
   // 三个条件都要看：批量操作期间不写、业务正在同步写时不抢、自己上一轮还没写完
   if (_savingDb || _savingDbAsync || _dbLocked) return false;
   // 事务期间同样不能导出（export() 会回滚未提交事务），见 saveDb 的说明
@@ -1011,6 +1274,9 @@ async function saveDbAsync() {
     // 两份都是完整的整库快照，谁后 rename 谁生效，不会写出半个库。
     const tmpPath = config.DATABASE_PATH + '.tmp-async';
     await fs.promises.writeFile(tmpPath, buffer);
+    // 异步路径同样要 fsync：writeFile 只进内核缓存，断电会丢
+    const fh = await fs.promises.open(tmpPath, 'r+');
+    try { await fh.sync(); } finally { await fh.close(); }
     // ⚠️ 写盘期间业务可能已经同步落盘了更新的数据（备份/导出就是「先 saveDb() 再拷库文件」）。
     // 这时候再 rename 就会把旧快照盖回去，那次同步落盘等于白写 —— 数据静默回退，
     // 而接口照样报成功。发现序号变了就放弃本轮，等下一个 30 秒再写。
@@ -1022,10 +1288,14 @@ async function saveDbAsync() {
       return false;
     }
     await fs.promises.rename(tmpPath, config.DATABASE_PATH);
+    _fsyncDirSync(path.dirname(config.DATABASE_PATH));
+    try { fs.chmodSync(config.DATABASE_PATH, 0o600); } catch (e) { /* 同上 */ }
     _writeSeq += 1;
     _lastSaveError = null;
+    _saveFailStreak = 0;
     return true;
   } catch (e) {
+    _saveFailStreak += 1;
     _lastSaveError = { at: new Date().toISOString(), message: e.message };
     try { log.error('数据库', `定时落盘失败（数据可能丢失）: ${e.message}`, { path: config.DATABASE_PATH }); } catch (_) { /* ignore */ }
     console.error('Failed to save DB (async):', e.message);
@@ -1050,17 +1320,31 @@ async function saveDbAsync() {
  *   又带回来（见 saveDbAsync 的注释）。异步路径已经够快，且真正保证了
  *   "接口返回前数据已在盘上"（setImmediate 在响应写出之前就会执行）。
  */
+/** 排一次合并落盘。delay<=0 走 setImmediate（同一事件循环批次内尽快），否则走退避定时器 */
+function _scheduleFlush(delay) {
+  if (_flushScheduled) return;
+  _flushScheduled = true;
+  if (!(delay > 0)) {
+    setImmediate(_flushOnce);
+    return;
+  }
+  _retryTimer = setTimeout(_flushOnce, delay);
+  // 退避定时器不该拖住进程退出（退出前 flushAndExit 会自己同步落盘一次）
+  if (_retryTimer && typeof _retryTimer.unref === 'function') _retryTimer.unref();
+}
+
 function markDirty() {
   // 批量操作期间（migrateDb / 备份 / 恢复）不登记 —— 那批写完会自己统一 saveDb()，
   // 否则一次老库升级会触发 N 次落盘，把启动时间拖长。
   if (_dbLocked) return;
   _dirty = true;
-  if (_flushScheduled) return; // 已排过就不再排：同一批写只需要一次
-  _flushScheduled = true;
-  setImmediate(_flushOnce);
+  // 已有排程（含正在退避的重试）就交给它，别在这里插队：
+  // 磁盘满时每次业务写都插一次队，等于把退避彻底废掉，退回"每 5ms 一条 error 日志"。
+  if (_flushScheduled) return;
+  _scheduleFlush(0);
 }
 
-/** 合并落盘的实际执行体（由 setImmediate 调度，也由 30 秒定时器间接兜底） */
+/** 合并落盘的实际执行体（由 _scheduleFlush 调度，也由 30 秒定时器间接兜底） */
 function _flushOnce() {
   _flushScheduled = false;
   if (!_dirty) return;
@@ -1071,18 +1355,27 @@ function _flushOnce() {
   // ⚠️ 绝不能在这些分支里把 _dirty 清掉：那会让这批写入重新回到"最多等 30 秒"。
   if (_txDepth > 0 || _savingDb || _savingDbAsync || _dbLocked) {
     // 🔴 实验：写盘进行中时尽快再排一次（负向对照暴露的缺陷）
-    if (_savingDb || _savingDbAsync) {
-      _flushScheduled = true;
-      setTimeout(_flushOnce, 5);
-    }
+    if (_savingDb || _savingDbAsync) _scheduleFlush(5);
     return;
   }
   saveDbAsync()
     .then((wrote) => {
       if (wrote) { _dirty = false; return; }
       if (_dirty && !_flushScheduled) {
-        _flushScheduled = true;
-        setTimeout(_flushOnce, 5);
+        // 🔴 两种情况必须分开：
+        //   · 只是「快照过期」（写盘期间又有人写）⇒ 立即重取，5ms 是对的；
+        //   · 落盘失败（磁盘满 / 权限 / IO 错）⇒ **指数退避** 5s→10s→20s→30s。
+        //   失败也按 5ms 重试的话，磁盘满时会每 5ms 写一条 error 日志 ——
+        //   日志就在同一块盘上，等于自己加速把盘写满，最后整个进程卡死。
+        //
+        // 🔴 真机实测（ulimit -f 造 EFBIG）：退避原来在 10s 平台化，永远到不了 20/30s。
+        //   根因不在这一行公式，而在 `_saveFailStreak` 只在异步路径计数、同步路径失败
+        //   不计账（见 saveDb 的 catch），计数停在中途 ⇒ 公式再对也长不上去。
+        //   两处都记账后，streak 1/2/3/4+ → 5s/10s/20s/30s。
+        const delay = _lastSaveError
+          ? Math.min(30000, 5000 * Math.pow(2, Math.min(Math.max(_saveFailStreak - 1, 0), 3)))
+          : 5;
+        _scheduleFlush(delay);
       }
     })
     .catch((e) => console.error('[db] 合并落盘失败:', e.message));
@@ -1091,26 +1384,30 @@ function _flushOnce() {
 function queryOne(sql, params = []) {
   const d = getDb();
   const stmt = d.prepare(sql);
-  if (params.length) stmt.bind(params);
-  if (stmt.step()) {
-    const row = stmt.getAsObject();
-    stmt.free();
-    return row;
+  // 🔴 2026-12-11 修（台账 P2-10）：stmt.free() 必须在 finally 里。
+  //    旧实现把 free() 写在两条正常返回路径上，SQL/绑定抛错时 statement 不释放 ——
+  //    sql.js 的 statement 是 WASM 堆上的对象，泄漏是缓慢涨内存，不报错、只在长期
+  //    运行后才表现为「越用越慢、最后 OOM」，比崩溃更难查。
+  try {
+    if (params.length) stmt.bind(params);
+    if (stmt.step()) return stmt.getAsObject();
+    return null;
+  } finally {
+    try { stmt.free(); } catch (e) { /* free 失败不该覆盖真正的错误 */ }
   }
-  stmt.free();
-  return null;
 }
 
 function queryAll(sql, params = []) {
   const d = getDb();
   const stmt = d.prepare(sql);
-  if (params.length) stmt.bind(params);
   const rows = [];
-  while (stmt.step()) {
-    rows.push(stmt.getAsObject());
+  try {
+    if (params.length) stmt.bind(params);
+    while (stmt.step()) rows.push(stmt.getAsObject());
+    return rows;
+  } finally {
+    try { stmt.free(); } catch (e) { /* 同上 */ }
   }
-  stmt.free();
-  return rows;
 }
 
 function run(sql, params = []) {
@@ -1183,8 +1480,24 @@ function inTransaction() { return _txDepth > 0; }
 /** 数据库健康摘要（供 /api/health 与排查使用） */
 function getDbHealth() {
   let fk = null;
-  try { fk = db ? (db.exec('PRAGMA foreign_keys')[0].values[0][0] ? 1 : 0) : null; } catch (e) { /* ignore */ }
-  return { ..._dbHealth, foreign_keys: fk, last_save_error: _lastSaveError };
+  let schemaVersion = null;
+  try {
+    fk = db ? (db.exec('PRAGMA foreign_keys')[0].values[0][0] ? 1 : 0) : null;
+    schemaVersion = db ? ((db.exec('PRAGMA user_version')[0].values[0][0]) || 0) : null;
+  } catch (e) { /* ignore */ }
+  return {
+    ..._dbHealth,
+    schema_version: schemaVersion,
+    schema_version_expected: SCHEMA_VERSION,
+    foreign_keys: fk,
+    last_save_error: _lastSaveError,
+    // 连续落盘失败次数（0=正常）。退避时长由它决定，暴露出来便于区分
+    // 「偶发一次写失败」与「磁盘一直写不进去」——真机排障时要看这个数。
+    save_fail_streak: _saveFailStreak,
+    // 磁盘预检结果：让前端在写入失败**之前**就能提示用户去清空间
+    disk_free_mb: _diskFreeBytes === null ? null : Math.round(_diskFreeBytes / 1024 / 1024),
+    disk_low: _diskLow,
+  };
 }
 
 module.exports = {
@@ -1195,4 +1508,11 @@ module.exports = {
   // ② 将来若有路由想显式声明"这批写很重要，立刻落盘"，不必再自己拼 saveDb。
   markDirty,
   getDbHealth,
+  // 自动备份：initDb 会自己调用；导出是为了护栏能单独验证「幂等 / 保留 7 份 / 不碰手动备份」。
+  runAutoBackup,
+  // 校验一个库文件是否完整可用（null=正常 / 字符串=失败原因）。
+  // 备份、恢复、损坏自检共用同一套判据，避免三个地方各写一套「打开看看」。
+  probeDbFile: _probeDbFile,
+  // 结构版本：护栏用它断言「迁移后确实写进了新版本」，路由/健康检查也用它做展示。
+  SCHEMA_VERSION,
 };
