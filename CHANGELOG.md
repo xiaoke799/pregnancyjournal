@@ -73,6 +73,17 @@
 > 护栏：`probe_long_task_timeouts.js` 之前只断言"心跳之后仍能拿到完整 JSON"，从没断言
 > "心跳会重复"。本次补了 5 条 —— 重复心跳（250ms handler 内 ≥3 次）、反向用例（守卫带 `beat`
 > 只发 1 次）、三处复制调用点逐个 `await`（抽掉一个实测打红）、三码超时提示。
+- **「添加记录 → 日记」不再自己写一套净化**（新增 `utils/diary-html.ts`）：日记页走 DOMPurify 白名单，
+  编辑弹窗却是一段黑名单正则（删 `<script>`、删**带引号**的 `on*`、替换**带引号**的 `javascript:`）
+  —— `<img src=x onerror=…>` 这种无引号写法直接漏过，而日记内容可以来自导入的备份 JSON。
+  现在两处共用同一份白名单实现，`probe_xss_sanitize` 的 11 条真实载荷对这条链路一起生效。
+- **首页「产后第 N 天」与月子页对齐到同一天**（`utils/postpartum.ts` + `views/DashboardView.vue`）：
+  前端原来用 `dayjs().startOf('day').diff(…, 'day')`（浏览器本地零点），后端 `dayDiff()` 是
+  `Date.UTC(y,m,d)` 相减；手机与 NAS 时区不同就会一边第 12 天、一边第 13 天。前端换成与后端逐字
+  等价的 UTC 日历算法，首页再从 `/postpartum/summary` 拿后端那一份 `today` 当基准（拿不到才退回
+  浏览器日期）。
+- **首页心情文案并回收口**（`views/DashboardView.vue`）：原来又抄了一份 `['', '很差', …, '很好']`，
+  与 `utils/format` 的 `MOOD_OPTIONS` 同义重复 —— 将来只改一处就会出现同一格数据两种说法。
 > 护栏（本批）：`probe_boundary_conditions.js` 从 206 条加到 **227 条**，新增一段
 > 「2026-12-11 加固批」逐条对着上面每个修法写断言，且每条都配一条"旧写法已消失"的反向自检
 > —— 光断言新代码在，挡不住把旧代码再加回来。`e2e_restore_partial_fail.js` 加 E15–E17

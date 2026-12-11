@@ -405,5 +405,15 @@ ok(/:maxlength="MAX_TITLE_LEN"/.test(diarySrc) && /MAX_TITLE_LEN = 80/.test(diar
   '标题输入限 80 字（与服务端上限对齐，不静默截断）');
 
 console.log('');
+// ---- 2026-12-11 P3-4：心情文案只有一处真源 ----
+// 首页曾自己抄了一份 `['', '很差', '不好', '一般', '不错', '很好']`，与 utils/format 的
+// MOOD_OPTIONS 同义重复。只改一处就会出现「同一格数据两种说法」，所以钉死它必须走共享函数。
+{
+  const dashSrc = fs.readFileSync(path.join(VIEWS, 'DashboardView.vue'), 'utf-8');
+  ok(/getMoodLabel as moodLabelOf/.test(dashSrc) && /moodLabelOf\(mood\)/.test(dashSrc),
+    '首页心情文案取自 utils/format（getMoodLabel 唯一真源）');
+  ok(!/\['', '很差', '不好', '一般', '不错', '很好'\]/.test(dashSrc),
+    '反例：首页不再私藏一份心情文案数组');
+}
 console.log(`==== 结果：${PASS} 通过 / ${FAIL} 失败 ====`);
 process.exit(FAIL === 0 ? 0 : 1);

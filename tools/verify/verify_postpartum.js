@@ -365,6 +365,25 @@ function localDate(offsetDays = 0) {
     check('首页产后隐藏胎动/宫缩工具排', /v-if="!isPostpartum"/.test(dashSrc));
     check('首页产后隐藏宝宝成长曲线', /fetalCurveData\.length > 0 && !isPostpartum/.test(dashSrc));
     check('首页产后隐藏孕期产检建议', /recommendedTodos\.length > 0 && !isPostpartum/.test(dashSrc));
+
+    // ---- 2026-12-11 P3-7：产后天数的「今天」必须与后端同一天 ----
+    // 后端 dayDiff() 是 Date.UTC(y,m,d) 相减（纯日历数），countdown() 用 config.localToday()。
+    // 前端原来用 dayjs().startOf('day').diff(…, 'day')（浏览器本地零点），
+    // 手机与 NAS 时区不同就会比月子页差一天。这里把两端口径钉死。
+    const utilSrc = fs.readFileSync(path.join(FE, 'utils/postpartum.ts'), 'utf-8');
+    // 先剥注释再判代码：文件头注释里解释旧写法时也写了 `diff(…, 'day')`，
+    // 直接对全文匹配会把说明文字当成代码（本套件第一版就是这么假红的）。
+    const utilCode = utilSrc
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/(^|\s)\/\/[^\n]*/g, '');
+    check('前端产后天数用 UTC 日历数（与后端 dayDiff 同算法）',
+      /Date\.UTC\(/.test(utilCode) && /86400000/.test(utilCode));
+    check('[反例] 前端不再用 dayjs diff(…, \'day\') 算天数', !/\.diff\(/.test(utilCode) && !/startOf\('day'\)/.test(utilCode));
+    check('前端 today 可接受后端那一天（serverToday 形参）', /serverToday\??:/.test(utilSrc));
+    check('首页把后端 today 传进产后天数计算',
+      /postpartumDayIndex\([^)]*serverToday/.test(dashSrc));
+    check('首页从 /postpartum/summary 取 today（而不是浏览器日期）',
+      /postpartumApi\.summary\(/.test(dashSrc) && /serverToday\.value\s*=[^\n]*res\.data\.today/.test(dashSrc));
   }
 
   // ========================================================================

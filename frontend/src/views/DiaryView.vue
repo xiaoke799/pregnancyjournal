@@ -228,7 +228,6 @@ import AppIcon from '@/components/common/AppIcon.vue'
 import StarterKit from '@tiptap/starter-kit'
 import Image from '@tiptap/extension-image'
 import Placeholder from '@tiptap/extension-placeholder'
-import DOMPurify from 'dompurify'
 import { usePregnancyStore } from '@/stores/pregnancy'
 import { diaryApi } from '@/api/diary'
 import client from '@/api/client'
@@ -236,6 +235,7 @@ import { getApiBase } from '@/utils/api-base'
 import dayjs from 'dayjs'
 import { calculateGestationalAge, gestationalAgeOn } from '@/utils/gestational'
 import { getMoodEmoji as moodEmojiOf, getMoodLabel as moodLabelOf, MOOD_OPTIONS as moodOptions, parseServerTime } from '@/utils/format'
+import { sanitizeDiaryHtml, isDiaryHtmlContent } from '@/utils/diary-html'
 
 const pregnancyStore = usePregnancyStore()
 const message = useMessage()
@@ -355,50 +355,20 @@ function escapeHtml(s: string): string {
 }
 
 /**
- * 净化 HTML —— 用 **DOMPurify 白名单**，不要退回正则黑名单。
+ * 净化 HTML —— 实现在 `utils/diary-html.ts`（DOMPurify 白名单，全前端唯一真源）。
  *
- * 🔴 原来的实现是黑名单正则（删 script/style、删带引号的 on* 属性、替换带引号的
+ * 🔴 原来是黑名单正则（删 script/style、删带引号的 on* 属性、替换带引号的
  * javascript:）—— 这类写法必然被绕过，实测即可击穿：
  *   · `<img src=x onerror=alert(1)>`     无引号 → `\son\w+\s*=\s*("[^"]*"|'[^']*')` 不匹配，原样保留
  *   · `<a href=javascript:alert(1)>`      无引号 → 只匹配带引号的，照样保留
  *   · `<svg onload=alert(1)>`、`<iframe srcdoc=…>`、实体编码的 `&#106;avascript:` …
- * 而日记内容**可以来自导入的备份 JSON** ⇒ 别人给一份备份，用户打开日记页就执行脚本
- * （存储型 XSS，能读到整页数据并回传）。黑名单这条路走不通，只能白名单。
+ * 日记内容**可以来自导入的备份 JSON** ⇒ 别人给一份备份，用户打开日记页就执行脚本
+ * （存储型 XSS）。2026-12-11 P3-4 把这段挪进 utils 后，「添加记录」弹窗也用同一份。
  */
-const SANITIZE_TAGS = [
-  'p', 'br', 'strong', 'b', 'em', 'i', 'u', 's', 'del', 'code', 'pre',
-  'blockquote', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
-  'hr', 'a', 'img', 'span', 'div',
-]
-const SANITIZE_ATTR = ['href', 'src', 'alt', 'title', 'class', 'target', 'rel', 'width', 'height']
-
-// 图片一律走服务器 URL，不需要 data: URI。DOMPurify 默认允许 img 的 data:image/*，
-// 而 `data:image/svg+xml,<svg onload=…>` 虽然现代浏览器在 <img> 里不执行脚本，
-// 但留着这种字符串没有任何好处 —— 直接摘掉 src。
-DOMPurify.addHook('afterSanitizeAttributes', (node) => {
-  const el = node as Element
-  if (el.tagName === 'IMG' && /^data:/i.test(el.getAttribute('src') || '')) {
-    el.removeAttribute('src')
-  }
-})
-
-function sanitizeHtml(s: string): string {
-  return DOMPurify.sanitize(s || '', {
-    ALLOWED_TAGS: SANITIZE_TAGS,
-    ALLOWED_ATTR: SANITIZE_ATTR,
-    // 这些即使出现在白名单外也必须删掉；style 留着可做覆盖式钓鱼/偷点击
-    FORBID_TAGS: ['style', 'script', 'iframe', 'object', 'embed', 'form', 'input', 'svg', 'math', 'link', 'meta'],
-    FORBID_ATTR: ['style', 'srcset', 'formaction', 'xlink:href'],
-    ALLOW_DATA_ATTR: false,
-    // 只放行 http(s) 与相对路径，杜绝 data:/blob: 以外的奇怪协议
-    ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):|[^a-z]|[a-z+.-]+(?:[^a-z+.:-]|$))/i,
-  })
-}
+const sanitizeHtml = sanitizeDiaryHtml
 
 /** 判断内容是否为富文本 HTML（旧日记为纯文本） */
-function isHtmlContent(s: string): boolean {
-  return /<[a-z][\s\S]*>/i.test(s || '')
-}
+const isHtmlContent = isDiaryHtmlContent
 
 // ====== 日记图片放大预览（2026-12-11）======
 // 列表里的图是「有图」的存在感尺寸，细节必须能点开看 —— 尤其是宫格缩略会裁边，

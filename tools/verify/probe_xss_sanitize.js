@@ -15,7 +15,11 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.resolve(__dirname, '../..');
+// 2026-12-11 P3-4：净化实现从 DiaryView.vue 抽进了 utils/diary-html.ts（唯一定义），
+// 白名单以它为准；DiaryView 与「添加记录」弹窗都必须走同一份，不许再有第二份实现。
+const IMPL = path.join(ROOT, 'frontend/src/utils/diary-html.ts');
 const VIEW = path.join(ROOT, 'frontend/src/views/DiaryView.vue');
+const DIALOG = path.join(ROOT, 'frontend/src/components/record/AddRecordDialog.vue');
 const FE_MODULES = path.join(ROOT, 'frontend/node_modules');
 
 let pass = 0;
@@ -24,7 +28,9 @@ const ok = (n, e) => { pass++; console.log(`  ✅ ${n}${e ? '  ' + e : ''}`); };
 const ng = (n, e) => { fail++; console.log(`  ❌ ${n}${e ? '  ' + e : ''}`); };
 const assert = (c, n, e) => { c ? ok(n, e) : ng(n, e); };
 
-const src = fs.readFileSync(VIEW, 'utf8');
+const src = fs.readFileSync(IMPL, 'utf8');
+const viewSrc = fs.readFileSync(VIEW, 'utf8');
+const dialogSrc = fs.readFileSync(DIALOG, 'utf8');
 
 // 与源码保持同一份白名单：从 .vue 里提取，套件副本若漂移会被下面的一致性断言抓住
 const mTags = /const SANITIZE_TAGS = \[([\s\S]*?)\]/.exec(src);
@@ -35,7 +41,7 @@ const SRC_ATTR = parseList(mAttr);
 
 console.log('A. 静态：净化必须走白名单库，不许退回正则黑名单');
 {
-  assert(/import DOMPurify from 'dompurify'/.test(src), 'DiaryView 引入 DOMPurify');
+  assert(/import DOMPurify from 'dompurify'/.test(src), '净化实现（utils/diary-html.ts）引入 DOMPurify');
   assert(/DOMPurify\.sanitize\(/.test(src), '净化调用 DOMPurify.sanitize');
   assert(!/replace\(\/\\son\\w\+/.test(src), '不再有「删带引号的 on* 属性」这类黑名单正则');
   assert(/FORBID_TAGS/.test(src) && /FORBID_ATTR/.test(src), '显式禁用 style/script/iframe 等标签与属性');
@@ -43,6 +49,17 @@ console.log('A. 静态：净化必须走白名单库，不许退回正则黑名�
   assert(/ALLLOWED_URI_REGEXP/i.test(src) || /ALLOWED_URI_REGEXP/.test(src), '协议白名单（只放行 http(s)/相对路径）');
   assert(!!SRC_TAGS && SRC_TAGS.length >= 20, '白名单标签能解析出来', SRC_TAGS ? `${SRC_TAGS.length} 个` : '');
   assert(!!SRC_ATTR && SRC_ATTR.length >= 8, '白名单属性能解析出来', SRC_ATTR ? `${SRC_ATTR.length} 个` : '');
+
+  // P3-4：两个入口必须共用这一份实现。日记页 v-html 渲染、编辑弹窗 setContent，
+  // 任何一处自己再写一份净化（尤其黑名单正则）都会让「同一份 note 两个口径」复发。
+  assert(/from '@\/utils\/diary-html'/.test(viewSrc) && /sanitizeDiaryHtml/.test(viewSrc),
+    '日记页用共享白名单（utils/diary-html）');
+  assert(/from '@\/utils\/diary-html'/.test(dialogSrc) && /sanitizeDiaryHtml\(html\)/.test(dialogSrc),
+    '「添加记录」弹窗也用共享白名单');
+  // 反例：弹窗里那四行黑名单正则（`<script…>`、`on\w+=`、`javascript:`）不能再出现
+  assert(!dialogSrc.includes('replace(/<script') && !dialogSrc.includes('javascript:/gi'),
+    '[反例] 弹窗里的黑名单正则已消失');
+  assert(!/const SANITIZE_TAGS = \[/.test(viewSrc), '[反例] 日记页不再私藏一份白名单定义');
 }
 
 console.log('B. 动态：真实载荷必须全部被净化（需 jsdom）');

@@ -530,6 +530,7 @@ import { dailyRecordApi } from '@/api/daily-record'
 import { reminderApi } from '@/api/reminder'
 import client from '@/api/client'
 import { getApiBase } from '@/utils/api-base'
+import { sanitizeDiaryHtml } from '@/utils/diary-html'
 import { MOOD_OPTIONS as moodOptions, SLEEP_QUALITY_OPTIONS as sleepQualityOptions, normalizeSleepQuality, EXERCISE_INTENSITY_OPTIONS as exerciseIntensityOptions, type SleepQuality, type ExerciseIntensity, isValidDateStr, normalizeContractionPain } from '@/utils/format'
 import dayjs from 'dayjs'
 import AppIcon from '@/components/common/AppIcon.vue'
@@ -920,12 +921,11 @@ watch(() => props.show, (val) => {
         case 'diary': {
           const html = r.note || ''
           formData.value.diaryContent = html
-          // 净化 HTML：移除 script 标签和危险属性
-          let safeHtml = html || ''
-          safeHtml = safeHtml.replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '')
-          safeHtml = safeHtml.replace(/\son\w+\s*=\s*"[^"]*"/gi, '')
-          safeHtml = safeHtml.replace(/\son\w+\s*=\s*'[^']*'/gi, '')
-          safeHtml = safeHtml.replace(/javascript:/gi, '')
+          // 🔴 2026-12-11 P3-4：这里原来是一段**黑名单正则**（删 <script>、删带引号的 on*、
+          //    删带引号的 javascript:），和日记页的 DOMPurify 白名单两套口径。黑名单必然被
+          //    绕过（`<img src=x onerror=…>` 无引号就漏过），而日记内容可以来自导入的备份
+          //    JSON ⇒ 打开编辑器就执行脚本。现在统一走 utils/diary-html 的同一份白名单。
+          const safeHtml = sanitizeDiaryHtml(html)
           nextTick(() => {
             editor.value?.commands.setContent(safeHtml)
           })

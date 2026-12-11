@@ -373,9 +373,11 @@ import { checkupApi } from '@/api/checkup'
 import client from '@/api/client'
 import { calculateGestationalAge } from '@/utils/gestational'
 import { postpartumDayIndex, postpartumDaysLeft, POSTPARTUM_TOTAL_DAYS } from '@/utils/postpartum'
+import { postpartumApi } from '@/api/postpartum'
 import { postpartumWeekTip } from '@/data/postpartum-tips'
 import {
   getMoodEmoji as moodEmojiOf,
+  getMoodLabel as moodLabelOf,
   sleepQualityLabel,
   hasFetalMovementData,
   hasContractionData,
@@ -397,18 +399,44 @@ const appStore = useAppStore()
 const message = useMessage()
 
 // ====== 月子入口卡片文案：填了分娩日期就显示真实产后天数，否则拉人进来填 ======
+// 🔴 2026-12-11 P3-7：「今天」必须用**后端那一天**。首页原来拿浏览器本地日期算，
+//    而月子页用的是 /postpartum/summary 回的 `today`（服务端 config.localToday()），
+//    手机与 NAS 时区不同就会一边第 12 天、一边第 13 天。这里拉一次 summary 拿 `today`，
+//    拿不到（断网/老库）就退回浏览器日期 —— 但算法本身已和 backend dayDiff 完全一致。
+const serverToday = ref<string | null>(null)
+
+watch(
+  () => pregnancyStore.currentPregnancy?.delivery_date || null,
+  async (d) => {
+    const pid = pregnancyStore.currentPregnancy?.id
+    if (!d || !pid) {
+      serverToday.value = null
+      return
+    }
+    try {
+      const res = await postpartumApi.summary(pid)
+      serverToday.value = res.code === 0 && res.data ? res.data.today : null
+    } catch {
+      serverToday.value = null
+    }
+  },
+  { immediate: true },
+)
+
 /** 产后第几天；没填分娩日期或日期在未来 → null（不猜） */
-const ppDayIndex = computed(() => postpartumDayIndex(pregnancyStore.currentPregnancy?.delivery_date))
+const ppDayIndex = computed(() =>
+  postpartumDayIndex(pregnancyStore.currentPregnancy?.delivery_date, null, serverToday.value),
+)
 /** 是否已进入产后阶段：首页看板与「本周变化」都要据此换口径 */
 const isPostpartum = computed(() => !!ppDayIndex.value && ppDayIndex.value >= 1)
 const ppWeekTip = computed(() => postpartumWeekTip(ppDayIndex.value))
 
 const ppEntryTitle = computed(() => {
-  const day = postpartumDayIndex(pregnancyStore.currentPregnancy?.delivery_date)
+  const day = ppDayIndex.value
   return day && day > 0 ? `月子 · 产后第 ${day} 天` : '月子 · 产后恢复'
 })
 const ppEntrySub = computed(() => {
-  const day = postpartumDayIndex(pregnancyStore.currentPregnancy?.delivery_date)
+  const day = ppDayIndex.value
   if (!day || day < 1) return '记下分娩日期，42 天倒计时 · 每天记恶露、伤口、体温和心情'
   const left = postpartumDaysLeft(day) ?? 0
   if (left > 0) return `还有 ${left} 天出月子 · 点进来记今天的恢复情况`
@@ -720,9 +748,11 @@ function moodEmoji(mood: number): string {
   return moodEmojiOf(mood, '😐')
 }
 
+// 心情文案同源：`utils/format` 的 getMoodLabel（改文案只改 MOOD_OPTIONS 一处）。
+// 2026-12-11 P3-4：这里原本又抄了一份 `['', '很差', ...]`，与 MOOD_OPTIONS 同义重复 ——
+// 将来只改一处就会出现「首页写不错、日记页写还行」这种同一格数据两种说法。
 function moodLabel(mood: number): string {
-  const labels = ['', '很差', '不好', '一般', '不错', '很好']
-  return labels[mood] || '--'
+  return moodLabelOf(mood) || '--'
 }
 
 function formatDate(d: string | undefined): string {

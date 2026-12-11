@@ -44,10 +44,10 @@
 | P3-1 | P3 | `_isUnderAnyRoot` 与 `/browse-dir` 只用 `path.resolve` 比前缀，不 realpath ⇒ 允许目录里一个软链就带到外面（读侧 `path-guard` 已 realpath，两侧口径不一致） | `export.js:421-424`、`2907-3075` | closed | `probe_boundary_conditions`（加固段：`_isUnderAnyRoot` 用 realpath 双口径；反向=旧只比字面路径已消失） |
 | P3-2 | P3 | `/browse-dir` 对**所有**登录账号开放整卷目录名枚举（家庭共用是既定设计，但 NAS 账号 ≠ 家人） | `export.js:2983-2995` | deferred | 触发条件：应用上商店后收到「非家人账号」场景反馈，或账号体系变化时重新评估 |
 | P3-3 | P3 | `LOG_LEVEL=DEBUG` 时请求体摘要把 `code`/`old_code`/`secret` 明文写进 `app.jsonl` | `server.js:97-108` | closed | `probe_boundary_conditions`（加固段：`SECRET_BODY_KEYS` + `[redacted]`） |
-| P3-4 | P3 | F2：`DashboardView.vue` 本地重复 `moodLabel`（与 `utils/format.ts` 唯一真源并存）；F3：`AddRecordDialog.vue` 用正则黑名单净化 HTML（与 `DiaryView` 白名单口径不一致） | 见左 | open | — |
+| P3-4 | P3 | F2：`DashboardView.vue` 本地重复 `moodLabel`（与 `utils/format.ts` 唯一真源并存）；F3：`AddRecordDialog.vue` 用正则黑名单净化 HTML（与 `DiaryView` 白名单口径不一致） | 见左 | closed | `probe_xss_sanitize`（两入口共用 `utils/diary-html` 白名单 + 黑名单正则已消失，11 条真实载荷真跑）+ `verify_user_feedback_038`（心情文案取自 `utils/format`，首页不再私藏数组） |
 | P3-5 | P3 | 同一秒两次 `POST /backup` 复用同一目录，两次备份混成一个；三个破坏性入口各管各的闸门 | `config.js:31-35`、`export.js:1035` | closed | `probe_boundary_conditions`（加固段：三个入口都过 `_withDestructiveGate` + 同秒备份加序号目录） |
 | P3-6 | P3 | 推送调度器「没有孕期档案」时 `return`（应为 `continue`）会跳过后续渠道与用药提醒；`setInterval` 无重入保护 | `services/push-engine.js:1200,1254` | closed | `probe_boundary_conditions`（加固段：`continue` + 重入闸 + finally 释放；反向=只剩 doseReminderTick 一处 return） |
-| P3-7 | P3 | 产后第 N 天两套算法（首页 `utils/postpartum.ts` 本地算、月子页读后端 `countdown()`），手机与 NAS 时区不一致时差一天 | `frontend/src/utils/postpartum.ts`、`DashboardView.vue` | open | — |
+| P3-7 | P3 | 产后第 N 天两套算法（首页 `utils/postpartum.ts` 本地算、月子页读后端 `countdown()`），手机与 NAS 时区不一致时差一天 | `frontend/src/utils/postpartum.ts`、`DashboardView.vue` | closed | `verify_postpartum`（前端改 `Date.UTC` 日历数 + 首页用后端 `today`；反例=不再出现 `diff(…,'day')`/`startOf('day')`） |
 
 ## 二、发布流程类（来源：`上线前检查报告-2026-12-11.md`）
 
