@@ -48,6 +48,10 @@ import {
 } from '@/utils/format'
 import AppIcon from '@/components/common/AppIcon.vue'
 import { allCategories, type CategoryDef } from '@/utils/record-types'
+// 血压 / 血糖 / 胎心的**界值**只允许有一处出处（utils/metric-ranges，
+// 统计页的参考带与"越界几次"用的是同一份）。列表这里只负责把结果翻成三档颜色，
+// 不再自己写 140 / 5.1 / 110 这些数字 —— 否则同一笔记录在列表和统计里会给出两种判断。
+import { REF_RANGES, judgeValue } from '@/utils/metric-ranges'
 
 const props = defineProps<{
   date: string
@@ -460,28 +464,30 @@ function getStoolConsistencyLabel(c?: string): string {
   return stoolConsistencyMap[c || ''] || c || ''
 }
 
+/** 「正常高值」的起点：只影响列表着色，不是报警界值（报警界值在 utils/metric-ranges） */
+const BP_ELEVATED_SYSTOLIC = 120
+const BP_ELEVATED_DIASTOLIC = 80
+
 function getSystolicClass(): string {
   const v = record.value.blood_pressure_systolic
   if (!v) return 'value-neutral'
-  if (v < 120) return 'value-normal'
-  if (v <= 139) return 'value-warning'
-  return 'value-alert'
+  if (judgeValue(REF_RANGES.systolic, v) === 'high') return 'value-alert'
+  return v >= BP_ELEVATED_SYSTOLIC ? 'value-warning' : 'value-normal'
 }
 
 function getDiastolicClass(): string {
   const v = record.value.blood_pressure_diastolic
   if (!v) return 'value-neutral'
-  if (v < 80) return 'value-normal'
-  if (v <= 89) return 'value-warning'
-  return 'value-alert'
+  if (judgeValue(REF_RANGES.diastolic, v) === 'high') return 'value-alert'
+  return v >= BP_ELEVATED_DIASTOLIC ? 'value-warning' : 'value-normal'
 }
 
 function getBpStatusClass(): string {
   const s = record.value.blood_pressure_systolic
   const d = record.value.blood_pressure_diastolic
   if (!s && !d) return 'tag-neutral'
-  if ((s && s >= 140) || (d && d >= 90)) return 'tag-alert'
-  if ((s && s >= 120) || (d && d >= 80)) return 'tag-warning'
+  if (judgeValue(REF_RANGES.systolic, s) === 'high' || judgeValue(REF_RANGES.diastolic, d) === 'high') return 'tag-alert'
+  if ((s && s >= BP_ELEVATED_SYSTOLIC) || (d && d >= BP_ELEVATED_DIASTOLIC)) return 'tag-warning'
   return 'tag-normal'
 }
 
@@ -489,8 +495,8 @@ function getBpStatusLabel(): string {
   const s = record.value.blood_pressure_systolic
   const d = record.value.blood_pressure_diastolic
   if (!s && !d) return '--'
-  if ((s && s >= 140) || (d && d >= 90)) return '偏高'
-  if ((s && s >= 120) || (d && d >= 80)) return '正常高值'
+  if (judgeValue(REF_RANGES.systolic, s) === 'high' || judgeValue(REF_RANGES.diastolic, d) === 'high') return '偏高'
+  if ((s && s >= BP_ELEVATED_SYSTOLIC) || (d && d >= BP_ELEVATED_DIASTOLIC)) return '正常高值'
   return '正常'
 }
 
@@ -503,17 +509,26 @@ function getGlucoseValue(type: 'fasting' | '1h' | '2h'): number | null {
   }
 }
 
+/**
+ * 血糖三档里的「异常」起点（达到这条线才算「异常」，中间那段算「偏高」）。
+ * 「正常」的分界不在这里写死，统一由 utils/metric-ranges 给出：
+ * 空腹 <5.3、餐后1h <7.8、餐后2h <6.7（妊娠期血糖管理目标，日常自测口径）。
+ * 这里的两档更重：空腹 ≥7.0 / 餐后 ≥11.1 是**显性糖尿病（孕前糖尿病）**的界值，
+ * 到了这个量级不再是"今天吃多了"，该去医院而不是继续看曲线。
+ */
+const GLUCOSE_ALERT_FROM: Record<'fasting' | '1h' | '2h', number> = { fasting: 7.0, '1h': 11.1, '2h': 11.1 }
+
+function glucoseRange(type: 'fasting' | '1h' | '2h') {
+  if (type === 'fasting') return REF_RANGES.glucoseFasting
+  if (type === '1h') return REF_RANGES.glucose1h
+  return REF_RANGES.glucose2h
+}
+
 function getGlucoseClass(type: 'fasting' | '1h' | '2h'): string {
   const v = getGlucoseValue(type)
   if (v === null) return 'value-neutral'
-  if (type === 'fasting') {
-    if (v < 5.1) return 'value-normal'
-    if (v <= 6.9) return 'value-warning'
-    return 'value-alert'
-  }
-  if (v < 7.8) return 'value-normal'
-  if (v <= 11.0) return 'value-warning'
-  return 'value-alert'
+  if (judgeValue(glucoseRange(type), v) === 'ok') return 'value-normal'
+  return v < GLUCOSE_ALERT_FROM[type] ? 'value-warning' : 'value-alert'
 }
 
 function getGlucoseStatusClass(type: 'fasting' | '1h' | '2h'): string {
@@ -526,36 +541,28 @@ function getGlucoseStatusClass(type: 'fasting' | '1h' | '2h'): string {
 function getGlucoseStatusLabel(type: 'fasting' | '1h' | '2h'): string {
   const v = getGlucoseValue(type)
   if (v === null) return '--'
-  if (type === 'fasting') {
-    if (v < 5.1) return '正常'
-    if (v <= 6.9) return '偏高'
-    return '异常'
-  }
-  if (v < 7.8) return '正常'
-  if (v <= 11.0) return '偏高'
-  return '异常'
+  if (judgeValue(glucoseRange(type), v) === 'ok') return '正常'
+  return v < GLUCOSE_ALERT_FROM[type] ? '偏高' : '异常'
 }
 
 function getFhrClass(): string {
   const v = record.value.fetal_heart_rate
   if (!v) return 'value-neutral'
-  if (v >= 110 && v <= 160) return 'value-normal'
-  return 'value-alert'
+  return judgeValue(REF_RANGES.fetalHeartRate, v) === 'ok' ? 'value-normal' : 'value-alert'
 }
 
 function getFhrStatusClass(): string {
   const v = record.value.fetal_heart_rate
   if (!v) return 'tag-neutral'
-  if (v >= 110 && v <= 160) return 'tag-normal'
-  return 'tag-alert'
+  return judgeValue(REF_RANGES.fetalHeartRate, v) === 'ok' ? 'tag-normal' : 'tag-alert'
 }
 
 function getFhrStatusLabel(): string {
   const v = record.value.fetal_heart_rate
   if (!v) return '--'
-  if (v >= 110 && v <= 160) return '正常'
-  if (v < 110) return '偏慢'
-  return '偏快'
+  const verdict = judgeValue(REF_RANGES.fetalHeartRate, v)
+  if (verdict === 'ok') return '正常'
+  return verdict === 'low' ? '偏慢' : '偏快'
 }
 
 // 睡眠质量的取值归一与中文标签统一取自 utils/format 的唯一真源

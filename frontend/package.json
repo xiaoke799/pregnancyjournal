@@ -1,6 +1,6 @@
 {
   "name": "pregnancyjournal-frontend",
-  "version": "0.0.36",
+  "version": "0.0.38",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,13 +9,14 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@tiptap/extension-image": "^3.23.6",
-    "@tiptap/extension-placeholder": "^3.23.6",
-    "@tiptap/starter-kit": "^3.23.6",
-    "@tiptap/vue-3": "^3.23.6",
+    "@tiptap/extension-image": "^3.35.1",
+    "@tiptap/extension-placeholder": "^3.35.1",
+    "@tiptap/starter-kit": "^3.35.1",
+    "@tiptap/vue-3": "^3.35.1",
     "@vicons/ionicons5": "^0.12",
     "axios": "^1.7",
     "dayjs": "^1.11",
+    "dompurify": "^3.5.1",
     "echarts": "^5.6.0",
     "naive-ui": "^2.38",
     "pinia": "^2.1",
@@ -26,6 +27,7 @@
   "devDependencies": {
     "@vitejs/plugin-vue": "^5.1",
     "autoprefixer": "^10.4",
+    "jsdom": "^31.0.1",
     "postcss": "^8.4",
     "tailwindcss": "^3.4",
     "typescript": "^5.5",

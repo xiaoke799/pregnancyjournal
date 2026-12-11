@@ -233,9 +233,26 @@ function formatTime(t?: string): string {
   return d.isValid() ? d.format('HH:mm:ss') : s
 }
 
+/**
+ * 懒建会话：**用户第一次动手**（点开始计时 / 保存手动补记）才落一条记录。
+ *
+ * 🔴 2026-12-08 真机发现：以前 onMounted 无条件 `startSession(pid)`，于是
+ *    **只是点开这个页面**（含浏览器预渲染、误触入口、巡检脚本过一遍）就会在库里
+ *    多一条 `end_time=NULL` 的会话；首页随之长期显示「计时中…」，
+ *    会话数一路虚增（真机库里已经躺着 4 条这样的空会话，最近一条就是当天点开产生的）。
+ *    看页面 ≠ 在记录，落库必须由明确的用户动作触发。
+ */
+async function ensureSession(): Promise<boolean> {
+  if (sessionId.value) return true
+  if (!(await ensurePregnancy())) return false
+  const ok = await startSession(pregnancyStore.currentPregnancy!.id)
+  if (!ok) message.error('初始化失败，计时可能不可用，请返回后重新进入')
+  return ok
+}
+
 async function handleSaveManual() {
   if (!canSaveManual.value) return
-  if (!sessionId.value) { message.error('会话还没就绪，请返回后重新进入'); return }
+  if (!(await ensureSession())) return
   // ⚠️ 发**本地墙钟** 'HH:mm:ss'，不是 UTC ISO：后端 `contraction.start_time` 全库统一存
   //    本地 'HH:MM:SS'（自动计时也是这么写的）。以前这里发 `toISOString()`，
   //    后端按 'HH:MM:SS' 解析 ⇒ 时长算成 NaN ⇒ 存 NULL，还会把**整个会话**的平均时长
@@ -252,9 +269,9 @@ async function handleSaveManual() {
   manualEndTime.value = null
 }
 
-/** 开始 / 结束一次宫缩。会话没建起来时明确提示，不再静默什么都不做。 */
+/** 开始 / 结束一次宫缩。会话按需创建（见 ensureSession），不再在挂载时就落库。 */
 async function onToggleContraction() {
-  if (!sessionId.value) { message.error('会话还没就绪，请返回后重新进入'); return }
+  if (!(await ensureSession())) return
   if (isRunning.value) {
     const ok = await endContraction()
     if (!ok) message.error('结束这次宫缩失败，请重试')
@@ -312,13 +329,16 @@ async function resumeTodayIfAny(pregnancyId: string): Promise<boolean> {
 }
 
 onMounted(async () => {
-  // ⚠️ 以前是 `if (currentPregnancy) startSession(...)`：孕期没取回时会话根本没建，
-  //    而所有按钮又都是「sessionId 为空就静默返回」⇒ 整个页面点了全没反应。
+  // 只**恢复**今天没结束的会话，绝不在这里新建：
+  // 仅打开页面就落一条空会话，会让首页一直「计时中…」、会话数虚增（2026-12-08 真机实证）。
   if (!(await ensurePregnancy())) return
-  const pid = pregnancyStore.currentPregnancy!.id
-  if (await resumeTodayIfAny(pid)) return
-  const ok = await startSession(pid)
-  if (!ok) message.error('初始化失败，计时可能不可用，请返回后重新进入')
+  const resumed = await resumeTodayIfAny(pregnancyStore.currentPregnancy!.id)
+  // 这句提示只在第一次进页面时弹一次（2026-12-09 用户反馈每次进都弹太烦）。
+  // 用 localStorage 记，清缓存/换浏览器会重弹一次，属可接受的成本。
+  if (!resumed && !localStorage.getItem('pj.contractionHintSeen')) {
+    message.info('点「开始」后才会计入记录')
+    localStorage.setItem('pj.contractionHintSeen', '1')
+  }
 })
 
 onUnmounted(() => {

@@ -17,8 +17,15 @@ export const diaryApi = {
   create: (data: { pregnancy_id: string; entry_date: string; content: string; mood?: string; title?: string; image_urls?: string[] }) =>
     client.post('/diaries', data),
 
-  /** 获取日记列表 */
-  list: (pregnancyId: string, params?: { start_date?: string; end_date?: string; page?: number; page_size?: number }) =>
+  /** 获取日记列表（keyword 搜标题+正文，mood 按心情筛；都在服务端过滤，分页不会漏） */
+  list: (pregnancyId: string, params?: {
+    start_date?: string
+    end_date?: string
+    keyword?: string
+    mood?: string
+    page?: number
+    page_size?: number
+  }) =>
     client.get('/diaries', { params: { pregnancy_id: pregnancyId, ...params } }),
 
   /** 获取单篇日记 */

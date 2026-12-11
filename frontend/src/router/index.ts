@@ -10,6 +10,7 @@ const routes: RouteRecordRaw[] = [
     children: [
       { path: '', name: 'dashboard', component: () => import('@/views/DashboardView.vue'), meta: { title: '首页' } },
       { path: 'record', name: 'record', component: () => import('@/views/RecordView.vue'), meta: { title: '记录' } },
+      { path: 'postpartum', name: 'postpartum', component: () => import('@/views/PostpartumView.vue'), meta: { title: '月子' } },
       { path: 'calendar', redirect: '/record' },
       { path: 'album', name: 'album', component: () => import('@/views/AlbumView.vue'), meta: { title: '相册' } },
       { path: 'diary', name: 'diary', component: () => import('@/views/DiaryView.vue'), meta: { title: '日记' } },
@@ -30,6 +31,16 @@ const routes: RouteRecordRaw[] = [
   //    路由守卫改成「直接放行」之后，全项目没有任何入口能到它（包括首次安装），
   //    而它承担的「填孕期信息」已由「设置页 → 孕期管理」完整覆盖。
   //    页面组件与只服务它的 api/app-config.ts 一并删除。
+  //
+  // 🔴 兜底路由：未匹配的 hash 一律回首页。
+  //    没有它时 `#/no-such-page` 不匹配任何路由 ⇒ RouterView 里什么都不渲染，
+  //    `#app` 是 0 字符的纯白屏（真机实测），用户只会以为「应用挂了」，
+  //    连个回得去的入口都没有。redirect 用函数形式，保留原路径到 query 便于排查。
+  {
+    path: '/:pathMatch(.*)*',
+    name: 'not-found',
+    redirect: (to) => ({ path: '/', query: to.fullPath === '/' ? undefined : { from: to.fullPath } }),
+  },
 ]
 
 const router = createRouter({

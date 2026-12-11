@@ -1,6 +1,6 @@
 <template>
   <div class="stats-view">
-    <StatsPanel size="page" />
+    <StatsPanel size="page" @open-day="openDay" />
   </div>
 </template>
 
@@ -13,7 +13,14 @@
  * ⚠️ 历史上这里是另一份 240 行的复制粘贴代码（同样 12 张卡各自写死），
  *    与记录页那份互相漂移；已统一收进 StatsPanel，新增指标只改那一处。
  */
+import { useRouter } from 'vue-router'
 import StatsPanel from './StatsView/StatsPanel.vue'
+
+/** 独立页里点「提醒明细」的某一行：直接去记录页看那天（记录页会读 ?date= 并切到该日） */
+const router = useRouter()
+function openDay(date: string) {
+  router.push({ path: '/record', query: { date } })
+}
 </script>
 
 <style scoped>

@@ -61,9 +61,13 @@ const stageDates = ref<Array<{ date: string; stage: string }>>([])
 const checkupDates = computed(() => {
   const lmp = pregnancyStore.currentPregnancy?.last_period_date
   if (!lmp) return customDates.value
+  // 无效 LMP（历史脏数据/导入异常值）会让 dayjs 产出 'Invalid Date'，
+  // 直接塞进日历就是一堆无法点击的怪格子。无效时只保留用户自建的产检日期。
+  const lmpDay = dayjs(lmp)
+  if (!lmpDay.isValid()) return customDates.value
   const dates: string[] = []
   for (const item of scheduleItems.value) {
-    const est = dayjs(lmp).add(item.week_start, 'week')
+    const est = lmpDay.add(item.week_start, 'week')
     dates.push(est.format('YYYY-MM-DD'))
   }
   return [...new Set([...dates, ...customDates.value])]

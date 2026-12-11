@@ -19,6 +19,15 @@ export interface GestationalAge {
 /** 基于 LMP 计算孕周。 */
 export function calculateGestationalAge(lmpDate: Dayjs | string): GestationalAge {
   const lmp = dayjs(lmpDate)
+  // 🔴 无效日期（空串 / 历史脏数据 / 导入的异常值）不能一路算下去：
+  // dayjs(invalid).diff() 是 NaN，最后界面显示「NaN 周」，而且 isPrePregnancy 之类的
+  // 比较全为 false，会把用户静默塞进「孕早期」。这里统一给一个零值 + unknown。
+  if (!lmp.isValid()) {
+    return {
+      weeks: 0, days: 0, totalDays: 0, daysUntilDue: 0,
+      trimester: '孕早期', stageKey: 'unknown', isOverdue: false, isPrePregnancy: false,
+    }
+  }
   const today = dayjs()
   const totalDays = today.diff(lmp, 'day')
   const weeks = Math.floor(totalDays / 7)
@@ -49,9 +58,50 @@ export function calculateGestationalAge(lmpDate: Dayjs | string): GestationalAge
   return { weeks, days, totalDays, daysUntilDue, trimester, stageKey, isOverdue, isPrePregnancy }
 }
 
+/**
+ * **指定日期当天**的孕周（历史日期展示用，不跟着「今天」走）。
+ *
+ * 🔴 为什么不能复用 calculateGestationalAge()：它算的是「今天 - LMP」，把它套在
+ * 历史日期上，等于把**日记那天当成末次月经** —— 每条日记都会显示「孕0周」，
+ * 越老的日记周数越大（2026-12-11 实测：9月26日的日记显示「孕10周」，真实是孕3周）。
+ * 日记住的是「那天怀孕多久」，参照系是 entry_date，不是今天。
+ *
+ * @returns beforePregnancy=true 表示这天还在 LMP 之前（早于末次月经，正常不该有记录）
+ */
+export function gestationalAgeOn(lmpDate: Dayjs | string, onDate: Dayjs | string): {
+  weeks: number
+  days: number
+  totalDays: number
+  beforePregnancy: boolean
+  valid: boolean
+} {
+  const lmp = dayjs(lmpDate).startOf('day')
+  const on = dayjs(onDate).startOf('day')
+  if (!lmp.isValid() || !on.isValid()) {
+    return { weeks: 0, days: 0, totalDays: 0, beforePregnancy: false, valid: false }
+  }
+  const totalDays = on.diff(lmp, 'day')
+  if (totalDays < 0) {
+    return { weeks: 0, days: 0, totalDays: 0, beforePregnancy: true, valid: true }
+  }
+  return {
+    weeks: Math.floor(totalDays / 7),
+    days: totalDays % 7,
+    totalDays,
+    beforePregnancy: false,
+    valid: true,
+  }
+}
+
 /** 根据预产期直接计算孕周（实时修正核心函数）。 */
 export function calculateGestationalAgeFromDueDate(dueDateStr: string): GestationalAge {
   const dueDate = dayjs(dueDateStr)
+  if (!dueDate.isValid()) {
+    return {
+      weeks: 0, days: 0, totalDays: 0, daysUntilDue: 0,
+      trimester: '孕早期', stageKey: 'unknown', isOverdue: false, isPrePregnancy: false,
+    }
+  }
   const today = dayjs()
   const daysUntilDue = dueDate.diff(today, 'day')
   // 从预产期倒推 LMP（280天）

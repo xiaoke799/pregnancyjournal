@@ -1,5 +1,5 @@
 <template>
-  <div class="record-view" :class="{ 'is-mobile': isMobile }">
+  <div ref="pageRoot" class="record-view" :class="{ 'is-mobile': isMobile }">
     <!-- ====== 1. 日历区域（固定不滚动）====== -->
     <div class="calendar-section">
       <MiniCalendar @select="onDateSelect" />
@@ -68,7 +68,13 @@
     </template>
 
     <!-- ====== 统计模式内容 ====== -->
-    <StatsPanel v-if="activeSubTab === 'stats'" />
+    <!-- 🔴 异步组件（2026-12-08）：这里原本是静态 import StatsPanel，
+         于是「记录」页首屏就要下载整个 echarts + zrender（488KB / gzip 165KB）——
+         而 StatsPanel 是 `v-if="activeSubTab === 'stats'"`，用户不切到「统计」子标签
+         根本不会渲染它。QuickLogDialog / RecordList 这些同页组件也被连带拖下水。
+         改成 defineAsyncComponent 后，图表库只在这个子标签真正打开时才下载。
+         ⚠️ 别改回静态 import：那是「按需渲染却全量加载」的典型反例。 -->
+    <component :is="StatsPanelAsync" v-if="activeSubTab === 'stats'" @open-day="openStatDay" />
 
     <!-- ====== 各类型独立小弹窗 ====== -->
 
@@ -706,7 +712,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, defineAsyncComponent, nextTick } from 'vue'
 import {
   NButton, NModal, NInput, NInputNumber, NDatePicker, NTimePicker,
   NRadioGroup, NRadioButton, NPopover, NSelect,
@@ -724,7 +730,13 @@ import AddRecordDialog from '@/components/record/AddRecordDialog.vue'
 import QuickLogDialog from '@/components/record/QuickLogDialog.vue'
 import SessionDetailDialog from '@/components/record/SessionDetailDialog.vue'
 import { getMoodEmoji as moodEmojiOf, MOOD_OPTIONS as moodOptions, SLEEP_QUALITY_OPTIONS as sleepQualityOptions, EXERCISE_INTENSITY_OPTIONS as exerciseIntensityOptions, type SleepQuality, type ExerciseIntensity, isValidDateStr } from '@/utils/format'
-import StatsPanel from './StatsView/StatsPanel.vue'
+import { scrollPageToTop } from '@/utils/scroll'
+// 统计面板已抽成共享组件 views/StatsView/StatsPanel.vue（本页与「统计」页共用，避免两份实现漂移）
+// 🔴 但这里必须用**异步**组件：StatsPanel → MetricCard → echarts + zrender（488KB / gzip 165KB）。
+//   它由 `v-if="activeSubTab === 'stats'"` 控制，不切到「统计」子标签就不渲染；
+//   静态 import 会让「记录」页首屏白下载这 488KB（连 QuickLogDialog / RecordList 一起拖下水）。
+//   「统计」页（StatsView.vue）本身是懒加载路由，静态 import 没问题 —— 别照着它改。
+const StatsPanelAsync = defineAsyncComponent(() => import('./StatsView/StatsPanel.vue'))
 import AppIcon from '@/components/common/AppIcon.vue'
 
 const pregnancyStore = usePregnancyStore()
@@ -797,6 +809,27 @@ function onDetailQuickLog(type: 'fetal_movement' | 'contraction') {
 
 // ====== 子级 Tab 切换 ======
 const activeSubTab = ref<'record' | 'stats'>('record')
+
+/**
+ * 统计「本期提醒 → 明细」里点某一行：切到「记录」子标签并定位到那一天。
+ * ⚠️ 两件事缺一不可 —— 只改 selectedDate，用户还停在统计标签上，画面纹丝不动（点了等于没点）。
+ * 另外要点完回到顶部：统计面板可能已经滚到很深的地方，切标签后若不回顶，
+ * 用户落在一屏"记录项列表"中间，看不出日期已经换了。
+ */
+const pageRoot = ref<HTMLElement>()
+function openStatDay(date: string) {
+  selectedDate.value = date
+  activeSubTab.value = 'record'
+  nextTick(() => scrollPageToTop(pageRoot.value))
+}
+
+// 从别处带 `?date=` 进来（例如统计页的提醒明细）：同样从顶部开始看那一天，
+// 否则会保留上一页的滚动位置，落在列表中间。
+onMounted(async () => {
+  if (!route.query || !route.query.date) return
+  await nextTick()
+  scrollPageToTop(pageRoot.value)
+})
 
 // ====== 弹窗状态 ======
 const showAddDialog = ref(false)

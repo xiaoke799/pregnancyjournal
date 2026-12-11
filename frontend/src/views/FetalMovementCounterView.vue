@@ -220,7 +220,19 @@ onUnmounted(() => { stopTicker(); reset() })
   cursor: pointer; transition: all 0.2s; box-shadow: var(--shadow-lg);
 }
 .kick-button:active { transform: scale(0.95); }
-.kick-button:disabled { opacity: 0.5; cursor: not-allowed; }
+/* 🔴 禁用态不用 `opacity: 0.5`（2026-12-08 视觉体检发现）：
+   实测「未开始计数」时整个按钮被淡化，20px 的品牌粉字压白底只剩约 2.4:1 对比度，
+   截图里几乎看不清 —— 而这是用户进页面第一眼就要读的字。
+   改成显式指定禁用色：边框与文字各自换成「弱化但仍可读」的颜色，
+   底色略微下沉，让「现在还不能点」和「点了没反应」都一眼可辨。
+   ⚠️ 别改回 opacity：它会把**文字和边框一起**淡化，而这两者承担的是不同的信息。 */
+.kick-button:disabled {
+  cursor: not-allowed;
+  color: var(--text-hint);
+  border-color: var(--border-color-strong);
+  background: var(--bg-color-2);
+  box-shadow: none;
+}
 .session-info { margin-top: 24px; color: var(--text-hint); font-size: 14px; }
 /* 实时折算（不是诊断） */
 .fm-live {

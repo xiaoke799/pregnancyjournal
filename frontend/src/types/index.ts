@@ -13,6 +13,10 @@ export interface Pregnancy {
   due_date: string
   is_active: number
   baby_name: string | null
+  /** 分娩日期（本地 YYYY-MM-DD）；月子模块用，未分娩为 null */
+  delivery_date?: string | null
+  /** 分娩方式（顺产 / 剖宫产 / 其他） */
+  delivery_type?: string | null
   created_at: string
   updated_at: string
 }

@@ -1,7 +1,8 @@
 /** 孕程记 - Axios 实例（统一请求/响应拦截）。
  *
- * 飞牛 CGI 模式下，前端通过 /cgi/ThirdParty/pregnancyjournal/index.cgi/api/v1 访问后端。
- * 开发环境通过 Vite 代理，生产环境通过 CGI 代理。
+ * 前端通过飞牛统一网关访问后端：页面挂在 /app/pregnancyjournal，接口走 <base>/api/v1，
+ * 网关把同名前缀的请求转给应用自己的 app.sock（不再经过 CGI，2026-12 起官方已移除该方案）。
+ * 开发环境通过 Vite 代理，生产环境通过 getApiBase() 取到的同源前缀。
  * 使用相对路径，自动适配开发和生产环境。
  */
 
@@ -77,6 +78,15 @@ client.interceptors.request.use(
 client.interceptors.response.use(
   (response: AxiosResponse<ApiResponse<any> | GatewayErrorBody>): any => {
     const data = response.data
+    // 🔴 网关鉴权失败回的是**纯文本**（真机见过 13 字节的 `invalid token`），不是 JSON。
+    //    原先这里当成正常响应返回 ⇒ 调用方拿到 `undefined`，把 undefined 当「空列表」，
+    //    九个页面一起显示「暂无清单数据 / 还没有日记 / 0/0 已完成产检」——
+    //    数据一条没丢，但用户会以为恢复/升级把数据清了（2026-12-08 真机整页刷新后就是这样）。
+    //    宁可让每个页面报「登录已失效」，也不要让它静默显示空。
+    if (typeof data === 'string'
+      && /invalid token|unauthoriz|token expired|未登录|登录已?过期|重新登录/i.test(data)) {
+      return Promise.reject(new Error('登录状态已失效：请刷新页面重新登录后再试'))
+    }
     // FnOS 网关层拦截（非应用自身响应）
     if (data && typeof (data as GatewayErrorBody).errno === 'number') {
       return Promise.reject(new Error((data as GatewayErrorBody).errmsg || '网关拦截'))
@@ -87,10 +97,17 @@ client.interceptors.response.use(
     return data
   },
   (error: Error & {
+    code?: string
     response?: { status: number; data?: { message?: string; errno?: number; errmsg?: string } }
     request?: unknown
     config?: { url?: string }
   }): Promise<never> => {
+    // 🔴 长任务（备份 / 恢复，见 api/export.ts 的 LONG_TASK_TIMEOUT）超时后**服务端仍在跑**。
+    //    axios 的原文 "timeout of 30000ms exceeded" 会让用户以为失败并再点一次；
+    //    /restore-latest 是整库覆盖，重复触发就是并发恢复。必须把这条语义说清楚。
+    if (error.code === 'ECONNABORTED') {
+      error.message = '请求超时：服务端可能仍在处理，请勿重复操作，稍后刷新查看结果'
+    }
     if (error.response) {
       const status = error.response.status
       const data = error.response.data

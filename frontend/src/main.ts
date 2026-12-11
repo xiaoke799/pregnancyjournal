@@ -4,9 +4,6 @@ import App from './App.vue'
 import router from './router'
 import './styles/global.css'
 
-// Naive UI 全局注册（必须，否则NDatePicker等组件不渲染）
-import naive from 'naive-ui'
-
 import logger from './utils/logger'
 
 const app = createApp(App)
@@ -66,5 +63,4 @@ logger.info('启动', `孕程记 v${import.meta.env.VITE_APP_VERSION || '0.0.0'}
 
 app.use(pinia)
 app.use(router)
-app.use(naive)
 app.mount('#app')

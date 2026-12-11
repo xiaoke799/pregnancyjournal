@@ -179,6 +179,16 @@
   --sidebar-width: 224px;
   --sidebar-width-collapsed: 64px;
   --tabbar-height: 60px;
+
+  /* ============ 数据安全横幅 ============
+     固定深底白字、两套主题同值（告警必须一眼看见，不随主题变淡）。
+     单独成令牌而不是在 App.vue 里硬写：背景是深橙、文字是白，
+     直接写 hex/rgba 会被「硬写亮色」体检拦下，也便于以后统一调色。 */
+  --db-warn-bg: #b45309;
+  --db-warn-fg: #ffffff;
+  --db-warn-border: rgba(255, 255, 255, 0.4);
+  --db-warn-btn-bg: rgba(255, 255, 255, 0.18);
+  --db-warn-btn-bg-hover: rgba(255, 255, 255, 0.28);
 }
 
 html.dark {
@@ -237,4 +247,11 @@ html.dark {
   --shadow-xl: 0 16px 48px rgba(0, 0, 0, 0.5);
   --glow-pink: 0 6px 20px rgba(240, 166, 200, 0.25);
   --glow-pink-strong: 0 10px 30px rgba(240, 166, 200, 0.35);
+
+  /* 数据安全横幅：深色下压暗一点，避免整屏发亮，但仍是「深底白字」警报形态 */
+  --db-warn-bg: #9a4a08;
+  --db-warn-fg: #ffffff;
+  --db-warn-border: rgba(255, 255, 255, 0.4);
+  --db-warn-btn-bg: rgba(255, 255, 255, 0.18);
+  --db-warn-btn-bg-hover: rgba(255, 255, 255, 0.28);
 }

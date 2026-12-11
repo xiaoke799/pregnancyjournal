@@ -13,6 +13,7 @@
         <span class="sm-bar">
           <span class="sm-bar-fill" :style="{ width: r.percent + '%', background: color }"></span>
         </span>
+        <span class="sm-pct">{{ r.percent }}%</span>
         <span class="sm-count">{{ r.count }}</span>
       </div>
     </div>
@@ -78,6 +79,11 @@ defineProps<{
 .sm-count {
   width: 32px; flex: none; text-align: right; font-size: 13px;
   color: var(--text-color, #1e293b); font-variant-numeric: tabular-nums;
+}
+/* 占比：条形长度是"感觉"，百分比是"读数" —— 只看条会误判两个相近的取值 */
+.sm-pct {
+  width: 40px; flex: none; text-align: right; font-size: 11px;
+  color: var(--text-hint, #94a3b8); font-variant-numeric: tabular-nums;
 }
 .sm-hint { font-size: 13px; color: var(--text-hint, #94a3b8); }
 </style>

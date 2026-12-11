@@ -91,7 +91,7 @@
         </div>
       </div>
 
-      <!-- 数据备份 -->
+      <!-- 数据备份（备份/导出任何人都能做；只有「恢复」会覆盖记录，锁管理员） -->
       <div class="section">
         <h3>数据备份与恢复</h3>
 
@@ -103,6 +103,14 @@
               <div class="backup-card-desc">自动备份全部数据（记录、日记、相册等）。每次都会新建一份带时间戳的备份，<b>历史备份会一直保留、不会覆盖</b>，都放在下方「保存位置」里（可在文件管理器中查看；长期使用建议偶尔清理较早的备份）</div>
               <div v-if="defaultBackupDir" class="backup-path-hint">
                 📍 保存位置：<code>{{ defaultBackupDir }}</code>
+              </div>
+              <!-- 备份所在盘的水位：真机上 20G 盘被 4 份备份打到 99%，备份直接失败而界面毫无预兆。
+                   后端一直在算 disk.used_pct，界面从来没显示过 —— 等于白算（L-060） -->
+              <div v-if="diskInfo" class="backup-path-hint" :class="{ 'backup-stale-hint': diskInfo.used_pct >= 90 }">
+                💽 磁盘：可用 {{ fmtBytes(diskInfo.free_bytes) }} / 共 {{ fmtBytes(diskInfo.total_bytes) }}（已用 {{ diskInfo.used_pct }}%）
+                <span v-if="diskInfo.used_pct >= 90" class="backup-stale-note">
+                  ⚠️ 空间紧张：单份备份约 300–400 MB，建议到文件管理器里删掉较早的备份再继续
+                </span>
               </div>
             </div>
             <n-button type="primary" @click="handleBackup" :loading="backingUp" :disabled="backingUp">
@@ -118,9 +126,86 @@
             <div class="backup-card-icon">📥</div>
             <div class="backup-card-body">
               <div class="backup-card-title">一键恢复</div>
-              <div class="backup-card-desc">从最新备份数据自动恢复（会覆盖当前数据）</div>
+              <div class="backup-card-desc">
+                从最新备份数据自动恢复（<b>会覆盖当前数据</b>）。为防止误点，恢复前要先输入恢复码——恢复码可在下方「修改恢复码」里设置或更换。
+              </div>
+
+              <!-- 恢复前先说清「要恢复到哪一份」。只说「最新备份」等于什么都没说（L-059） -->
+              <div class="backup-path-hint" :class="{ 'backup-stale-hint': latestBackupIsOld }">
+                🕒 将恢复到：<code>{{ latestBackupText }}</code>
+                <span v-if="latestBackupIsOld" class="backup-stale-note">
+                  ⚠️ 这是 {{ latestBackupAgeDays }} 天前的快照，恢复后这段时间的新记录不在里面
+                </span>
+              </div>
+
+              <div class="restore-code-row">
+                <n-input
+                  v-model:value="restoreCodeInput"
+                  type="password"
+                  show-password-on="click"
+                  size="small"
+                  placeholder="输入恢复码"
+                  class="restore-code-input"
+                  @keyup.enter="handleRestoreLatest"
+                />
+                <n-button text size="tiny" type="primary" @click="toggleRestoreCodeEditor">
+                  {{ hasRestoreCode ? '修改恢复码' : '设置恢复码' }}
+                </n-button>
+              </div>
+
+              <div v-if="!hasRestoreCode" class="restore-code-tip">
+                ⚠️ 还没有恢复码：先设置一个（4–20 位字母或数字），之后每次恢复都要输入它。
+              </div>
+              <div v-else class="restore-code-forgot">
+                <n-button text size="tiny" type="info" @click="confirmingReset = true">忘记恢复码？</n-button>
+                <span class="restore-code-forgot-note">清空需要管理员，清空后必须重新设置才能恢复</span>
+              </div>
+              <!-- 二次确认不做成 window.confirm：原生弹窗会卡住页面，也不能在自动化里验 -->
+              <div v-if="confirmingReset" class="restore-code-confirm">
+                <span>清空后恢复码作废，<b>需重新设置才能恢复</b>（清空期间谁都恢复不了）。</span>
+                <n-button size="tiny" type="error" :loading="resettingRestoreCode" @click="doResetRestoreCode">确认清空</n-button>
+                <n-button size="tiny" text @click="confirmingReset = false">取消</n-button>
+              </div>
+
+              <!-- 恢复的二次确认：把「要恢复到哪一份」原样摆出来（L-059） -->
+              <div v-if="confirmRestore" class="restore-code-confirm restore-confirm">
+                <div>
+                  确认整库覆盖？将恢复到 <b>{{ latestBackup?.name || '（未读取到备份）' }}</b>
+                  —— 快照 {{ fmtBackupTime(latestBackup?.snapshot_at) }}（{{ backupAgeText(latestBackup) }}）<template v-if="latestBackup?.rows != null">，{{ latestBackup.rows }} 条记录</template><template v-if="latestBackup?.size">，{{ fmtBytes(latestBackup.size) }}</template>。
+                  <b>当前数据会被整库覆盖且不可撤销</b>，建议先点「立即备份」留一份当下的。
+                </div>
+                <n-button size="tiny" type="error" :loading="importing" @click="doRestoreLatest">确认覆盖并恢复</n-button>
+                <n-button size="tiny" text :disabled="importing" @click="confirmRestore = false">取消</n-button>
+              </div>
+
+              <div v-if="showRestoreCodeEditor" class="restore-code-editor">
+                <n-input
+                  v-if="hasRestoreCode"
+                  v-model:value="oldRestoreCode"
+                  type="password"
+                  show-password-on="click"
+                  size="small"
+                  placeholder="原恢复码"
+                />
+                <n-input
+                  v-model:value="newRestoreCode"
+                  type="password"
+                  show-password-on="click"
+                  size="small"
+                  placeholder="新恢复码（4–20 位字母/数字）"
+                  @keyup.enter="handleSaveRestoreCode"
+                />
+                <n-button size="small" type="primary" :loading="savingRestoreCode" :disabled="!newRestoreCode" @click="handleSaveRestoreCode">
+                  保存
+                </n-button>
+              </div>
             </div>
-            <n-button type="warning" @click="handleRestoreLatest" :loading="importing" :disabled="importing">
+            <n-button
+              type="warning"
+              @click="handleRestoreLatest"
+              :loading="importing"
+              :disabled="importing || !restoreCodeInput"
+            >
               恢复数据
             </n-button>
           </div>
@@ -136,8 +221,8 @@
 
               <div class="export-target">
                 <span class="export-target-label">导出到：</span>
-                <span class="export-target-path" :class="{ empty: !exportDir }">
-                  {{ exportDir || '尚未选择' }}
+                <span class="export-target-path" :class="{ empty: !exportDir }" :title="exportDir || ''">
+                  {{ exportDirSemantic || exportDir || '尚未选择' }}
                 </span>
                 <button class="db-nav-btn" @click="toggleExportBrowser">
                   {{ showExportBrowser ? '收起' : '选择目录' }}
@@ -158,11 +243,21 @@
                 </button>
               </div>
 
-              <div v-if="storageLoaded && !authorizedDirs.length" class="export-guide">
-                还没有读到授权目录。请到 <b>飞牛应用中心 → 孕程记 → 设置 → 授权目录</b>
-                添加一个文件夹（例如 <code>/vol1/1000/备份</code>），
-                然后到应用中心把孕程记 <b>「停用」再「启用」</b>一次 ——
-                授权路径只在应用启动时下发，不重启读不到（刷新页面没用）。
+              <div class="export-guide" :class="{ 'export-guide-ok': authorizedDirs.length }">
+                <template v-if="authorizedDirs.length">
+                  已读到 {{ authorizedDirs.length }} 个授权目录<template v-if="permStatus?.live_count">（实时查询，改完授权点一下就生效）</template>。
+                  要新增？到 <b>飞牛应用中心 → 孕程记 → 应用设置 → 授权目录</b> 添加文件夹，再点
+                </template>
+                <template v-else>
+                  还没有读到授权目录。到 <b>飞牛应用中心 → 孕程记 → 应用设置 → 授权目录</b>
+                  添加一个文件夹（例如存储空间 1 里的「备份」），再点
+                </template>
+                <button class="db-nav-btn" :disabled="refreshingPerm" @click="refreshAuthDirs(true)">
+                  {{ refreshingPerm ? '刷新中…' : '刷新授权目录' }}
+                </button>
+                <template v-if="!authorizedDirs.length">
+                  —— <b>不需要重启应用</b>。实在拿不到也不耽误：下面的「或直接填路径」当场能用。
+                </template>
               </div>
 
               <!-- 排查区：授权了目录却读不到时，这里的原始值能直接说明是哪一环断了 -->
@@ -206,10 +301,20 @@
                     <span class="diag-k">收到的 TRIM_ 变量</span>
                     <span class="diag-v wrap">{{ (diag.trim_env_keys || []).join(', ') || '（一个都没有）' }}</span>
                   </div>
+                  <div class="diag-row">
+                    <span class="diag-k">开放 API（实时查授权/查权限）</span>
+                    <span class="diag-v" :class="{ bad: permStatus && !permStatus.open_api?.available }">
+                      <template v-if="permStatus?.open_api">
+                        {{ permStatus.open_api.available ? '可用' : ('不可用：' + (permStatus.open_api.reason || '未知原因')) }}
+                        <template v-if="permStatus.open_api.last_error">· 最近错误：{{ permStatus.open_api.last_error }}</template>
+                      </template>
+                      <template v-else>（未查询）</template>
+                    </span>
+                  </div>
                   <div class="diag-tip">
-                    授权路径是<b>应用启动时</b>由系统注入的。如果「原始值」是空的、但你在应用中心确实加了目录，
-                    请到应用中心把应用<b>「停用」再「启用」</b>一次（只刷新页面没用），再回来看。
-                    实在拿不到也别急 —— 用上面的「或直接填路径」当场就能用。
+                    授权路径在<b>应用启动时</b>由系统注入；本应用额外接入了飞牛开放 API，
+                    可以<b>运行时</b>查询授权目录，所以正常情况下点上面的「刷新授权目录」就够了，不需要重启。
+                    若「开放 API」显示不可用，才需要「停用 → 启用」一次（或直接用「或直接填路径」）。
                   </div>
                 </div>
               </details>
@@ -229,7 +334,7 @@
                       <span class="db-quick-icon"><AppIcon name="folder" :size="15" /></span>
                       <span class="db-quick-text">
                         <span class="db-quick-name">{{ d.name }}</span>
-                        <span class="db-quick-desc">{{ d.path }}{{ d.canRW ? '' : '（只读）' }}</span>
+                        <span class="db-quick-desc" :title="d.path">{{ d.semantic || d.path }}{{ d.canRW ? '' : '（只读）' }}</span>
                       </span>
                     </button>
                   </div>
@@ -284,7 +389,7 @@
         </div>
       </div>
 
-      <!-- 数据导出 -->
+      <!-- 数据导出（只读导出，不动现有数据，所有账号可用） -->
       <div class="section">
         <h3>数据导出</h3>
         <div class="setting-item" style="flex-wrap: wrap; gap: 10px;">
@@ -297,9 +402,13 @@
           <n-button @click="handleGeneratePdf" :loading="generatingPdf">
             <AppIcon name="image" :size="15" /> 生成纪念册
           </n-button>
+          <n-button @click="handleExportAlbumWeekly" :loading="exportingAlbumWeekly">
+            <AppIcon name="image" :size="15" /> 相册按孕周分册
+          </n-button>
         </div>
         <div class="setting-hint">
           CSV 包含所有健康指标数据，可用 Excel 打开；日记和相册导出为 PDF 文件。<br />
+          「相册按孕周分册」按每个孕周各出一本 PDF、每 4 孕周一个文件夹打成一个 ZIP，照片多时会逐本生成。<br />
           手机端点一下就会交给浏览器/系统下载，文件在下载列表或「文件」应用里。
         </div>
       </div>
@@ -322,8 +431,10 @@
             v-model:value="channelState[ch.key].secret"
             type="password"
             show-password-on="click"
-            :placeholder="channelState[ch.key].secretSet ? '已设置（留空则不改动）' : '可留空；仅当机器人开启「签名校验」时需要填写'"
+            :placeholder="channelState[ch.key].secretSet ? '已设置（留空则不改动）' : '可留空'"
           />
+          <!-- 长提示不塞 placeholder：Naive UI 的 placeholder 是 nowrap，360px 的手机上会「」半截字直接切掉 -->
+          <span class="secret-hint">仅当机器人开启「签名校验」时需要填写；不开就留空</span>
         </div>
         <!-- 推送开关和内容选项 -->
         <div v-if="channelState[ch.key].configured" class="setting-item">
@@ -486,7 +597,7 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted, watch } from 'vue'
-import { NInput, NButton, NRadioGroup, NRadioButton, NTag, NSwitch, NCheckboxGroup, NCheckbox, NSpace, NModal, useMessage } from 'naive-ui'
+import { NInput, NButton, NRadioGroup, NRadioButton, NTag, NSwitch, NCheckboxGroup, NCheckbox, NSpace, NModal, NTimePicker, useMessage } from 'naive-ui'
 import dayjs from 'dayjs'
 import { usePregnancyStore } from '@/stores/pregnancy'
 import { useAppStore } from '@/stores/app'
@@ -548,6 +659,40 @@ function formatUptime(sec: number) {
   return h > 0 ? `${h}时${m}分` : `${m}分${sec % 60}秒`
 }
 
+/** 备份体积：真实占用（后端递归求和）。旧接口给的是目录项大小，永远 4 KB，没法用。 */
+function fmtBytes(n: number) {
+  if (!n || n < 0) return ''
+  if (n >= 1024 * 1024 * 1024) return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`
+  if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(0)} MB`
+  if (n >= 1024) return `${(n / 1024).toFixed(0)} KB`
+  return `${n} B`
+}
+
+/** 快照时间（后端给 ISO/UTC）：显示成本地时间，恢复前确认要看的就是这个。 */
+function fmtBackupTime(iso?: string | null) {
+  if (!iso) return '时间未知'
+  const d = dayjs(iso)
+  return d.isValid() ? d.format('YYYY-MM-DD HH:mm') : String(iso)
+}
+
+/** 「这份备份多久以前」：旧快照要显眼提示，别让人以为在恢复昨天的数据。 */
+function backupAgeText(b: any) {
+  const iso = b?.snapshot_at || b?.created_at
+  if (!iso || !dayjs(iso).isValid()) return ''
+  const days = dayjs().diff(dayjs(iso), 'day')
+  if (days >= 1) return `${days} 天前`
+  return `${Math.max(0, dayjs().diff(dayjs(iso), 'hour'))} 小时内`
+}
+
+/** 读备份列表：后端按内容时间（data.json 的 exported_at）倒序，data[0] 就是 restore-latest 会选中的那份。 */
+async function loadBackups() {
+  try {
+    const res: any = await exportApi.backups()
+    if (res.code === 0) backups.value = Array.isArray(res.data) ? res.data : []
+  } catch { /* 拿不到就保持空：确认面板会显示「未读取到备份」，后端仍会兜底校验 */ }
+  backupsLoaded.value = true
+}
+
 const pregnancyStore = usePregnancyStore()
 const appStore = useAppStore()
 
@@ -562,9 +707,45 @@ const savingPregnancy = ref(false)
 const backingUp = ref(false)
 const importing = ref(false)
 const generatingPdf = ref(false)
+const exportingAlbumWeekly = ref(false)
 const exportingCsv = ref(false)
 const exportingDiary = ref(false)
 const backupResult = ref<{ success: boolean; message: string } | null>(null)
+
+// ===== 恢复码（2026-12-07）=====
+// 恢复会整库覆盖，挡的是「手滑」，所以用口令而不是身份：谁都能恢复，但得先把码敲对。
+// 没设码时后端是 fail-closed（直接 403），前端这里也把按钮灰掉并引导去设码。
+const hasRestoreCode = ref(true)      // 默认 true，等 status 回来再纠正（避免首屏闪一下「去设置」）
+const restoreCodeInput = ref('')      // 恢复时输入的码
+const showRestoreCodeEditor = ref(false)
+const oldRestoreCode = ref('')
+const newRestoreCode = ref('')
+const savingRestoreCode = ref(false)
+const confirmingReset = ref(false)      // 「忘记恢复码」的页面内二次确认
+const resettingRestoreCode = ref(false)
+// ===== 恢复前的二次确认（2026-12-08）=====
+// 原来这里是 window.confirm(「确定要从最新备份数据恢复吗？」)。问题不在「有没有二次确认」，
+// 而在**它说不出是哪一份**：真机上三份备份（9 月两份、当天一份）在列表里长得一样，
+// 用户（包括我自己）把 9 月的旧备份恢复进生产库时，弹窗只问了一句「确定吗」。
+// 现在把「备份名 + 快照时间 + 行数 + 体积」摆出来再确认 —— 该点取消的时候一眼就能看出来。
+const confirmRestore = ref(false)      // 页面内确认面板（不用原生弹窗，自动化才验得到）
+const backups = ref<any[]>([])
+const backupsLoaded = ref(false)
+/** 与后端 /restore-latest 同一份列表的 data[0]（后端按 snapshot_at 倒序，就是会恢复的那份） */
+const latestBackup = computed(() => (backups.value.length ? backups.value[0] : null))
+const latestBackupText = computed(() => {
+  const b = latestBackup.value
+  if (!b) return backupsLoaded.value ? '暂无备份' : '正在读取备份列表…'
+  return `${b.name}（${fmtBackupTime(b.snapshot_at || b.created_at)}${b.rows != null ? `，${b.rows} 条记录` : ''}${b.size ? `，${fmtBytes(b.size)}` : ''}）`
+})
+
+/** 最新备份距今多少天（>=7 天按「旧快照」显眼提示，与后端成功消息的阈值一致） */
+const latestBackupAgeDays = computed(() => {
+  const iso = latestBackup.value?.snapshot_at || latestBackup.value?.created_at
+  if (!iso || !dayjs(iso).isValid()) return 0
+  return Math.max(0, dayjs().diff(dayjs(iso), 'day'))
+})
+const latestBackupIsOld = computed(() => latestBackupAgeDays.value >= 7)
 
 // ===== 导出备份到指定位置 =====
 // 与「立即备份」完全独立：立即备份照旧写到默认位置，这里是额外把它另存到用户指定目录。
@@ -574,10 +755,18 @@ const showExportBrowser = ref(false)
 const exportResult = ref<{ success: boolean; message: string } | null>(null)
 const authorizedDirs = ref<any[]>([])
 const defaultBackupDir = ref('')
+/** 备份所在盘水位（后端 /storage-info 的 disk；探不到就是 null，界面不显示） */
+const diskInfo = ref<{ total_bytes: number; free_bytes: number; used_pct: number } | null>(null)
 const storageLoaded = ref(false)
 const diag = ref<any>(null)
+/** 文件导出权限体检：开放 API 是否可用、授权目录（运行时查询）、当前用户是否可写 */
+const permStatus = ref<any>(null)
+const refreshingPerm = ref(false)
 const manualDir = ref('')
 const checkingDir = ref(false)
+// 注：这里曾用 `isAdmin` 决定「备份/导出/恢复」整块的可见性。2026-12-07 定版后
+// 备份与导出对所有人开放，恢复改由「恢复码」把关（见 hasRestoreCode），因此不再需要身份状态。
+// 诊断信息（diag）仍由后端按管理员裁剪，模板用 `v-if="diag"` 兜住，非管理员拿到 null 自然收起。
 
 const currentBrowsePath = ref('/')
 const dirRoots = ref<any[]>([])
@@ -700,7 +889,75 @@ onMounted(() => {
   loadChannels()
   loadLogs()
   loadStorageInfo()
+  loadRestoreCodeStatus()
+  loadBackups()
 })
+
+/** 只读状态：有没有设过恢复码（不返回码本身，也拿不到） */
+async function loadRestoreCodeStatus() {
+  try {
+    const res: any = await exportApi.restoreCodeStatus()
+    if (res.code === 0 && res.data) hasRestoreCode.value = !!res.data.has_code
+  } catch { /* 拿不到就保持默认 true，恢复时后端仍会兜底 403 */ }
+}
+
+function toggleRestoreCodeEditor() {
+  showRestoreCodeEditor.value = !showRestoreCodeEditor.value
+  if (!showRestoreCodeEditor.value) { oldRestoreCode.value = ''; newRestoreCode.value = '' }
+}
+
+async function handleSaveRestoreCode() {
+  const code = (newRestoreCode.value || '').trim()
+  if (!code) return
+  if (!/^[A-Za-z0-9]{4,20}$/.test(code)) {
+    message.warning('恢复码只能用字母和数字，4–20 位')
+    return
+  }
+  savingRestoreCode.value = true
+  try {
+    const res: any = await exportApi.setRestoreCode(code, hasRestoreCode.value ? oldRestoreCode.value.trim() : undefined)
+    if (res.code === 0) {
+      hasRestoreCode.value = true
+      restoreCodeInput.value = code      // 刚设的码直接填进恢复框，省得再敲一遍
+      oldRestoreCode.value = ''
+      newRestoreCode.value = ''
+      showRestoreCodeEditor.value = false
+      message.success('恢复码已保存')
+    } else {
+      message.error(res.message || '保存失败')
+    }
+  } catch (e: any) {
+    message.error(e?.message || '保存失败（原恢复码可能不对）')
+  }
+  savingRestoreCode.value = false
+}
+
+/**
+ * 忘记恢复码：清空（后端只允许管理员）。
+ * 清空后回到「没设码」——**仍然不能恢复**，必须先重设一个，所以这里顺手把编辑面板打开。
+ * 二次确认用页面内的一行按钮，不用 window.confirm：原生弹窗会阻塞渲染、自动化也点不动。
+ * 不做前端身份判断：不是管理员会被后端 403 挡回，文案直接给用户看。
+ */
+async function doResetRestoreCode() {
+  resettingRestoreCode.value = true
+  try {
+    const res: any = await exportApi.resetRestoreCode()
+    if (res.code === 0) {
+      hasRestoreCode.value = false
+      restoreCodeInput.value = ''
+      oldRestoreCode.value = ''
+      newRestoreCode.value = ''
+      confirmingReset.value = false
+      showRestoreCodeEditor.value = true      // 直接把「设置恢复码」摊开，少点一次
+      message.success(res.message || '恢复码已清空，请设置一个新的')
+    } else {
+      message.error(res.message || '重置失败')
+    }
+  } catch (e: any) {
+    message.error(e?.message || '重置失败（需要管理员权限）')
+  }
+  resettingRestoreCode.value = false
+}
 
 async function loadAllPregnancies() {
   try {
@@ -786,7 +1043,9 @@ async function loadDirRoots() {
   try {
     const res: any = await exportApi.browseDir('/')
     if (res.code === 0 && res.data) {
-      dirRoots.value = res.data.roots || []
+      // 语义化名字来自 /permission-status（见 refreshAuthDirs 建立的 dirSemantic），
+      // browse-dir 只返回内部路径，这里按 path 贴回展示名。
+      dirRoots.value = (res.data.roots || []).map((r: any) => ({ ...r, semantic: dirSemantic.value[r.path] || '' }))
       if (dirRoots.value.length > 0) {
         currentBrowsePath.value = dirRoots.value[0].path
         currentCanRW.value = dirRoots.value[0].canRW || false
@@ -828,20 +1087,76 @@ function navigateUp() {
 function selectDir(path: string) { selectedDirPath.value = path }
 
 // ========== 导出备份到指定位置 ==========
-/** 读取「默认备份落点 + 用户已授权目录」。用户授权目录由飞牛系统通过环境变量注入，
- *  只能由用户在「应用中心 → 应用设置 → 授权目录」里添加，应用自己无权代劳。 */
+/** 目录内部路径 → 语义化展示路径（官方要求页面别直接展示 /vol1/...）。
+ *  开放 API 不可用时为空，模板会自动退回显示真实路径，不影响功能。 */
+const dirSemantic = ref<Record<string, string>>({})
+const exportDirSemantic = computed(() => dirSemantic.value[exportDir.value] || '')
+
+/** 读取「默认备份落点 + 用户已授权目录」。
+ *  授权目录有两个来源，缺一不可：
+ *    ① 启动时注入的 TRIM_DATA_ACCESSIBLE_PATHS（同步、但授权后要重启才更新）；
+ *    ② 运行时调飞牛开放 API 查（`/permission-status`，授权后点「刷新」即可，不重启）。
+ *  ② 不可用时（非 fnOS / scope 未生效）自动退回 ①，功能不会因此不可用。 */
 async function loadStorageInfo() {
   try {
     const res: any = await exportApi.storageInfo()
     if (res.code === 0 && res.data) {
       defaultBackupDir.value = res.data.default_backup_dir || ''
       authorizedDirs.value = res.data.authorized_dirs || []
+      diskInfo.value = res.data.disk || null
       diag.value = res.data.diag || null
     }
   } catch (e) {
     console.error('loadStorageInfo:', e)
   }
   storageLoaded.value = true
+  await refreshAuthDirs(false)
+}
+
+/** 拉一次权限体检。force=true 跳过后端 8s 缓存（用户刚授权完点时用）。 */
+async function refreshAuthDirs(force = false) {
+  if (refreshingPerm.value) return
+  refreshingPerm.value = true
+  try {
+    const res: any = await exportApi.permissionStatus(force)
+    if (res.code === 0 && res.data) {
+      permStatus.value = res.data
+      if (Array.isArray(res.data.items)) {
+        // 只把「确实存在」的目录当可用项；用户级可写与 app 级可写都要过，
+        // 但开放 API 不可用时 user_can_write 是 null，不能当成「不可写」。
+        authorizedDirs.value = res.data.items.map((it: any) => ({
+          path: it.path,
+          name: it.name,
+          canRW: it.app_can_write !== false && it.user_can_write !== false,
+          exists: it.exists,
+          semantic: it.semantic || '',
+          userCanWrite: it.user_can_write,
+          source: it.source,
+        }))
+        // 目录浏览器（browse-dir）只给内部路径；这里把语义化名字按路径贴回去，
+        // 让「推荐位置」和「导出到」都显示用户能看懂的名字。
+        const map: Record<string, string> = {}
+        for (const it of res.data.items) if (it.semantic) map[it.path] = it.semantic
+        // 应用共享目录不在授权列表里（它是系统给的），单独贴一次，
+        // 否则「共享-pregnancyjournal」这一项只能显示 /vol1/@appshare/... 这种内部路径。
+        if (res.data.share_dir && res.data.share_semantic) map[res.data.share_dir] = res.data.share_semantic
+        dirSemantic.value = map
+        dirRoots.value = dirRoots.value.map((r: any) => ({ ...r, semantic: map[r.path] || r.semantic || '' }))
+        // 授权目录若是在应用启动之后才加的（环境变量没赶上），browse-dir 返回的 roots 里就没有它，
+        // 「推荐位置」只剩共享目录和整卷 —— 用户会觉得「我授权了却选不到」。
+        // 用 permission-status 刚读到的实时授权目录补齐这一排。
+        for (const d of authorizedDirs.value) {
+          if (!d.exists) continue
+          if (dirRoots.value.some((r: any) => r.path === d.path)) continue
+          dirRoots.value.push({ path: d.path, canRW: d.canRW, semantic: map[d.path] || '', name: d.name })
+        }
+      }
+    }
+  } catch (e) {
+    console.error('refreshAuthDirs:', e)
+  } finally {
+    refreshingPerm.value = false
+  }
 }
 
 async function toggleExportBrowser() {
@@ -935,6 +1250,8 @@ async function handleBackup() {
       const dirPath = res.data?.dir || '未知路径'
       backupResult.value = { success: true, message: `备份完成！共 ${res.data?.total_rows || 0} 条记录，${res.data?.files?.total || 0} 个文件。备份位置：${dirPath}，请手动复制该备份文件到安全位置保存。` }
       message.success('备份成功')
+      loadBackups()          // 刚建的这份马上成为「将恢复到」的目标，列表要跟着变
+      loadStorageInfo()      // 备份会吃掉盘，水位顺手刷新
     } else {
       backupResult.value = { success: false, message: res.message || '备份失败' }
       message.error('备份失败: ' + (res.message || ''))
@@ -947,12 +1264,22 @@ async function handleBackup() {
 }
 
 async function handleRestoreLatest() {
-  if (!confirm('确定要从最新备份数据恢复吗？当前数据将被覆盖！建议先手动备份一次。')) return
+  // 第一道：码必填（按钮已灰，回车键也能触发）；第二道是页面内确认面板（见 doRestoreLatest）
+  const code = (restoreCodeInput.value || '').trim()
+  if (!code) { message.warning('请先输入恢复码'); return }
+  await loadBackups()          // 点下去现取一次，确认面板要显示的就是马上要恢复的那份
+  confirmRestore.value = true
+}
+
+async function doRestoreLatest() {
+  const code = (restoreCodeInput.value || '').trim()
+  if (!code) { message.warning('请先输入恢复码'); confirmRestore.value = false; return }
   importing.value = true
   backupResult.value = null
   try {
-    const res: any = await exportApi.restoreLatest()
+    const res: any = await exportApi.restoreLatest(code)
     if (res.code === 0) {
+      confirmRestore.value = false
       backupResult.value = { success: true, message: res.message || '恢复成功！页面将刷新...' }
       message.success('恢复成功，正在刷新...')
       setTimeout(() => window.location.reload(), 1500)
@@ -961,8 +1288,10 @@ async function handleRestoreLatest() {
       message.error('恢复失败: ' + (res.message || ''))
     }
   } catch (e: any) {
-    backupResult.value = { success: false, message: '恢复失败: ' + (e?.message || '') }
-    message.error('恢复失败')
+    // 403 时后端 message 已是人话（「恢复码不对，已取消恢复」/「还没设置恢复码…」），直接展示
+    const msg = e?.message || '恢复失败'
+    backupResult.value = { success: false, message: msg }
+    message.error(msg)
   }
   importing.value = false
 }
@@ -982,11 +1311,22 @@ async function exportViaDownload(opts: {
   params: Record<string, any>
   emptyTip: string
   okTip: string
+  /** check=1 预检返回 over_limit 时的提示（后端只回标志，不回文案）。 */
+  overLimitTip?: (data: any) => string
 }): Promise<void> {
   try {
     const check: any = await client.get(opts.endpoint, { params: { ...opts.params, check: 1 } })
     if (!check || check.code !== 0) {
       message.warning(check?.message || opts.emptyTip)
+      return
+    }
+    // 🔴 预检通过 ≠ 能下载：相册 PDF 超限（over_limit）时 check=1 仍回 code 0，
+    //    真下载才回 code 1001 的 JSON。若这里不拦，会弹「已开始生成并下载」，
+    //    而用户只拿到一个装着错误提示的文件，永远看不到「请分批导出」。
+    if (check.data?.over_limit) {
+      message.warning(opts.overLimitTip
+        ? opts.overLimitTip(check.data)
+        : '要导出的数据量过大，请分批导出后再试')
       return
     }
     if (!Number(check.data?.count)) {
@@ -1055,9 +1395,31 @@ async function handleGeneratePdf() {
       params: { pregnancy_id: pregnancyStore.currentPregnancy.id },
       emptyTip: '相册里还没有照片，先上传几张再生成',
       okTip: '已开始生成并下载纪念册 PDF，照片较多时需要等一会儿',
+      overLimitTip: (d: any) =>
+        `照片太多，一次生成预计占用约 ${d?.est_peak_mb ?? '较多'}MB 内存，可能拖垮 NAS。` +
+        '请分批导出（每次约 80 张以内，可用孕期周数筛选）',
     })
   } finally {
     generatingPdf.value = false
+  }
+}
+
+/**
+ * 相册按孕周分册：整本 /export/album-pdf 有 400MB 内存闸门，大相册走这条逐册生成，
+ * 服务端只归档不合并，用户拿到 ZIP 后想合成月册可自行用桌面端工具。
+ */
+async function handleExportAlbumWeekly() {
+  if (!pregnancyStore.currentPregnancy?.id) { message.warning('请先创建孕期档案'); return }
+  exportingAlbumWeekly.value = true
+  try {
+    await exportViaDownload({
+      endpoint: '/export/album-weekly-zip',
+      params: { pregnancy_id: pregnancyStore.currentPregnancy.id },
+      emptyTip: '相册里还没有照片，先上传几张再生成',
+      okTip: '已开始逐周生成并下载 ZIP，照片较多时需要等一会儿',
+    })
+  } finally {
+    exportingAlbumWeekly.value = false
   }
 }
 
@@ -1447,11 +1809,17 @@ function formatLogTime(log: { pushed_at?: string; created_at?: string }): string
 .backup-simple { display: flex; flex-direction: column; gap: 12px; }
 .backup-card {
   display: flex; align-items: center; gap: 14px;
+  /* 360px 手机上「图标 + 正文 + 按钮」一行塞不下：正文曾被压到 ~150px，
+     「将恢复到 backup_2026-12-09T21-00-01」被折成一字一行（CS-32）。
+     基础样式就允许换行，窄屏时按钮整块掉到下一行、右对齐。 */
+  flex-wrap: wrap; row-gap: 12px;
   padding: 14px 16px; border-radius: 10px;
   background: var(--bg-color-2, #f8fafc); border: 1px solid var(--border-color, #e2e8f0);
 }
 .backup-card-icon { font-size: 28px; flex-shrink: 0; }
-.backup-card-body { flex: 1; min-width: 0; }
+/* 正文给一个 240px 的下限：不够就换行，而不是把正文压成一条竖缝 */
+.backup-card-body { flex: 1 0 240px; min-width: 0; }
+.backup-card > .n-button { margin-left: auto; }
 .backup-card-title { font-size: 15px; font-weight: 600; color: var(--text-color, #1e293b); }
 .backup-card-desc { font-size: 12px; color: var(--text-hint, #94a3b8); margin-top: 2px; line-height: 1.4; }
 .backup-result {
@@ -1464,6 +1832,24 @@ function formatLogTime(log: { pushed_at?: string; created_at?: string }): string
 /* ===== 导出备份到指定位置 ===== */
 .backup-path-hint { margin-top: 4px; font-size: 12px; color: var(--text-secondary, #64748b); word-break: break-all; }
 .backup-path-hint code { background: var(--bg-color-2, #f1f5f9); padding: 1px 5px; border-radius: 4px; font-size: 11.5px; color: var(--text-secondary, #475569); }
+/* 恢复码：一行输入 + 一行可展开的「设置/修改」，窄屏不挤 */
+.restore-code-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+/* 恢复码输入框：窄屏（360px）时不许被「修改恢复码」按钮挤成 71px —— 那会把 placeholder 切掉半截。
+   flex 给 basis 180 + min-width 150，让整行换行而不是压缩输入框（CS-32）。 */
+.restore-code-input { flex: 0 1 180px; min-width: 150px; }
+.secret-hint { font-size: 12px; color: var(--text-hint, #94a3b8); line-height: 1.6; }
+.restore-code-tip { margin-top: 6px; font-size: 12px; color: var(--warning-color, #f59e0b); }
+.restore-code-forgot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+.restore-code-forgot-note { font-size: 12px; color: var(--text-hint); }
+.restore-code-confirm { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; padding: 8px; border-radius: 8px; background: var(--bg-color-2, #f8fafc); font-size: 12px; color: var(--text-secondary); }
+/* 恢复的二次确认：面板要能放下「备份名 + 时间 + 行数 + 体积」一整句，所以是竖排 */
+.restore-confirm { align-items: flex-start; flex-direction: column; border: 1px solid var(--warning-color, #f59e0b); background: var(--bg-color-2, #fffbeb); }
+.restore-confirm > div { line-height: 1.7; color: var(--text-color, #1e293b); }
+.restore-confirm > div > div, .restore-confirm .n-button { align-self: flex-start; }
+/* 备份旧 / 磁盘紧：同一套「这条要当心」的语气，别让它们看起来像普通提示 */
+.backup-stale-hint { background: var(--bg-color-2, #fffbeb); border-left: 3px solid var(--warning-color, #f59e0b); padding-left: 8px; border-radius: 6px; }
+.backup-stale-note { display: block; margin-top: 4px; font-size: 12px; color: var(--warning-color, #b45309); }
+.restore-code-editor { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; padding: 8px; border-radius: 8px; background: var(--bg-color-2, #f8fafc); }
 
 .export-card { align-items: flex-start; }
 .export-target {
@@ -1491,6 +1877,13 @@ function formatLogTime(log: { pushed_at?: string; created_at?: string }): string
   font-size: 12.5px; color: var(--warning-ink, #92400e); line-height: 1.6;
 }
 .export-guide code { background: var(--bg-tint-cream, #fef3c7); padding: 1px 5px; border-radius: 4px; }
+/* 已经读到授权目录时，这条从「警示黄」降级成「信息蓝」—— 它不是问题，只是入口提示 */
+.export-guide-ok {
+  background: var(--bg-tint-blue, #eff6ff);
+  border-color: #bfdbfe;
+  color: var(--info-ink, #1e40af);
+}
+.export-guide .db-nav-btn { margin: 0 4px; }
 
 /* 授权目录排查区 */
 .export-diag {

@@ -8,6 +8,13 @@
     <n-message-provider>
       <n-dialog-provider>
         <n-notification-provider>
+          <!-- 数据安全横幅：落盘失败 / 数据库未就绪时，用户必须知道——
+               否则界面照常显示「保存成功」，而数据其实没进磁盘。 -->
+          <div v-if="dbWarning" class="db-warning" role="alert">
+            <span class="db-warning-icon">⚠️</span>
+            <span class="db-warning-text">{{ dbWarning }}</span>
+            <button class="db-warning-close" @click="dbWarning = ''">知道了</button>
+          </div>
           <!-- 错误边界：某个视图渲染崩溃时不再整页空白，而是给出可操作的出口 -->
           <div v-if="hasError" class="app-error-boundary">
             <div class="app-error-card">
@@ -30,8 +37,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch, onErrorCaptured } from 'vue'
+import { ref, watch, onErrorCaptured, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { getApiBase } from '@/utils/api-base'
 import { usePregnancyStore } from '@/stores/pregnancy'
 import { useAppStore } from '@/stores/app'
 import {
@@ -46,6 +54,48 @@ import {
   lightTheme,
   type GlobalThemeOverrides,
 } from 'naive-ui'
+
+// ============ 数据安全横幅 ============
+// 为什么必须有：后端在落盘失败时仍会回「保存成功」（数据在内存里、接口没失败），
+// 唯一能说明真相的就是 /api/health 的 db.ok / db.last_save_error。
+// 不轮询这一下，磁盘满、目录权限丢失这类问题用户永远发现不了。
+const dbWarning = ref('')
+let healthTimer: number | undefined
+
+async function checkDbHealth() {
+  try {
+    // health 挂在 /api/health（不是 /api/v1），从 api base 里去掉版本段
+    const base = getApiBase().replace(/\/api\/v1$/, '')
+    const res = await fetch(`${base}/api/health`, { cache: 'no-store' })
+    if (!res.ok) return
+    const data = await res.json()
+    // 路由整块没挂上（某个后端模块加载失败）时，功能是「静默消失」：
+    // 进程活着、health 还 200，只有点到那一块才报「接口不存在」。先于 db 判定，
+    // 因为匿名响应里没有 db 详情，这条不依赖它。
+    const routesFailed = Number(data && data.routes_failed) || 0
+    if (routesFailed > 0) {
+      dbWarning.value = `有 ${routesFailed} 个功能模块未能加载（备份、导出等功能可能不可用）。请重启应用；若仍出现，请查看应用日志。`
+      return
+    }
+    const db = data && data.db
+    if (!db) { dbWarning.value = ''; return }
+    if (db.ok === false) {
+      dbWarning.value = `数据库未就绪：${db.reason || '原因未知'}。请先不要继续录入，并尽快从备份恢复。`
+    } else if (db.last_save_error) {
+      dbWarning.value = `数据未能写入磁盘（${db.last_save_error.at || '刚刚'}）：可能是 NAS 磁盘空间不足或目录权限异常。请立即检查存储，并先不要继续录入。`
+    } else if (db.disk_low) {
+      // 还没失败，但空间已经不够下一次落盘 —— 提前让用户去清，别等丢了记录才知道
+      dbWarning.value = `NAS 存储空间不足（剩余 ${db.disk_free_mb ?? '未知'} MB），数据可能无法保存。请先清理磁盘空间。`
+    } else {
+      dbWarning.value = ''
+    }
+  } catch (e) {
+    /* 网络抖动不提示：误报比不报更伤信任 */
+  }
+}
+
+onMounted(() => { checkDbHealth(); healthTimer = window.setInterval(checkDbHealth, 30000) })
+onBeforeUnmount(() => { if (healthTimer) window.clearInterval(healthTimer) })
 
 // ============ 错误边界 ============
 // 捕获子组件渲染异常，避免单个视图崩溃导致整个应用白板（历史上 PDF 导出触发
@@ -405,4 +455,27 @@ const darkThemeOverrides: GlobalThemeOverrides = {
   word-break: break-all; max-height: 120px; overflow: auto;
 }
 .app-error-actions { display: flex; gap: 10px; justify-content: center; margin-top: 20px; }
+
+/* 数据安全横幅：深/浅色都要可读 —— 颜色走 variables.css 的 --db-warn-* 令牌
+   （两套主题同值，告警不随主题变淡；也避免硬写亮色被体检拦下） */
+.db-warning {
+  position: sticky; top: 0; z-index: 3000;
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 16px;
+  background: var(--db-warn-bg);
+  color: var(--db-warn-fg);
+  font-size: 13px; line-height: 1.5;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+}
+.db-warning-icon { flex: 0 0 auto; }
+.db-warning-text { flex: 1 1 auto; word-break: break-word; }
+.db-warning-close {
+  flex: 0 0 auto; cursor: pointer;
+  background: var(--db-warn-btn-bg);
+  color: var(--db-warn-fg);
+  border: 1px solid var(--db-warn-border);
+  border-radius: 4px;
+  padding: 2px 8px; font-size: 12px;
+}
+.db-warning-close:hover { background: var(--db-warn-btn-bg-hover); }
 </style>

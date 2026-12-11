@@ -20,7 +20,11 @@
       <span class="sdd-hint">来自计数器 / 计时器 · 汇总已计入当天记录</span>
     </div>
 
-    <div v-if="sessions.length === 0" class="sdd-empty">
+    <!-- 🔴 「正在读」和「确实没有」必须分开显示：以前打开弹窗的瞬间 sessions 还是空的，
+         第一帧画出来的就是「这一天还没有胎动会话记录」，接口回来后才替换成 3 行 ——
+         用户看到的是「先告诉我没有、再说有」。空态只在**读完之后**才是空态。 -->
+    <div v-if="loading" class="sdd-loading">正在读取这一天…</div>
+    <div v-else-if="sessions.length === 0" class="sdd-empty">
       这一天还没有{{ isFm ? '胎动' : '宫缩' }}会话记录
       <span class="sdd-empty-hint">下面可以直接补记一笔，或进{{ isFm ? '计数器' : '计时器' }}现数现记</span>
     </div>
@@ -98,6 +102,10 @@ const stdText = computed(() =>
 
 const fm = ref<any[]>([])
 const ct = ref<any[]>([])
+/** 正在读接口（空态/内容都不是真相时，先别下结论） */
+const loading = ref(false)
+/** 只认最后一次发出的请求，防止先发后到的响应盖回旧数据 */
+let loadSeq = 0
 // 🔴 空壳会话（进了计数器/计时器但一条没记 ⇒ count=0）不上屏：
 //    daily-rollup 的口径是「空会话不代表这一天」，写回、首页「今日 N 次会话」、
 //    记录页「有没有会话」的判据都已排除它；明细里再列一行「0 次」只会让用户困惑
@@ -117,23 +125,39 @@ function fmtRange(start?: string | null, end?: string | null) {
 }
 
 async function load() {
-  if (!props.pregnancyId) { fm.value = []; ct.value = []; return }
+  if (!props.pregnancyId) { fm.value = []; ct.value = []; loading.value = false; return }
+  // 并发读的保护：切日期很快时会有两个请求在飞，先发后到的那个会把新日期的
+  // 数据盖回旧的（用户看到的是「切过去了，但数字还是上一天的」）。
+  // 只认最后一次发出的请求。
+  const seq = ++loadSeq
+  loading.value = true
   try {
     const res: any = await dailyRecordApi.getSessionDetail(props.pregnancyId, props.date || '')
+    if (seq !== loadSeq) return
     if (res && res.code === 0 && res.data) {
       fm.value = Array.isArray(res.data.fetal_movement) ? res.data.fetal_movement : []
       ct.value = Array.isArray(res.data.contraction) ? res.data.contraction : []
     }
   } catch (e) {
     // 明细取不到不该影响整页：静默留空（汇总数字仍在其它区域正常显示）
+    if (seq !== loadSeq) return
     fm.value = []
     ct.value = []
+  } finally {
+    if (seq === loadSeq) loading.value = false
   }
 }
 
 // 打开时取数；日期/孕期变化且开着时也刷新
 watch(() => props.show, (v) => { if (v) load() })
-watch([() => props.pregnancyId, () => props.date], () => { if (props.show) load() })
+// 换了日期/孕期就先清空：否则会拿上一天的会话顶着新日期显示（哪怕只有半秒，
+// 也是「看错了数据」——这类弹窗里没有「正在更新」的视觉提示）。
+watch([() => props.pregnancyId, () => props.date], () => {
+  if (!props.show) return
+  fm.value = []
+  ct.value = []
+  load()
+})
 
 // 弹窗开着时「记一笔」/计数器写回会发 record-added —— 跟着刷新
 function onRecordAdded() { if (props.show) load() }
@@ -160,6 +184,13 @@ onUnmounted(() => window.removeEventListener('record-added', onRecordAdded))
   margin-bottom: 2px;
 }
 .sdd-empty {
+  padding: 18px 8px;
+  text-align: center;
+  color: var(--text-hint, #94a3b8);
+  font-size: 13px;
+}
+/* 读取中：高度与空态相当，避免加载完成时弹窗高度跳一下 */
+.sdd-loading {
   padding: 18px 8px;
   text-align: center;
   color: var(--text-hint, #94a3b8);

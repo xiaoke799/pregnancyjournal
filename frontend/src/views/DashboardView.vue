@@ -1,18 +1,23 @@
 <template>
   <div class="dashboard-view">
-    <!-- ===== 信息看板（基于预产期实时修正） ===== -->
-    <div class="countdown-card" :class="'stage-' + realtimeStageKey">
+    <!-- ===== 信息看板（孕期按预产期倒计时；填了分娩日期就切产后口径） ===== -->
+    <div class="countdown-card" :class="'stage-' + (isPostpartum ? 'nursing' : realtimeStageKey)">
       <span class="orb orb-1"></span>
       <span class="orb orb-2"></span>
       <span class="orb orb-3"></span>
       <div class="countdown-top">
-        <div class="countdown-label">{{ countdownLabel }}</div>
+        <div class="countdown-label">{{ heroLabel }}</div>
         <div class="countdown-row">
-          <span class="countdown-num">{{ realtimeDaysUntilDue }}</span>
+          <span class="countdown-num">{{ heroNumber }}</span>
           <span class="countdown-unit">天</span>
         </div>
       </div>
-      <div class="countdown-meta">
+      <div class="countdown-meta" v-if="isPostpartum">
+        <span>{{ ppMetaLeft }}</span>
+        <span class="meta-dot">·</span>
+        <span>{{ ppMetaRight }}</span>
+      </div>
+      <div class="countdown-meta" v-else>
         <span>{{ realtimeAgeDisplay }}</span>
         <span class="meta-dot">·</span>
         <span>{{ realtimeTrimesterText }}</span>
@@ -21,8 +26,16 @@
       </div>
     </div>
 
-    <!-- ===== 本周变化（简洁入口卡，摘要随当前孕周变化；详情在独立页 /weekly-detail） ===== -->
-    <router-link :to="weeklyDetailTarget" class="weekly-entry">
+    <!-- ===== 本周变化（孕期看胎宝；产后改看妈妈恢复，别把产后的人还按孕周推胎宝发育） ===== -->
+    <router-link v-if="isPostpartum && ppWeekTip" to="/postpartum" class="weekly-entry">
+      <div class="weekly-entry-head">
+        <h3>产后恢复</h3>
+        <span class="weekly-entry-week">{{ ppWeekTip.title }}</span>
+      </div>
+      <p class="weekly-entry-teaser"><span class="teaser-icon">🌙</span>{{ ppWeekTip.text }}</p>
+      <span class="weekly-entry-more">去月子页记录 ›</span>
+    </router-link>
+    <router-link v-else :to="weeklyDetailTarget" class="weekly-entry">
       <div class="weekly-entry-head">
         <h3>本周变化</h3>
         <span class="weekly-entry-week" v-if="weeklyCurrentWeek">第 {{ weeklyCurrentWeek }} 周</span>
@@ -46,7 +59,7 @@
           <span class="section-hint" v-if="todayTodos.length">
             <template v-if="todayCount">今日 {{ todayCount }} 项</template>
             <template v-if="todayCount && upcomingCount"> · </template>
-            <template v-if="upcomingCount">孕期计划 {{ upcomingCount }} 项</template>
+            <template v-if="upcomingCount">{{ isPostpartum ? '待办' : '孕期计划' }} {{ upcomingCount }} 项</template>
           </span>
           <n-button size="tiny" :loading="pushing" @click="pushToWecom" v-if="todayTodos.length">推送消息</n-button>
         </div>
@@ -83,21 +96,25 @@
           v-model:value="newTodoTitle"
           placeholder="添加提醒..."
           size="small"
+          class="quick-title"
           @keyup.enter="quickAddReminder"
           :disabled="adding"
         />
+        <!-- 宽度写在 CSS 里（.quick-date/.quick-time），不再用内联 style：
+             内联宽度在 flex 行里会被压缩（2026-12-09 实测 900px 下日期框被挤到 75px，
+             输入区只剩 35px，日期显示成「2026-」），而 CSS 类可以同时给 flex 基数和下限。 -->
         <n-date-picker
           v-model:formatted-value="newTodoDate"
           type="date"
           value-format="yyyy-MM-dd"
           size="small"
-          style="width: 130px"
+          class="quick-date"
         />
         <n-select
           v-model:value="newTodoTime"
           :options="timeOptions"
           size="small"
-          style="width: 110px; flex-shrink: 0"
+          class="quick-time"
           placeholder="时间"
           clearable
         />
@@ -110,7 +127,21 @@
       <span class="eg-entry-icon">🤸</span>
       <div class="eg-entry-body">
         <strong>孕期运动指南</strong>
-        <span>根据孕周推荐适合的运动 · 科学助力顺产</span>
+        <span>{{ isPostpartum ? '产后先从盆底肌和散步开始 · 别急着恢复孕前强度' : '根据孕周推荐适合的运动 · 科学助力顺产' }}</span>
+      </div>
+      <span class="eg-entry-arrow">→</span>
+    </router-link>
+
+    <!-- ===== 月子入口 =====
+         手机端底部 tab 已到显示极限，不再加第 9 个（2026-12-11 用户反馈）；
+         这里就是手机端进月子页的唯一入口，桌面端另有侧边栏入口。
+         卡片上的「产后第 N 天」直接用 utils/postpartum.ts 的口径（与月子页同源），
+         不在首页另写一遍 diff+1（CS-03）；页面内的倒计时仍以后端为准。 -->
+    <router-link to="/postpartum" class="eg-entry-card pp-entry-card">
+      <span class="eg-entry-icon">🌙</span>
+      <div class="eg-entry-body">
+        <strong>{{ ppEntryTitle }}</strong>
+        <span>{{ ppEntrySub }}</span>
       </div>
       <span class="eg-entry-arrow">→</span>
     </router-link>
@@ -120,8 +151,9 @@
          也没法随手补一笔 —— 用户反馈「首页相关功能是展示和快捷记录啊」。
          现在：卡上直接显示今天的数字（读 daily_record 的汇总，计数器/计时器结束会话
          或每记一次都会写回），并提供「记一笔」就地弹出小弹窗；
-         整张卡片（除「记一笔」按钮外）点任意位置都能进全屏计数器/计时器页。 -->
-    <div class="tool-row">
+         整张卡片（除「记一笔」按钮外）点任意位置都能进全屏计数器/计时器页。
+         产后把这一排藏掉：已经没有胎动可数，宫缩计时器算的是产程，留着只会误导。 -->
+    <div class="tool-row" v-if="!isPostpartum">
       <div class="tool-card">
         <div class="tool-card-head">
           <span class="tool-card-icon"><AppIcon name="timer" :size="18" /></span>
@@ -213,8 +245,10 @@
       </router-link>
     </div>
 
-    <!-- ===== 宝宝成长曲线 ===== -->
-    <div class="section" v-if="fetalCurveData.length > 0">
+    <!-- ===== 宝宝成长曲线 =====
+         产后不再显示：曲线画的是胎儿身长体重，产后看「第 14 周 · 柠檬大小」只会莫名其妙。
+         数据仍留在库里（孕期回顾还能用），只是首页不展示。 -->
+    <div class="section" v-if="fetalCurveData.length > 0 && !isPostpartum">
       <div class="section-header">
         <h3>宝宝成长曲线</h3>
         <span class="section-hint">第 {{ gestationalAge?.weeks }} 周</span>
@@ -222,22 +256,26 @@
       <div class="dev-brief" v-if="development">
         <span class="dev-chip">{{ development.size }}</span>
         <span class="dev-chip">{{ development.weight }}</span>
-        <span class="dev-chip" v-if="development.length_cm">{{ development.length_cm }}cm</span>
+        <span class="dev-chip" v-if="development.length_cm">{{ development.length_cm }}cm（{{ development.length_label }}）</span>
       </div>
       <div class="chart-wrap">
         <v-chart :option="growthChartOption" :autoresize="true" style="height: 260px" />
       </div>
     </div>
 
-    <!-- ===== 产检建议 ===== -->
-    <div class="section" v-if="recommendedTodos.length > 0">
+    <!-- ===== 产检建议 =====
+         产后隐藏：这些是按孕周排的产检（唐筛/大排畸…），已经生完了还提示
+         「约孕15周 · 4 天后」只会让人以为漏做。产后复查的提示在月子页。 -->
+    <div class="section" v-if="recommendedTodos.length > 0 && !isPostpartum">
       <div class="section-header">
         <h3>产检建议</h3>
         <router-link to="/checkup-schedule" class="view-all">全部 →</router-link>
       </div>
       <div class="checkup-list">
         <div v-for="item in recommendedTodos" :key="item.id" class="checkup-item">
-          <div class="ci-week">{{ item.week_range }}周</div>
+          <!-- F7（2026-12-10）：week_range 可能是裸数字（"15"）也可能是整串（"15-20周(孕4-5月)"），
+               统一交给 weekText 判断 —— 只有纯数字才补「周」 -->
+          <div class="ci-week">{{ weekText(item.week_range) }}</div>
           <div class="ci-body">
             <div class="ci-name">
               {{ item.name }}
@@ -334,6 +372,8 @@ import { markCheckupCompleted } from '@/api/checkup-schedule'
 import { checkupApi } from '@/api/checkup'
 import client from '@/api/client'
 import { calculateGestationalAge } from '@/utils/gestational'
+import { postpartumDayIndex, postpartumDaysLeft, POSTPARTUM_TOTAL_DAYS } from '@/utils/postpartum'
+import { postpartumWeekTip } from '@/data/postpartum-tips'
 import {
   getMoodEmoji as moodEmojiOf,
   sleepQualityLabel,
@@ -355,6 +395,25 @@ use([LineChart, GridComponent, TooltipComponent, LegendComponent, MarkLineCompon
 const pregnancyStore = usePregnancyStore()
 const appStore = useAppStore()
 const message = useMessage()
+
+// ====== 月子入口卡片文案：填了分娩日期就显示真实产后天数，否则拉人进来填 ======
+/** 产后第几天；没填分娩日期或日期在未来 → null（不猜） */
+const ppDayIndex = computed(() => postpartumDayIndex(pregnancyStore.currentPregnancy?.delivery_date))
+/** 是否已进入产后阶段：首页看板与「本周变化」都要据此换口径 */
+const isPostpartum = computed(() => !!ppDayIndex.value && ppDayIndex.value >= 1)
+const ppWeekTip = computed(() => postpartumWeekTip(ppDayIndex.value))
+
+const ppEntryTitle = computed(() => {
+  const day = postpartumDayIndex(pregnancyStore.currentPregnancy?.delivery_date)
+  return day && day > 0 ? `月子 · 产后第 ${day} 天` : '月子 · 产后恢复'
+})
+const ppEntrySub = computed(() => {
+  const day = postpartumDayIndex(pregnancyStore.currentPregnancy?.delivery_date)
+  if (!day || day < 1) return '记下分娩日期，42 天倒计时 · 每天记恶露、伤口、体温和心情'
+  const left = postpartumDaysLeft(day) ?? 0
+  if (left > 0) return `还有 ${left} 天出月子 · 点进来记今天的恢复情况`
+  return `已满 ${POSTPARTUM_TOTAL_DAYS} 天 · 漏记的日子还能补`
+})
 
 // ====== 实时孕周数据（基于预产期自动修正） ======
 const {
@@ -407,6 +466,23 @@ const realtimeAgeDisplay = computed(() => {
   return `${a.weeks}周${a.days}天`
 })
 
+// ====== 产后口径的首页看板（填了分娩日期后不再倒计预产期） ======
+const heroLabel = computed(() => (isPostpartum.value ? '产后第' : countdownLabel.value))
+const heroNumber = computed(() =>
+  isPostpartum.value ? String(ppDayIndex.value) : String(realtimeDaysUntilDue.value)
+)
+/** 左侧：「还有 X 天出月子」/「已满 42 天」；右侧：分娩日期 + 方式 */
+const ppMetaLeft = computed(() => {
+  const left = postpartumDaysLeft(ppDayIndex.value) ?? 0
+  return left > 0 ? `还有 ${left} 天出月子` : `已满 ${POSTPARTUM_TOTAL_DAYS} 天`
+})
+const ppMetaRight = computed(() => {
+  const p = pregnancyStore.currentPregnancy
+  if (!p?.delivery_date) return ''
+  const md = dayjs(p.delivery_date).format('MM-DD')
+  return `${md} 分娩${p.delivery_type ? ' · ' + p.delivery_type : ''}`
+})
+
 const dashboardData = ref<any>(null)
 const loading = ref(false)
 const newTodoTitle = ref('')
@@ -426,6 +502,9 @@ const pushing = ref(false)
 function toStageKey(trimester?: string): 'early' | 'mid' | 'late' {
   if (trimester === 'early' || trimester === '孕早期') return 'early'
   if (trimester === 'mid' || trimester === '孕中期') return 'mid'
+  // ⚠️ 「备孕期」（LMP 填在未来才出现）原来会掉进 fallback 变成 'late'，
+  //    于是备孕用户首页展示的是孕晚期内容。取孕早期内容比孕晚期更接近事实。
+  if (trimester === '备孕期') return 'early'
   return 'late'
 }
 
@@ -488,9 +567,28 @@ const development = computed(() => dashboardData.value?.development)
 const lastCheckup = computed(() => dashboardData.value?.last_checkup)
 const checklistProgress = computed(() => dashboardData.value?.checklist_progress)
 
-const todayTodos = computed(() => dashboardData.value?.today_todos || [])
+const todayTodos = computed(() => {
+  const all = dashboardData.value?.today_todos || []
+  if (!isPostpartum.value) return all
+  // 产后不再把孕期产检（唐筛/大排畸…）挂在看板上：这些检查已经过去了，
+  // 留一个「还有 4 天」只会让人以为自己漏做了。42 天复查的提示在月子页里。
+  return all.filter((t: any) => !String(t?.type || '').includes('checkup'))
+})
 const recommendedTodos = computed(() => dashboardData.value?.recommended_todos || [])
 const upcomingCheckupCount = computed(() => recommendedTodos.value.filter((t: any) => t.days_until == null || t.days_until >= 0).length)
+
+// F7（2026-12-10）：`recommended_todos[].week_range` 是**裸数字**（后端给 "15"），
+// 而产检页排期的 week_range 是整串「15-20周(孕4-5月)」。两种格式共用同一段展示代码，
+// 只能按内容判断：纯数字补一个「周」，已经是人话就原样显示 —— 不许无条件再拼「周」。
+// F8（2026-12-10 续）：第三种形态「裸区间」也不能漏 —— "15-20" 只认 /^\d+$/ 会被原样输出，
+// 于是又变成丢单位（「15-20」而不是「15-20周」）。判据按内容分三档，绝不看「我以为的那一种」。
+const weekText = (w: unknown) => {
+  const s = String(w ?? '').trim()
+  if (!s) return '--'
+  if (/^\d+$/.test(s)) return s + '周'
+  if (/^\d+\s*[-~～]\s*\d+$/.test(s)) return s.replace(/\s+/g, '') + '周'
+  return s
+}
 
 const fetalCurveData = computed(() => dashboardData.value?.fetal_development_curve || [])
 const weightHistory = computed(() => dashboardData.value?.weight_history || [])
@@ -1337,7 +1435,23 @@ watch(() => pregnancyStore.currentPregnancy?.id, (pid) => { if (pid) loadDashboa
 }
 .header-actions { display: flex; align-items: center; gap: 8px; }
 
-.quick-add-row { display: flex; gap: 8px; margin-top: 4px; }
+/* 快捷添加提醒：宽屏一行（标题 flex 撑开 + 日期 130 / 时间 110 固定不被压），
+   ≤768 改两列网格（标题占满第一行，日期与时间各半，按钮整行），
+   不再出现「550px 的列里塞 130px 日期 + 110px 时间」那种左边一窄条、右边全空的样子。
+   `.quick-date/.quick-time` 必须同时给 width 与 flex 基数：只给内联 width 时，
+   flex 会把它压到 75px，日期显示成「2026-」（2026-12-09 实测）。 */
+.quick-add-row { display: flex; gap: 8px; margin-top: 4px; align-items: center; }
+.quick-add-row .quick-title { flex: 1 1 auto; min-width: 0; }
+.quick-add-row .quick-date { flex: 0 0 130px; width: 130px; }
+.quick-add-row .quick-time { flex: 0 0 110px; width: 110px; }
+.quick-add-row > .n-button { flex: 0 0 auto; }
+@media (max-width: 768px) {
+  .quick-add-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .quick-add-row .quick-title { grid-column: 1 / -1; }
+  .quick-add-row .quick-date,
+  .quick-add-row .quick-time { width: 100%; flex: none; }
+  .quick-add-row > .n-button { grid-column: 1 / -1; width: 100%; }
+}
 
 /* 运动建议入口 */
 .eg-entry-card {
@@ -1362,6 +1476,13 @@ watch(() => pregnancyStore.currentPregnancy?.id, (pid) => { if (pid) loadDashboa
 .eg-entry-body strong { font-size: 15px; color: var(--text-color, #333); }
 .eg-entry-body span { font-size: 12px; color: #888; margin-top: 2px; }
 .eg-entry-arrow { font-size: 18px; color: var(--lilac-ink, #7c5cbf); font-weight: 700; }
+
+/* 月子入口：沿用运动卡片的骨架，换一层暖米→薄荷底色，
+   与「孕期运动」区分开（同为 eg-entry-card，靠这个修饰类覆盖背景即可）。 */
+.pp-entry-card {
+  background: linear-gradient(135deg, var(--bg-tint-cream, #fff9ec), var(--bg-tint-mint, #f1faf4));
+}
+.pp-entry-card .eg-entry-arrow { color: var(--primary-color); }
 
 /* ===== 胎动 / 宫缩卡片：展示今日数据 + 快捷记录 =====
    ⚠️ 卡片整体可点用「拉伸链接」实现：卡片外包 router-link 会让「记一笔」变成嵌套可点区域，
@@ -1483,7 +1604,6 @@ watch(() => pregnancyStore.currentPregnancy?.id, (pid) => { if (pid) loadDashboa
   .countdown-num { font-size: 52px; }
   .section { padding: 14px; border-radius: 12px; }
   .health-grid { grid-template-columns: repeat(2, 1fr); }
-  .quick-add-row { flex-direction: column; }
   .core-grid {
     grid-template-columns: repeat(5, 1fr);
     gap: 6px;

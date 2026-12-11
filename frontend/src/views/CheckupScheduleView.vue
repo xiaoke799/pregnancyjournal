@@ -17,14 +17,16 @@
         </div>
         <div v-if="nextCheckup" class="next-checkup">
           <div class="next-label">下一次产检</div>
-          <div class="next-name">{{ nextCheckup.name }}（孕{{ nextCheckup.week_range || '--' }}周）</div>
+          <!-- ⚠️ F7（2026-12-10）：week_range 本身就写成「15-20周(孕4-5月)」，
+               这里再包一层「孕…周」会渲染成「（孕15-20周(孕4-5月)周）」。直接给本体，不再拼周。 -->
+          <div class="next-name">{{ nextCheckup.name }}（{{ nextCheckup.week_range || '孕周待定' }}）</div>
         </div>
       </div>
     </div>
 
     <!-- 当前推荐高亮 -->
     <div v-if="currentCheckup" class="current-recommend" @click="scrollToCurrent">
-      ⭐ 本次推荐: {{ currentCheckup.name }}（孕{{ currentCheckup.week_range }}周）→
+      ⭐ 本次推荐: {{ currentCheckup.name }}（{{ currentCheckup.week_range }}）→
     </div>
 
     <!-- 操作栏 -->
@@ -36,6 +38,9 @@
         </n-button>
         <n-button size="small" :loading="exportingOriginals" @click="handleExportOriginals">
           下载原始文件
+        </n-button>
+        <n-button size="small" :loading="exportingWeekly" @click="handleExportWeekly">
+          按孕周分册导出
         </n-button>
         <n-button type="primary" size="small" @click="showAddDialog = true">+ 添加自定义</n-button>
       </div>
@@ -67,22 +72,38 @@
             <n-tag v-if="item._type === 'custom'" size="tiny" type="info" :bordered="false">自定义</n-tag>
           </div>
           <div class="card-right">
-            <!-- 预计日期 + 倒计时（只读），紧挨着完成日期输入框 -->
-            <span v-if="item.expected_date" class="expected-date-tag" :class="{ 'is-urgent': daysUntilExpected(item.expected_date) <= 7 && daysUntilExpected(item.expected_date) >= 0 }">
+            <!-- 状态 + 日期口径（2026-12-10 修 F6 / F3）：
+                 ① 已完成的卡片【绝不倒计时】：绿底「✓ 已完成」同排却写「预计 10/13 · 已过58天」，
+                    读起来像漏了一个产检。完成态只报实际完成日期。
+                 ② 日期框拆成两层含义，不再混用一个输入框：框里一律是「计划日」（哪天去），
+                    实际完成日期来自完成记录（completed_at），只读展示。
+                    9-26 用户截图里「0/15 已完成」却已填 2026/09/25 —— 就是当时框里混进了计划日，
+                    看起来像已经记过（F3）。 -->
+            <span v-if="item.is_completed" class="expected-date-tag is-done">
+              已完成<template v-if="actualDateOf(item)"> · 实际 {{ dayjs(actualDateOf(item)).format('MM/DD') }}</template>
+            </span>
+            <span
+              v-else-if="item.expected_date"
+              class="expected-date-tag"
+              :class="{ 'is-urgent': daysUntilExpected(item.expected_date) <= 7 && daysUntilExpected(item.expected_date) >= 0 }"
+            >
               预计 {{ dayjs(item.expected_date).format('MM/DD') }}
               <template v-if="daysUntilExpected(item.expected_date) === 0"> · 今天</template>
               <template v-else-if="daysUntilExpected(item.expected_date) > 0"> · 还有{{ daysUntilExpected(item.expected_date) }}天</template>
               <template v-else-if="daysUntilExpected(item.expected_date) < 0"> · 已过{{ Math.abs(daysUntilExpected(item.expected_date)) }}天</template>
             </span>
-            <!-- 完成日期（可输入） -->
-            <input
-              type="date"
-              class="date-input-small"
-              :value="scheduleDates[item.id] || completionDateOf(item)"
-              :placeholder="'完成日期'"
-              @change="(e) => onDateChange(item, (e.target as HTMLInputElement).value)"
-              @click.stop
-            />
+            <!-- 计划日（可输入）：只表示「约定/计划哪天去」，与是否完成无关 -->
+            <div class="date-field">
+              <span class="date-label">计划</span>
+              <input
+                type="date"
+                class="date-input-small"
+                :value="scheduleDates[item.id] || ''"
+                :placeholder="'计划日'"
+                @change="(e) => onDateChange(item, (e.target as HTMLInputElement).value)"
+                @click.stop
+              />
+            </div>
             <n-tag v-if="item.is_mandatory" size="small" type="error" :bordered="false">必检</n-tag>
             <n-tag v-else-if="item._type === 'standard'" size="small" type="default" :bordered="false">选检</n-tag>
             <n-button
@@ -133,20 +154,27 @@
               <span v-if="getSubItemReportCount(item, subItemName(item, subItem))" class="sub-item-count">{{ getSubItemReportCount(item, subItemName(item, subItem)) }}份</span>
               <span class="sub-item-fold">{{ isSubItemCollapsed(item, subItem) ? '▸' : '▾' }}</span>
               <label class="sub-item-upload-btn" @click.stop>
-                <input type="file" accept="image/*,.pdf" style="display:none" @change="(e) => handleSubItemUpload(e, item, subItemName(item, subItem))" />
-                <span>上传</span>
+                <!-- 🔴 2026-12-11 二修：手机相册/文件选择器**支持一次勾多张**，
+                     旧代码只取 files[0]，一次选了 3 张只有第 1 张进库，其余静默丢弃
+                     —— 用户看到的就是「我传了 3 张，只出来 1 张，名字还对不上」。
+                     现在 multiple + 逐张串行，按钮原地显示「上传中 2/3」。 -->
+                <input type="file" accept="image/*,.pdf" multiple style="display:none" @change="(e) => handleSubItemUpload(e, item, subItemName(item, subItem))" />
+                <span>{{ uploadBtnText(item, subItemName(item, subItem)) }}</span>
               </label>
               <span class="sub-item-nas-btn" @click.stop="handleSubItemNasSelect(item, subItemName(item, subItem))"><AppIcon name="monitor" :size="16" /></span>
             </div>
             <div v-if="!isSubItemCollapsed(item, subItem) && getSubItemReports(item, subItemName(item, subItem)).length" class="sub-item-reports">
-              <div v-for="r in getSubItemReports(item, subItemName(item, subItem))" :key="r.id" class="report-thumb-sm" @click="openReport(r)">
-                <template v-if="isImageReport(r)">
-                  <img :src="getReportUrl(r.id)" class="report-img-sm" />
-                </template>
-                <template v-else>
-                  <div class="report-pdf-sm"><span class="pdf-label-sm pdf-badge-sm">PDF</span><span class="pdf-label-sm">{{ r.filename }}</span></div>
-                </template>
-                <button class="report-del-sm" @click.stop="deleteReport(r, item)"><AppIcon name="close" :size="12" /></button>
+              <!-- 🔴 2026-12-11 用户反馈：「手机端点开图片很容易误删」。
+                   真凶是每个缩略图右上角那个 18×18 的删除按钮 —— 桌面靠 :hover 才显形，
+                   手机上**一直占着位置却常常看不见**，点图片偏一点就命中，而且删完没有二次确认。
+                   现在缩略图只管「打开预览」，删除只在预览弹窗里给一个明确按钮 + 确认框；
+                   同时在缩略图下方显示文件名（此前图片干脆没有名字）。 -->
+              <div v-for="r in getSubItemReports(item, subItemName(item, subItem))" :key="r.id" class="report-thumb-sm" :title="r.filename" @click="openReport(r)">
+                <div class="thumb-box">
+                  <img v-if="isImageReport(r)" :src="getReportUrl(r.id)" :alt="r.filename" class="report-img-sm" />
+                  <div v-else class="report-pdf-sm"><span class="pdf-label-sm pdf-badge-sm">PDF</span><span class="pdf-label-sm">{{ r.filename }}</span></div>
+                </div>
+                <div class="report-name-xs">{{ r.filename }}</div>
               </div>
             </div>
           </div>
@@ -159,14 +187,12 @@
               <span class="sub-item-fold">{{ isSubItemCollapsed(item, '__uncategorized__') ? '▸' : '▾' }}</span>
             </div>
             <div v-if="!isSubItemCollapsed(item, '__uncategorized__')" class="sub-item-reports">
-              <div v-for="r in getUncategorizedReports(item)" :key="r.id" class="report-thumb-sm" @click="openReport(r)">
-                <template v-if="isImageReport(r)">
-                  <img :src="getReportUrl(r.id)" class="report-img-sm" />
-                </template>
-                <template v-else>
-                  <div class="report-pdf-sm"><span class="pdf-label-sm pdf-badge-sm">PDF</span><span class="pdf-label-sm">{{ r.filename }}</span></div>
-                </template>
-                <button class="report-del-sm" @click.stop="deleteReport(r, item)"><AppIcon name="close" :size="12" /></button>
+              <div v-for="r in getUncategorizedReports(item)" :key="r.id" class="report-thumb-sm" :title="r.filename" @click="openReport(r)">
+                <div class="thumb-box">
+                  <img v-if="isImageReport(r)" :src="getReportUrl(r.id)" :alt="r.filename" class="report-img-sm" />
+                  <div v-else class="report-pdf-sm"><span class="pdf-label-sm pdf-badge-sm">PDF</span><span class="pdf-label-sm">{{ r.filename }}</span></div>
+                </div>
+                <div class="report-name-xs">{{ r.filename }}</div>
               </div>
             </div>
           </div>
@@ -186,26 +212,26 @@
           </div>
           <div class="upload-bar">
             <label class="report-upload-btn">
-              <input type="file" accept="image/*,.pdf" style="display:none" @change="(e) => handleReportUpload(e, item)" />
-              <span>本地上传</span>
+              <!-- 同上：一次可选多份（手机端孕期检查单常是一连几张），逐张串行上传 -->
+              <input type="file" accept="image/*,.pdf" multiple style="display:none" @change="(e) => handleReportUpload(e, item)" />
+              <span>{{ uploadBtnText(item, undefined, '本地上传') }}</span>
             </label>
             <span class="upload-link nas-upload" @click.stop="openNasBrowser(item)">NAS选择</span>
             <span class="current-cat-hint">当前: {{ getCurrentCatLabel(item) }}</span>
           </div>
           <div class="report-grid" v-if="filteredReports(item).length">
-            <div v-for="r in filteredReports(item)" :key="r.id" class="report-thumb" @click="openReport(r)">
+            <!-- 同上：删除按钮从瓦片上撤掉，改为预览弹窗里的明确按钮（防误删）；瓦片下方显示文件名 -->
+            <div v-for="r in filteredReports(item)" :key="r.id" class="report-thumb" :title="r.filename" @click="openReport(r)">
               <span class="thumb-cat-tag">{{ r.report_category || '其他' }}</span>
-              <template v-if="isImageReport(r)">
-                <img :src="getReportUrl(r.id)" :alt="r.filename" class="report-img" />
-              </template>
-              <template v-else>
-                <div class="report-pdf-icon">
+              <div class="thumb-box">
+                <img v-if="isImageReport(r)" :src="getReportUrl(r.id)" :alt="r.filename" class="report-img" />
+                <div v-else class="report-pdf-icon">
                   <span class="pdf-badge">PDF</span>
                   <span class="pdf-name">{{ r.filename }}</span>
                   <span class="pdf-size">{{ formatSize(r.file_size || 0) }}</span>
                 </div>
-              </template>
-              <button class="report-delete-btn" @click.stop="deleteReport(r, item)"><AppIcon name="close" :size="12" /></button>
+              </div>
+              <div class="report-name">{{ r.filename }}</div>
             </div>
           </div>
           <div v-else class="report-empty">暂无报告，点击上方上传</div>
@@ -367,6 +393,8 @@
           <span class="report-preview-hint">
             {{ previewReport ? (isPdfReport(previewReport) ? 'PDF 文档 · ' : '图片 · ') + formatSize(previewReport.file_size || 0) : '' }}
           </span>
+          <!-- 删除只在这里出现（缩略图上不再有），并且必须二次确认 —— 手机误触一次就丢一份产检原图 -->
+          <n-button v-if="previewReport" size="small" type="error" ghost @click="confirmDeletePreviewReport">删除</n-button>
           <a v-if="previewReport" :href="previewDownloadUrl" class="report-preview-download" :download="previewReport.filename">下载原件</a>
           <n-button size="small" @click="showReportPreview = false">关闭</n-button>
         </div>
@@ -377,7 +405,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
-import { NTag, NButton, NModal, NForm, NFormItem, NInput, useMessage } from 'naive-ui'
+import { NTag, NButton, NModal, NForm, NFormItem, NInput, useMessage, useDialog } from 'naive-ui'
 import { usePregnancyStore } from '@/stores/pregnancy'
 import { markCheckupCompleted, unmarkCheckupCompleted, getCheckupSchedule } from '@/api/checkup-schedule'
 import AppIcon from '@/components/common/AppIcon.vue'
@@ -388,6 +416,9 @@ import dayjs from 'dayjs'
 
 const pregnancyStore = usePregnancyStore()
 const message = useMessage()
+// 删除确认框：naive-ui 的 dialog 提供者已在 App.vue 挂好（NCDialogProvider），
+// 比原生 confirm() 在各家手机 WebView 里更可靠（有的 WebView 直接吞掉 confirm）
+const dialog = useDialog()
 
 // ========== 产检时间表默认数据（内嵌，不依赖后端） ==========
 // 检查子项结构：{ name: 名称, required: true(必检) | false(推荐) }
@@ -441,6 +472,7 @@ const customForm = ref({ name: '', items: [] as string[], checkup_date: '', note
 const savingCustom = ref(false)
 const exportingKeepsake = ref(false)
 const exportingOriginals = ref(false)
+const exportingWeekly = ref(false)
 const showPresetPicker = ref(false)
 const presetSearchText = ref('')
 
@@ -568,6 +600,14 @@ const prepCollapsed = ref<Record<string, boolean>>({})
 const subItemsCollapsed = ref<Record<string, boolean>>({})
 const activeCategory = ref<Record<string, string>>({})
 
+/**
+ * 报告上传的在途标志与进度（2026-12-11 二修，配合 multiple 多选）。
+ * key = `条目::upload` 或 `条目::upload::子项`，所以同一张卡片里不同子项互不干扰。
+ * 手机端一张检查单照片 3~8MB，串行传 3 张要几秒，不给反馈就会被当成"点了没反应"。
+ */
+const uploadingKeys = ref<Record<string, boolean>>({})
+const uploadProgressLabel = ref<Record<string, string>>({})
+
 const allCategories = [
   { label: '全部', value: '_all_' }, { label: 'B超', value: 'b超' }, { label: '血检', value: '血检' },
   { label: '尿检', value: '尿检' }, { label: '血压', value: '血压' }, { label: '血糖', value: '血糖' },
@@ -595,6 +635,16 @@ function completionDateOf(item: MergedItem, manualDates?: Record<string, string>
   const manual = item.id ? (map[item.id] || '') : ''
   if (manual) return manual
   return item._type === 'standard' ? (item.completed_at || '') : ''
+}
+
+/** 卡片上「实际完成」那一天（YYYY-MM-DD）：只取"完成这件事"留下的证据，**不读计划日**。
+ *  - 标准条目：完成记录的日期（后端从"标记完成"那条记录推导的 completed_at）；
+ *  - 自定义条目：约定的检查日期（自定义产检没有单独的完成记录）。
+ *  未完成或推导不出 → ''（界面就不写日期，不编造）。 */
+function actualDateOf(item: MergedItem): string {
+  if (!item.is_completed) return ''
+  if (item._type === 'standard') return item.completed_at || ''
+  return item.checkup_date || ''
 }
 
 /** 排序用日期：已完成的用【实际完成日期】，未完成的用【计划日期】
@@ -815,12 +865,61 @@ function getUncategorizedReports(item: MergedItem): ReportItem[] {
 }
 
 // ========== 操作函数 ==========
-async function handleSubItemUpload(e: Event, item: MergedItem, subItem: string) {
-  const target = e.target as HTMLInputElement; const file = target.files?.[0]; if (!file) return
+/** 上传在途 key：同一卡片的不同子项各算一条 */
+function uploadBusyKey(item: MergedItem, subItem?: string): string {
+  return subItem ? `${item._key}::upload::${subItem}` : `${item._key}::upload`
+}
+
+/** 按钮文案：空闲显示 idle 文案，在途显示「上传中 2/3」——用户点完立刻有反馈 */
+function uploadBtnText(item: MergedItem, subItem?: string, idle = '上传'): string {
+  const key = uploadBusyKey(item, subItem)
+  if (!uploadingKeys.value[key]) return idle
+  const p = uploadProgressLabel.value[key]
+  return p ? `上传中 ${p}` : '上传中…'
+}
+
+/**
+ * 报告上传的唯一入口（2026-12-11 二修，本地上传 / 子项上传共用）。
+ *
+ * 为什么改成多文件串行：
+ *   · 手机相册/文件选择器本来就能一次勾多张，界面却只读 `files[0]`
+ *     ⇒ 选 3 张只进 1 张，且没有任何提示（用户反馈的「加了图片，名字还对不上」）；
+ *   · 逐张**串行**而不是并发：NAS 是 ARM、上传同时落盘+缩略图，并发几张大图容易超时；
+ *     串行还能把「第 2/3 个」说清楚；
+ *   · 一张失败不拦其余，失败逐条列文件名与原因 —— 不要用一句"上传失败"糊过去。
+ */
+async function uploadReportsSerial(files: File[], item: MergedItem, category: string, subItem?: string) {
+  if (!files.length) return
+  const key = uploadBusyKey(item, subItem)
+  uploadingKeys.value[key] = true
+  const failed: string[] = []
+  let done = 0
   try {
-    await checkupApi.uploadReport(item.id, file, getCheckupTypeKey(item), autoCategory(subItem), subItem)
-    await loadReportsForItem(item); target.value = ''; message.success('上传成功')
-  } catch (e: any) { message.error('上传失败：' + (e?.message || '未知原因')) }
+    for (let i = 0; i < files.length; i += 1) {
+      if (files.length > 1) uploadProgressLabel.value[key] = `${i + 1}/${files.length}`
+      try {
+        // 子项上传一定带 sub_item（报告按子项名归档，缺了就会掉进「其他报告」兜底行）
+        await checkupApi.uploadReport(item.id, files[i], getCheckupTypeKey(item), category, subItem)
+        done += 1
+      } catch (e: any) {
+        failed.push(`${files[i].name}（${e?.message || '未知原因'}）`)
+      }
+    }
+  } finally {
+    uploadingKeys.value[key] = false
+    uploadProgressLabel.value[key] = ''
+    await loadReportsForItem(item)
+  }
+  if (failed.length) message.error(`有 ${failed.length} 份没传上去：${failed.join('；')}`)
+  if (done > 0) message.success(files.length > 1 ? `${done} 份报告上传成功` : '上传成功')
+}
+
+async function handleSubItemUpload(e: Event, item: MergedItem, subItem: string) {
+  const target = e.target as HTMLInputElement
+  const files = Array.from(target.files || [])
+  // 先清空 input：同一批文件再选一次也能触发 change（否则第二次选同名文件没反应）
+  target.value = ''
+  await uploadReportsSerial(files, item, autoCategory(subItem), subItem)
 }
 
 async function handleSubItemNasSelect(item: MergedItem, subItem: string) {
@@ -847,16 +946,18 @@ async function markComplete(item: MergedItem) {
   //    按钮也不 loading，用户以为没点上就去点下一条；等第一条响应回来才变绿 ⇒
   //    「点下一条，上一条才显示完成」。改动日期 2026-09-26（复现脚本 repro_checkup_complete.js）。
   const prevCompleted = item.is_completed
-  const prevDate = scheduleDates.value[item.id]
+  const prevCompletedAt: any = item._type === 'standard' ? (item.completed_at ?? null) : null
   const todayStr = dayjs().format('YYYY-MM-DD')
   if (item._type === 'custom') {
     const c = customCheckups.value.find(c => c.id === item.id); if (c) c.is_completed = 1
   } else {
-    const s = schedule.value.find(s => s.id === item.id); if (s) s.is_completed = true
+    const s: any = schedule.value.find(s => s.id === item.id)
+    // 乐观补上完成日期只为了界面能立刻显示「已完成 · 实际 今天」，后端返回后以真实值为准
+    if (s) { s.is_completed = true; if (!s.completed_at) s.completed_at = todayStr }
   }
-  // 完成日期：只在用户【还没填过】时垫上，绝不覆盖手填值（保证原有数据不被改动）。
-  // 垫上后列表立刻按真实完成时间重排。
-  if (!prevDate) scheduleDates.value[item.id] = todayStr
+  // ⚠️ 这里【不】再往 scheduleDates 里垫今天（2026-12-10 修 F3）：
+  //    schedule_dates 表示「计划/约定哪天去」，把完成日垫进去会让「计划」一栏凭空多出今天，
+  //    也让老数据里一个手工填的计划日看起来像"完成日期"。完成日期只由完成记录给出。
 
   dataSeq++   // 本轮乐观改动作数：让任何在途的旧 loadAll 结果作废
   pendingComplete.value[item._key] = true
@@ -866,10 +967,6 @@ async function markComplete(item: MergedItem) {
     } else {
       await markCheckupCompleted(item.id, pid)
     }
-    // 完成日期落库（既有接口、幂等）；写库失败也不影响"已完成"状态，排序会自动退回计划日期。
-    if (!prevDate) {
-      try { await checkupApi.setScheduleDate(pid, item.id, todayStr) } catch { /* 忽略：不影响完成状态 */ }
-    }
     message.success('已标记完成')
     // 后台同步后端状态（不阻塞 UI 更新）
     loadAll().catch(() => {})
@@ -878,9 +975,9 @@ async function markComplete(item: MergedItem) {
     if (item._type === 'custom') {
       const c = customCheckups.value.find(c => c.id === item.id); if (c) c.is_completed = prevCompleted ? 1 : 0
     } else {
-      const s = schedule.value.find(s => s.id === item.id); if (s) s.is_completed = !!prevCompleted
+      const s: any = schedule.value.find(s => s.id === item.id)
+      if (s) { s.is_completed = !!prevCompleted; s.completed_at = prevCompletedAt }
     }
-    if (!prevDate) delete scheduleDates.value[item.id]
     message.error(e?.message || '操作失败，请重试')
   } finally {
     delete pendingComplete.value[item._key]
@@ -994,11 +1091,10 @@ async function deleteCustom(id: string) {
 }
 
 async function handleReportUpload(e: Event, item: MergedItem) {
-  const target = e.target as HTMLInputElement; const file = target.files?.[0]; if (!file) return
-  try {
-    await checkupApi.uploadReport(item.id, file, getCheckupTypeKey(item), getCategory(item))
-    await loadReportsForItem(item); target.value = ''; message.success('上传成功')
-  } catch (e: any) { message.error('上传失败：' + (e?.message || '未知原因')) }
+  const target = e.target as HTMLInputElement
+  const files = Array.from(target.files || [])
+  target.value = ''
+  await uploadReportsSerial(files, item, getCategory(item))
 }
 
 /**
@@ -1076,6 +1172,18 @@ function handleExportOriginals() {
     '原始文件合计体积超过单次打包上限，请先清理不再需要的大文件后再试',
   )
 }
+/**
+ * 按孕周分册：一周一本完整小合集、每 4 孕周一个文件夹，服务端不合并整本。
+ * 照片/报告很多时逐册生成会慢一些，提示里如实说明，别让用户以为点了没反应。
+ */
+function handleExportWeekly() {
+  return exportViaCheck(
+    exportApi.checkupWeeklyZipCheck,
+    `${getApiBase()}/export/checkup-weekly-zip`,
+    '按孕周分册', exportingWeekly,
+    '检查单合计体积超过单次打包上限，请点「下载原始文件」分批取回本地',
+  )
+}
 
 /** 点缩略图 → 应用内预览；「下载原件」才走 ?download=1。 */
 function openReport(report: ReportItem) {
@@ -1083,8 +1191,31 @@ function openReport(report: ReportItem) {
   showReportPreview.value = true
 }
 
-async function deleteReport(report: ReportItem, item: MergedItem) {
-  try { await checkupApi.deleteReport(report.id); message.success('已删除'); await loadReportsForItem(item) } catch { message.error('删除失败') }
+/**
+ * 删除入口只剩预览弹窗这一个（2026-12-11）。
+ * 旧的缩略图右上角「×」在手机上既是隐形按钮、又没有二次确认 —— 用户反馈点开图片
+ * 就被删掉过。现在改成：明确按钮 + 二次确认 + 删完刷新整页报告。
+ */
+function confirmDeletePreviewReport() {
+  const report = previewReport.value
+  if (!report) return
+  dialog.warning({
+    title: '删除这份检查单？',
+    content: `${report.filename}\n删除后无法恢复，需要重新上传原件。`,
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        await checkupApi.deleteReport(report.id)
+        message.success('已删除')
+        showReportPreview.value = false
+        previewReport.value = null
+        await loadAll()
+      } catch {
+        message.error('删除失败')
+      }
+    },
+  })
 }
 
 async function loadReportsForItem(item: MergedItem) {
@@ -1304,9 +1435,11 @@ watch(() => pregnancyStore.currentPregnancy?.id, (pid) => { if (pid) loadAll() }
   cursor: pointer; font-size: 14px; font-weight: 600; color: var(--ck-attn-ink);
 }
 
-.action-bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
-.action-bar-title { font-size: 16px; font-weight: 700; color: var(--ck-ink); }
-.action-bar-btns { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.action-bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; row-gap: 8px; }
+/* 标题永远不折行：2026-12-09 真机 504px 下「产检列表」被四个按钮挤成「产检列 / 表」两行，
+   因为换行只在 ≤480px 的媒体查询里开。现在基础样式就允许整条换行，标题再锁死单行。 */
+.action-bar-title { font-size: 16px; font-weight: 700; color: var(--ck-ink); white-space: nowrap; flex: 0 0 auto; }
+.action-bar-btns { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-left: auto; }
 
 .checkup-list { display: flex; flex-direction: column; gap: 12px; }
 
@@ -1355,6 +1488,16 @@ watch(() => pregnancyStore.currentPregnancy?.id, (pid) => { if (pid) loadAll() }
   transition: background .25s, color .25s, font-weight .25s;
 }
 .expected-date-tag.is-urgent { background: var(--ck-attn-bg); color: var(--ck-attn-ink); font-weight: 600; }
+/* 完成态标签：与卡片绿底同族，且不再用警示色（已完成的项目不该看起来像欠了债） */
+.expected-date-tag.is-done { background: var(--ck-done-bg); color: var(--ck-done-ink); font-weight: 600; }
+/* 「计划」小标 + 日期框成组，窄屏折行时也不与标签分离 */
+.date-field { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.date-label {
+  font-size: 11px;
+  color: var(--ck-ink-3);
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
 .date-input-small {
   padding: 4px 8px;
   border: 1px solid var(--ck-line);
@@ -1447,22 +1590,25 @@ watch(() => pregnancyStore.currentPregnancy?.id, (pid) => { if (pid) loadAll() }
   display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 6px;
   margin-top: 8px; padding: 8px; background: var(--ck-surface-2); border-radius: 8px; border: 1px solid var(--ck-line-soft);
 }
+/* 子项报告缩略图：**竖排 = 图 + 文件名**（2026-12-11 用户反馈「图片没有名字」）。
+   瓦片上不再挂删除按钮：手机端点图就误删，改为预览弹窗内确认删除。 */
 .report-thumb-sm {
+  position: relative; width: 100%; cursor: pointer;
+  display: flex; flex-direction: column; gap: 2px;
+}
+.thumb-box {
   position: relative; width: 100%; aspect-ratio: 1; border-radius: 8px; overflow: hidden;
-  cursor: pointer; border: 1px solid var(--ck-line); background: var(--ck-surface);
+  border: 1px solid var(--ck-line); background: var(--ck-surface);
   transition: border-color .15s, transform .15s;
 }
-.report-thumb-sm:hover { border-color: var(--ck-accent); transform: scale(1.05); }
+.report-thumb-sm:hover .thumb-box { border-color: var(--ck-accent); transform: scale(1.03); }
 .report-img-sm { width: 100%; height: 100%; object-fit: cover; }
 .report-pdf-sm { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; font-size: 20px; }
 .pdf-label-sm { font-size: 8px; color: var(--ck-ink-3); display: block; max-width: 58px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; }
-.report-del-sm {
-  position: absolute; top: 2px; right: 2px; width: 18px; height: 18px;
-  border-radius: 50%; background: var(--ck-danger); color: #fff;
-  border: none; cursor: pointer; font-size: 9px; display: flex;
-  align-items: center; justify-content: center; opacity: 0; transition: opacity .15s;
+.report-name-xs {
+  font-size: 9px; line-height: 1.2; color: var(--ck-ink-3); text-align: center;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%;
 }
-.report-thumb-sm:hover .report-del-sm { opacity: 1; }
 
 /* 自定义子项编辑器 */
 .custom-items-editor { width: 100%; }
@@ -1568,10 +1714,17 @@ watch(() => pregnancyStore.currentPregnancy?.id, (pid) => { if (pid) loadAll() }
 .nas-upload:hover { background: var(--ck-info-bg) !important; }
 .current-cat-hint { font-size: 11px; color: var(--ck-ink-3); margin-left: auto; }
 
-/* 报告缩略图 */
-.report-grid { display: flex; flex-wrap: wrap; gap: 8px; }
-.report-thumb { position: relative; width: 84px; height: 84px; border-radius: 8px; overflow: hidden; cursor: pointer; border: 2px solid transparent; background: var(--ck-surface); transition: transform .15s, border-color .15s; }
-.report-thumb:hover { transform: scale(1.05); border-color: var(--ck-accent); }
+/* 报告缩略图：瓦片 + 下方文件名（84px 宽的方图之外再给一行 10px 名字） */
+.report-grid { display: flex; flex-wrap: wrap; gap: 10px; }
+.report-thumb {
+  position: relative; width: 84px; cursor: pointer; display: flex; flex-direction: column; gap: 2px;
+}
+.report-thumb .thumb-box { border: 2px solid transparent; border-radius: 8px; }
+.report-thumb:hover .thumb-box { border-color: var(--ck-accent); transform: scale(1.03); }
+.report-name {
+  font-size: 9px; line-height: 1.2; color: var(--ck-ink-3); text-align: center;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 84px;
+}
 .report-img { width: 100%; height: 100%; object-fit: cover; }
 .report-pdf-icon { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; gap: 2px; padding: 4px; }
 .pdf-name { font-size: 9px; color: var(--ck-ink-3); text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 74px; }
@@ -1593,7 +1746,6 @@ watch(() => pregnancyStore.currentPregnancy?.id, (pid) => { if (pid) loadAll() }
   color: #fff; font-size: 9px; padding: 10px 4px 3px; text-align: center;
   z-index: 1; font-weight: 600;
 }
-.report-delete-btn { position: absolute; top: -2px; right: -2px; width: 18px; height: 18px; border-radius: 50%; background: var(--ck-danger); color: #fff; border: none; cursor: pointer; font-size: 9px; display: flex; align-items: center; justify-content: center; z-index: 2; }
 .report-empty { font-size: 12px; color: var(--ck-ink-3); text-align: center; padding: 12px 0; }
 
 .card-footer { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
@@ -1667,20 +1819,25 @@ watch(() => pregnancyStore.currentPregnancy?.id, (pid) => { if (pid) loadAll() }
     min-width: 0;
     padding: 6px 10px;
   }
+  /* 「计划」+ 日期框作为一组独占第二行（order 与输入框一致，避免被拆到两行） */
+  .date-field { order: 9; flex: 1 1 100%; max-width: 300px; width: 100%; }
+  /* 组内输入框改为「填满剩下宽度」，否则两条 100% 规则叠起来会把「计划」挤出组外 */
+  .date-field .date-input-small { flex: 1 1 auto; width: auto; max-width: none; }
   /* 输入框换到第二行后，把「必检/选检 + ✅」推到右侧，视觉上仍然成组 */
   .card-right .n-tag { margin-left: auto; }
   .checkup-card { padding: 12px; }
   .sub-item-name { font-size: 12px; min-width: 60px; }
   .sub-item-reports { gap: 4px; padding: 6px; grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); }
 }
-@media (max-width: 480px) {
+/* 窄屏下按钮更紧凑（换行本身已由基础样式的 flex-wrap 负责） */
+@media (max-width: 560px) {
   .category-tabs { gap: 3px; }
   .cat-tab { padding: 3px 8px; font-size: 10px; }
   .upload-bar { justify-content: center; }
   .report-thumb { width: 56px; height: 56px; }
   .report-preview-body { height: 62vh; }
-  /* 窄屏下标题与两个按钮换行，别互相挤压 */
-  .action-bar { flex-wrap: wrap; gap: 6px; }
+  /* 窄屏下标题与按钮换行，别互相挤压 */
+  .action-bar { gap: 6px; }
   .action-bar-btns { gap: 6px; }
 }
 </style>

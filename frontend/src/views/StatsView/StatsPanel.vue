@@ -1,5 +1,5 @@
 <template>
-  <div class="stats-panel" :class="{ 'stats-panel--page': size === 'page' }">
+  <div ref="panelRoot" class="stats-panel" :class="{ 'stats-panel--page': size === 'page' }">
     <div class="stats-header">
       <component :is="titleTag" class="stats-title">{{ title }}</component>
       <div class="period-tabs">
@@ -10,6 +10,45 @@
         >{{ p.label }}</button>
       </div>
       <div class="period-info">{{ periodLabel }}</div>
+
+      <!-- 本期提醒：13 张曲线卡要滚很久才看完，"哪一项越了参考区间"必须在上方就能看到。
+           只有真的越界才出现；没测过相关指标时不显示（空数据不是"正常"）。
+           胶囊可点：直接滚到对应卡片并闪一下 —— 知道"血糖超阈 2 天"却还要自己找卡，等于没说。 -->
+      <div v-if="alertChips.length" class="alert-row">
+        <span class="alert-label">本期提醒</span>
+        <button
+          v-for="c in alertChips" :key="c.text" type="button"
+          class="alert-chip" @click="focusMetric(c.metric)"
+        >{{ c.text }}</button>
+        <button type="button" class="alert-more-btn" @click="showAlertList = !showAlertList">
+          {{ showAlertList ? '收起明细' : '看是哪几天' }}
+        </button>
+      </div>
+      <div v-else-if="hasRangeData" class="alert-row">
+        <span class="alert-label">本期提醒</span>
+        <span class="alert-chip alert-chip--ok">已记录的{{ measuredRangeText }}均在参考区间内</span>
+      </div>
+
+      <!-- 明细：光给天数不够，孕期复诊时医生问的就是"哪一天、多少" -->
+      <div v-if="showAlertList && alertRows.length" class="alert-list">
+        <!-- 明细不是终点：看到"12-04 餐后1h 7.8 偏高"，下一步一定是回去看那天的备注/吃了什么。
+             记录页已经能读 `?date=`，这一跳就是它唯一的真实消费者。 -->
+        <div class="alert-tip">点某一行可跳到那天的记录</div>
+        <button
+          v-for="o in visibleAlertRows" :key="o.date + o.label"
+          type="button" class="alert-item" @click="openDay(o.date)"
+        >
+          <span class="ai-date">{{ o.date }}</span>
+          <span class="ai-label">{{ o.label }}</span>
+          <span class="ai-value" :class="`ai-value--${o.verdict}`">{{ o.value }} {{ o.unit }}</span>
+          <span class="ai-verdict">{{ o.verdict === 'high' ? '偏高' : '偏低' }}</span>
+          <span class="ai-go" aria-hidden="true">›</span>
+        </button>
+        <div v-if="alertRows.length > ALERT_ROW_LIMIT" class="alert-rest">
+          另有 {{ alertRows.length - ALERT_ROW_LIMIT }} 条未展开（按日期倒序）
+        </div>
+      </div>
+      <div v-if="hasRangeData" class="alert-note">参考区间取自妊娠期高血压、高血糖诊治指南与胎心基线；血糖按<b>日常管理目标</b>判读（不是 75g OGTT 的诊断界值）。仅作提示，不替代医生判断。</div>
     </div>
 
     <!-- 加载中 -->
@@ -29,50 +68,60 @@
     <div v-if="records.length > 0" class="charts-section">
       <!-- 体重（多一格「孕期增重」：从孕期第一条记录算起，与所选时段无关） -->
       <MetricCard v-if="hasData('weight')" title="体重变化" unit="kg" color="#a78bfa"
-        :dates="chartDates" :values="chartValues('weight')" :extra-stats="weightExtraStats"
+        :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('weight')" :extra-stats="weightExtraStats"
         :table-data="tableData('weight', 'weight')" />
 
       <!-- 血压 -->
-      <MetricCard v-if="hasData('bp')" title="血压变化" unit="mmHg" color="#ef4444"
-        :dates="chartDates"
+      <MetricCard v-if="hasData('bp')" data-metric="bp" :class="{ 'card-flash': flashKey === 'bp' }"
+        title="血压变化" unit="mmHg" color="#ef4444"
+        :dates="chartDates" :full-dates="chartFullDates"
         :values="chartValues('blood_pressure_systolic')"
         :values2="chartValues('blood_pressure_diastolic')"
+        :ranges="[REF_RANGES.systolic, REF_RANGES.diastolic]"
         :legend="['收缩压', '舒张压']"
-        :table-data="tableData('bp', 'blood_pressure_systolic', { format: (r: any) => `${r.blood_pressure_systolic || '--'}/${r.blood_pressure_diastolic || '--'}` })" />
+        :table-data="tableData('bp', 'blood_pressure_systolic', { format: (r: any) => `${r.blood_pressure_systolic || '--'}/${r.blood_pressure_diastolic || '--'}`,
+          warn: (r: any) => judgeValue(REF_RANGES.systolic, r.blood_pressure_systolic) !== 'ok'
+            || judgeValue(REF_RANGES.diastolic, r.blood_pressure_diastolic) !== 'ok' })" />
 
       <!-- 血糖 -->
-      <MetricCard v-if="hasData('glucose')" title="血糖变化" unit="mmol/L" color="#f59e0b"
-        :dates="chartDates"
+      <MetricCard v-if="hasData('glucose')" data-metric="glucose" :class="{ 'card-flash': flashKey === 'glucose' }"
+        title="血糖变化" unit="mmol/L" color="#f59e0b"
+        :dates="chartDates" :full-dates="chartFullDates"
         :values="chartValues('blood_glucose_fasting')"
         :values2="chartValues('blood_glucose_1h')"
         :values3="chartValues('blood_glucose_2h')"
+        :ranges="[REF_RANGES.glucoseFasting, REF_RANGES.glucose1h, REF_RANGES.glucose2h]"
         :legend="['空腹', '餐后1h', '餐后2h']"
         :table-data="tableData('glucose', 'blood_glucose_fasting', {
           cols: [
             { key: 'blood_glucose_fasting', label: '空腹' },
             { key: 'blood_glucose_1h', label: '餐后1h' },
             { key: 'blood_glucose_2h', label: '餐后2h' },
-          ]
+          ],
+          warn: (r: any) => judgeValue(REF_RANGES.glucoseFasting, r.blood_glucose_fasting) !== 'ok'
+            || judgeValue(REF_RANGES.glucose1h, r.blood_glucose_1h) !== 'ok'
+            || judgeValue(REF_RANGES.glucose2h, r.blood_glucose_2h) !== 'ok',
         })" />
 
       <!-- HCG -->
       <MetricCard v-if="hasData('hcg')" title="HCG变化" unit="mIU/mL" color="#ec4899"
-        :dates="chartDates" :values="chartValues('hcg_value')"
+        :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('hcg_value')"
         :table-data="tableData('hcg', 'hcg_value', { extra: 'hcg_weeks', extraLabel: '孕周' })" />
 
       <!-- 尿酸 -->
       <MetricCard v-if="hasData('uric_acid')" title="尿酸变化" unit="μmol/L" color="#06b6d4"
-        :dates="chartDates" :values="chartValues('uric_acid')"
+        :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('uric_acid')"
         :table-data="tableData('uric_acid', 'uric_acid', { extra: 'uric_acid_period', extraLabel: '时段' })" />
 
-      <!-- 体温 -->
+      <!-- 体温：参考区间不在 stats 里给 —— 记录列表的「偏高」从 37.3 起算，
+           而这里只画"发热"级别的阈值会让同一笔 37.4℃ 在两处得到两种说法。 -->
       <MetricCard v-if="hasData('temp')" title="体温变化" unit="°C" color="#f97316"
-        :dates="chartDates" :values="chartValues('body_temperature')"
+        :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('body_temperature')"
         :table-data="tableData('temp', 'body_temperature')" />
 
       <!-- 三围：胸围 / 腰围 / 臀围 三条曲线同图对比（此前是三张独立卡片，看不出相互走势） -->
       <MetricCard v-if="hasData('girth')" title="三围变化" unit="cm" color="#0d9488"
-        :dates="chartDates"
+        :dates="chartDates" :full-dates="chartFullDates"
         :values="chartValues('bust')"
         :values2="chartValues('waist')"
         :values3="chartValues('hip')"
@@ -88,19 +137,19 @@
 
       <!-- 睡眠 -->
       <MetricCard v-if="hasData('sleep')" title="睡眠时长" unit="小时" color="#8b5cf6"
-        :dates="chartDates" :values="chartValues('sleep_hours')"
+        :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('sleep_hours')"
         :table-data="tableData('sleep', 'sleep_hours', { extra: 'sleep_quality', extraLabel: '质量', extraFormat: (r: any) => sleepQualityLabel(r.sleep_quality) })" />
 
       <!-- 饮水 -->
       <MetricCard v-if="hasData('water')" title="饮水量" unit="ml" color="#3b82f6"
-        :dates="chartDates" :values="chartValues('water_intake')"
+        :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('water_intake')"
         :table-data="tableData('water', 'water_intake')" />
 
       <!-- 运动时长（记录页/快捷弹窗都能录入，此前统计里一直缺这一项） -->
       <!-- ⚠️ 配色从 utils/record-types.ts 取（类目色唯一真源），不要再写字面量：
            此前这里手写 #22c55e「沿用记录列表的运动色」，改一处忘一处两页就漂。 -->
       <MetricCard v-if="hasData('exercise')" title="运动时长" unit="分钟" :color="categoryColor('exercise')"
-        :dates="chartDates" :values="chartValues('exercise_duration')"
+        :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('exercise_duration')"
         :table-data="tableData('exercise', 'exercise_duration', {
           filter: (r: any) => r.exercise_duration != null || (r.exercise_type != null && r.exercise_type !== '') || (r.exercise_intensity != null && r.exercise_intensity !== ''),
           extra: 'exercise_type', extraLabel: '运动类型',
@@ -108,9 +157,11 @@
         })" />
 
       <!-- 胎心率（记录页有录入入口，此前统计里一直缺这一项） -->
-      <MetricCard v-if="hasData('fhr')" title="胎心率" unit="bpm" color="#f472b6"
-        :dates="chartDates" :values="chartValues('fetal_heart_rate')"
-        :table-data="tableData('fhr', 'fetal_heart_rate')" />
+      <MetricCard v-if="hasData('fhr')" data-metric="fhr" :class="{ 'card-flash': flashKey === 'fhr' }"
+        title="胎心率" unit="bpm" color="#f472b6"
+        :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('fetal_heart_rate')"
+        :ranges="[REF_RANGES.fetalHeartRate]"
+        :table-data="tableData('fhr', 'fetal_heart_rate', { warn: (r: any) => judgeValue(REF_RANGES.fetalHeartRate, r.fetal_heart_rate) !== 'ok' })" />
 
       <!-- 胎动 -->
       <!-- ⚠️ 口径：一天可能记好几次会话（记录页会把每一次都列出来、可以往回翻），
@@ -118,14 +169,14 @@
            把一天几次相加会抬高曲线、也没有临床意义（胎动看的是单次计数）。 -->
       <MetricCard v-if="hasData('fm')" title="胎动次数" unit="次" color="#10b981"
         hint="每天一个点：取当天次数最高的那一次会话（当天只用表格手填的日子，用手填值）"
-        :dates="chartDates" :values="chartValues('fetal_movement_count')"
+        :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('fetal_movement_count')"
         :table-data="tableData('fm', 'fetal_movement_count', { extra: 'fetal_movement_duration', extraLabel: '用时(分)' })" />
 
       <!-- 宫缩：主曲线用「持续时间(秒)」；间隔与疼痛放在表格里（单位不同，不共用一条 Y 轴） -->
       <!-- 口径同胎动：每天一个点，取当天**条数最多的那一次会话**，持续/间隔都取同一次 -->
       <MetricCard v-if="hasData('contraction')" title="宫缩持续时间" unit="秒" color="#dc2626"
         hint="每天一个点：取当天条数最多的那一次会话（持续与间隔都来自同一次，不会前后不一致）"
-        :dates="chartDates" :values="chartValues('contraction_duration')"
+        :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('contraction_duration')"
         :table-data="tableData('contraction', 'contraction_duration', { extra: 'contraction_interval', extraLabel: '间隔(分)', noteField: 'contraction_pain' })" />
 
       <!-- ============ 文字 / 选项型记录的汇总卡 ============
@@ -166,12 +217,13 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { usePregnancyStore } from '@/stores/pregnancy'
 import { dailyRecordApi } from '@/api/daily-record'
 import dayjs from 'dayjs'
 import { sleepQualityLabel, MOOD_OPTIONS } from '@/utils/format'
 import { categoryColor } from '@/utils/record-types'
+import { REF_RANGES, judgeValue, type RefRange } from '@/utils/metric-ranges'
 import MetricCard from './MetricCard.vue'
 import SummaryCard from './SummaryCard.vue'
 
@@ -341,6 +393,148 @@ const chartDates = computed(() =>
   chartRecords.value.map((r: any) => dayjs(r.record_date).format('MM/DD'))
 )
 
+/** 完整日期（YYYY-MM-DD）：x 轴标签挤不下年份，提示框里必须给全 */
+const chartFullDates = computed(() =>
+  chartRecords.value.map((r: any) => String(r.record_date || ''))
+)
+
+/**
+ * 本期「越界」汇总 —— 只覆盖有公认参考区间的三项（血压 / 血糖 / 胎心）。
+ *
+ * ⚠️ 口径：**按天计**。chartRecords 本来就是"一天一行"，所以顶部「N 天」和卡片里
+ *    「超出参考 N 天」是同一个单位；两处都写"次"会让人以为统计错了。
+ */
+function countAlertDays(fields: string[], ranges: RefRange[]): number {
+  return chartRecords.value.reduce((n: number, r: any) => {
+    const bad = fields.some((f, i) => {
+      const v = r[f]
+      if (v == null || v === '') return false
+      const verdict = judgeValue(ranges[i], Number(v))
+      return verdict === 'high' || verdict === 'low'
+    })
+    return bad ? n + 1 : n
+  }, 0)
+}
+
+const alertChips = computed(() => {
+  const chips: Array<{ text: string; metric: 'bp' | 'glucose' | 'fhr' }> = []
+  const bp = countAlertDays(
+    ['blood_pressure_systolic', 'blood_pressure_diastolic'],
+    [REF_RANGES.systolic, REF_RANGES.diastolic],
+  )
+  if (bp) chips.push({ text: `血压越界 ${bp} 天`, metric: 'bp' })
+  const glucose = countAlertDays(
+    ['blood_glucose_fasting', 'blood_glucose_1h', 'blood_glucose_2h'],
+    [REF_RANGES.glucoseFasting, REF_RANGES.glucose1h, REF_RANGES.glucose2h],
+  )
+  if (glucose) chips.push({ text: `血糖越界 ${glucose} 天`, metric: 'glucose' })
+  const fhr = countAlertDays(['fetal_heart_rate'], [REF_RANGES.fetalHeartRate])
+  if (fhr) chips.push({ text: `胎心异常 ${fhr} 天`, metric: 'fhr' })
+  return chips
+})
+
+/**
+ * 越界明细（日期 + 指标 + 数值）。只给天数，用户复诊时还是要自己翻 100 多条记录。
+ * 按日期**倒序**：最近的那天最可能被追问。
+ */
+interface AlertRow {
+  date: string
+  label: string
+  value: string
+  unit: string
+  verdict: 'high' | 'low'
+}
+
+const ALERT_DEFS: Array<{ field: string; range: RefRange; label: string; unit: string }> = [
+  { field: 'blood_pressure_systolic', range: REF_RANGES.systolic, label: '收缩压', unit: 'mmHg' },
+  { field: 'blood_pressure_diastolic', range: REF_RANGES.diastolic, label: '舒张压', unit: 'mmHg' },
+  { field: 'blood_glucose_fasting', range: REF_RANGES.glucoseFasting, label: '空腹血糖', unit: 'mmol/L' },
+  { field: 'blood_glucose_1h', range: REF_RANGES.glucose1h, label: '餐后1h', unit: 'mmol/L' },
+  { field: 'blood_glucose_2h', range: REF_RANGES.glucose2h, label: '餐后2h', unit: 'mmol/L' },
+  { field: 'fetal_heart_rate', range: REF_RANGES.fetalHeartRate, label: '胎心率', unit: 'bpm' },
+]
+
+/** 明细最多展开多少条：再多就变成第二张"记录列表"，统计页会失去重点 */
+const ALERT_ROW_LIMIT = 8
+const showAlertList = ref(false)
+
+const alertRows = computed<AlertRow[]>(() => {
+  const rows: AlertRow[] = []
+  for (const d of ALERT_DEFS) {
+    for (const r of chartRecords.value) {
+      const raw = r[d.field]
+      if (raw == null || raw === '') continue
+      const verdict = judgeValue(d.range, Number(raw))
+      if (verdict === 'ok') continue
+      rows.push({
+        date: String(r.record_date || ''),
+        label: d.label,
+        value: String(Number(raw)),
+        unit: d.unit,
+        verdict,
+      })
+    }
+  }
+  return rows.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0))
+})
+
+const visibleAlertRows = computed(() => alertRows.value.slice(0, ALERT_ROW_LIMIT))
+
+// 点胶囊 → 滚到对应卡片并闪一下。13 张卡全在页面上，靠肉眼找那一张很费劲。
+const panelRoot = ref<HTMLElement>()
+const flashKey = ref('')
+let flashTimer: ReturnType<typeof setTimeout> | null = null
+
+function focusMetric(key: string) {
+  const el = panelRoot.value?.querySelector<HTMLElement>(`[data-metric="${key}"]`)
+  if (!el) return
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  flashKey.value = key
+  if (flashTimer) clearTimeout(flashTimer)
+  flashTimer = setTimeout(() => { flashKey.value = '' }, 1800)
+}
+
+onUnmounted(() => { if (flashTimer) clearTimeout(flashTimer) })
+
+/**
+ * 明细行 → 那天的记录。
+ * 面板既在独立「统计」页里用，也嵌在记录页的「统计」子标签里：
+ * 嵌着的时候光改 URL 不动子标签，用户会**停在统计标签上看不到任何变化**（静默无效）。
+ * 所以这里只发事件，由各自的父级决定"切页"还是"切子标签 + 换日期"。
+ */
+const emit = defineEmits<{ (e: 'open-day', date: string): void }>()
+function openDay(date: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return
+  emit('open-day', date)
+}
+
+/**
+ * 这段时间里到底有没有「可判定」的数据。
+ * 没有 ⇒ 不显示"参考区间内"那句话：**没测过 ≠ 正常**，这在孕期是个要命的区别。
+ */
+const hasRangeData = computed(() =>
+  chartRecords.value.some((r: any) =>
+    num(r, 'blood_pressure_systolic') || num(r, 'blood_pressure_diastolic')
+    || num(r, 'blood_glucose_fasting') || num(r, 'blood_glucose_1h') || num(r, 'blood_glucose_2h')
+    || num(r, 'fetal_heart_rate'),
+  ),
+)
+
+/**
+ * "均在参考区间内"这句话里到底能点哪几个名字 —— 只列**这次真测过**的。
+ * 原先把血压/血糖/胎心三个名字写死，只量了血压的半个月也会打出
+ * 「已记录的血压 / 血糖 / 胎心均在参考区间内」，等于替没测过的两项背书，
+ * 和"没测过 ≠ 正常"是同一条铁律的反面。
+ */
+const measuredRangeText = computed(() => {
+  const has = (fields: string[]) => chartRecords.value.some((r: any) => fields.some((f) => num(r, f)))
+  const names: string[] = []
+  if (has(['blood_pressure_systolic', 'blood_pressure_diastolic'])) names.push('血压')
+  if (has(['blood_glucose_fasting', 'blood_glucose_1h', 'blood_glucose_2h'])) names.push('血糖')
+  if (has(['fetal_heart_rate'])) names.push('胎心')
+  return names.join('、')
+})
+
 function chartValues(field: string): (number | null)[] {
   return chartRecords.value.map((r: any) => {
     const v = r[field]
@@ -446,24 +640,34 @@ function rowsOfMood() {
   return toRows(counts)
 }
 
+/**
+ * 数值列「真的有值」：null / 空串 / 非数字 一律算没填。
+ * ⚠️ 不能只判 `!= null`：后端把没填的数值列读成 `''` 时，卡片照样渲染，
+ *    里面却是「数据不足，无法绘制图表」+ 0 条表格 —— 看着像页面坏了。
+ */
+function num(r: any, field: string): boolean {
+  const v = r[field]
+  return v != null && v !== '' && !isNaN(Number(v))
+}
+
 function hasData(metric: string): boolean {
   const any = (fn: (r: any) => boolean) => chartRecords.value.some(fn)
   switch (metric) {
-    case 'weight': return any((r) => r.weight != null)
-    case 'bp': return any((r) => r.blood_pressure_systolic != null || r.blood_pressure_diastolic != null)
-    case 'glucose': return any((r) => r.blood_glucose_fasting != null || r.blood_glucose_1h != null || r.blood_glucose_2h != null)
-    case 'hcg': return any((r) => r.hcg_value != null)
-    case 'uric_acid': return any((r) => r.uric_acid != null)
-    case 'temp': return any((r) => r.body_temperature != null)
+    case 'weight': return any((r) => num(r, 'weight'))
+    case 'bp': return any((r) => num(r, 'blood_pressure_systolic') || num(r, 'blood_pressure_diastolic'))
+    case 'glucose': return any((r) => num(r, 'blood_glucose_fasting') || num(r, 'blood_glucose_1h') || num(r, 'blood_glucose_2h'))
+    case 'hcg': return any((r) => num(r, 'hcg_value'))
+    case 'uric_acid': return any((r) => num(r, 'uric_acid'))
+    case 'temp': return any((r) => num(r, 'body_temperature'))
     // 三围：胸/腰/臀任一项有值即出图（三条曲线各自独立，缺的那条自然断开）
-    case 'girth': return any((r) => r.bust != null || r.waist != null || r.hip != null)
-    case 'sleep': return any((r) => r.sleep_hours != null)
-    case 'water': return any((r) => r.water_intake != null)
+    case 'girth': return any((r) => num(r, 'bust') || num(r, 'waist') || num(r, 'hip'))
+    case 'sleep': return any((r) => num(r, 'sleep_hours'))
+    case 'water': return any((r) => num(r, 'water_intake'))
     // 运动：类型/时长/强度任一有值即出图（老数据可能只填了类型没填时长，曲线那份自然为空）
-    case 'exercise': return any((r) => r.exercise_duration != null || (r.exercise_type != null && r.exercise_type !== '') || (r.exercise_intensity != null && r.exercise_intensity !== ''))
-    case 'fhr': return any((r) => r.fetal_heart_rate != null)
-    case 'fm': return any((r) => r.fetal_movement_count != null)
-    case 'contraction': return any((r) => r.contraction_duration != null || r.contraction_count != null)
+    case 'exercise': return any((r) => num(r, 'exercise_duration') || (r.exercise_type != null && r.exercise_type !== '') || (r.exercise_intensity != null && r.exercise_intensity !== ''))
+    case 'fhr': return any((r) => num(r, 'fetal_heart_rate'))
+    case 'fm': return any((r) => num(r, 'fetal_movement_count'))
+    case 'contraction': return any((r) => num(r, 'contraction_duration') || num(r, 'contraction_count'))
     default: return false
   }
 }
@@ -485,6 +689,12 @@ interface TableCol {
   value: string | number
   extra?: string
   note?: string
+  /**
+   * 这一行的数值是否越了参考区间。
+   * ⚠️ 只给有参考区间的指标用：表格里"哪天不正常"要能一眼扫出来，
+   *    否则得逐行回看汇总/曲线，而这张表存在的意义就是给复诊时逐日核对。
+   */
+  warn?: boolean
 }
 
 /** 三围的「数值」列：三条曲线的值一起列，并带短标签，避免只显示胸围看不出另外两项 */
@@ -518,6 +728,8 @@ function tableData(
     extraFormat?: (r: any) => string
     /** 备注列改成取该字段（如宫缩的疼痛程度），与用户自己的备注合并显示 */
     noteField?: string
+    /** 这一行的数值是否越界（有参考区间的指标才传，表格里给个红字） */
+    warn?: (r: any) => boolean
   }
 ): TableCol[] {
   // 同样走 chartRecords：胎动 / 宫缩表格里的数字与曲线**同源**，
@@ -533,12 +745,35 @@ function tableData(
       const parts: string[] = []
       if (opts?.noteField && r[opts.noteField] != null && r[opts.noteField] !== '') parts.push(String(r[opts.noteField]))
       if (r.note) parts.push(String(r.note))
+      /**
+       * 数值列：`format` 优先；没有 format 但给了 `cols` 时，**把多列一起拼出来**。
+       * ⚠️ 以前 `cols` 只参与"这行算不算有数据"的过滤、不参与渲染 —— 血糖表只显示空腹，
+       *    某天只测了餐后 1h 的话整行数值是「--」，看着像那天什么都没记（数据其实在）。
+       */
+      const value = opts?.format
+        ? opts.format(r)
+        : opts?.cols
+          ? (opts.cols.map((c) => (r[c.key] == null || r[c.key] === '' ? null : `${c.label} ${r[c.key]}`)).filter(Boolean).join(' / ') || '--')
+          : (r[mainField] ?? '--')
       return {
         date: dayjs(r.record_date).format('MM-DD'),
-        value: opts?.format ? opts.format(r) : (r[mainField] ?? '--'),
+        value,
         extra: opts?.extra ? (opts?.extraFormat ? opts.extraFormat(r) : (r[opts.extra] ?? '')) : undefined,
         note: parts.length ? parts.join(' · ') : undefined,
+        warn: opts?.warn ? opts.warn(r) : undefined,
       }
+    })
+    /**
+     * 数值全是「--」的行直接不列。
+     * ⚠️ 血压这类用 `format` 拼「收缩/舒张」的，上面那条过滤器一律放行（format 可能读多个字段），
+     *    于是没量血压的那几天会留下「--/--」的空行 —— 打印出来像"那天量了但没记"。
+     *    顺带也修正了卡片头「起止日期 · N 条」：它取的是这张表的首末行，空行会把范围撑到 7 条。
+     */
+    .filter((row) => {
+      const noNum = String(row.value ?? '').replace(/[-\/\s]/g, '') === ''
+      if (!noNum) return true
+      // 但「没填数、别的列有内容」要留下：运动可以只选类型不填时长
+      return !!(row.extra || row.note)
     })
 }
 </script>
@@ -591,6 +826,136 @@ function tableData(
   color: var(--text-hint, #94a3b8);
 }
 
+/* 本期提醒：越界项做成可换行的胶囊，窄屏也不会撑破卡片。
+   颜色走语义令牌（--error-ink / --bg-tint-danger），深色模式下才读得出来。 */
+.alert-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+.alert-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary, #64748b);
+  flex: none;
+}
+.alert-chip {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 10px;
+  border-radius: 10px;
+  color: var(--error-ink, #b32d2d);
+  background: var(--bg-tint-danger, #fdf2f2);
+  border: 1px solid rgba(230, 70, 70, 0.22);
+  white-space: nowrap;
+}
+.alert-chip--ok {
+  color: var(--success-ink, #3f7f42);
+  background: var(--bg-tint-mint, #f1faf4);
+  border-color: rgba(78, 167, 80, 0.24);
+  white-space: normal;
+}
+/* 胶囊现在是按钮：清掉原生按钮样式，保留胶囊外观 */
+button.alert-chip {
+  cursor: pointer;
+  font-family: inherit;
+  line-height: 1.6;
+  transition: filter .15s ease;
+}
+button.alert-chip:hover { filter: brightness(0.97) saturate(1.1); }
+button.alert-chip:active { transform: translateY(0.5px); }
+button.alert-chip:focus-visible,
+.alert-more-btn:focus-visible {
+  outline: 2px solid var(--error-ink, #b32d2d);
+  outline-offset: 2px;
+}
+.alert-more-btn {
+  border: none;
+  background: none;
+  padding: 2px 4px;
+  font-size: 12px;
+  font-family: inherit;
+  color: var(--text-secondary, #5c5275);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.alert-more-btn:hover { color: var(--text-color, #1f1730); }
+
+/* 明细：日期 · 指标 · 数值 · 偏高/偏低，一行一条，日期倒序 */
+.alert-list {
+  margin-top: 8px;
+  border: 1px solid var(--border-color, #efe7ef);
+  border-radius: 10px;
+  background: var(--bg-color-2, #f6f1ee);
+  padding: 6px 10px;
+}
+.alert-item {
+  /* 是 <button>：整行可点（跳那天的记录），所以要自己抹掉按钮的默认外观 */
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 3px 0;
+  border: 0;
+  background: none;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.6;
+  text-align: left;
+  color: var(--text-color, #1f1730);
+  cursor: pointer;
+}
+.alert-item:hover { background: var(--tint-hover, rgba(196, 70, 128, .06)); }
+.alert-item:focus-visible { outline: 2px solid var(--primary-color, #c44680); outline-offset: 1px; }
+.alert-tip {
+  padding-bottom: 4px;
+  font-size: 11px;
+  color: var(--text-hint, #6b6480);
+}
+.ai-go { flex: none; color: var(--text-hint, #6b6480); }
+.alert-item + .alert-item { border-top: 1px dashed var(--border-color, #efe7ef); }
+.ai-date {
+  flex: none;
+  color: var(--text-hint, #6b6480);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ai-label { flex: none; color: var(--text-secondary, #5c5275); }
+.ai-value {
+  margin-left: auto;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+/* 偏高/偏低不再靠颜色区分主次：数值本身加粗，色只做提示 */
+.ai-value--high { color: var(--error-ink, #b32d2d); }
+.ai-value--low { color: var(--info-ink, #17709b); }
+.ai-verdict { flex: none; width: 28px; text-align: right; color: var(--text-hint, #6b6480); }
+.alert-rest {
+  padding-top: 4px;
+  font-size: 11px;
+  color: var(--text-hint, #6b6480);
+}
+
+/* 点胶囊跳转后的落点高亮：不加这一下，滚过去人也未必知道该看哪张卡 */
+.card-flash {
+  outline: 2px solid rgba(230, 70, 70, 0);
+  outline-offset: 2px;
+  animation: cardFlash 1.8s ease-out;
+}
+@keyframes cardFlash {
+  from { outline-color: rgba(230, 70, 70, 0.7); }
+  to { outline-color: rgba(230, 70, 70, 0); }
+}
+.alert-note {
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-hint, #94a3b8);
+}
+
 .charts-section {
   display: flex;
   flex-direction: column;
@@ -601,7 +966,7 @@ function tableData(
 .empty-state {
   text-align: center;
   padding: 50px 20px;
-  color: #94a3b8;
+  color: var(--text-hint, #94a3b8);
   font-size: 14px;
 }
 .empty-icon { font-size: 40px; display: block; margin-bottom: 8px; opacity: 0.4; }
@@ -610,7 +975,7 @@ function tableData(
   width: 20px;
   height: 20px;
   border: 3px solid var(--border-color, #e2e8f0);
-  border-top-color: #c44680;
+  border-top-color: var(--primary-color, #c44680);
   border-radius: 50%;
   animation: spin 0.6s linear infinite;
   vertical-align: middle;
@@ -655,5 +1020,12 @@ function tableData(
   .stats-panel--page .stats-header { padding: 12px 14px; border-radius: 12px; }
   .stats-panel--page .stats-title { font-size: 16px; }
   .stats-panel--page .period-tab { padding: 6px 16px; font-size: 13px; }
+
+  /* 手机上提醒胶囊是要点的：把点按区撑到 30px 上下，
+     不然小字 + 细边很难准确命中（48px 的标准在这么密的头部反而显笨） */
+  button.alert-chip { padding: 5px 12px; font-size: 12px; }
+  .alert-more-btn { padding: 6px 4px; }
+  .alert-item { font-size: 11px; gap: 6px; }
+  .ai-verdict { width: 26px; }
 }
 </style>

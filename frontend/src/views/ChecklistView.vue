@@ -1,7 +1,7 @@
 <template>
   <div class="checklist-view">
     <!-- 顶部进度总览（挂钩必备项） -->
-    <div class="progress-overview" v-if="checklists.length > 0">
+    <div class="progress-overview" :class="{ 'is-done': mandatoryPercent >= 100 }" v-if="checklists.length > 0">
       <div class="overview-stats">
         <div class="stat-num">{{ mandatoryChecked }}/{{ mandatoryTotal }}</div>
         <div class="stat-label">必备已准备</div>
@@ -430,12 +430,36 @@ watch(() => pregnancyStore.currentPregnancy?.id, (pid) => {
 .checklist-view { max-width: 680px; margin: 0 auto; padding: 16px; }
 
 /* 总览 */
+/* 🔴 进度卡颜色必须随完成度变化（2026-12-08 视觉体检发现）：
+   原来固定是 `linear-gradient(135deg, #ef4444, #dc2626)` —— 0%（什么都还没准备）
+   和 100% 是**同一个警示红**。用户刚装好应用、一件没买时，第一眼看到的是一块
+   刺眼的红色大卡，语义完全反了：红色应当表示「危险/出错」，而 0% 不是危险，
+   它只是「还没开始」。更糟的是进度涨了颜色也不变，用户失去了「越来越接近完成」的反馈。
+
+   改成三档（由模板按 mandatoryPercent 挂 class，样式只负责配色）：
+     · 未开始（0%）      → 品牌粉渐变（--gradient-primary），温和的「开始吧」
+     · 进行中（1–99%）   → 同色系但更亮，进度条本身已经表达了进展
+     · 已完成（100%）    → 成功绿（--success-*），明确的「搞定了」
+   ⚠️ 别改回固定色：那是把「状态」画成了「装饰」。
+   ⚠️ 三个 class 的颜色都走令牌，深色模式由 html.dark 那一套自动翻转。 */
 .progress-overview {
   display: flex; align-items: center; gap: 14px;
-  background: linear-gradient(135deg, #ef4444, #dc2626);
-  color: white; border-radius: 14px; padding: 18px 20px;
-  margin-bottom: 6px; box-shadow: 0 3px 12px rgba(239,68,68,.25);
+  background: var(--gradient-primary);
+  color: var(--text-inverse); border-radius: 14px; padding: 18px 20px;
+  margin-bottom: 6px; box-shadow: var(--shadow-md);
 }
+/* 🔴 完成态只用 `--success-ink`（深浅两套都有定义），不要用 `--success-color`：
+   后者只在亮色块里定义，html.dark 那套没有覆盖 ⇒ 深色模式下 `var()` 落空，
+   整条 background 声明变成无效，卡片直接**透明**（不是变绿，是消失）。
+   `probe_theme_tokens` 的幽灵令牌检查抓不到这种「亮色有、深色漏」的情况
+   —— 它只判「从未定义过」。所以这里靠「只用两套都有的令牌」来保证。
+   用 color-mix 让起点更亮：在深浅两套上都成立，且不需要额外令牌。 */
+.progress-overview.is-done {
+  background: linear-gradient(135deg,
+    color-mix(in srgb, var(--success-ink) 72%, white) 0%,
+    var(--success-ink) 100%);
+}
+.progress-overview.is-done .bar-fill { background: var(--text-inverse); }
 .overview-stats { text-align: center; min-width: 76px; }
 .stat-num { font-size: 26px; font-weight: 800; line-height: 1; }
 .stat-label { font-size: 11px; opacity: .95; margin-top: 2px; }
