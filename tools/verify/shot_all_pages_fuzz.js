@@ -31,6 +31,12 @@ const OUT = path.join(env.TMP, LABEL);
 const T = path.join(env.TMP, LABEL + '-run');
 
 fs.mkdirSync(OUT, { recursive: true });
+// 🔴 2026-12-11：run 目录必须**每次清空**。不清的话，上一次跑挂了（看门狗/外壳杀进程）
+//    会留下 `.instance.lock`，而 server.js 的单实例锁只判「pid 是否活着」——
+//    Windows 没有 /proc/stat 的 btime，pid 复用（那次锁里的 63116 被系统输入法进程接了）
+//    就被判成「已有实例在运行 ⇒ 拒绝启动」，本轮全量回归里这套因此假红一次。
+//    清盘是删自己的临时物，不碰任何用户数据。
+fs.rmSync(T, { recursive: true, force: true });
 fs.mkdirSync(T, { recursive: true });
 
 // 🔴 2026-12-08：本套件原来把 `_tmp_fuzz_<page>.html` 直接写进 `app/ui/`（打进包、

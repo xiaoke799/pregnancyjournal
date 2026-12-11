@@ -16,6 +16,7 @@ const http = require('http');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const net = require('net');
 
 const ROOT = require('./_env').REPO;
 const NODE_DIR = path.join(ROOT, 'app/server/node');
@@ -95,6 +96,22 @@ async function waitReady(timeoutMs = 25000) {
 }
 
 (async () => {
+  // 🔴 2026-12-11：上一次跑若没把子进程收干净，留下的实例会继续占着 PORT —— 后续请求
+  //    全打到那个僵尸身上（它写的还是**旧**日志文件句柄），本套件就看到「转码效果对、日志里没有」。
+  //    端口被占就直接失败并说清怎么办，别让下一个验证者对着两条日志断言猜半天。
+  {
+    const busy = await new Promise((resolve) => {
+      const s = net.connect({ host: '127.0.0.1', port: PORT });
+      s.on('connect', () => { s.destroy(); resolve(true); });
+      s.on('error', () => { s.destroy(); resolve(false); });
+      setTimeout(() => { s.destroy(); resolve(false); }, 800);
+    });
+    if (busy) {
+      console.error(`端口 ${PORT} 已被占用（多半是上次 e2e_heic 的残留 instance）。`);
+      console.error(`先杀掉占用该端口的 node 进程再重跑；或换端口：PJ_TCP_PORT=38480 node e2e_heic.js`);
+      process.exit(1); // pj-harness-ok: 起服务前就退出，此处没有子进程/后台服务要收，必须让跑批立刻判红
+    }
+  }
   const logFile = fs.openSync(path.join(T, 'server.log'), 'w');
   const child = spawn(process.execPath, ['-r', SHIM, 'server.js'], { cwd: NODE_DIR, env, stdio: ['ignore', logFile, logFile] });
 
