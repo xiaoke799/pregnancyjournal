@@ -1,1 +1,14 @@
-{"data-share": {"shares": [{"name": "pregnancyjournal"}]}}
+{
+  "data-share": {
+    "shares": [
+      {
+        "name": "pregnancyjournal"
+      }
+    ]
+  },
+  "api-scope": [
+    "trim.file.sharedAccess",
+    "trim.file.userAcl",
+    "trim.file.path"
+  ]
+}

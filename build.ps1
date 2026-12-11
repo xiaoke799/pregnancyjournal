@@ -10,7 +10,7 @@
 #   - -NoSign：仅本地调试/手动安装用，**不能提交上架**（fnpack build --nosign）；
 #   - 证书材料不入库、不放项目目录，由 fnpack 保存在本机证书库（fnpack cert status 查）。
 # ============================================================
-param([switch]$AllowDirty, [switch]$Force, [switch]$NoSign)
+param([switch]$AllowDirty, [switch]$Force, [switch]$NoSign, [switch]$FixModes)
 $ErrorActionPreference = "Stop"
 # 让子进程（node / npm / fnpack）输出的中文**不乱码**：PowerShell 默认拿控制台的 OEM 代码页
 # （中文 Windows = 936/GBK）去解码它们的 UTF-8 字节 ⇒ 「核查脚本」那些中文说明行会变成
@@ -25,7 +25,7 @@ $ServerDir = Join-Path $PkgDir "app\server\node"
 $AppUi     = Join-Path $PkgDir "app\ui"
 # 注：不再有 $RootUi（根 ui/ 是历史死重，既不进包也不是运行时目录；
 # 运行时 STATIC_DIR = ${TRIM_APPDEST}/ui，来自 app.tgz:ui，即 app/ui）。
-$Version   = "0.0.36"   # 发版同步：必须与 manifest 的 version 一致（唯一真源=manifest）
+$Version   = "0.0.38"   # 发版同步：必须与 manifest 的 version 一致（唯一真源=manifest）
 if ($PkgDir -eq $PSScriptRoot) { $Parent = $PSScriptRoot } else { $Parent = Split-Path $PkgDir -Parent }
 $Stage     = Join-Path $env:TEMP "pregnancyjournal_stage_$Version"
 
@@ -34,11 +34,14 @@ function Step($msg) { Write-Host "`n========== $msg ==========" -ForegroundColor
 # ---------- Step 1: 源码完整性校验 ----------
 Step "1/6 源码完整性校验"
 $errors = @()
-# 后端静态数据（食谱/食品安全/产检表/待产清单）
+# 后端静态数据（食谱/食品安全/产检表/待产清单/逐周发育）
+# ⚠️ fetal_development.json 曾漏在这里：文件在 v0.0.10 删 Python 后端时一起删掉，
+#    打包检查不覆盖它 ⇒ 首页「宝宝成长曲线」整段静默消失两个月无人发现（2026-12-09 真机抓到）。
 foreach ($f in @("recipes.json","food_safety_v3.json","checkup_schedule.json",
                  "checkup_subitem_aliases.json",
                  "default_checklist_hospital.json","default_checklist_confinement.json",
-                 "default_checklist_delivery_room.json")) {
+                 "default_checklist_delivery_room.json",
+                 "fetal_development.json")) {
     if (-not (Test-Path (Join-Path $ServerDir "data\$f"))) { $errors += "缺少后端静态数据: data/$f" }
 }
 # server.js 声明的全部路由文件
@@ -57,6 +60,13 @@ foreach ($f in @("ICON.png","ICON_256.png")) {
 }
 # 前端：index.html 入口与其引用的资产必须存在
 $indexHtml = Join-Path $AppUi "index.html"
+# 🔴 2026-12-08：app/ui 根目录只允许 index.html。有验证套件会把 `_tmp_*.html`
+#    变体写在这里（进程被看门狗/外壳强杀时来不及 unlink），上一次满跑就把
+#    `_tmp_fuzz_weekly.html` 留在了产物目录里 —— 会被原样打进包发给用户。
+$strayHtml = @(Get-ChildItem -LiteralPath $AppUi -Filter *.html -File | Where-Object { $_.Name -ne 'index.html' })
+if ($strayHtml.Count -gt 0) {
+    $errors += ("app/ui 根目录有非入口 html（调试产物会进包）: " + (($strayHtml | ForEach-Object Name) -join ', '))
+}
 if (-not (Test-Path $indexHtml)) { $errors += "缺少前端 index.html" } else {
     $html = [System.IO.File]::ReadAllText($indexHtml)
     [regex]::Matches($html, '/assets/([A-Za-z0-9._-]+)') | ForEach-Object {
@@ -307,35 +317,28 @@ Remove-Item (Join-Path $Stage "app\server\node\data\uploads") -Recurse -Force -E
 # data/ 目录里的一次性开发脚本（build-food-safety.js / fix-json.js）：仅本机建库用过，
 # 运行时从不 require，会随 app\server 整目录进包占体积 —— 显式排除。
 Remove-Item (Join-Path $Stage "app\server\node\data\*.js") -Force -ErrorAction SilentlyContinue
+# 单实例锁是运行时文件（只含 pid），不该进只读资源区
+Remove-Item (Join-Path $Stage "app\server\node\data\*.lock") -Force -ErrorAction SilentlyContinue
 
-# sql.js 的 dist 里塞了同一份 SQLite 的多种构建变体（约 19MB）：
-# 调试版（*-debug）、浏览器版（*-browser）、Web Worker 版（worker.*）、asm.js 版。
-# 运行时只加载 dist/sql-wasm.js + dist/sql-wasm.wasm 两个文件（约 0.7MB），
-# 其余永远不会被执行，却跟着整个 node_modules 进包。这里只保留这三个：
-#   sql-wasm.js / sql-wasm.wasm（真正在用的）
-#   sql-asm.js（无 WebAssembly 环境下的纯 JS 兜底，留着保险）
-$sqlDist = Join-Path $Stage "app\server\node\node_modules\sql.js\dist"
-if (Test-Path $sqlDist) {
-    $keepSql = @('sql-wasm.js', 'sql-wasm.wasm', 'sql-asm.js')
-    $before  = (Get-ChildItem $sqlDist -File | Measure-Object -Property Length -Sum).Sum
-    Get-ChildItem $sqlDist -File | Where-Object { $keepSql -notcontains $_.Name } | ForEach-Object {
-        Remove-Item $_.FullName -Force
-    }
-    $after = (Get-ChildItem $sqlDist -File | Measure-Object -Property Length -Sum).Sum
-    $saved = [math]::Round(($before - $after) / 1MB, 1)
-    Write-Host ("sql.js 冗余变体已剔除：{0} MB → {1} MB（省 {2} MB）" -f `
-        [math]::Round($before / 1MB, 1), [math]::Round($after / 1MB, 1), $saved) -ForegroundColor DarkGray
+# ---------- 依赖裁剪（包体积） ----------
+# 包大的 90% 由 node_modules 决定：2026-12-11 实测 app.tgz 49.88 MB 里 48.47 MB 是依赖，
+# ui 只有 2.73 MB。所以瘦身必须动依赖，且只动"Node 运行时永远不会加载"的那部分：
+# 浏览器/UMD 重复构建（pdfkit.standalone 2.36MB、pdf-lib/dist 4.18MB、fontkit browser 版）、
+# 开发期文件（.yarn 发行版、*.d.ts、README/CHANGELOG、test/docs）、npm 安装残留。
+# 规则真源 = tools\build\prune_node_modules.js（含 fail-closed 自检：必需入口若会被删就中止）。
+# ⚠️ 只看"入口文件还在"不够 —— 必须真跑一遍 PDF/HEIC/sql.js/zip，所以紧接着跑 smoke_deps.js。
+#    实测：app.tgz 15.38 MB → 7.97 MB（-48.2%），fpk 16.13 MB → 约 8.7 MB。
+$pruneScript = Join-Path $PSScriptRoot "tools\build\prune_node_modules.js"
+$smokeScript = Join-Path $PSScriptRoot "tools\build\smoke_deps.js"
+if ((-not (Test-Path $pruneScript)) -or (-not (Test-Path $smokeScript))) {
+    throw "缺少依赖裁剪/冒烟脚本（tools\build\*.js）：不许跳过，跳过就等于包体积回到 16 MB"
 }
-
-# source map（*.map）：只有排查压缩后代码时才用得上，运行时从不加载。
-# 后端依赖里带了 200 多个，合计约 7 MB，纯属占体积。
-# （test/ example/ docs 这类目录合计不到 1 MB，收益太小不值得动，保持 node_modules 原样。）
-$mapFiles = Get-ChildItem (Join-Path $Stage "app\server\node\node_modules") -Recurse -File -Filter *.map -ErrorAction SilentlyContinue
-if ($mapFiles) {
-    $mapSaved = [math]::Round((($mapFiles | Measure-Object -Property Length -Sum).Sum) / 1MB, 1)
-    $mapFiles | ForEach-Object { Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue }
-    Write-Host ("已剔除 source map {0} 个（省 {1} MB）" -f $mapFiles.Count, $mapSaved) -ForegroundColor DarkGray
-}
+$stageNode = Join-Path $Stage "app\server\node"
+& node $pruneScript "--dir=$stageNode\node_modules" "--source=$stageNode"
+if ($LASTEXITCODE -ne 0) { throw "依赖裁剪自检失败（详见上方输出），已中止打包" }
+& node $smokeScript "--dir=$stageNode"
+if ($LASTEXITCODE -ne 0) { throw "裁剪后依赖冒烟失败（详见上方输出），已中止打包" }
+Write-Host "依赖裁剪 + 冒烟通过（保留 Node 运行时全部加载路径，剩体积见上）" -ForegroundColor DarkGray
 Write-Host "stage 目录已组装（已排除 app\www、运行时数据与开发脚本）"
 
 # ---------- Step 5: fnpack 打包 ----------
@@ -387,14 +390,16 @@ if ((Test-Path $finalPath) -and -not $Force) {
 Move-Item $fpk.FullName $finalPath -Force
 
 # ---------- Step 5.5: 补包内脚本的执行权限 ----------
-# Windows 版 fnpack 打出的 tar 里所有条目都是 0666（没有执行位），而飞牛要求 cmd/ 下
-# 的生命周期脚本是 755。设备上实测能跑，说明系统会补，但那属于依赖对方兜底 ——
-# 一旦不补，表现就是"安装/启动毫无征兆地失败"，极难排查。这里只改权限头字节，不动内容。
+# 🔴 2026-12-05 上传被拒根因：fnpack 签名后，本步骤把 app.tgz 重新 gzip，
+# 却不会更新 META-INF/checksums.json（也不会重新签名）⇒ 清单与包内实际内容不符，
+# 开发者中心报「应用包格式或签名校验失败」。签名包绝不能再改内容！
+# 因此默认跳过；仅显式 -FixModes 时启用，且只应用于 --nosign 的本地调试包。
+# Windows 版 fnpack 打出的 tar 条目是 0666，飞牛设备实测会自行补 755，无需依赖本步。
 Step "5.5/6 修正包内脚本权限（cmd/* -> 0755）"
 $modeFix = Join-Path $PkgDir "fix_fpk_modes.js"
 $nodeExe = Get-Command node -ErrorAction SilentlyContinue
-if ((-not $nodeExe) -or (-not (Test-Path $modeFix))) {
-    Write-Host "  [!] 跳过（缺少 node 或 fix_fpk_modes.js）；包内脚本将依赖系统补权限" -ForegroundColor Yellow
+if ((-not $FixModes) -or (-not $nodeExe) -or (-not (Test-Path $modeFix))) {
+    Write-Host "  [!] 跳过（默认不改签名包；显式 -FixModes 才启用）" -ForegroundColor Yellow
 } else {
     & node $modeFix $finalPath
     if ($LASTEXITCODE -ne 0) {
@@ -467,9 +472,13 @@ if ($seenAssets.Count -ne $localAssets.Count) {
 & tar -xzf "$verify\pkg.tar.gz" -C $verify cmd/main
 $mb = [System.IO.File]::ReadAllBytes((Join-Path $verify "cmd\main"))[0]
 if ($mb -ne 0x23) { $vErrors += "cmd/main 含 BOM" }
-# cmd/main 在包内必须带执行位（Step 5.5 修正过；tar -tvzf 的输出形如 "-rwxr-xr-x"）
-$modeLine = @(& tar -tvzf "$verify\pkg.tar.gz" cmd/main) | Select-Object -First 1
-if ($modeLine -notmatch '^-rwx') { $vErrors += "cmd/main 在包内没有执行位: $modeLine" }
+# cmd/main 执行位：只有显式 -FixModes（本地调试包）才要求。
+# 签名包保持 fnpack 原生输出（0666）—— 签名后再改权限会破坏 checksums.json；
+# fnOS 设备实测会自行补 755，不需要随包携带执行位。
+if ($FixModes) {
+    $modeLine = @(& tar -tvzf "$verify\pkg.tar.gz" cmd/main) | Select-Object -First 1
+    if ($modeLine -notmatch '^-rwx') { $vErrors += "cmd/main 在包内没有执行位: $modeLine" }
+}
 # 包内不得含运行时数据库/日志
 foreach ($bad in @($inner | Where-Object { $_ -like "server/node/data/*.db" -or $_ -like "server/node/data/logs/*" })) {
     $vErrors += "包内混入运行时数据: $bad"
