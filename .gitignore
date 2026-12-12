@@ -21,7 +21,9 @@ app.tgz
 _fpk_work/
 _verify_extract/
 .fpk-temp/
-build/
+# 只忽略仓库根的打包工作目录；`tools/build/` 是**源码**（构建戳脚本），不能被这条规则吃掉
+# （2026-12-13 实测：光秃秃的 `build/` 把 tools/build/src_hash.js 判成忽略文件，git add 直接失败）
+/build/
 
 # ---- 前端构建产物（vite build 输出，可重新生成）----
 app/ui/assets/
@@ -167,3 +169,6 @@ Thumbs.db
 # node_modules 永远不入库：后端依赖由 build.ps1 现场 npm install 并打进 app.tgz。
 # 不要在本文件里再加任何 `!...node_modules...` 形式的例外。
 # ===========================================
+
+# ---- 本机临时工作目录（pjmem 脚本与源码快照，只在本机）----
+/.tmp/
