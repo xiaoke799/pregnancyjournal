@@ -69,16 +69,27 @@ const items = [...navBlock[1].matchAll(/\{ path: '([^']+)', label: '([^']+)'(?:,
 out.push('');
 out.push('【导航项解析】');
 // ⚠️ 2026-10-15：新增「统计」（/stats 原来是孤儿路由，无任何导航入口）⇒ 8 → 9 项
-// ⚠️ 2026-12-11：新增「月子」（/postpartum，桌面侧边栏入口；手机 tabbar 刻意不放）⇒ 9 → 10 项
-check(`解析出 ${items.length} 个导航项（期望 10）`, items.length === 10, `实际 ${items.length}`);
+// ⚠️ 2026-12-11：新增「月子」⇒ 9 → 10 项
+// ⚠️ 2026-12-12：用户要求月子**别占 tab**（web/桌面侧边栏也算 tab）⇒ 撤掉，回到 9 项。
+//    入口只剩首页「月子」卡片（见下面 ppCard 断言）；页面路由仍保留，可直接访问。
+check(`解析出 ${items.length} 个导航项（期望 9）`, items.length === 9, `实际 ${items.length}`);
 check('解析出的路径与预期一致',
-  JSON.stringify(items.map((i) => i.path)) === JSON.stringify(['/', '/record', '/postpartum', '/stats', '/diary', '/album', '/checkup-schedule', '/diet', '/checklist', '/settings']),
+  JSON.stringify(items.map((i) => i.path)) === JSON.stringify(['/', '/record', '/stats', '/diary', '/album', '/checkup-schedule', '/diet', '/checklist', '/settings']),
   items.map((i) => i.path).join(','));
+check('月子不进侧边栏导航（/postpartum 不在 navItems 里）', !items.some((i) => i.path === '/postpartum'));
 // 手机端 tabbar 只有 8 项（月子/统计刻意排除），这条断言防止有人把 tabbar 一起扩到 10 —— 手机宽度不够
 const tabbarBlock = src.match(/const tabbarItems = computed\(\(\) => navItems\.filter\(i =>\s*\[([^\]]+)\]\.includes/);
 check('手机端 tabbar 独立白名单（不含月子/统计，保持 8 项）',
   !!tabbarBlock && tabbarBlock[1].match(/'[^']+'/g).length === 8,
   tabbarBlock ? `${tabbarBlock[1].match(/'[^']+'/g).length} 项` : '抽不到 tabbarItems');
+
+// 月子撤出导航后，入口不能跟着丢：首页卡片 + 路由必须都还在（否则页面变成孤儿路由）
+const dashSrc = fs.readFileSync(path.join(ROOT, 'frontend/src/views/DashboardView.vue'), 'utf-8');
+check('首页仍保留月子入口卡片（router-link 指 /postpartum）',
+  /<router-link[^>]*to="\/postpartum"/.test(dashSrc));
+const routerSrc = fs.readFileSync(path.join(ROOT, 'frontend/src/router/index.ts'), 'utf-8');
+check('月子页路由仍注册（页面可直接访问，不是被删）',
+  /path: 'postpartum'/.test(routerSrc));
 
 // ---------- ④ 逐路由断言 ----------
 const activeFor = (routePath) => {
@@ -102,7 +113,7 @@ const cases = [
   ['/weekly-detail', ['/']],
   ['/dose-plan', ['/']],
   ['/stats', ['/stats']],            // 2026-10-15 起它自己就是导航项了（原先无入口、只能手输 URL）
-  ['/postpartum', ['/postpartum']],  // 2026-12-11 新增月子页，桌面侧边栏第 3 项
+  ['/postpartum', []],               // 2026-12-12 月子撤出导航：从首页卡片进来，侧边栏/tabbar 都不高亮
   ['/contraction-timer', []],        // 全屏页
 ];
 for (const [p, expect] of cases) {
