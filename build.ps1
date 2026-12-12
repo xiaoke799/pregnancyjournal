@@ -151,10 +151,20 @@ if (-not (Test-Path $pkgVerChk)) {
         $errors += "package.json / package-lock.json 的版本号与 manifest 不同步（见上方 node 输出）"
     }
 }
-# 前端产物新鲜度：app/ui 被 gitignore，脏树检查看不见它 —— 必须直接比 mtime。
+# 前端产物新鲜度：app/ui 被 gitignore，脏树检查看不见它 —— 必须直接比。
 # 源码比产物新 ⇒ 产物是旧的，打出去就是「新号旧货」（本次 0.0.32 污染事故同款）。
+# 🔴 P2-17（2026-12-12）：只比 mtime 会假红 —— 源码被 touch（内容没变、git diff 为空）也判红，
+#    于是「真改了没重建」与「只 touch」分不开，假红能把打包直接挡住。
+#    判据改为优先比内容哈希（tools/build/src_hash.js 与 frontend/src 的构建戳），
+#    哈希一致 ⇒ 内容没变，mtime 差异不算旧；没有戳/哈希不一致 ⇒ 才退回 mtime 判据。
 $FrontendSrc = Join-Path $PkgDir "frontend\src"
-if ((Test-Path $FrontendSrc) -and (Test-Path $indexHtml)) {
+$srcHashScript = Join-Path $PkgDir "tools\build\src_hash.js"
+$stampOk = $false
+if ((Test-Path $FrontendSrc) -and (Test-Path $indexHtml) -and (Test-Path $srcHashScript) -and (Get-Command node -ErrorAction SilentlyContinue)) {
+    & node $srcHashScript --check | Out-Null
+    $stampOk = ($LASTEXITCODE -eq 0)
+}
+if ((Test-Path $FrontendSrc) -and (Test-Path $indexHtml) -and -not $stampOk) {
     $srcNewest = Get-ChildItem $FrontendSrc -Recurse -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     $uiStamp   = (Get-Item $indexHtml).LastWriteTime
     if ($srcNewest -and $srcNewest.LastWriteTime -gt $uiStamp) {
@@ -319,6 +329,9 @@ Remove-Item (Join-Path $Stage "app\server\node\data\uploads") -Recurse -Force -E
 Remove-Item (Join-Path $Stage "app\server\node\data\*.js") -Force -ErrorAction SilentlyContinue
 # 单实例锁是运行时文件（只含 pid），不该进只读资源区
 Remove-Item (Join-Path $Stage "app\server\node\data\*.lock") -Force -ErrorAction SilentlyContinue
+# 依赖安装的开发锁文件（server/node/package-lock.json）是源码仓库物料，运行时不读，
+# 也没必要让审核看到 —— 2026-12-12 实测它一直随包发布。
+Remove-Item (Join-Path $Stage "app\server\node\package-lock.json") -Force -ErrorAction SilentlyContinue
 
 # ---------- 依赖裁剪（包体积） ----------
 # 包大的 90% 由 node_modules 决定：2026-12-11 实测 app.tgz 49.88 MB 里 48.47 MB 是依赖，
@@ -495,7 +508,36 @@ foreach ($bad in @($inner | Where-Object { $_ -like "server/node/data/*.js" })) 
 foreach ($bad in @($inner | Where-Object { $_ -like "ui/.trash*" -or $_ -like "*/.trash/*" })) {
     $vErrors += "包内混入构建隔离目录: $bad"
 }
+# 包内不得含开发期文件（node_modules 卫生：README/CHANGELOG/其它 .md、test/docs 目录、
+# source map、*.d.ts、包管理器锁文件）。这些跟运行无关，只会让审核看到「一个源码仓库」，
+# 也白占体积。规则真源在 tools\build\prune_node_modules.js（FILE_RULES/PKG_RULES/npmleftover），
+# 这里做**兜底断言**：裁剪规则哪天漏了，打包当场红，而不是靠人肉 tar -tzf 翻。
+#  2026-12-12 实测漏网：.uuid-wzjEHYMj/CHANGELOG.md、.xtend-0ytyYCS3/test.js、.package-lock.json
+#  —— 根因是「点开头的隐藏目录不下钻」+「npm 残留要求顶层有同名正式包」+「pkgmeta 正则不认前导点」。
+$hygieneHit = @($inner | Where-Object {
+    $_ -match '^server/node/node_modules/'
+} | Where-Object {
+    $p = $_
+    # LICENSE / CopyrightNotice 这类许可见证文件要随包（第三方库的授权要求），不算开发期文件
+    $isDoc     = $p -match '/[^/]*(?:readme|changelog|history|contributing|authors|notice|security|install)\.?(?:md|txt|markdown)?$' -and $p -notmatch '/(?:license|licence|copyright|copying|thirdparty)'
+    $isMd      = $p -match '\.(?:md|markdown|rst)$' -and $p -notmatch '/(?:license|licence|copyright|copying|thirdparty)'
+    $isDevdir  = $p -match '/(?:test|tests|__tests__|spec|specs|doc|docs|example|examples|demo|demos|benchmark|benchmarks|coverage|\.github|\.circleci|\.vscode|\.yarn|\.nyc_output)/'
+    $isMap     = $p -match '\.(?:js|css)\.map$'
+    $isDts     = $p -match '\.d\.(?:ts|mts|cts)$'
+    $isLock    = $p -match '/\.?(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$'
+    $isSuffix  = $p -match '(?:\.orig|\.rej|\.bak|\.DS_Store)$'
+    $isDoc -or $isMd -or $isDevdir -or $isMap -or $isDts -or $isLock -or $isSuffix
+})
+if ($hygieneHit.Count -gt 0) {
+    $sample = ($hygieneHit | Select-Object -First 8) -join '、'
+    $vErrors += "包内 node_modules 含开发期文件 $($hygieneHit.Count) 个（例：$sample）——检查 prune_node_modules.js 规则"
+}
+# 包内不得含包管理器锁文件（node_modules 内外都不行：运行时用不到，属源码物料）
+foreach ($bad in @($inner | Where-Object { $_ -match '/\.?(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$' })) {
+    $vErrors += "包内混入包管理器锁文件: $bad"
+}
 # 包内不得再有 CGI 入口（官方 2026-12-02 移除 index.cgi 方案，统一网关直连 app.sock）。
+
 # 这条是"反向断言"：谁把它加回来，构建当场红，避免又出现一份没人调用的桥接脚本。
 foreach ($bad in @($inner | Where-Object { $_ -like "ui/index.cgi" })) {
     $vErrors += "包内出现已废弃的 CGI 入口: $bad"

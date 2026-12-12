@@ -265,6 +265,9 @@ const SUITES = [
   // （`[ERROR]` 当字符类会假报上万条）、备份旧安装必须 mv 不能 rm（rm 等于毁掉回滚路径）、
   // 清理脚本不许删 @appshare 的用户备份、不许硬编码「保留哪一份」的时间戳。每条规则配内存反例。
   [path.join(UP, 'verify_device_harness.js'), '设备巡检脚本纪律', '约 1 秒'],
+  // 产物新鲜度必须按内容哈希判（P2-17）：只比 mtime 时，源码被 touch 也判红，
+  // 假红能把打包挡住；而「真改了没重建」与「只 touch」分不开。这套钉构建戳的写入/读取/回退三条路径。
+  [path.join(UP, 'verify_artifact_stamp.js'), '产物构建戳纪律', '约 1 秒'],
   // ---- 模板 / 渲染 / 可读性 ----
   // ⚠️ 这三套此前**一直没进 runner**：记忆里写着「新增路由必须同步 verify_render.js」
   //    「改模板跑 verify_render.js」，但没人跑 ⇒ 约定形同虚设，脚本在旁边烂掉也不知道。
@@ -281,6 +284,9 @@ const SUITES = [
   [path.join(UP, 'probe_push_schedule_impact.js'), '推送排期数据源影响面', ''],
   // 铁律 #28：saveDb()(同步) 与 saveDbAsync() 不可混 —— 异步落盘不能把内存快照盖回去
   [path.join(UP, 'probe_async_save_race.js'), '异步落盘不盖回旧快照', ''],
+  // 内存（2026-12-12 巡检）：export.js 顶层 require pdfkit/pdf-lib/archiver ≈ +24MB 常驻，
+  // 改惰加载后由本套件守住「顶层不得再 require + 加载后 cache 里不得出现」。
+  [path.join(UP, 'probe_export_lazy_requires.js'), '导出重依赖懒加载', ''],
   // ---- 路径安全 ----
   [path.join(UP, 'verify_path_traversal.js'), '路径穿越', ''],
   [path.join(UP, 'verify_path_guard.js'), '路径锚定与白名单', '上线前检查修复回归'],

@@ -57,6 +57,9 @@ const C = {
  * @param {number}  d.srcNewestMtime 前端源码文件 mtime 的最大值（秒）
  * @param {number}  [d.commitTime]   最后一次前端提交时间（仅展示，不作判据）
  * @param {number}  [d.dirtyCount]   未提交前端改动的文件数（仅展示）
+ * @param {string}  [d.stampHash]    构建戳里记录的 frontend/src 内容哈希（P2-17）
+ * @param {string}  [d.srcHash]      当前 frontend/src 内容哈希
+ * @param {string}  [d.stampBuiltAt] 构建戳写入时间（仅展示）
  */
 function evaluate(d) {
   const checks = [];
@@ -76,13 +79,27 @@ function evaluate(d) {
     others.length ? `产物里还有旧版本 ${others.join(', ')}（manifest=${d.manifestVersion}）`
       : (d.artifactVersions || []).length ? `产物注入 ${d.manifestVersion}` : '产物里找不到版本字符串（无法证明新鲜）');
 
-  // ② 时间：产物必须晚于源码最后一次内容变更
+  // ② 内容级（P2-17）：构建戳里的源码哈希 == 当前源码哈希。
+  //    有戳就优先认内容 —— mtime 只能证明「文件被动过」，内容没变被 touch 不该判红。
+  const hasStamp = !!(d.stampHash && d.srcHash);
+  if (hasStamp) {
+    add('产物由当前源码内容构建（源码哈希与构建戳一致）',
+      d.stampHash === d.srcHash,
+      d.stampHash === d.srcHash
+        ? `srcHash ${String(d.srcHash).slice(0, 12)}（${d.stampBuiltAt || '时间未知'} 构建）`
+        : `当前 ${String(d.srcHash).slice(0, 12)} ≠ 戳 ${String(d.stampHash).slice(0, 12)} —— 先 cd frontend && npm run build`);
+  }
+
+  // ③ 时间级：没有构建戳时退回 mtime；有戳且哈希一致时 mtime 差异不算旧（只写进注释）
   if (d.srcNewestMtime > 0) {
-    add('产物晚于前端源码最后改动', d.artifactMtime >= d.srcNewestMtime,
+    const hashFresh = hasStamp && d.stampHash === d.srcHash;
+    add('产物晚于前端源码最后改动', hashFresh ? true : d.artifactMtime >= d.srcNewestMtime,
       `产物 ${d.artifactMtime} / 源码 ${d.srcNewestMtime}` +
-      (d.artifactMtime < d.srcNewestMtime
-        ? ` —— 差 ${d.srcNewestMtime - d.artifactMtime}s，先 cd frontend && npm run build`
-        : (d.dirtyCount ? `（另有 ${d.dirtyCount} 个未提交改动）` : '')));
+      (hashFresh
+        ? `（内容哈希一致，mtime 差异 ${Math.abs(d.srcNewestMtime - d.artifactMtime)}s 不算旧）`
+        : (d.artifactMtime < d.srcNewestMtime
+          ? ` —— 差 ${d.srcNewestMtime - d.artifactMtime}s，先 cd frontend && npm run build`
+          : (d.dirtyCount ? `（另有 ${d.dirtyCount} 个未提交改动）` : ''))));
   }
 
   return { ok: checks.every(c => c.ok), skipped: false, checks };
@@ -148,10 +165,20 @@ function collect() {
   const st = git(['status', '--porcelain', '--', 'frontend/src']);
   const dirtyCount = st.code === 0 && st.out ? st.out.split('\n').filter(Boolean).length : 0;
 
+  // P2-17：构建戳（frontend/src 内容哈希）。缺模块或缺戳时退回 mtime，不静默当作新鲜。
+  let stampHash = '', stampBuiltAt = '', srcHash = '';
+  try {
+    const { hashSrc, readStamp } = require('../build/src_hash.js');
+    const stamp = readStamp();
+    if (stamp && stamp.srcHash) { stampHash = stamp.srcHash; stampBuiltAt = stamp.builtAt || ''; }
+    srcHash = hashSrc().srcHash;
+  } catch (e) { /* 模块缺失：只按 mtime 判 */ }
+
   return {
     hasArtifact, require: REQUIRE, manifestVersion,
     artifactVersions: [...artifactVersions], artifactMtime,
     srcNewestMtime, commitTime, dirtyCount,
+    stampHash, stampBuiltAt, srcHash,
   };
 }
 

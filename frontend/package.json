@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build && node scripts/prune-ui-assets.mjs",
+    "build": "vite build && node scripts/prune-ui-assets.mjs && node ../tools/build/src_hash.js --write",
     "preview": "vite preview"
   },
   "dependencies": {
