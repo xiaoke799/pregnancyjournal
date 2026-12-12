@@ -132,7 +132,7 @@ const BUSINESS_PROBES = [
       'malformed database file',
       'unable to open database file',
       'database is locked',
-      'ENOENT: no such file or directory, open \'<仓库根>\\x.db\'',
+      'ENOENT: no such file or directory, open \'C:\\data\\x.db\'',
       'EACCES: permission denied',
       'EPERM: operation not permitted',
       'ENOTDIR: not a directory',
