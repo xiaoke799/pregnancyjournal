@@ -26,7 +26,12 @@ const fs = require('fs');
 const { openSession } = require('../verify/_edge_dom');
 
 const ARG = process.argv.slice(2);
-const BASE = (ARG.find((a) => a.startsWith('--base=')) || '').slice('--base='.length) || 'http://192.168.1.x:7799/';
+const BASE = (ARG.find((a) => a.startsWith('--base=')) || '').slice('--base='.length) || process.env.PJ_BASE;
+// 地址不写死（同 nine_pages）：源码里不出现内网地址，缺了就 fail-closed
+if (!BASE) {
+  console.error('缺少站点地址：传 --base=http://<NAS>:7799/ 或设 PJ_BASE');
+  process.exit(2);
+}
 const WIDTHS = ((ARG.find((a) => a.startsWith('--widths=')) || '').slice('--widths='.length) || '360,390,430,504')
   .split(',').map(Number).filter((n) => n > 0);
 

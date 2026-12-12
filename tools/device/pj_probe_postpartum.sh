@@ -4,7 +4,7 @@
 # 用法：PJ_USER=xxx sh pj_probe_postpartum.sh <pregnancy_id>
 SOCK=/vol1/@appcenter/pregnancyjournal/app.sock
 : "${PJ_USER:?需要 PJ_USER 环境变量}"
-PID=${1:-<档案id>}
+PID="${1:-${PJ_PID:?PJ_PID 未设置（真机档案 id；传 $1 或设环境变量，不写进源码）}}"
 TODAY=$(date '+%F')
 
 call() {

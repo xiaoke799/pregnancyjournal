@@ -16,7 +16,12 @@ const path = require('path');
 const http = require('http');
 const REPO = path.resolve(__dirname, '../..');
 const { openSession } = require(path.join(REPO, 'tools/verify/_edge_dom'));
-const BASE = process.env.PJ_BASE || 'http://192.168.1.x:7799/';
+const BASE = process.env.PJ_BASE;
+// 同 nine_pages：地址只从 PJ_BASE 读，源码里不写死内网地址（缺了就 fail-closed）
+if (!BASE) {
+  console.error('缺少站点地址：设 PJ_BASE=http://<NAS>:7799/（页面目验桥）');
+  process.exit(2);
+}
 
 // 三列清单：页面名 / 真 hash（对齐 frontend/src/router/index.ts） / 该页唯一根类名
 const PAGES = [

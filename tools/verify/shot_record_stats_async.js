@@ -108,14 +108,20 @@ function req(method, url, body) {
   return new Promise((resolve) => {
     const u = new URL(url);
     const payload = body ? JSON.stringify(body) : '';
+    let done = false;
+    const finish = (v) => { if (!done) { done = true; resolve(v); } };
     const r = http.request({
       hostname: u.hostname, port: u.port, path: u.pathname + u.search, method,
       headers: body ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) } : {},
     }, (res) => {
       let d = ''; res.on('data', (c) => (d += c));
-      res.on('end', () => { let j = null; try { j = JSON.parse(d); } catch (e) {} resolve({ status: res.statusCode, json: j, raw: d }); });
+      res.on('end', () => { let j = null; try { j = JSON.parse(d); } catch (e) {} finish({ status: res.statusCode, json: j, raw: d }); });
     });
-    r.on('error', (e) => resolve({ status: 0, json: null, raw: 'ERR ' + e.message }));
+    // 🔴 2026-12-12：对方只 listen 不回 HTTP（端口被别的测试/僵尸实例占着的典型形态），
+    //    http.request 既不 error 也不 end —— 整个套件会一直挂着，闸门跟着挂死。
+    //    这类"沉默的端口"必须超时收手，才能走到「端口被占」的判定上。
+    r.setTimeout(4000, () => { r.destroy(); finish({ status: 0, json: null, raw: 'ERR timeout 4s' }); });
+    r.on('error', (e) => finish({ status: 0, json: null, raw: 'ERR ' + e.message }));
     if (payload) r.write(payload);
     r.end();
   });
@@ -132,7 +138,6 @@ function findBrowser() {
 }
 
 (async () => {
-  if (!PORT) PORT = await freePort();
   // 起真后端（tcp_shim 让 Unix Socket 走 TCP）
   const shim = path.join(ROOT, 'tools/verify/tcp_shim.js');
   const TMPD = path.join(env.TMP, 'tmp_recstats');
@@ -141,28 +146,72 @@ function findBrowser() {
   // 变体页写进镜像目录，绝不碰 app/ui（2026-12-08 产物卫生，见 _ui_mirror.js）
   const UI_SERVE = require('./_ui_mirror').makeUiServe(TMPD, UI_DIR);
 
-  const child = spawn(process.execPath, ['-r', shim, 'server.js'], {
-    cwd: NODE_DIR,
-    env: { ...process.env, STORAGE_DIR: TMPD, DATA_DIR: TMPD, PHOTOS_DIR: path.join(TMPD, 'photos'),
-      MEDIA_DIR: path.join(TMPD, 'media'), DATABASE_PATH: path.join(TMPD, 'pj.db'), APP_MODE: 'dev',
-      PJ_TCP_PORT: String(PORT), STATIC_DIR: UI_SERVE },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  // 🔴 2026-12-12 14:43 假红（FAIL 4/5）：闲端口是「listen(0) 拿到号立刻关」，等于把这个号
+  //    还给了系统 —— 闸门并发跑批时另一套件的 freePort() 会**再拿到同一个号**（两边都"空闲"）。
+  //    抢到的一方起得来，另一方 EADDRINUSE 当场死；死的那边的就绪探针却打到对方的 health
+  //    （同为 200、同样 22 路由），一路放行到浏览器；对方跑完收子进程 → 浏览器只剩
+  //    「无法访问此页面」→ 本套件 4 条断言全红，而产品代码一行没动。
+  //    修法不是「等更久」：① 子进程一死立刻判失败；② 就绪后验证**回包的确实是本实例**
+  //    （探针页只存在于本套件的镜像目录里，且带本次唯一 runId）；③ 端口被抢就换号重起。
+  const RUN_ID = `pjrecstats-${process.pid}-${Date.now().toString(36)}`;
+  const variantName = '_tmp_recstats.html';
+  const variant = path.join(UI_SERVE, variantName);
+  const html = fs.readFileSync(path.join(UI_SERVE, 'index.html'), 'utf-8');
+  fs.writeFileSync(variant, html.replace('</body>', `<!--PJ_RECSTATS:${RUN_ID}-->` + PROBE + '</body>'), 'utf-8');
+
+  let child = null;
   let log = '';
-  child.stdout.on('data', (d) => (log += d));
-  child.stderr.on('data', (d) => (log += d));
+  let startWhy = '';
+  const spawnServer = (port) => {
+    log = '';
+    const c = spawn(process.execPath, ['-r', shim, 'server.js'], {
+      cwd: NODE_DIR,
+      env: { ...process.env, STORAGE_DIR: TMPD, DATA_DIR: TMPD, PHOTOS_DIR: path.join(TMPD, 'photos'),
+        MEDIA_DIR: path.join(TMPD, 'media'), DATABASE_PATH: path.join(TMPD, 'pj.db'), APP_MODE: 'dev',
+        PJ_TCP_PORT: String(port), STATIC_DIR: UI_SERVE },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    c.stdout.on('data', (d) => (log += d));
+    c.stderr.on('data', (d) => (log += d));
+    return c;
+  };
 
-  const cleanup = () => { try { child.kill(); } catch (e) {} };
-  process.on('exit', cleanup);
-
-  // 等就绪
-  let ready = false;
-  for (let i = 0; i < 60; i++) {
-    await new Promise((r) => setTimeout(r, 500));
-    const h = await req('GET', `http://127.0.0.1:${PORT}/api/health`);
-    if (h.status === 200) { ready = true; break; }
+  /** 就绪 + 身份校验：必须同时满足「health 200」和「探针页带本次 runId」才算自己起来了 */
+  async function waitOwnInstance(c, port, timeoutMs = 30000) {
+    const t0 = Date.now();
+    let healthOk = false;
+    while (Date.now() - t0 < timeoutMs) {
+      if (c.exitCode !== null) return { ok: false, why: `子进程已退出（多为端口被抢）：${log.slice(-300)}` };
+      // server.js 的 listen 失败只打栈不退出，光等 exitCode 要白等到 30s —— 见到 EADDRINUSE 当场判
+      if (/EADDRINUSE/.test(log)) return { ok: false, why: `端口 ${port} 已被占用（EADDRINUSE）` };
+      const h = await req('GET', `http://127.0.0.1:${port}/api/health`);
+      if (h.status === 200) { healthOk = true; break; }
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    if (!healthOk) return { ok: false, why: `30s 内 health 未就绪：${log.slice(-300)}` };
+    const v = await req('GET', `http://127.0.0.1:${port}${GW}/${variantName}`);
+    if (v.status !== 200 || !v.raw.includes(RUN_ID)) {
+      return { ok: false, why: `health 回包来自别的实例（探针页 HTTP ${v.status}，无 runId）` };
+    }
+    return { ok: true };
   }
-  if (!ready) { console.log('❌ 后端未就绪\n' + log.slice(-800)); cleanup(); process.exit(2); }
+
+  const MAX_ATTEMPT = process.env.PJ_TCP_PORT ? 1 : 3;
+  for (let attempt = 1; attempt <= MAX_ATTEMPT; attempt++) {
+    if (!PORT) PORT = await freePort();
+    child = spawnServer(PORT);
+    const st = await waitOwnInstance(child, PORT);
+    if (st.ok) break;
+    startWhy = st.why;
+    console.log(`⚠️ 第 ${attempt} 次起服务未成：${startWhy}`);
+    try { child.kill(); } catch (e) {}
+    child = null;
+    PORT = 0;
+  }
+  if (!child) { console.log('❌ 后端未就绪（换号重起仍失败）\n' + startWhy); process.exit(2); }
+
+  const cleanup = () => { try { child && child.kill(); } catch (e) {} };
+  process.on('exit', cleanup);
 
   // 建一份孕期档案 + 几条记录，让统计面板有内容可画
   const API = `http://127.0.0.1:${PORT}/api/v1`;
@@ -172,10 +221,6 @@ function findBrowser() {
   for (const [d, w] of [['2026-11-01', 60.5], ['2026-11-15', 62.0], ['2026-12-01', 63.5]]) {
     await req('POST', `${API}/daily-records`, { pregnancy_id: pid, record_date: d, weight: w });
   }
-
-  const variant = path.join(UI_SERVE, '_tmp_recstats.html');
-  const html = fs.readFileSync(path.join(UI_SERVE, 'index.html'), 'utf-8');
-  fs.writeFileSync(variant, html.replace('</body>', PROBE + '</body>'), 'utf-8');
 
   const browser = findBrowser();
   if (!browser) { console.log('找不到 Edge/Chrome'); try { fs.unlinkSync(variant); } catch (e) {} cleanup(); process.exit(2); }
@@ -208,6 +253,9 @@ function findBrowser() {
   const ok = (c, m, x) => { if (c) { pass++; console.log('  ✅ ' + m); } else { fail++; console.log('  🔴 ' + m + (x ? '  → ' + JSON.stringify(x) : '')); } };
 
   console.log('\n【记录页 → 统计子标签：异步加载实测】');
+  // 先证「真的抓到浏览器诊断」：2026-12-12 的假红里 4 条红 + 「无 JS 报错」1 条绿，
+  // 绿的那条是因为 r 是空对象 —— 空跑也能得一个绿，等于留了个假绿出口，这里先堵上。
+  ok(!!mm, '取到浏览器诊断数据（不是空跑）', grabErr || dom.slice(0, 160));
   const s0 = (r.steps || [])[0] || {};
   const s1 = (r.steps || [])[1] || {};
   const s2 = (r.steps || [])[2] || {};
@@ -215,7 +263,7 @@ function findBrowser() {
   ok(s1.found === true, '找到「统计」子标签按钮', s1.all);
   ok((s2.echartsLoaded || 0) > 0, `点「统计」后才加载 echarts（实际 ${s2.echartsLoaded} 个）`, s2.urls);
   ok(s2.hasCanvas === true, `图表真的画出来了（canvas ${s2.canvasSize}）`, s2);
-  ok((r.errors || []).length === 0, '全程无 JS 报错', r.errors);
+  ok(!!mm && (r.errors || []).length === 0, '全程无 JS 报错', r.errors || grabErr);
 
   console.log(`\n==== 结果：${pass} 通过 / ${fail} 失败 ====`);
   cleanup();

@@ -18,7 +18,7 @@ hit() {
   printf '%-52s http=%-4s code=%-8s bytes=%s\n' "$p" "$body" "$code" "${len:-0}"
 }
 
-PID=<档案id>
+PID="${PJ_PID:?PJ_PID 未设置（真机档案 id；巡检由 round_check/环境变量传入，不写进源码）}"
 TODAY=$(date '+%F')
 
 for p in \

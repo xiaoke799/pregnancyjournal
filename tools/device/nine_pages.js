@@ -34,7 +34,13 @@ const { openSession } = require('../verify/_edge_dom');
 
 const ARG = process.argv.slice(2);
 const BASE = (ARG.find((a) => a.startsWith('--base=')) || '').slice('--base='.length)
-  || process.env.PJ_BASE || 'http://192.168.1.x:7799/';
+  || process.env.PJ_BASE;
+// 站点地址从来不写死：真机目验桥跑在 NAS 上，写死在源码里既暴露内网地址、换台机器又直接跑不通。
+// 例外是 --selftest：那条路径只在本机验判据、不联网，因此不要求站点地址（否则护栏套件会假红）。
+if (!BASE && !ARG.includes('--selftest')) {
+  console.error('缺少站点地址：传 --base=http://<NAS>:7799/ 或设 PJ_BASE（页面目验桥，见 round_check.sh 的 BRIDGE 段）');
+  process.exit(2);
+}
 const SHOTS = (ARG.find((a) => a.startsWith('--shots=')) || '').slice('--shots='.length) || '';
 
 const ERR_MARKS = [
@@ -135,6 +141,9 @@ if (process.argv.includes('--selftest')) {
   const pid = active.id;
   const dueDate = active.due_date || active.dueDate || '';
   const lmp = active.last_period_date || active.last_menstrual_period || active.lmp || '';
+  // 分娩日期一旦填了，首页从「距预产期」切成「产后第 N 天」（口径如此，不是页面缺陷）。
+  // 判据必须跟着阶段走，否则产后阶段目验会永远误报「首页缺预产期」。
+  const deliveryDate = active.delivery_date || '';
 
   const [photosR, diariesR, checkupsR, recordsR, gaR, doseR] = await Promise.all([
     getJson(BASE + 'api/v1/photos').catch(() => ({})),
@@ -171,9 +180,16 @@ if (process.argv.includes('--selftest')) {
   const PAGES = [
     {
       name: '首页', hash: '#/',
-      keys: ['预产期'],
-      anyOf: dueDate ? dateVariants(dueDate) : [],
-      dataLabel: `预产期 ${dueDate || '—'}`,
+      keys: [deliveryDate ? '产后' : '预产期'],
+      // 产后态首页的天数是「产后第 N 天 / 还有 M 天出月子」，日期只以「12-12 分娩」这种月-日写出现身，
+      // 所以产后分支除了完整日期，也接受月-日 + 分娩。孕期分支不变，仍按预产期三种写法判。
+      // 月-日从接口值里正则取（不直接 slice(5)：万一接口给带时分秒的串，切片会拼出废串）。
+      anyOf: deliveryDate
+        ? [(deliveryDate.match(/\d{4}-(\d{2}-\d{2})/) || [])[1]
+            ? `${(deliveryDate.match(/\d{4}-(\d{2}-\d{2})/) || [])[1]} 分娩` : null,
+          ...dateVariants(deliveryDate)].filter(Boolean)
+        : (dueDate ? dateVariants(dueDate) : []),
+      dataLabel: deliveryDate ? `产后（分娩 ${deliveryDate}）` : `预产期 ${dueDate || '—'}`,
     },
     {
       name: '记录', hash: '#/record',

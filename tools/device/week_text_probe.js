@@ -15,7 +15,13 @@ const path = require('path');
 const { openSession } = require(path.join(__dirname, '..', 'verify', '_edge_dom'));
 
 const baseArg = process.argv.find(a => a.startsWith('--base='));
-const BASE = (baseArg ? baseArg.slice('--base='.length) : 'http://192.168.1.x:7799/').replace(/\/+$/, '') + '/';
+const baseRaw = baseArg ? baseArg.slice('--base='.length) : (process.env.PJ_BASE || '');
+// 地址不写死：只从 --base 或 PJ_BASE 取，缺了 fail-closed（源码里不出现内网地址）
+if (!baseRaw) {
+  console.error('缺少站点地址：传 --base=http://<NAS>:7799/ 或设 PJ_BASE');
+  process.exit(2);
+}
+const BASE = baseRaw.replace(/\/+$/, '') + '/';
 
 const CK = `(() => {
   const n = document.querySelector('.next-name');
