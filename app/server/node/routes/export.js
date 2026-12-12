@@ -7,10 +7,29 @@ const path = require('path');
 const os = require('os');
 const log = require('../logger');
 const { escapeCsv } = require('../services/csv.js');
-const PDFDocument = require('pdfkit');
+// ── 重依赖「用到才加载」──────────────────────────────────────────────────────
+// 2026-12-12 实测（node v22.23.2，本模块顶层 require 逐个加载）：
+//   start 36MB → express 47 → sql.js 48 → pdfkit 57(+9) → pdf-lib 66(+9) → archiver 72(+6)
+// 导出（PDF / 相册 / 检查单合集 / ZIP）是低频操作，却让这三个包从开机就常驻 +24MB。
+// 改成首次调用时 require：闲时省 24MB，首次导出多几毫秒（用户无感）。
+// 护栏：probe_export_lazy_requires（本文件顶层不得再出现这三个包的 require）。
+let _pdfkit = null;
+let _pdfLib = null;
+let _archiver = null;
+function pdfkit() {
+  if (!_pdfkit) _pdfkit = require('pdfkit');
+  return _pdfkit;
+}
 // pdfkit 只能「生成」新页，不能把已有 PDF 的页面并进来；检查单合集里用户上传的 PDF
 // 原报告靠 pdf-lib 的 copyPages 按序拼接（纯 JS、无原生依赖）。
-const { PDFDocument: PdfLibDocument, StandardFonts, rgb } = require('pdf-lib');
+function pdfLib() {
+  if (!_pdfLib) _pdfLib = require('pdf-lib');
+  return _pdfLib;
+}
+function zipArchiver() {
+  if (!_archiver) _archiver = require('archiver');
+  return _archiver;
+}
 const pathGuard = require('../services/path-guard');
 const diaryImages = require('../services/diary-images');
 // fnOS 开放 API（授权目录实时查询 / 按用户查文件权限 / 语义化路径）。
@@ -20,7 +39,6 @@ const openApi = require('../services/open-api');
 const writeGate = require('../services/export-write-gate');
 const gestationalCalculator = require('../services/gestational-calculator');
 const reportMeta = require('../services/report-meta');
-const archiver = require('archiver');
 // 恢复码：会覆盖数据的那 5 条接口先校验口令（防误恢复），见文件头注释
 const restoreCode = require('../services/restore-code');
 // 忘记恢复码的「清空」出口是本文件唯一挂管理员闸门的路由，用【具名】引入（别改成整体 require）
@@ -2224,7 +2242,7 @@ router.get('/export/diary-pdf', verifyAuth, async (req, res) => {
     }
 
     const font = findChineseFont();
-    const doc = new PDFDocument({ size: 'A4', margins: { top: 50, bottom: 50, left: 55, right: 55 }, bufferPages: true });
+    const doc = new (pdfkit())({ size: 'A4', margins: { top: 50, bottom: 50, left: 55, right: 55 }, bufferPages: true });
     const chunks = [];
     doc.on('data', chunk => chunks.push(chunk));
 
@@ -2444,7 +2462,7 @@ function _buildAlbumPdf(photos, font, opts = {}) {
     const subtitle = opts.subtitle || `共 ${photos.length} 张珍贵瞬间`;
     const epilogue = opts.epilogue || '— 全文完 —';
     const outStream = opts.outStream || null;
-    const doc = new PDFDocument({ size: 'A4', margins: { top: 45, bottom: 45, left: 45, right: 45 }, bufferPages: true });
+    const doc = new (pdfkit())({ size: 'A4', margins: { top: 45, bottom: 45, left: 45, right: 45 }, bufferPages: true });
     const chunks = [];
     if (outStream) {
       outStream.on('error', reject);
@@ -2819,7 +2837,7 @@ router.get('/export/album-weekly-zip', verifyAuth, async (req, res) => {
     res.setHeader('Content-Disposition',
       `attachment; filename="pregnancyjournal-album-weekly-${config.localToday()}.zip"; filename*=UTF-8''${encodeURIComponent(filename)}`);
 
-    const archive = archiver('zip', { zlib: { level: 6 } });
+    const archive = zipArchiver()('zip', { zlib: { level: 6 } });
     archive.on('warning', (e) => log.warn('相册按孕周分册', `打包警告：${e.message}`));
     archive.on('error', (e) => {
       log.error('相册按孕周分册', '打包失败', { error: e.message });
@@ -3889,7 +3907,7 @@ async function _ckPlanBook(items, opts = {}) {
             // 🔴 只取页数，**不缓存 PDFDocument**（2026-12-06 压测）：
             //    原实现把所有原件解析后挂在 it._pdfDoc 上，合并期常驻内存 = N × 解剖开销
             //    （实测 20 份 5.4MB PDF 峰值系数 3.2×）。改成合并时逐份加载、用完即弃。
-            const doc = await PdfLibDocument.load(bytes, { updateMetadata: false });
+            const doc = await pdfLib().PDFDocument.load(bytes, { updateMetadata: false });
             const n = doc.getPageCount();
             if (n > 0) {
               it._pdfPages = n;
@@ -4060,7 +4078,7 @@ function _ckDrawKeepsakeCover(doc, F, plan) {
 /** ① pdfkit 生成 base.pdf：封面 + 目录 + 章节扉页 + 图片页/降级提示页 + 结语页。 */
 function _buildCheckupBasePdf(items, font, plan) {
   return new Promise((resolve, reject) => {
-    const doc = new PDFDocument({
+    const doc = new (pdfkit())({
       size: 'A4', bufferPages: true,
       margins: { top: CK_T, bottom: CK_B, left: CK_L, right: CK_R },
     });
@@ -4144,11 +4162,11 @@ function _buildCheckupBasePdf(items, font, plan) {
  *    于是任何时刻内存里只有**一册**（不传时保持整本导出的旧行为）。
  */
 async function _mergeCheckupParts(baseBuf, items, plan, opts = {}) {
-  const baseDoc = await PdfLibDocument.load(baseBuf);
+  const baseDoc = await pdfLib().PDFDocument.load(baseBuf);
   if (baseDoc.getPageCount() !== plan.basePageCount) {
     throw new Error(`检查单合集页序不一致：base.pdf ${baseDoc.getPageCount()} 页，规划 ${plan.basePageCount} 页`);
   }
-  const out = await PdfLibDocument.create();
+  const out = await pdfLib().PDFDocument.create();
   // base.pdf 里的每一页最终都会用到（封面 / 目录 / 图片页 / 降级提示页），
   // 没有「成功 PDF 的废弃占位页」混进 context 变成孤立对象。
   const basePages = await out.copyPages(baseDoc, baseDoc.getPageIndices());
@@ -4160,7 +4178,7 @@ async function _mergeCheckupParts(baseBuf, items, plan, opts = {}) {
     if (e.kind === 'pdf' && it._pdfPages > 0) {
       // 逐份加载 → 复制 → 立刻释放：峰值只保留「当前这一份原件」。
       // 页数必须与预探测一致，否则说明文件在导出期间被换过 —— 直接报错，不出一本页码错乱的书。
-      let src = await PdfLibDocument.load(fs.readFileSync(it._path), { updateMetadata: false });
+      let src = await pdfLib().PDFDocument.load(fs.readFileSync(it._path), { updateMetadata: false });
       if (src.getPageCount() !== it._pdfPages) {
         throw new Error(`PDF 原件在导出期间发生变化（页数 ${src.getPageCount()} ≠ ${it._pdfPages}），请重新导出：${it.filename}`);
       }
@@ -4191,11 +4209,11 @@ async function _mergeCheckupParts(baseBuf, items, plan, opts = {}) {
   out.setModificationDate(new Date());
 
   // 页码只画纯数字，避开 pdf-lib 标准字体不支持中文的问题
-  const helv = await out.embedFont(StandardFonts.Helvetica);
+  const helv = await out.embedFont(pdfLib().StandardFonts.Helvetica);
   out.getPages().forEach((pg, i) => {
     pg.drawText(`${i + 1} / ${n}`, {
       x: Math.max(10, pg.getWidth() / 2 - 24), y: 20, size: 9,
-      font: helv, color: rgb(0.72, 0.72, 0.72),
+      font: helv, color: pdfLib().rgb(0.72, 0.72, 0.72),
     });
   });
   // 🔴 零拷贝：out.save() 已是完整字节，再 Buffer.from(uint8) 会**复制整本书**
@@ -4402,7 +4420,7 @@ router.get('/export/checkup-weekly-zip', verifyAuth, async (req, res) => {
     res.setHeader('Content-Disposition',
       `attachment; filename="pregnancyjournal-checkup-weekly-${config.localToday()}.zip"; filename*=UTF-8''${encodeURIComponent(filename)}`);
 
-    const archive = archiver('zip', { zlib: { level: 6 } });
+    const archive = zipArchiver()('zip', { zlib: { level: 6 } });
     archive.on('warning', (e) => log.warn('检查单按孕周分册', `打包警告：${e.message}`));
     archive.on('error', (e) => {
       log.error('检查单按孕周分册', '打包失败', { error: e.message });
@@ -4588,7 +4606,7 @@ router.get('/export/checkup-reports-zip', verifyAuth, async (req, res) => {
     res.setHeader('Content-Disposition',
       `attachment; filename="pregnancyjournal-checkups-${config.localToday()}.zip"; filename*=UTF-8''${encodeURIComponent(filename)}`);
 
-    const archive = archiver('zip', { zlib: { level: 6 } });
+    const archive = zipArchiver()('zip', { zlib: { level: 6 } });
     archive.on('warning', e => log.warn('原始文件包', `打包警告：${e.message}`));
     archive.on('error', e => {
       log.error('原始文件包', '失败', { error: e.message });
