@@ -169,6 +169,96 @@ async function waitUp(base) {
     const st = await dev(port, 'GET', '/sync/state', null, token);
     ok('state 声明支持删除同步', st.body && st.body.data.supports_delete === true
       && st.body.data.tombstone_keep_days > 0, st.body && st.body.data);
+    ok('state 告诉客户端照片/日记走哪个上传口', !!(st.body && st.body.data.upload
+      && st.body.data.upload.photos && st.body.data.upload.diary_image), st.body && st.body.data.upload);
+
+    // ---------- 文件引用：路径不得自造 ----------
+    // 推一条 file_path 指向数据库的照片、再在网页上点「删除照片」，就会把库删了。
+    const photosDir = path.join(DATA_DIR, 'photos', 'album', '2026', '12');
+    fs.mkdirSync(photosDir, { recursive: true });
+    const realPhoto = path.join(photosDir, 'ok.jpg');
+    fs.writeFileSync(realPhoto, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+
+    const evilPhoto = await dev(port, 'POST', '/sync/push', {
+      ops: [{ op_id: 'op-photo-evil', table: 'pregnancy_photo', id: 'ph-evil',
+        data: { id: 'ph-evil', pregnancy_id: pregId, photo_type: 'belly', file_path: path.join(DATA_DIR, 'pj.db') } }],
+    }, token);
+    ok('路径越界的照片记录被拒', evilPhoto.body && evilPhoto.body.data.rejected.length === 1
+      && evilPhoto.body.data.applied.length === 0, evilPhoto.body && evilPhoto.body.data);
+
+    const missingPhoto = await dev(port, 'POST', '/sync/push', {
+      ops: [{ op_id: 'op-photo-missing', table: 'pregnancy_photo', id: 'ph-missing',
+        data: { id: 'ph-missing', pregnancy_id: pregId, photo_type: 'belly', file_path: path.join(photosDir, 'no-such.jpg') } }],
+    }, token);
+    ok('指向不存在文件的照片记录被拒', missingPhoto.body && missingPhoto.body.data.rejected.length === 1,
+      missingPhoto.body && missingPhoto.body.data);
+
+    const goodPhoto = await dev(port, 'POST', '/sync/push', {
+      ops: [{ op_id: 'op-photo-ok', table: 'pregnancy_photo', id: 'ph-ok',
+        data: { id: 'ph-ok', pregnancy_id: pregId, photo_type: 'belly', file_path: realPhoto, thumbnail_path: realPhoto } }],
+    }, token);
+    ok('上传接口给出的真实路径可以写入', goodPhoto.body && goodPhoto.body.data.applied.includes('op-photo-ok'),
+      goodPhoto.body && goodPhoto.body.data);
+
+    const evilDiary = await dev(port, 'POST', '/sync/push', {
+      ops: [{ op_id: 'op-diary-evil', table: 'diary_entry', id: 'diary-evil',
+        data: { id: 'diary-evil', pregnancy_id: pregId, entry_date: '2026-12-13', content: '外链',
+          image_urls: JSON.stringify(['https://evil.example/x.jpg']) } }],
+    }, token);
+    ok('日记插图用外链被拒', evilDiary.body && evilDiary.body.data.rejected.length === 1,
+      evilDiary.body && evilDiary.body.data);
+
+    const evilDiary2 = await dev(port, 'POST', '/sync/push', {
+      ops: [{ op_id: 'op-diary-evil2', table: 'diary_entry', id: 'diary-evil2',
+        data: { id: 'diary-evil2', pregnancy_id: pregId, entry_date: '2026-12-13',
+          content: '<p>看图</p><img src="/static/other.png">' } }],
+    }, token);
+    ok('正文里的非上传地址被拒', evilDiary2.body && evilDiary2.body.data.rejected.length === 1,
+      evilDiary2.body && evilDiary2.body.data);
+
+    const goodDiaryImg = await dev(port, 'POST', '/sync/push', {
+      ops: [{ op_id: 'op-diary-img-ok', table: 'diary_entry', id: 'diary-img-ok',
+        data: { id: 'diary-img-ok', pregnancy_id: pregId, entry_date: '2026-12-13',
+          content: '<p>看图</p><img src="/api/v1/daily-records/diary/abc123.jpg">',
+          image_urls: JSON.stringify(['/api/v1/daily-records/diary/abc123.jpg']) } }],
+    }, token);
+    ok('上传接口返回的日记插图地址可以写入', goodDiaryImg.body && goodDiaryImg.body.data.applied.includes('op-diary-img-ok'),
+      goodDiaryImg.body && goodDiaryImg.body.data);
+
+    // ---------- 待产清单条目（0.0.39 才补上 updated_at 的表）----------
+    // 这张表原来没有 updated_at，手机勾一个就只能是「整表覆盖」；补列后要能判冲突，
+    // 老库还得靠 db.js 的 migrateDb 用 created_at 回填（否则首拉看不到任何条目）。
+    await gw(BASE, 'POST', '/api/v1/checklists/ensure-defaults', { pregnancy_id: pregId });
+    const pullCl = await dev(port, 'GET', '/sync/pull?since=1970-01-01%2000:00:00&tables=checklist_item', null, token);
+    const item = (pullCl.body.data.tables.checklist_item || [])[0];
+    ok('待产清单条目能拉到且带 updated_at', !!item && !!item.updated_at, item);
+
+    // updated_at 是秒级精度：同一秒里两次写的 timestamp 相同，第二笔会被当成"还是那一版"。
+    // 这是已知口径（见 docs/mobile-sync-protocol.md 第九节），所以先跨过秒边界再验。
+    await new Promise((r) => setTimeout(r, 1100));
+
+    const checkCl = await dev(port, 'POST', '/sync/push', {
+      ops: [{ op_id: 'op-cl-check', table: 'checklist_item', id: item.id,
+        base_updated_at: item.updated_at, data: { is_checked: 1 } }],
+    }, token);
+    ok('清单勾选状态能写回', checkCl.body && checkCl.body.data.applied.includes('op-cl-check'), checkCl.body && checkCl.body.data);
+
+    // updated_at 是秒级精度：同一秒里两次写的 timestamp 相同，第二笔会被当成"还是那一版"。
+    // 这是已知口径（见 docs/mobile-sync-protocol.md 第九节），测试里先跨过秒边界再验冲突。
+    await new Promise((r) => setTimeout(r, 1100));
+    const staleCl = await dev(port, 'POST', '/sync/push', {
+      ops: [{ op_id: 'op-cl-stale', table: 'checklist_item', id: item.id,
+        base_updated_at: item.updated_at, data: { is_checked: 0 } }],
+    }, token);
+    ok('拿旧版本再改一笔 → 转冲突，不覆盖刚勾的', staleCl.body && staleCl.body.data.conflicts.length === 1,
+      staleCl.body && staleCl.body.data);
+
+    const pullCl2 = await dev(port, 'GET', '/sync/pull?since=1970-01-01%2000:00:00&tables=checklist_item', null, token);
+    const item2 = (pullCl2.body.data.tables.checklist_item || []).find((r) => r.id === item.id);
+    const delCl = await dev(port, 'POST', '/sync/push', {
+      ops: [{ op_id: 'op-cl-del', op: 'delete', table: 'checklist_item', id: item.id, base_updated_at: item2.updated_at }],
+    }, token);
+    ok('清单条目删除 applied', delCl.body && delCl.body.data.applied.includes('op-cl-del'), delCl.body && delCl.body.data);
 
     // ---------- 冲突：不覆盖 ----------
     const badBase = await dev(port, 'POST', '/sync/push', {

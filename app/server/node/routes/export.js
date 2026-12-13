@@ -538,7 +538,7 @@ const TABLE_COLUMNS = {
   pregnancy_photo: ['id','pregnancy_id','checkup_id','photo_type','gestational_week','gestational_day','milestone_type','file_path','thumbnail_path','note','tags','media_type','is_cover','created_at','updated_at'],
   diary_entry: ['id','pregnancy_id','entry_date','gestational_week','title','content','mood','image_urls','created_at','updated_at'],
   checklist: ['id','pregnancy_id','type','name','created_at'],
-  checklist_item: ['id','checklist_id','name','description','category','is_checked','is_custom','is_mandatory','sort_order','created_at'],
+  checklist_item: ['id','checklist_id','name','description','category','is_checked','is_custom','is_mandatory','sort_order','created_at','updated_at'],
   reminder: ['id','pregnancy_id','title','trigger_date','trigger_time','reminder_type','source_type','source_id','is_enabled','is_triggered','is_completed','priority','notes','created_at','updated_at'],
   schedule_dates: ['pregnancy_id','schedule_id','checkup_date','updated_at'],
   fetal_movement_session: ['id','pregnancy_id','session_date','start_time','end_time','total_count','notes','created_at'],

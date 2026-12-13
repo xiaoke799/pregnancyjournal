@@ -51,6 +51,16 @@
   （收数据）共用同一份，避免两边写岔导致"这张表删了手机收不到"。
 - **表白名单与两种语义**：`upsert`（有 `updated_at`，判冲突）与 `append`（宫缩 / 胎动 / 打卡，
   只追加 + 唯一索引兜底）。`device` / `app_config` / `push_log` 等表一律拒收。
+- **文件引用闸门**：`push` 里带文件路径的列（`pregnancy_photo.file_path` / `thumbnail_path`）
+  只接受相册/媒体目录内、且真实存在的文件；日记的 `image_urls` 与正文 `<img src>`
+  只认 `/api/v1/daily-records/diary/<文件名>` 这一种形态（`jpg/png/webp/heic`）。
+  以前路径列是"给什么写什么"：一条指向数据库文件的记录推上来，网页端点删除照片就会把库删掉
+  （导入/恢复早就由 path-guard 拦，手机端这条新入口当时漏了）。
+- `GET /api/v1/sync/state` 增加 `upload` 字段：照片 / 日记插图 / 检查单报告该调哪个接口、
+  表单字段叫什么、上限多少 —— 客户端不用硬编码路径。
+- **待产清单条目也能同步了**：`checklist_item` 补 `updated_at`（老库由迁移用 `created_at` 回填），
+  加入同步白名单后可判冲突。以前没有版本字段，手机上勾一个只能是"整表覆盖"，
+  两台设备各勾一项就会互相擦掉。
 
 ### 安全 / Security
 

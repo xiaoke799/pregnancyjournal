@@ -304,6 +304,7 @@ CREATE TABLE IF NOT EXISTS checklist_item (
   is_mandatory INTEGER DEFAULT 0,
   sort_order INTEGER DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   FOREIGN KEY (checklist_id) REFERENCES checklist(id) ON DELETE CASCADE
 );
 
@@ -780,6 +781,11 @@ function migrateDb() {
       // 导出 PDF 时封面页用它，没设就保持原来的纯文字封面。
       is_cover: 0,
     },
+    // 手机端同步（0.0.39）：勾选状态要能判「我改之前是哪一版」。老库在这里补列，
+    // 补完由下面 migrateDb 末尾的 UPDATE 用 created_at 回填。
+    checklist_item: {
+      updated_at: null,
+    },
   };
 
   let migrated = 0;
@@ -817,6 +823,16 @@ function migrateDb() {
     db.run(`UPDATE app_config SET created_at = ? WHERE created_at IS NULL`, [now]);
     db.run(`UPDATE app_config SET updated_at = ? WHERE updated_at IS NULL`, [now]);
   } catch (e) {}
+  // checklist_item 从 0.0.39 起参与手机端同步（勾选状态要能传回 NAS）：
+  // 「判冲突」依赖 updated_at，老库补列后必须回填 —— 否则这些行 updated_at 是 NULL，
+  // 增量拉取（updated_at >= since）永远挑不到，手机端第一次全量同步根本看不到待产清单。
+  // 回填用 created_at（保留原始先后顺序），created_at 也空才退到当前时间。
+  try {
+    db.run(`UPDATE checklist_item SET updated_at = COALESCE(NULLIF(created_at, ''), datetime('now'))
+            WHERE updated_at IS NULL`);
+  } catch (e) {
+    // 表还不存在（全新库由 SCHEMA 建）等情况：不影响启动
+  }
   if (migrated > 0) {
     log.migrate(`完成: 共迁移 ${migrated} 个字段${failed ? `，失败 ${failed} 项` : ''}`);
   } else {

@@ -33,6 +33,9 @@ const TABLES = {
   dose_plan: { mode: 'upsert', label: '用药方案' },
   postpartum_record: { mode: 'upsert', label: '月子记录' },
   pregnancy_photo: { mode: 'upsert', label: '孕期照片' },
+  // 2026-12-13 新增：待产清单的勾选状态（0.0.39 给这张表补了 updated_at，
+  // 老库由 db.js 的 migrateDb 回填；没有它就只能整表覆盖，勾一个变两个）。
+  checklist_item: { mode: 'upsert', label: '待产清单条目' },
   contraction: { mode: 'append', label: '宫缩记录' },
   contraction_session: { mode: 'append', label: '宫缩计时' },
   fetal_movement: { mode: 'append', label: '胎动记录' },

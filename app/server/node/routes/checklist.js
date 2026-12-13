@@ -75,7 +75,7 @@ function _syncMandatoryFlags(checklistId, defaultItems) {
   for (const item of existingItems) {
     const shouldBe = mandatoryByName.has(item.name) ? mandatoryByName.get(item.name) : 0;
     if ((item.is_mandatory || 0) !== shouldBe) {
-      db.run('UPDATE checklist_item SET is_mandatory = ? WHERE id = ?', [shouldBe, item.id]);
+      db.run("UPDATE checklist_item SET is_mandatory = ?, updated_at = datetime('now') WHERE id = ?", [shouldBe, item.id]);
       updated++;
     }
   }
@@ -140,8 +140,8 @@ function _ensureDefaultChecklists(pregnancyId) {
       items.forEach((item) => {
         const itemId = db.generateId();
         db.run(
-          `INSERT INTO checklist_item (id, checklist_id, name, description, category, is_checked, is_custom, is_mandatory, sort_order)
-           VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+          `INSERT INTO checklist_item (id, checklist_id, name, description, category, is_checked, is_custom, is_mandatory, sort_order, updated_at)
+           VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, datetime('now'))`,
           [itemId, existed.id, item.name, item.description, item.category, item.is_mandatory, item.sort_order]
         );
       });
@@ -159,8 +159,8 @@ function _ensureDefaultChecklists(pregnancyId) {
     items.forEach((item) => {
       const itemId = db.generateId();
       db.run(
-        `INSERT INTO checklist_item (id, checklist_id, name, description, category, is_checked, is_custom, is_mandatory, sort_order)
-         VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+        `INSERT INTO checklist_item (id, checklist_id, name, description, category, is_checked, is_custom, is_mandatory, sort_order, updated_at)
+         VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, datetime('now'))`,
         [itemId, checklistId, item.name, item.description, item.category, item.is_mandatory, item.sort_order]
       );
     });
@@ -340,8 +340,8 @@ router.post('/checklists/:id/items', (req, res) => {
 
     const itemId = db.generateId();
     db.run(
-      `INSERT INTO checklist_item (id, checklist_id, name, description, category, is_checked, is_custom, is_mandatory, sort_order)
-       VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+      `INSERT INTO checklist_item (id, checklist_id, name, description, category, is_checked, is_custom, is_mandatory, sort_order, updated_at)
+       VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, datetime('now'))`,
       [itemId, req.params.id, name, description || null, category || '', is_custom ? 1 : 0, is_mandatory ? 1 : 0, maxOrder.max_order + 1]
     );
 
@@ -396,7 +396,7 @@ router.put('/checklists/items/:item_id', (req, res) => {
     }
 
     params.push(req.params.item_id);
-    db.run(`UPDATE checklist_item SET ${updates.join(', ')} WHERE id = ?`, params);
+    db.run(`UPDATE checklist_item SET ${updates.join(', ')}, updated_at = datetime('now') WHERE id = ?`, params);
 
     const updated = db.queryOne('SELECT * FROM checklist_item WHERE id = ?', [req.params.item_id]);
     logger.info('checklist', `PUT /checklists/items/${req.params.item_id} - updated`);
@@ -482,8 +482,8 @@ router.post('/checklists/:id/init-default', (req, res) => {
     items.forEach((item) => {
       const itemId = db.generateId();
       db.run(
-        `INSERT INTO checklist_item (id, checklist_id, name, description, category, is_checked, is_custom, is_mandatory, sort_order)
-         VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+        `INSERT INTO checklist_item (id, checklist_id, name, description, category, is_checked, is_custom, is_mandatory, sort_order, updated_at)
+         VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, datetime('now'))`,
         [itemId, req.params.id, item.name, item.description, item.category, item.is_mandatory, item.sort_order]
       );
     });

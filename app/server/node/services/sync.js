@@ -29,6 +29,10 @@
 
 const db = require('../db');
 const log = require('../logger');
+const fs = require('fs');
+const config = require('../config');
+const pathGuard = require('./path-guard');
+const diaryImages = require('./diary-images');
 // 表白名单的唯一真源（db.js 也 require 它来挂删除触发器，两边不会写岔）
 const { TABLES, labelOf } = require('./sync-tables');
 
@@ -43,6 +47,11 @@ const MAX_DELETIONS = 500;      // 一次拉取最多带回多少条删除
 
 // 服务器说了算的列：客户端给了也丢掉
 const SERVER_COLUMNS = new Set(['updated_at', 'created_at']);
+
+// 手机端插图只能引用「服务端上传接口刚给的」那个 URL。
+// 写死这一种形态，等于把「客户端能不能在日记里塞任意外链 / data: URI」这件事
+// 一次性判死 —— 网页端渲染时还有 DOMPurify 兜底，但存进来的东西本身就该是干净的。
+const DIARY_URL_PREFIX = '/api/v1/daily-records/diary/';
 
 /** 列名缓存：PRAGMA table_info 每张表只读一次 */
 const _cols = new Map();
@@ -91,6 +100,63 @@ function _clearTombstone(table, id) {
   } catch (e) { /* 不影响写入本身 */ }
 }
 
+/**
+ * 文件路径列的闸门（2026-12-13）。
+ *
+ * 【为什么必须有】路径列以前是「客户端给什么就写什么」。一条
+ * `pregnancy_photo.file_path = <数据目录>/pregnancyjournal.db` 推上来以后，
+ * 网页端点「删除这张照片」会走 `hasOtherRefs → unlink`，把**数据库文件**删掉；
+ * 换成指向推送密钥/备份包，就是把凭据递出去。导入/恢复早就用 path-guard 拦了，
+ * 手机端这条新入口当时没跟着收口（L-043：护栏只盯一半 = 没盯）。
+ *
+ * 判据与读接口一致：只允许落在相册/媒体目录内（realpath 解析软链），
+ * 且文件确实存在 —— 客户端必须先调上传接口，再拿返回值填进来。
+ */
+function _badPathColumn(table, data) {
+  const cols = pathGuard.PATH_COLUMNS[table];
+  if (!cols) return null;
+  for (const c of cols) {
+    const v = data[c];
+    if (v == null || v === '') continue;
+    if (typeof v !== 'string') return `${c} 必须是字符串`;
+    if (!pathGuard.isAllowedUnder(v, [config.PHOTOS_DIR, config.MEDIA_DIR])) {
+      return `${c} 只能指向相册/媒体目录内的文件（客户端不得自造路径）`;
+    }
+    if (!fs.existsSync(v)) return `${c} 指向的文件不存在：请先调上传接口，再把返回值写进来`;
+  }
+  return null;
+}
+
+/** 日记插图只认服务端上传接口返回的那种 URL（见文件头 DIARY_URL_PREFIX 的理由） */
+function _isDiaryUrl(u) {
+  if (typeof u !== 'string' || !u.startsWith(DIARY_URL_PREFIX)) return false;
+  const name = u.slice(DIARY_URL_PREFIX.length);
+  if (!name || /[/\\?#]/.test(name)) return false;
+  return diaryImages.fileNameOf(name) === name;
+}
+
+function _badDiaryRefs(data) {
+  if (data.image_urls != null && data.image_urls !== '') {
+    let arr;
+    try {
+      arr = typeof data.image_urls === 'string' ? JSON.parse(data.image_urls) : data.image_urls;
+    } catch (e) {
+      return 'image_urls 不是合法 JSON';
+    }
+    if (!Array.isArray(arr)) return 'image_urls 必须是数组';
+    for (const u of arr) {
+      if (!_isDiaryUrl(u)) return `image_urls 里有非本应用上传的地址（请先上传再用返回值）：${String(u).slice(0, 80)}`;
+    }
+  }
+  // 正文里的 <img src>：网页端渲染有 DOMPurify 兜底，但落库的应该是干净内容
+  if (typeof data.content === 'string' && data.content) {
+    for (const src of diaryImages.srcsFromContent(data.content)) {
+      if (!_isDiaryUrl(src)) return `正文图片地址不被接受（请先上传再插入）：${String(src).slice(0, 80)}`;
+    }
+  }
+  return null;
+}
+
 /** 校验一条 op 的形状与字段；返回 { ok, error?, table?, cols?, opType? } */
 function validateOp(op, idx) {
   const where = `第 ${idx + 1} 条`;
@@ -127,6 +193,9 @@ function validateOp(op, idx) {
   if (op.data.id != null && String(op.data.id) !== id) {
     return { ok: false, error: `${where} data.id 与 id 不一致` };
   }
+  // 引用了文件的列：路径必须在应用目录内、必须已存在；日记插图只认上传接口给的 URL
+  const refErr = _badPathColumn(table, op.data) || (table === 'diary_entry' ? _badDiaryRefs(op.data) : null);
+  if (refErr) return { ok: false, error: `${where} ${refErr}` };
   return { ok: true, opId, table, id, cols, opType, data: op.data };
 }
 
@@ -396,6 +465,17 @@ function state(deviceId) {
     supports_delete: true,
     tombstone_keep_days: TOMBSTONE_KEEP_DAYS,
     max_deletions_per_pull: MAX_DELETIONS,
+    // 照片 / 检查单 / 日记插图不进增量（一条 5MB 的图放进 JSON 会打爆内存与回执），
+    // 走这里列出的上传接口，传完再把「服务端返回的引用」写进业务行。
+    // 客户端不要硬编码这些路径 —— 以后换落点只改这里。
+    upload: {
+      photos: { path: '/api/v1/photos', field: 'file', max_mb: 100, then: '直接用返回的 data 行（服务端已入库）' },
+      diary_image: { path: '/api/v1/daily-records/diary-image', field: 'file', max_mb: 100, then: '把返回的 data.url 放进 diary_entry.image_urls 或正文 <img src>' },
+      checkup_report: { path: '/api/v1/checkups/:checkup_id/reports', field: 'file', max_mb: 100, then: '表单字段 checkup_type / report_category / sub_item' },
+      // 路径列（pregnancy_photo.file_path / thumbnail_path）只接受相册/媒体目录内的已存在文件；
+      // 客户端自造路径会被整条拒收 —— 那是为了防止「推一条指向数据库的记录再删照片」。
+      rules: '引用的文件必须先上传；路径列不得自造',
+    },
   };
 }
 
