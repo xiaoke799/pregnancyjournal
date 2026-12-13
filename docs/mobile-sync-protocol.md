@@ -430,7 +430,7 @@ Content-Type: application/json
   （或先用 `127.0.0.1` 试占再释放）会"绑上但收不到包"。回归里已改成"先开通道再探、探测包隔 250ms 重发"，
   并注明这不是真机行为（NAS 是 Linux）。
 
-## 十、安卓侧待办（对照当前工作区代码，2026-12-13 巡检）
+## 十、安卓侧待办（对照当前工作区代码，2026-12-14 巡检）
 
 > 下列条目是服务端已就绪、但 `pregnancyjournal-apk` 工作区里还没接上的部分。契约以服务端为准；
 > 安卓目录按约定暂不进 git，这里只列差距，方便另一会话逐项落地。
@@ -442,10 +442,12 @@ Content-Type: application/json
 - **分块上传 / 断点续传还没接**。服务端四步（`POST /uploads` → `PUT /uploads/:id?offset=N` →
   `GET /uploads/:id` → `POST /uploads/:id/complete`），收尾带 `X-PJ-Staged-Upload: <upload_id>`
   调原上传接口；大于 ~2MB 的文件应优先走这条。现状：`ApiClient.uploadFile` 仍是整文件 multipart。
-- **检查单报告上传还没接**。`POST /api/v1/checkups/:id/reports`，表单字段 `file`、
+- **检查单报告链路还没接**。上传 `POST /api/v1/checkups/:id/reports`，表单字段 `file`、
   `checkup_type`、`report_category`、`sub_item`，上限 50MB；PDF 服务端会校验真实文件头。
-- **文件下载还没接**。`GET /photos/:id/file`、`GET /photos/:id/thumbnail`、
-  `GET /checkups/reports/:id/download`；相册/报告界面需要原图与缩略图时走这几条。
+  列表 `GET /checkups/:id/reports`、原件/预览 `GET /checkups/reports/:id/download` 同样未接。
+- **报告文件下载还没接**。照片原图/缩略图与日记插图已接：`GET /photos/:id/file`、
+  `GET /photos/:id/thumbnail`、日记 `GET /daily-records/diary/<filename>`；仍缺
+  `GET /checkups/reports/:id/download`，报告界面需要原件/预览时走这条。
 - **UDP 自动发现按钮还没接**。配对页目前只能手填地址。服务端在 `PJ_DISCOVER_PORT`（默认 7802）
   单播回 `{app, hostname, device_port, discover_port, lan[], tailnet[], preferred, pairing_required}`；
   应答只用来省输入，**不当身份凭证**，拿到地址后仍要正常配对。
