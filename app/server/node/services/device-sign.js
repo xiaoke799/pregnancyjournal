@@ -62,8 +62,11 @@ function _pruneNonces(now) {
 function bodyDigest(req) {
   const ct = String(req.headers['content-type'] || '').toLowerCase();
   if (ct.startsWith('multipart/form-data')) {
-    // 只锁大小：见文件头注释
-    return `multipart:${req.headers['content-length'] || 0}`;
+    // 只锁「大小 + 客户端声明的文件摘要」：整份请求体读进来算一遍不划算。
+    // 声明的摘要进了签名 ⇒ 改内容对不上（落盘后由 services/upload-verify.js 复核），
+    // 改声明值则签名对不上。两条路一起堵住。
+    const sha = String(req.headers['x-pj-file-sha256'] || '').trim().toLowerCase();
+    return `multipart:${req.headers['content-length'] || 0}:${sha}`;
   }
   const raw = req._rawBody;
   return crypto.createHash('sha256').update(raw && raw.length ? raw : Buffer.alloc(0)).digest('hex');
@@ -108,6 +111,16 @@ function verifyRequest(req, dev) {
   }
   if (nonce.length < 16) {
     return { ok: false, message: 'X-PJ-Nonce 太短（至少 16 字符）' };
+  }
+
+  // multipart 上传必须声明文件字节的 sha256：它是签名串的一部分，
+  // 也是服务端落盘后复核的依据（services/upload-verify.js）。
+  const ct = String(req.headers['content-type'] || '').toLowerCase();
+  if (ct.startsWith('multipart/form-data')) {
+    const sha = String(req.headers['x-pj-file-sha256'] || '').trim();
+    if (!/^[0-9a-fA-F]{64}$/.test(sha)) {
+      return { ok: false, message: '上传必须带 X-PJ-File-Sha256（文件字节的 sha256，64 位十六进制）' };
+    }
   }
 
   const tsNum = Number(ts);

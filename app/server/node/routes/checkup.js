@@ -99,13 +99,15 @@ const upload = multer({
 // 包一层：把 multer 的错误（文件过大/上传异常）转成 JSON，避免前端只看到「服务器内部错误」
 function uploadSingle(field) {
   const mw = upload.single(field);
+  const after = require('../services/upload-verify').verifyUploadedFile;
   return (req, res, next) => mw(req, res, (err) => {
     if (err) {
       const msg = err.code === 'LIMIT_FILE_SIZE' ? '文件过大，最大支持 50MB' : (err.message || '文件上传失败');
       logger.warn('checkup', `上传失败: ${msg}`);
       return res.json({ code: 1001, data: null, message: msg });
     }
-    next();
+    // 设备通道：落盘后复核 sha256（网页端直接放行，见 upload-verify.js）
+    after(req, res, next);
   });
 }
 

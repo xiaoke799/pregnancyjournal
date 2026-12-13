@@ -80,10 +80,68 @@ function sha256Hex(buf) {
 function makeSign(method, fullPath, bodyStr, opts) {
   const ts = String(opts && opts.ts !== undefined ? opts.ts : Math.floor(Date.now() / 1000));
   const nonce = (opts && opts.nonce) || crypto.randomBytes(16).toString('hex');
-  const digest = sha256Hex(Buffer.from(bodyStr || '', 'utf8'));
+  // opts.digest：multipart 上传用（`multipart:<长度>:<文件 sha256>`），其它情况按 body 字节算
+  const digest = (opts && opts.digest) || sha256Hex(Buffer.from(bodyStr || '', 'utf8'));
   const text = `${ts}\n${nonce}\n${method.toUpperCase()}\n${fullPath}\n${digest}`;
   const sign = crypto.createHmac('sha256', signKey).update(text).digest('hex');
   return { ts, nonce, sign: (opts && opts.badSign) ? sign.replace(/^./, (c) => (c === '0' ? '1' : '0')) : sign };
+}
+
+/** 发原始字节（multipart 用），返回结构与 httpReq 一致 */
+function rawReq(opts, buf) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(opts, (res) => {
+      let s = '';
+      res.on('data', (d) => { s += d; });
+      res.on('end', () => {
+        let json = null;
+        try { json = JSON.parse(s); } catch (e) { /* 非 JSON */ }
+        resolve({ status: res.statusCode, body: json, raw: s });
+      });
+    });
+    req.on('error', reject);
+    if (buf) req.write(buf);
+    req.end();
+  });
+}
+
+/** 拼一个单文件 multipart 请求体 */
+function buildMultipart(fields, fileField, filename, mime, bytes) {
+  const boundary = '----pj' + crypto.randomBytes(8).toString('hex');
+  const parts = [];
+  for (const [k, v] of Object.entries(fields || {})) {
+    parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`, 'utf8'));
+  }
+  parts.push(Buffer.from(
+    `--${boundary}\r\nContent-Disposition: form-data; name="${fileField}"; filename="${filename}"\r\n`
+    + `Content-Type: ${mime}\r\n\r\n`, 'utf8'));
+  parts.push(bytes);
+  parts.push(Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8'));
+  return { boundary, body: Buffer.concat(parts) };
+}
+
+/**
+ * 以设备身份上传一个文件。
+ * @param {{declaredSha?:string|null, signWithSha?:boolean, fields?:object}} o
+ *   declaredSha  实际写进 X-PJ-File-Sha256 的值（null = 完全不带头）
+ *   signWithSha  false ⇒ 签名串里不含 sha（模拟"头改了但签名没重算"）
+ */
+function devUpload(port, p, filename, mime, bytes, token, o) {
+  const opt = o || {};
+  const mp = buildMultipart(opt.fields, 'file', filename, mime, bytes);
+  const fullPath = `/api/v1${p}`;
+  const realSha = sha256Hex(bytes);
+  const declared = opt.declaredSha === null ? null : (opt.declaredSha || realSha);
+  const digestSha = opt.signWithSha === false ? '' : (declared || '');
+  const s = makeSign('POST', fullPath, '', { digest: `multipart:${mp.body.length}:${digestSha}` });
+  const headers = {
+    'content-type': `multipart/form-data; boundary=${mp.boundary}`,
+    'content-length': String(mp.body.length),
+    authorization: `Bearer ${token}`,
+    'x-pj-ts': String(s.ts), 'x-pj-nonce': s.nonce, 'x-pj-sign': s.sign,
+  };
+  if (declared) headers['x-pj-file-sha256'] = declared;
+  return rawReq({ host: '127.0.0.1', port, path: fullPath, method: 'POST', headers }, mp.body);
 }
 
 const dev = (port, method, p, body, token, opts) => {
@@ -371,6 +429,42 @@ async function waitUp(base) {
     }, token);
     const pull5 = await dev(port, 'GET', '/sync/pull?since=1970-01-01%2000:00:00', null, token);
     ok('写回同一 id 后删除留痕被清除', !pull5.body.data.deletions.some((d) => d.id === drId), pull5.body.data.deletions);
+
+    // ---------- 上传：声明 sha256 + 落盘复核 ----------
+    // 签名对 multipart 只能锁大小，文件内容靠「声明 sha256（进签名）+ 落盘后复核」兜住。
+    const upPreg = 'preg-upload-1';
+    await dev(port, 'POST', '/sync/push', {
+      ops: [{ op_id: 'op-up-preg', table: 'pregnancy', id: upPreg,
+        data: { id: upPreg, last_period_date: '2026-09-01', due_date: '2027-06-08' } }],
+    }, token);
+    const PNG = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64');
+
+    const upOk = await devUpload(port, '/photos', 'a.png', 'image/png', PNG, token,
+      { fields: { pregnancy_id: upPreg, photo_type: 'belly' } });
+    ok('声明 sha256 一致 → 上传成功', upOk.body && upOk.body.code === 0, upOk.body && upOk.body.message);
+
+    const upBad = await devUpload(port, '/photos', 'b.png', 'image/png', PNG, token,
+      { declaredSha: 'a'.repeat(64), fields: { pregnancy_id: upPreg, photo_type: 'belly' } });
+    ok('声明值与文件不符 → 400/1005 丢弃', upBad.status === 400 && upBad.body && upBad.body.code === 1005,
+      { status: upBad.status, code: upBad.body && upBad.body.code });
+
+    const upNoSha = await devUpload(port, '/photos', 'c.png', 'image/png', PNG, token,
+      { declaredSha: null, fields: { pregnancy_id: upPreg, photo_type: 'belly' } });
+    ok('上传没带 X-PJ-File-Sha256 → 401', upNoSha.status === 401,
+      { status: upNoSha.status, msg: upNoSha.body && upNoSha.body.message });
+
+    const upNotSigned = await devUpload(port, '/photos', 'd.png', 'image/png', PNG, token,
+      { signWithSha: false, fields: { pregnancy_id: upPreg, photo_type: 'belly' } });
+    ok('sha 头没进签名 → 401', upNotSigned.status === 401,
+      { status: upNotSigned.status, msg: upNotSigned.body && upNotSigned.body.message });
+
+    const stateUp = await dev(port, 'GET', '/sync/state', null, token);
+    ok('state 广播了上传签名要求',
+      !!(stateUp.body && stateUp.body.data.upload && stateUp.body.data.upload.signature
+        && stateUp.body.data.upload.signature.header === 'X-PJ-File-Sha256'),
+      stateUp.body && stateUp.body.data && stateUp.body.data.upload && stateUp.body.data.upload.signature);
 
     // ---------- 冲突结案（采纳客户端的删除） ----------
     const delConflict = (await gw(BASE, 'GET', '/api/v1/sync/conflicts')).body.data

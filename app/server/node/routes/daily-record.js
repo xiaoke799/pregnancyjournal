@@ -126,7 +126,8 @@ function uploadDiaryImage(req, res, next) {
       logger.warn('daily-record', `日记插图上传失败: ${msg}`);
       return res.json({ code: 1001, data: null, message: msg });
     }
-    next();
+    // 设备通道：落盘后复核 sha256（网页端直接放行，见 upload-verify.js）
+    require('../services/upload-verify').verifyUploadedFile(req, res, next);
   });
 }
 

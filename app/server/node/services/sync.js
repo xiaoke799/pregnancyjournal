@@ -475,6 +475,14 @@ function state(deviceId) {
       // 路径列（pregnancy_photo.file_path / thumbnail_path）只接受相册/媒体目录内的已存在文件；
       // 客户端自造路径会被整条拒收 —— 那是为了防止「推一条指向数据库的记录再删照片」。
       rules: '引用的文件必须先上传；路径列不得自造',
+      // 上传本身也要签名：multipart 无法在签名里带整份请求体的摘要，
+      // 所以要求单独声明文件字节的 sha256，它既进签名、也在落盘后被复核。
+      // 客户端漏带 ⇒ 401；声明值与实际文件对不上 ⇒ 400 code 1005（文件已丢弃）。
+      signature: {
+        header: 'X-PJ-File-Sha256',
+        value: '文件字节的 sha256，小写十六进制（64 位）',
+        note: '该头参与 X-PJ-Sign 的 multipart 摘要（multipart:<Content-Length>:<sha256>）；一次请求只传一个文件',
+      },
     },
   };
 }
