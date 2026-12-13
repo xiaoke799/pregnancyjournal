@@ -4,6 +4,8 @@ const path = require('path');
 const crypto = require('crypto');
 const config = require('./config');
 const log = require('./logger');
+// 同步表白名单的唯一真源：触发器按它挂，services/sync.js 也按它收数据
+const { TABLES: SYNC_TABLES } = require('./services/sync-tables');
 
 let db = null;
 let SQLModule = null;   // 缓存 sql.js 构造器，供 reloadFromFile() 复用
@@ -510,6 +512,29 @@ CREATE TABLE IF NOT EXISTS sync_conflict (
   resolved_by TEXT
 );
 
+-- ============ 删除同步（tombstone，2026-12-13） ============
+-- 【为什么需要】增量拉取只会送来「改过的行」。网页上删掉一条记录后，手机端永远
+-- 收不到「它已经没了」，本地继续显示；用户再一改，推上去只能变成「冲突」——
+-- 而真实情况是"这条早被删了"。所以删除必须单独留痕，客户端按时间取。
+-- 【谁来写】触发器（见 _ensureSyncTriggers）：只要行被删，不管删它的是网页接口、
+-- 级联删除还是同步提交，都自动记一条 —— 逐个路由去补等于等着漏。
+CREATE TABLE IF NOT EXISTS sync_tombstone (
+  table_name TEXT NOT NULL,
+  row_id TEXT NOT NULL,
+  deleted_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (table_name, row_id)
+);
+
+-- 【为什么有这张表】恢复/导入备份时会「整表 DELETE 再灌数据」。那一刻的删除
+-- 不是"用户删了东西"，但触发器分不清 —— 一恢复就等于给所有手机发"全删了"。
+-- 于是加一个单行开关：恢复期间静音，恢复完打开。进程启动时强制归零（见
+-- resetSyncMute），避免上次恢复中途崩溃留下永久静音。
+CREATE TABLE IF NOT EXISTS sync_mute (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  muted INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO sync_mute (id, muted) VALUES (1, 0);
+
 -- ============ 索引 ============
 -- 此前一条索引都没有：热查询全部走全表扫描，记录攒到几百上千行后明显变慢。
 -- 覆盖列表/详情/看板最常用的「按孕期 + 日期」「按父记录 id」两类过滤。
@@ -538,6 +563,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_postpartum_record_preg_date ON postpartum_
 -- 同步：回执按时间清理（30 天），冲突按"未解决"翻页
 CREATE INDEX IF NOT EXISTS idx_sync_receipt_created ON sync_receipt (created_at);
 CREATE INDEX IF NOT EXISTS idx_sync_conflict_open ON sync_conflict (resolved_at, created_at);
+-- 删除留痕按时间取（pull 的 since 游标就查这一列）
+CREATE INDEX IF NOT EXISTS idx_sync_tombstone_deleted ON sync_tombstone (deleted_at);
 `;
 
 function getDb() {
@@ -798,6 +825,128 @@ function migrateDb() {
   return { migrated, failed };
 }
 
+/**
+ * 给同步白名单里的表挂「删除留痕」触发器（幂等）。
+ *
+ * 【为什么用触发器，而不是在各个 DELETE 路由里记一笔】
+ * 删数据的路径不止一条：单个删除接口、批量删除、`DELETE FROM pregnancy` 的级联、
+ * 同步提交里的 delete op、恢复时整表清空……要在一处不漏地覆盖，只有数据库自己知道。
+ * 逐个路由补的代价是：新加一个删除接口的人不会知道还要记这一笔，而漏掉的症状
+ * 是「手机上那条早删了的记录一直还在」，没有人会联想到触发器。
+ *
+ * 【为什么不在 SCHEMA 里写】
+ * SCHEMA 是按 `;` 切分后逐条执行的（见 applySchemaAndMigrate），触发器体内的
+ * `INSERT …;` 会被切成半截语句直接报错。所以触发器单独在这里逐条执行。
+ *
+ * 【为什么带 WHEN】
+ * 恢复/导入时整表 DELETE 会灌出成千上万条"删除"，那会把手机上所有数据清空。
+ * `sync_mute` 是单行开关，恢复期间置 1（见 routes/export.js 的 withSyncMute）。
+ * 读不到开关（NULL）时按「静音」处理 —— 宁可不发删除，也不能发一堆假删除。
+ */
+function _ensureSyncTriggers() {
+  let ok = 0;
+  const failed = [];
+  for (const table of Object.keys(SYNC_TABLES)) {
+    const sql = `CREATE TRIGGER IF NOT EXISTS trg_sync_del_${table}
+AFTER DELETE ON ${table}
+WHEN COALESCE((SELECT muted FROM sync_mute WHERE id = 1), 0) = 0
+BEGIN
+  INSERT OR REPLACE INTO sync_tombstone (table_name, row_id, deleted_at)
+  VALUES ('${table}', OLD.id, datetime('now'));
+END`;
+    try {
+      db.run(sql);
+      ok++;
+    } catch (e) {
+      failed.push({ table, error: e.message });
+    }
+  }
+  if (failed.length) {
+    // 挂不上就是「这张表的删除手机端收不到」，属于功能缺失而不是崩溃：留痕并放行，
+    // 但绝不能只是静默 —— 排查时得能看到是哪张表、什么错。
+    log.error('数据库', `删除留痕触发器创建失败 ${failed.length} 张表`, {
+      first: failed[0].table + ': ' + failed[0].error,
+    });
+  } else {
+    log.db(`删除留痕触发器就绪: ${ok} 张表`);
+  }
+  return { ok, failed };
+}
+
+/**
+ * 静音/恢复删除留痕。恢复、导入这类「整表清空再灌」的操作必须在里面跑，
+ * 否则一次恢复会变成给所有手机发「全删了」。
+ */
+function setSyncMute(muted) {
+  try {
+    db.run('UPDATE sync_mute SET muted = ? WHERE id = 1', [muted ? 1 : 0]);
+    return true;
+  } catch (e) {
+    log.warn('数据库', `设置删除留痕静音失败: ${e.message}`);
+    return false;
+  }
+}
+
+/**
+ * 启动时把静音开关强制归零。
+ * 上次恢复中途崩溃（进程被杀 / 断电）会把 muted 留在 1，那之后所有删除都不会留痕，
+ * 而且是**永久静默**、没有任何报错。启动时归零是唯一可靠的兜底。
+ */
+function resetSyncMute() {
+  try {
+    db.run('UPDATE sync_mute SET muted = 0');
+  } catch (e) { /* 表不存在说明 schema 还没跑完，忽略 */ }
+}
+
+/** 清空删除留痕（恢复之后调用：那一刻的"删除"是恢复过程本身，不该发给手机）。 */
+function clearSyncTombstones() {
+  try {
+    db.run('DELETE FROM sync_tombstone');
+    return true;
+  } catch (e) {
+    log.warn('数据库', `清理删除留痕失败: ${e.message}`);
+    return false;
+  }
+}
+
+/**
+ * 「数据代次」：每次整库恢复 +1。
+ *
+ * 【为什么需要】恢复是「时间倒流」—— 回滚到某个备份之后，增量游标（since）就失去意义：
+ * 手机按自己的 since 去拉，永远拉不到"备份里没有、恢复前才建的那些记录已经没了"。
+ * 客户端每次拉取都拿到 epoch，发现与自己保存的不一样 ⇒ 清本地缓存、从 0 全量重拉一次。
+ * 这比在恢复时伪造几千条删除留痕可靠得多，也不会因为恢复中途失败而发错删除。
+ */
+function getSyncEpoch() {
+  try {
+    const row = queryOne("SELECT value FROM app_config WHERE key = 'sync_epoch'");
+    const n = row ? parseInt(row.value, 10) : 0;
+    return Number.isFinite(n) && n > 0 ? n : 1;
+  } catch (e) {
+    return 1;
+  }
+}
+
+function bumpSyncEpoch() {
+  try {
+    const cur = getSyncEpoch();
+    const next = cur + 1;
+    const row = queryOne("SELECT id FROM app_config WHERE key = 'sync_epoch'");
+    if (row) {
+      run("UPDATE app_config SET value = ?, updated_at = datetime('now') WHERE key = 'sync_epoch'", [String(next)]);
+    } else {
+      run(
+        "INSERT INTO app_config (id, key, value, description) VALUES (?, 'sync_epoch', ?, '数据代次：每次整库恢复 +1，手机端据此清缓存全量重拉')",
+        [crypto.randomUUID(), String(next)]
+      );
+    }
+    return next;
+  } catch (e) {
+    log.warn('数据库', `数据代次递增失败: ${e.message}`);
+    return null;
+  }
+}
+
 /** 执行建表语句 + 结构迁移。initDb 与 reloadFromFile 共用（两条语句都幂等）。 */
 function applySchemaAndMigrate() {
   // 先读库 structures 版本（SQLite 原生，存在文件头，损坏库可能读不出 → 当作 0）。
@@ -852,6 +1001,11 @@ function applySchemaAndMigrate() {
   } else {
     log.db(`Schema 执行完成: ${schemaOk} 成功, 0 失败`);
   }
+
+  // 删除留痕触发器（放 SCHEMA 之后：表得先存在）。失败不阻断启动，但会打 error。
+  // 静音开关强制归零 —— 上次恢复中途崩溃不能留下永久静音。
+  resetSyncMute();
+  _ensureSyncTriggers();
   // SCHEMA 里那句 PRAGMA foreign_keys=ON 已经执行过；若前面重建失败，
   // 这里显式把它压回 OFF（退回老行为，保功能）。
   if (!_fkEnforceAllowed) {
@@ -1564,4 +1718,11 @@ module.exports = {
   probeDbFile: _probeDbFile,
   // 结构版本：护栏用它断言「迁移后确实写进了新版本」，路由/健康检查也用它做展示。
   SCHEMA_VERSION,
+  // 删除留痕的静音开关：恢复/导入整表清空期间必须置 1，否则一次恢复会变成
+  // 给所有手机发「你的数据全被删了」。
+  setSyncMute,
+  resetSyncMute,
+  clearSyncTombstones,
+  getSyncEpoch,
+  bumpSyncEpoch,
 };

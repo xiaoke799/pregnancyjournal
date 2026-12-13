@@ -55,6 +55,23 @@
   这是服务端判断"你有没有基于最新版改"的唯一依据。
 - `data`：只放你要写的列；不认识的列会被整条拒收（避免"以为写进去了其实没有"）。
 
+删除是同一条通道上的另一种 op（`data` 不需要给）：
+
+```json
+{
+  "op_id": "0b7c...",
+  "op": "delete",
+  "table": "daily_record",
+  "id": "dr-20261213-01",
+  "base_updated_at": "2026-12-13 09:31:02"
+}
+```
+
+- 服务器上这行**已经不存在** → 直接算 `applied`（弱网重发、或家人在网页上先删了，都是正常情况）。
+- 存在、但版本与 `base_updated_at` 不一致 → **不删**，转成冲突等人决定（`client_payload` 是
+  `{"__op":"delete"}`），否则你会删掉别人刚改过的内容。
+- append 表（宫缩 / 胎动 / 打卡）没有 `updated_at`，删除不做版本比对，直接删。
+
 ## 四、提交：`POST /api/v1/sync/push`
 
 ```http
@@ -98,6 +115,7 @@ Content-Type: application/json
 | `upsert` | `daily_record`、`diary_entry`、`pregnancy`、`prenatal_checkup`、`custom_checkup`、`lab_result`、`reminder`、`habit_checkin`、`supplement_checkin`、`dose_plan`、`postpartum_record`、`pregnancy_photo` | 有 `updated_at` 才敢覆盖，且必须与服务器当前版本一致；不一致 → 冲突，不覆盖 |
 | `append` | `contraction`、`contraction_session`、`fetal_movement`、`fetal_movement_session`、`dose_checkin` | 只追加，不改历史；同 id 视为重复；`dose_checkin` 另有 `plan_id + date` 唯一约束兜底 |
 | 拒收 | `device`、`app_config`、`push_log`、`checkup_photo`、`checkup_report`、`checklist*` … | 越权或文件类，客户端请走各自业务接口 |
+| 删除 | 上面所有表 | 走 `op: "delete"`；有 `updated_at` 的表要带 `base_updated_at`，不一致转冲突不删 |
 
 **为什么不用"最后写入者赢"（LWW）**：孕期数据里"体重 60.5 → 61"和"备注改了一句话"往往
 是两个人分别改的，LWW 会静默丢掉一个人的输入，且事后无从发现。冲突落库至少留得住证据。
@@ -115,6 +133,25 @@ GET /api/v1/sync/pull?since=2026-12-13%2009:00:00&limit=200&tables=daily_record,
 - `skipped` 列出没有 `updated_at` 的表（如 `dose_checkin`），请走业务接口按日期查。
 - 首次全量：`since=1970-01-01 00:00:00`（幂等，重复拉不会产生重复行）。
 
+### 删除与代次（响应里多出来的两个字段）
+
+```json
+{
+  "epoch": 3,
+  "deletions": [{ "table": "daily_record", "id": "dr-9", "deleted_at": "2026-12-13 10:02:11" }],
+  "deletions_truncated": false
+}
+```
+
+- **`deletions`**：这段时间里在服务器上被删掉的行（谁删的都算 —— 网页删除、级联删除、
+  手机删除都一样留痕）。客户端照单在本地删掉，**不要再把它当成"服务器漏了"而重传**。
+  上限 500 条/次，超了 `deletions_truncated=true`，把 `since` 推进到本批最后一条的时间再拉。
+- **`epoch`（数据代次）**：每次**整库恢复备份**会 +1。客户端把上次的 epoch 存下来，
+  发现变了就清空本地缓存、用 `since=1970-01-01 00:00:00` 全量重拉一次 ——
+  恢复是"时间倒流"，旧游标跨过去之后永远补不齐（备份里没有的记录、以及恢复前才建的行）。
+- 删除留痕保留 90 天；离线超过 90 天的设备不会收到那些删除，但它若把旧行推上来，
+  服务器会判成冲突（行不存在 + 带 base）而不是硬插回去。
+
 ## 六、冲突处理
 
 ```
@@ -122,10 +159,17 @@ GET  /api/v1/sync/conflicts                → 未解决冲突（设备只看自
 POST /api/v1/sync/conflicts/:id/resolve    → { "resolution": "client" | "server" }
 ```
 
-- `client`：用客户端那份覆盖服务器（会重新校验字段，仍走白名单）。
-- `server`：保留服务器版本，只把冲突标记为已解决。
-- 冲突里保存了客户端提交的完整 payload（`client_payload`）与服务端当时的 `server_updated_at`，
-  所以"选客户端"不会丢任何一方的数据。
+- `client`：用客户端那份覆盖服务器（会重新校验字段，仍走白名单）；若这条冲突来自手机端的
+  **删除**（`client_is_delete`），`client` 就等于"按手机删掉这一行"。
+- `server`：保留服务器版本，只把冲突标记为已解决（那条删除请求就此作废）。
+- 列表里每条都带 `server_payload`（服务器当前那一行，行没了就是 `null`）、
+  `changed_fields`（两边不一致的列名）、`table_label`（中文表名），
+  用于"把两边摊开给人看"，客户端不必自己去查一遍。
+
+**网页端已经有界面了**：设置页 →「手机客户端」→「同步冲突」（待处理数量带角标）。
+在飞牛桌面里就能逐条选「用手机那份 / 保留服务器的」，不需要在手机上处理。
+App 侧可以只做两件事：同步结束发现 `conflicts` 非空时提示"有 N 条待处理，可到 NAS 网页端处理"，
+以及在有界面的情况下复用同一套接口。
 
 建议的 App 交互：同步结束若有冲突，弹一个「有 N 条记录在两台设备上都被修改」，
 逐条展示"手机上的版本 / NAS 上的版本"，让用户点选；不要默认替用户选。
@@ -151,14 +195,16 @@ POST /api/v1/sync/conflicts/:id/resolve    → { "resolution": "client" | "serve
    - `duplicates` → 删除（重试造成）；
    - `conflicts` → 保留在 outbox 旁，标记"待用户选择"；
    - `rejected` → 移到"错误箱"，附原因。
-4. 再 `pull(since=第 1 步的 server_time)` 拿回家人白天改的内容，按 `id` 合并到本地。
-5. 有冲突就在设置页给个红点，等用户点。
+4. 再 `pull(since=第 1 步的 server_time)` 拿回家人白天改的内容，按 `id` 合并到本地；
+   **同时照 `deletions` 把本地那些行删掉**（否则白天删过的记录晚上又被拉回来显示）；
+   顺带核对 `epoch`，变了就清缓存全量重拉。
+5. 有冲突就在设置页给个红点，等用户点（网页端可处理，见第六节）。
 
-## 九、尚未做（避免误会）
+## 九、还没做的（避免误会）
 
-- **删除同步**：服务端删除一行后，`pull` 里不会出现"删除"记录（没有 tombstone）。
-  当前约定：删除只在网页端做；App 端删除先在本地隐藏并标记，下次全量校验时消失。
-  要彻底解决需要 `sync_tombstone` 表 + 删除接口，排在下一轮。
-- 冲突处理 UI（目前只有接口，网页端尚未画列表）。
-- 应用层 HMAC、照片分块上传。
-- `checklist_item`（勾选清单）：没有 `updated_at`，暂不支持同步写入。
+- **应用层 HMAC**：现在靠 TLS（或组网 tunnel）保证传输完整，没有在报文级再加签名。
+  要防"设备令牌泄露后被重放"，下一轮做 `X-PJ-Sign`（时间戳 + HMAC-SHA256，时钟容差 5 分钟）。
+- **照片分块 / 断点续传 / sha256 校验**：现在整文件上传，弱网大图会整张重传。
+- **`checklist_item`**：没有 `updated_at`，暂不支持同步写入（由网页端维护）。
+- **冲突的多方合并**：只做"二选一"（手机 / 服务器），没有字段级手工合并界面。
+  真遇到"两个人都改了不同字段"，会选择整份覆盖 —— 这是有意的简化，避免做出一个没人会用的合并器。

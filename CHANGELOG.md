@@ -34,6 +34,21 @@
   `conflict_id`，服务器那份保持不变。`GET /sync/conflicts`、
   `POST /sync/conflicts/:id/resolve`（`client` 覆盖 / `server` 保留）。
 - `GET /api/v1/sync/state`：服务器时间、可同步表清单、未解决冲突数、批量上限。
+- **删除同步（tombstone）**：删掉的行不再"消失得无声无息"。数据库给白名单里的表挂了
+  `AFTER DELETE` 触发器，不管是网页删除、级联删除还是手机提交的删除，都记一条
+  `sync_tombstone`；`pull` 的 `deletions` 把这段时间被删的行带给客户端。
+  - 手机端也能删：`push` 支持 `op: "delete"`，带 `base_updated_at` 才敢删，
+    版本不一致就转冲突（不然会删掉别人刚改的内容）。
+  - 恢复/导入备份时整表清空**不会**变成"全删了"：恢复期间 `sync_mute` 静音，
+    恢复完清掉留痕并把**数据代次 `epoch` +1** —— 手机端发现代次变了就清缓存全量重拉。
+  - 留痕保留 90 天，启动时强制解除静音（避免上次恢复中途崩溃留下永久静音）。
+- **冲突处理界面**：设置页 →「手机客户端」→「同步冲突」（带待处理数量角标）。
+  逐条摊开"服务器 / 手机"两边不一致的字段，可选「用手机那份」或「保留服务器的」；
+  删除类冲突显示「按手机删掉」。按手机删的走真删除，留痕照常记。
+- **冲突列表带服务器当前行**：每条冲突返回 `server_payload`、`changed_fields`、
+  `table_label`，界面不用自己去查一遍。
+- **表白名单抽成 `services/sync-tables.js`**：`db.js`（挂触发器）与 `services/sync.js`
+  （收数据）共用同一份，避免两边写岔导致"这张表删了手机收不到"。
 - **表白名单与两种语义**：`upsert`（有 `updated_at`，判冲突）与 `append`（宫缩 / 胎动 / 打卡，
   只追加 + 唯一索引兜底）。`device` / `app_config` / `push_log` 等表一律拒收。
 
@@ -53,9 +68,9 @@
 
 ### 文档 / Docs
 
-- `docs/mobile-sync-protocol.md`：链路选择、传输安全边界、op 结构、冲突语义、拉取游标、
-  照片上传顺序、离线一天后的典型时序，以及明确列出的"尚未做"（删除 tombstone、冲突 UI、
-  应用层 HMAC、照片分块）。
+- `docs/mobile-sync-protocol.md`：链路选择、传输安全边界、op 结构（含删除）、冲突语义、
+  拉取游标、`deletions` 与 `epoch`、照片上传顺序、离线一天后的典型时序，
+  以及明确列出的"还没做"（应用层 HMAC、照片分块、checklist_item、字段级手工合并）。
 
 ---
 ## [Unreleased]

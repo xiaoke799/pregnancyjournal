@@ -8,10 +8,12 @@
  *   ② 提交的是"我基于哪一版改的"（base_updated_at），服务器能判断是否已被别人改过；
  *   ③ 判断出来冲突时**不静默覆盖**，而是落到 sync_conflict 里等人决定。
  *
- * 【为什么不做 change_log 触发器】
- * 这套同步只服务"客户端 → NAS"的写入与"NAS → 客户端"的增量拉取。
- * 拉取按各表自带的 updated_at 走（`>=` 而非 `>`，重叠由客户端按 id 去重），
- * 不需要给每张表加触发器 —— 触发器会在备份/恢复/导出路径上多出一堆副作用。
+ * 【为什么「写」用 updated_at、只有「删」才用触发器】
+ * 修改能从行里带出来：每张可改的表都有 updated_at，拉取按 `>= since` 走，
+ * 重叠部分由客户端按 id 去重，不需要给每次写都记一条日志。
+ * 删除带不出来 —— 行都没了，没有任何字段能告诉你"这里原来有一条"。
+ * 所以只有删除用触发器留痕（`sync_tombstone`，见 db.js 的 _ensureSyncTriggers），
+ * 也只在恢复/导入整表清空时静音（`sync_mute`）。
  *
  * 【表的分类】
  *   upsert：有 updated_at，能判冲突（daily_record / diary_entry / …）。
@@ -27,36 +29,17 @@
 
 const db = require('../db');
 const log = require('../logger');
+// 表白名单的唯一真源（db.js 也 require 它来挂删除触发器，两边不会写岔）
+const { TABLES, labelOf } = require('./sync-tables');
 
 const MAX_OPS = 200;            // 一次最多 200 条（客户端分页提交）
 const MAX_ROW_BYTES = 256 * 1024; // 单条记录 256KB 上限（照片走文件上传，不进这里）
 const MAX_ID_LEN = 64;
 const RECEIPT_KEEP_DAYS = 30;
-
-/** 表 → { mode }。upsert 走冲突检测；append 只追加。 */
-const TABLES = {
-  pregnancy: { mode: 'upsert' },
-  prenatal_checkup: { mode: 'upsert' },
-  custom_checkup: { mode: 'upsert' },
-  daily_record: { mode: 'upsert' },
-  lab_result: { mode: 'upsert' },
-  diary_entry: { mode: 'upsert' },
-  reminder: { mode: 'upsert' },
-  // schedule_dates 是复合主键（pregnancy_id + schedule_id）、没有 id 列，
-  // 与"一行一个 id"的同步模型不兼容：这表由服务端按孕期重建，客户端不需要写它。
-  habit_checkin: { mode: 'upsert' },
-  supplement_checkin: { mode: 'upsert' },
-  dose_plan: { mode: 'upsert' },
-  // dose_checkin 没有 updated_at（打卡是"发生了"，不是"被编辑"）：
-  // 按追加处理，幂等由唯一索引 (plan_id, date) 兜底。
-  dose_checkin: { mode: 'append' },
-  postpartum_record: { mode: 'upsert' },
-  pregnancy_photo: { mode: 'upsert' },
-  contraction: { mode: 'append' },
-  contraction_session: { mode: 'append' },
-  fetal_movement: { mode: 'append' },
-  fetal_movement_session: { mode: 'append' },
-};
+// 删除留痕保留期：客户端离线超过这么久，就只能靠「推上来时判冲突」兜底
+// （那条记录在服务器上已经不存在 ⇒ 不硬插，转冲突等人决定）。
+const TOMBSTONE_KEEP_DAYS = 90;
+const MAX_DELETIONS = 500;      // 一次拉取最多带回多少条删除
 
 // 服务器说了算的列：客户端给了也丢掉
 const SERVER_COLUMNS = new Set(['updated_at', 'created_at']);
@@ -96,9 +79,19 @@ function _pruneReceipts() {
   try {
     db.run(`DELETE FROM sync_receipt WHERE created_at < datetime('now', '-${RECEIPT_KEEP_DAYS} day')`);
   } catch (e) { /* 清理失败不影响主流程 */ }
+  try {
+    db.run(`DELETE FROM sync_tombstone WHERE deleted_at < datetime('now', '-${TOMBSTONE_KEEP_DAYS} day')`);
+  } catch (e) { /* 同上 */ }
 }
 
-/** 校验一条 op 的形状与字段；返回 { ok, error?, table?, cols? } */
+/** 有效行回来了就抹掉它的删除留痕；否则客户端拉到「删除」会盖掉刚写进来的新数据 */
+function _clearTombstone(table, id) {
+  try {
+    db.run('DELETE FROM sync_tombstone WHERE table_name = ? AND row_id = ?', [table, id]);
+  } catch (e) { /* 不影响写入本身 */ }
+}
+
+/** 校验一条 op 的形状与字段；返回 { ok, error?, table?, cols?, opType? } */
 function validateOp(op, idx) {
   const where = `第 ${idx + 1} 条`;
   if (!op || typeof op !== 'object') return { ok: false, error: `${where}不是对象` };
@@ -108,6 +101,14 @@ function validateOp(op, idx) {
   if (!TABLES[table]) return { ok: false, error: `${where} 表 ${table || '(空)'} 不在同步白名单里` };
   const id = String(op.id || '').trim();
   if (!id || id.length > MAX_ID_LEN) return { ok: false, error: `${where} id 非法` };
+
+  // 删除：只需要 table + id（+ base_updated_at，用来判断「我删的是不是别人又改过的那条」）
+  const opType = String(op.op || '').toLowerCase() === 'delete' ? 'delete' : 'upsert';
+  const cols = tableColumns(table);
+  if (opType === 'delete') {
+    return { ok: true, opId, table, id, cols, opType, data: null };
+  }
+
   if (!op.data || typeof op.data !== 'object' || Array.isArray(op.data)) {
     return { ok: false, error: `${where} data 必须是对象` };
   }
@@ -119,7 +120,6 @@ function validateOp(op, idx) {
   }
   if (size > MAX_ROW_BYTES) return { ok: false, error: `${where} 记录过大（${size} 字节）` };
 
-  const cols = tableColumns(table);
   const keys = Object.keys(op.data);
   const bad = keys.filter((k) => !cols.has(k));
   if (bad.length) return { ok: false, error: `${where} 未知字段: ${bad.join(',')}` };
@@ -127,7 +127,7 @@ function validateOp(op, idx) {
   if (op.data.id != null && String(op.data.id) !== id) {
     return { ok: false, error: `${where} data.id 与 id 不一致` };
   }
-  return { ok: true, opId, table, id, cols, data: op.data };
+  return { ok: true, opId, table, id, cols, opType, data: op.data };
 }
 
 function _writeReceipt({ opId, deviceId, table, rowId, result, detail }) {
@@ -163,6 +163,7 @@ function _applyUpsert({ table, id, cols, data }) {
       ? `UPDATE ${table} SET ${sets.join(', ')} WHERE id = ?`
       : `UPDATE ${table} SET id = id WHERE id = ?`; // 没有可改列时不要拼出空 SET
     db.run(sql, [...keys.map((k) => data[k]), id]);
+    _clearTombstone(table, id);
     return 'applied';
   }
   const allCols = ['id', ...keys];
@@ -178,6 +179,7 @@ function _applyUpsert({ table, id, cols, data }) {
      VALUES (${marks.join(', ')}${valSql})`,
     [id, ...keys.map((k) => data[k])]
   );
+  _clearTombstone(table, id);
   return 'applied';
 }
 
@@ -220,6 +222,35 @@ function push({ deviceId, ops }) {
       }
 
       try {
+        // ①.5 删除：手机端删了一条记录。
+        //     已经不存在 ⇒ 幂等成功（弱网重发 / 家人在网页上先删了）；
+        //     存在但服务器版本与客户端基于的版本不一致 ⇒ 冲突，不替人决定删不删。
+        //     真删由 SQL DELETE 完成，删除留痕由数据库触发器自动记（db.js）。
+        if (v.opType === 'delete') {
+          const cur = db.queryOne(`SELECT updated_at FROM ${table} WHERE id = ?`, [id]);
+          if (!cur) {
+            _writeReceipt({ opId, deviceId, table, rowId: id, result: 'applied', detail: 'already-deleted' });
+            applied.push(opId);
+            continue;
+          }
+          const hasUpdated = cols.has('updated_at');
+          const serverTs = hasUpdated ? normTs(cur.updated_at) : null;
+          const baseTs = normTs(ops[i].base_updated_at);
+          if (hasUpdated && baseTs !== serverTs) {
+            const cid = _conflict({
+              deviceId, table, rowId: id, data: { __op: 'delete' },
+              baseUpdatedAt: baseTs, serverUpdatedAt: serverTs,
+            });
+            _writeReceipt({ opId, deviceId, table, rowId: id, result: 'conflict', detail: cid });
+            conflicts.push({ op_id: opId, table, id, conflict_id: cid, op: 'delete', server_updated_at: serverTs, base_updated_at: baseTs });
+            continue;
+          }
+          db.run(`DELETE FROM ${table} WHERE id = ?`, [id]);
+          _writeReceipt({ opId, deviceId, table, rowId: id, result: 'applied', detail: 'deleted' });
+          applied.push(opId);
+          continue;
+        }
+
         if (TABLES[table].mode === 'append') {
           const exists = db.queryOne(`SELECT id FROM ${table} WHERE id = ?`, [id]);
           if (exists) {
@@ -311,14 +342,39 @@ function pull({ since, tables, limit } = {}) {
     out[t] = rows;
     if (rows.length >= perTable) truncated.push(t);
   }
+
+  // 删除留痕：只有"谁被删了"，没有内容可合并 —— 客户端照单在本地删。
+  // 上限单独给，避免一次几千条把响应撑爆；超了就让客户端把 since 往前推再拉一次。
+  let deletions = [];
+  let deletionsTruncated = false;
+  try {
+    const rows = db.queryAll(
+      `SELECT table_name, row_id, deleted_at FROM sync_tombstone
+       WHERE deleted_at >= ? ORDER BY deleted_at ASC LIMIT ?`,
+      [sinceTs, MAX_DELETIONS]
+    );
+    deletions = rows
+      .filter((r) => TABLES[r.table_name])
+      .map((r) => ({ table: r.table_name, id: r.row_id, deleted_at: r.deleted_at }));
+    deletionsTruncated = rows.length >= MAX_DELETIONS;
+  } catch (e) {
+    // 老库还没建表时不要整体报错：拉取照常返回，只是没有删除信息
+    log.warn('同步', `读取删除留痕失败: ${e.message}`);
+  }
+
   return {
     ok: true,
     server_time: nowTs(),
+    // 数据代次：恢复备份后 +1。客户端发现与本地存的不一样 ⇒ 清缓存、since 归零全量重拉，
+    // 否则增量游标跨过了一次"时间倒流"，永远补不齐。
+    epoch: db.getSyncEpoch(),
     since: sinceTs,
     per_table_limit: perTable,
     truncated, // 这些表还有更多，客户端应把 since 推进到本批最后一条再拉
     skipped,   // 这些表没有 updated_at，不进增量拉取
     tables: out,
+    deletions,            // [{ table, id, deleted_at }] 本地照此删除
+    deletions_truncated: deletionsTruncated,  // true ⇒ 还有更多删除，先删完这批再拉一次
   };
 }
 
@@ -329,12 +385,17 @@ function state(deviceId) {
     : null;
   return {
     server_time: nowTs(),
+    epoch: db.getSyncEpoch(),
     sync_tables: Object.keys(TABLES).filter((t) => TABLES[t].mode === 'upsert'),
     append_tables: Object.keys(TABLES).filter((t) => TABLES[t].mode === 'append'),
     open_conflicts: open ? Number(open.n) || 0 : 0,
     my_open_conflicts: mine ? Number(mine.n) || 0 : null,
     max_ops_per_push: MAX_OPS,
     max_row_bytes: MAX_ROW_BYTES,
+    // 客户端据此判断能不能发 `op: 'delete'`（老服务端不认识这个字段会当成 upsert）
+    supports_delete: true,
+    tombstone_keep_days: TOMBSTONE_KEEP_DAYS,
+    max_deletions_per_pull: MAX_DELETIONS,
   };
 }
 
@@ -346,18 +407,44 @@ function listConflicts({ onlyOpen = true, deviceId = null, limit = 100 } = {}) {
   const sql = `SELECT * FROM sync_conflict ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
                ORDER BY created_at DESC LIMIT ?`;
   const rows = db.queryAll(sql, [...params, Math.min(Math.max(Number(limit) || 100, 1), 500)]);
-  return rows.map((r) => ({
-    id: r.id,
-    device_id: r.device_id,
-    table: r.table_name,
-    row_id: r.row_id,
-    base_updated_at: r.base_updated_at,
-    server_updated_at: r.server_updated_at,
-    created_at: r.created_at,
-    resolved_at: r.resolved_at,
-    resolution: r.resolution,
-    client_payload: (() => { try { return JSON.parse(r.client_payload); } catch (e) { return null; } })(),
-  }));
+  // 冲突界面要让人「看着两边选」，所以这里额外带上服务器当前那一行。
+  // 只读一次库里现成的数据，不做任何写；行已不存在（例如被删了）就给 null。
+  return rows.map((r) => {
+    let client = null;
+    try { client = JSON.parse(r.client_payload); } catch (e) { client = null; }
+    let server = null;
+    if (TABLES[r.table_name]) {
+      try { server = db.queryOne(`SELECT * FROM ${r.table_name} WHERE id = ?`, [r.row_id]); } catch (e) { server = null; }
+    }
+    const clientIsDelete = !!(client && client.__op === 'delete');
+    // 只列出"两边真的不一样"的字段，界面不用自己算，也不会把 updated_at 这种噪音摆出来
+    const changed = [];
+    if (!clientIsDelete && client && server) {
+      for (const k of Object.keys(client)) {
+        if (k === 'id') continue;
+        const a = client[k] == null ? null : String(client[k]);
+        const b = server[k] == null ? null : String(server[k]);
+        if (a !== b) changed.push(k);
+      }
+    }
+    return {
+      id: r.id,
+      device_id: r.device_id,
+      table: r.table_name,
+      table_label: labelOf(r.table_name),
+      row_id: r.row_id,
+      base_updated_at: r.base_updated_at,
+      server_updated_at: r.server_updated_at,
+      created_at: r.created_at,
+      resolved_at: r.resolved_at,
+      resolution: r.resolution,
+      client_payload: client,
+      client_is_delete: clientIsDelete,
+      server_payload: server,
+      server_exists: !!server,
+      changed_fields: changed,
+    };
+  });
 }
 
 /**
@@ -378,12 +465,18 @@ function resolveConflict({ id, resolution, by }) {
     if (!TABLES[table]) return { ok: false, error: '表不在白名单里', code: 400 };
     let data;
     try { data = JSON.parse(row.client_payload); } catch (e) { return { ok: false, error: '冲突数据损坏', code: 500 }; }
-    const cols = tableColumns(table);
-    const bad = Object.keys(data).filter((k) => !cols.has(k));
-    if (bad.length) return { ok: false, error: `未知字段: ${bad.join(',')}`, code: 400 };
     db.beginTransaction();
     try {
-      _applyUpsert({ table, id: row.row_id, cols, data });
+      // 客户端那次是「删除」⇒ 采纳它就是把这一行删掉（删除留痕由触发器记，
+      // 手机端下次拉取能收到，不会再显示这条）
+      if (data && data.__op === 'delete') {
+        db.run(`DELETE FROM ${table} WHERE id = ?`, [row.row_id]);
+      } else {
+        const cols = tableColumns(table);
+        const bad = Object.keys(data || {}).filter((k) => !cols.has(k));
+        if (bad.length) { db.rollbackTransaction(); return { ok: false, error: `未知字段: ${bad.join(',')}`, code: 400 }; }
+        _applyUpsert({ table, id: row.row_id, cols, data });
+      }
       db.run(
         `UPDATE sync_conflict SET resolved_at = datetime('now'), resolution = 'client', resolved_by = ? WHERE id = ?`,
         [by || '', id]
@@ -405,5 +498,6 @@ function resolveConflict({ id, resolution, by }) {
 
 module.exports = {
   push, pull, state, listConflicts, resolveConflict,
-  TABLES, MAX_OPS, MAX_ROW_BYTES,
+  TABLES, labelOf, MAX_OPS, MAX_ROW_BYTES,
+  TOMBSTONE_KEEP_DAYS, MAX_DELETIONS,
 };

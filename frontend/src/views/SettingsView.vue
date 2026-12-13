@@ -418,12 +418,18 @@
         <h3>手机客户端</h3>
         <div class="setting-item" style="flex-wrap: wrap; gap: 10px;">
           <n-button type="primary" @click="openPairPage">配对手机 App</n-button>
+          <n-badge :value="conflictCount" :max="99" :show="conflictCount > 0">
+            <n-button @click="openConflictDialog">同步冲突</n-button>
+          </n-badge>
         </div>
         <div class="setting-hint">
           给安卓 / iOS App 用的通道<b>默认关闭</b>：在配对页读完说明、勾选同意后才会开启，用毕可随时关闭。<br />
-          只在飞牛桌面里用网页版的话完全不需要它；配对码 5 分钟有效、只能用一次。
+          只在飞牛桌面里用网页版的话完全不需要它；配对码 5 分钟有效、只能用一次。<br />
+          手机和 NAS 改了同一条记录时不会自动覆盖任何一方，会进「同步冲突」等你选。
         </div>
       </div>
+
+      <ConflictResolveDialog v-model:show="showConflicts" @resolved="refreshConflictCount" />
 
       <!-- 推送渠道：企业微信 / 飞书（结构一致，共用一套模板） -->
       <div v-for="ch in pushChannelMeta" :key="ch.key" class="section wecom-section">
@@ -609,11 +615,13 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted, watch } from 'vue'
-import { NInput, NButton, NRadioGroup, NRadioButton, NTag, NSwitch, NCheckboxGroup, NCheckbox, NSpace, NModal, NTimePicker, useMessage } from 'naive-ui'
+import { NInput, NButton, NRadioGroup, NRadioButton, NTag, NSwitch, NCheckboxGroup, NCheckbox, NSpace, NModal, NTimePicker, NBadge, useMessage } from 'naive-ui'
 import dayjs from 'dayjs'
 import { usePregnancyStore } from '@/stores/pregnancy'
 import { useAppStore } from '@/stores/app'
 import AppIcon from '@/components/common/AppIcon.vue'
+import ConflictResolveDialog from '@/components/sync/ConflictResolveDialog.vue'
+import { syncApi } from '@/api/sync'
 import { pregnancyApi } from '@/api/pregnancy'
 import { exportApi } from '@/api/export'
 import client from '@/api/client'
@@ -903,6 +911,7 @@ onMounted(() => {
   loadStorageInfo()
   loadRestoreCodeStatus()
   loadBackups()
+  refreshConflictCount()
 })
 
 /** 只读状态：有没有设过恢复码（不返回码本身，也拿不到） */
@@ -1369,6 +1378,26 @@ async function exportViaDownload(opts: {
 // 用相对路径，网关前缀 /app/pregnancyjournal 会自动带上。
 function openPairPage() {
   window.open('pair.html', '_blank', 'noopener')
+}
+
+// ---- 手机端同步冲突 ----
+// 冲突是"手机和 NAS 各改了一遍同一条记录"的产物，后端不会替用户选，
+// 只能在这里由人决定。数量放在设置页上，不处理就会一直攒着。
+const showConflicts = ref(false)
+const conflictCount = ref(0)
+
+async function refreshConflictCount() {
+  try {
+    const res = await syncApi.listConflicts()
+    if (res.code === 0) conflictCount.value = (res.data || []).length
+  } catch (e) {
+    // 手机通道没开过 / 老版本后端没有这个接口：静默保持 0，不要弹错打扰用户
+    conflictCount.value = 0
+  }
+}
+
+function openConflictDialog() {
+  showConflicts.value = true
 }
 
 async function handleExportCsv() {

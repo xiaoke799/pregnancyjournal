@@ -176,6 +176,17 @@ const ALL_TABLES = [
   //  · 纯新增 —— 老备份里没有这张表，恢复时按「缺表跳过」处理，不会清空现有记录；
   //  · 新备份恢复时按「恢复至该备份状态」语义整表替换，与其它表一致。
   'push_log',
+  // 手机端设备凭据（2026-12-13）。**只有 sha256 哈希**，明文令牌从不落库，
+  // 所以备份里带着它不会泄露任何可直接用的凭据；恢复后已配对的手机继续可用。
+  'device',
+  // 增量同步的内部状态（2026-12-13）：
+  //  · sync_receipt   —— op 回执（30 天），恢复后"重发过的 op"仍能判成重复；
+  //  · sync_conflict  —— 未解决的冲突，恢复不能把"等人决定"的事吞掉；
+  //  · sync_tombstone —— 删除留痕，恢复后手机端才能知道那些行是被删了而不是漏了；
+  //  · sync_mute      —— 单行静音开关（恢复期间不许把"整表清空"当删除发出去）。
+  // 恢复时会清空 tombstone 并把数据代次 +1，所以这几张表**只用来留档**，
+  // 不会让手机端收到一堆假的删除。
+  'sync_receipt', 'sync_conflict', 'sync_tombstone', 'sync_mute',
 ];
 
 // 恢复备份里的 files/config/\* 时的落点分流：
@@ -538,6 +549,11 @@ const TABLE_COLUMNS = {
   dose_checkin: ['id','pregnancy_id','plan_id','date','taken_at','created_at'],
   app_config: ['id','key','value','description','created_at','updated_at'],
   push_log: ['id','push_type','push_content','status','error_message','pushed_at','created_at','payload','channel'],
+  device: ['id','name','token_hash','scope','created_at','last_seen_at','last_ip','revoked_at'],
+  sync_receipt: ['op_id','device_id','table_name','row_id','result','detail','created_at'],
+  sync_conflict: ['id','device_id','table_name','row_id','client_payload','base_updated_at','server_updated_at','created_at','resolved_at','resolution','resolved_by'],
+  sync_tombstone: ['table_name','row_id','deleted_at'],
+  sync_mute: ['id','muted'],
 };
 
 function sanitizeColumns(table, row) {
@@ -1232,6 +1248,9 @@ router.post('/export/restore-db', async (req, res) => {
       }
     } catch (e) { log.warn('恢复', `清理旧回滚副本失败: ${e.message}`); }
 
+    // 整库文件替换没有"逐行删除"，不会产生假的删除留痕；但数据整体倒退了，
+    // 增量游标已失去意义：把数据代次 +1，让手机端清缓存全量重拉。
+    db.bumpSyncEpoch();
     log.api('恢复', `数据库恢复完成（已重载内存）`, { from: backupPath });
     res.json({ code: 0, data: { restored: true, pre_restore_backup: preRestore }, message: '恢复成功，已立即生效（无需重启）' });
   } catch (error) {
@@ -1804,6 +1823,8 @@ router.post('/restore', async (req, res) => {
     let droppedRows = 0;
     const results = {};
     try {
+      // 恢复是「整表清空再灌」：那一刻的删除不是用户删的，不能变成发给手机的删除通知
+      db.setSyncMute(true);
       db.beginTransaction();
       // 按声明顺序写（父表在前）：恢复是 DELETE + 重写，顺序错会撞外键
       for (const table of ALL_TABLES) {
@@ -1904,10 +1925,12 @@ router.post('/restore', async (req, res) => {
       db.commitTransaction();
     } catch (txError) {
       db.rollbackTransaction();
+      db.setSyncMute(false);
       db.unlockDb();
       log.error('恢复', '全量恢复事务回滚', { error: txError.message });
       return res.json({ code: 1001, data: null, message: `恢复失败（已回滚）: ${txError.message}` });
     }
+    db.setSyncMute(false);
 
     // ====== 4. 复制文件到本机对应目录 ======
     // ⚠️ 一律走 restoreBucketFiles（按 _file_map 回原位），**不再 copyDirFiles 平铺到根**：
@@ -1965,6 +1988,11 @@ router.post('/restore', async (req, res) => {
     await restoreCode.reapplyAfterRestore(codeSnap);
     db.unlockDb();
     db.saveDb();
+    // 恢复后的两件事（见 db.js 里的注释）：删掉本次恢复自己造出来的"删除"，
+    // 再把数据代次 +1 —— 手机端下次拉取看到代次变了就清缓存全量重拉，
+    // 否则它会一直拿着"恢复前才有、恢复后已不存在"的记录。
+    db.clearSyncTombstones();
+    db.bumpSyncEpoch();
     log.api('恢复', '全量恢复完成', { rows: totalRows, files: fileCount, dropped: droppedRows, failed: fileFailures.length });
     // 🔴 与 /restore-latest 同一口径：必须说清「恢复的是哪一份、什么时候的快照」。
     //    2026-12-08 巡检记下的缺口 —— 这里原来只回「恢复完成: 155 条记录」，
@@ -3368,6 +3396,7 @@ router.post('/restore-latest', async (req, res) => {
     const fileMap = importData._file_map || { album: {}, media: {}, checkup_photos: {}, checkup_reports: {}, config: {}, diary: {} };
 
     try {
+      db.setSyncMute(true);
       db.beginTransaction();
 
       // 🔴 与 /import-json、/import-dir、/restore 同口径：按 ALL_TABLES 的声明顺序
@@ -3478,10 +3507,12 @@ router.post('/restore-latest', async (req, res) => {
       restoreOk = true;
     } catch (txError) {
       db.rollbackTransaction();
+      db.setSyncMute(false);
       db.unlockDb();
       log.error('恢复', '一键恢复事务回滚', { error: txError.message });
       return res.json({ code: 1001, data: null, message: `恢复失败（已回滚）: ${txError.message}` });
     }
+    db.setSyncMute(false);
 
     // ====== 3. 文件恢复（按类型分发到正确目录，与 restore 一致） ======
     // ⚠️ 与 /restore 同步（2026-12-09）：一律 restoreBucketFiles 按 _file_map 回原位，
@@ -3523,6 +3554,9 @@ router.post('/restore-latest', async (req, res) => {
     await restoreCode.reapplyAfterRestore(codeSnap);
     db.unlockDb();
     db.saveDb();
+    // 与 /restore 同口径：清掉本次恢复自己造的删除留痕，并把数据代次 +1
+    db.clearSyncTombstones();
+    db.bumpSyncEpoch();
     log.api('恢复', '一键恢复完成', { dir: latestBackup, rows: totalRows, files: fileCount, dropped: droppedRows, failed: fileFailures.length });
     res.json({
       code: 0,
