@@ -74,6 +74,10 @@ const config = {
   // 与统一网关并行：网关走 Unix Socket + NAS 登录态，这条走 TCP + 设备令牌。
   // ⚠️ 它是**面向公网**（经 Tailscale 等）的入口，所以鉴权不能省 —— 见 middleware/auth.js。
   DEVICE_PORT: parseInt(process.env.PJ_DEVICE_PORT || '0', 10) || 0,
+  // 局域网自动发现端口（UDP，2026-12-13）：手机在同一 Wi-Fi 下广播一句，
+  // 本机回一句"我在这儿、端口多少"，省掉"输 IP、IP 变了还要重输"。
+  // 默认 7802；0 = 不响应。只在「手机客户端」通道开启后才监听（与 DEVICE_PORT 同生共死）。
+  DISCOVER_PORT: parseInt(process.env.PJ_DISCOVER_PORT || '7802', 10) || 0,
   APP_VERSION: '0.0.39',
   // FnOS 统一网关模式：优先用 FNOS_SOCKET_PATH（由 cmd/main 导出）
   FNOS_SOCKET_PATH: process.env.FNOS_SOCKET_PATH || '',

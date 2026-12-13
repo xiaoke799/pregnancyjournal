@@ -454,6 +454,12 @@ function state(deviceId) {
     : null;
   return {
     server_time: nowTs(),
+    // 本机当前可直连的地址（2026-12-13）：配对后 IP 变了，客户端也不用重新配对，
+    // 从这里拿新地址即可。lan = 同一 Wi-Fi 下用，tailnet = 出门走组网用。
+    endpoints: Object.assign(
+      { device_port: config.DEVICE_PORT, discover_port: config.DISCOVER_PORT },
+      require('./lan-info').urls(config.DEVICE_PORT),
+    ),
     epoch: db.getSyncEpoch(),
     sync_tables: Object.keys(TABLES).filter((t) => TABLES[t].mode === 'upsert'),
     append_tables: Object.keys(TABLES).filter((t) => TABLES[t].mode === 'append'),

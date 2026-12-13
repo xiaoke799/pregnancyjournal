@@ -20,6 +20,7 @@
 const { spawn } = require('child_process');
 const http = require('http');
 const net = require('net');
+const dgram = require('dgram');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -220,6 +221,54 @@ function freePort() {
   });
 }
 
+// 局域网自动发现走的是 UDP，端口要单独准备一个。
+// ⚠️ 这里**不**用 dgram 试占再释放来"找空闲端口"：Windows 上这么做过之后，
+//    服务端再按 0.0.0.0 绑同一端口不报错，却收不到发往 127.0.0.1 的包
+//    （现象是"服务端说在监听、探测却没回音"，本次真踩了一遍）。
+//    改为从 TCP 空闲端口推一个邻近的 UDP 端口：TCP 占用不影响 UDP，干净。
+function freeUdpPortNear(tcpPort) {
+  const p = Number(tcpPort) + 1;
+  return p > 65000 ? Number(tcpPort) - 1000 : p;
+}
+
+/**
+ * 在同一个 UDP 端口上发一句探询，等回包。
+ * 注意：必须绑定在 0.0.0.0 之外的本机地址才能收到单播回包，
+ * 这里绑 127.0.0.1 —— 服务端的来源判定把它算作 loopback（允许），
+ * 正好也验证了「本机/内网能发现，公网不能」里的前半段。
+ */
+function udpProbe(port, payload, waitMs) {
+  return new Promise((resolve) => {
+    const s = dgram.createSocket('udp4');
+    let done = false;
+    let timer = null;
+    let beat = null;
+    const finish = (val) => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      if (beat) clearInterval(beat);
+      try { s.close(); } catch (e) { /* ignore */ }
+      resolve(val);
+    };
+    s.on('message', (msg) => {
+      let parsed = null;
+      try { parsed = JSON.parse(msg.toString('utf8')); } catch (e) { parsed = null; }
+      finish({ got: true, raw: msg.toString('utf8'), json: parsed });
+    });
+    s.on('error', () => finish({ got: false }));
+    s.bind(0, '127.0.0.1', () => {
+      const buf = Buffer.from(payload, 'utf8');
+      const shoot = () => { try { s.send(buf, port, '127.0.0.1'); } catch (e) { /* ignore */ } };
+      shoot();
+      // 反复发：UDP 没有"连上"的概念，第一包正好赶上服务端还没 bind 就会丢，
+      // 客户端真实的做法也是隔一会儿再喊一声。只发一次会让这条用例偶发假红。
+      beat = setInterval(shoot, 250);
+    });
+    timer = setTimeout(() => finish({ got: false }), waitMs || 600);
+  });
+}
+
 async function waitUp(base) {
   for (let i = 0; i < 120; i++) {
     try {
@@ -235,6 +284,7 @@ async function waitUp(base) {
   fs.rmSync(DATA_DIR, { recursive: true, force: true });
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const port = await freePort();
+  const udpPort = freeUdpPortNear(port);
   const BASE = '/app/pregnancyjournal';
   const spawnServer = () => spawn(process.execPath, ['server.js'], {
     cwd: SERVER_DIR,
@@ -242,6 +292,7 @@ async function waitUp(base) {
       APP_MODE: 'fnos',
       FNOS_SOCKET_PATH: PIPE,
       PJ_DEVICE_PORT: String(port),
+      PJ_DISCOVER_PORT: String(udpPort),
       STORAGE_DIR: DATA_DIR,
     }),
     stdio: 'ignore',
@@ -258,8 +309,44 @@ async function waitUp(base) {
     const chNoConsent = await gw(BASE, 'POST', '/api/v1/devices/channel', { enabled: true });
     ok('缺同意不能开通道（1003）', chNoConsent.body && chNoConsent.body.code === 1003, chNoConsent.body);
 
+    // ---------- 局域网自动发现 ----------
+    // 顺序讲究：先"开启 → 能发现"，再"关闭 → 一声不响"。
+    // 别反过来先探一次再开 —— Windows 上先往一个没人监听的 UDP 端口发过包之后，
+    // 同一端口再被服务端绑上就收不到回包（试占过端口也一样），
+    // 会让"能发现"这条假红。真机是 Linux，没有这个怪癖。
     const ch1 = await gw(BASE, 'POST', '/api/v1/devices/channel', { enabled: true, consent: true });
     ok('勾同意后开启', ch1.body && ch1.body.code === 0, ch1.body);
+
+    const probeOn = await udpProbe(udpPort, 'PJ?1', 1500);
+    ok('通道开启后能发现本机',
+      probeOn.got && probeOn.json && probeOn.json.app === 'pregnancyjournal', probeOn);
+    ok('发现响应里没有秘密（无 token / sign_key）',
+      probeOn.got && probeOn.json && !/token|sign_key|sk_|pj_/i.test(probeOn.raw), probeOn.raw);
+    ok('发现响应带设备端口',
+      probeOn.got && probeOn.json && probeOn.json.device_port === port, probeOn.got && probeOn.json);
+
+    const probeJunk = await udpProbe(udpPort, 'hello', 500);
+    ok('不含 PJ 的探测包不回（不做通用信息透露）', probeJunk.got === false, probeJunk);
+
+    // ---------- 地址清单：服务端主动告诉客户端"现在连哪个" ----------
+    const chState = await gw(BASE, 'GET', '/api/v1/devices/channel');
+    ok('通道状态里带地址清单',
+      chState.body && chState.body.data.addresses && Array.isArray(chState.body.data.addresses.lan)
+        && Array.isArray(chState.body.data.addresses.tailnet), chState.body && chState.body.data.addresses);
+    ok('通道状态里带发现端口',
+      chState.body && chState.body.data.discover && chState.body.data.discover.listening === true,
+      chState.body && chState.body.data.discover);
+
+    // ---------- 关掉之后网络里不该还有人应答 ----------
+    // 这条比"能发现"更重要：开关默认关，关着的时候不该有任何人能探到这台 NAS
+    const chOff = await gw(BASE, 'POST', '/api/v1/devices/channel', { enabled: false });
+    ok('能关闭通道', chOff.body && chOff.body.code === 0, chOff.body);
+    const probeOff = await udpProbe(udpPort, 'PJ?1', 800);
+    ok('通道关闭后 UDP 发现不再回包', probeOff.got === false, probeOff);
+
+    // 后面的用例还要用设备端口，重新开回来
+    const chAgain = await gw(BASE, 'POST', '/api/v1/devices/channel', { enabled: true, consent: true });
+    ok('能重新开启通道', chAgain.body && chAgain.body.code === 0, chAgain.body);
 
     // ---------- 配对 ----------
     const codeRes = await gw(BASE, 'POST', '/api/v1/devices/pair-code', {});
@@ -272,6 +359,18 @@ async function waitUp(base) {
 
     signKey = paired.body && paired.body.data && paired.body.data.sign_key;
     ok('配对同时下发签名密钥', !!signKey && String(signKey).startsWith('sk_'), paired.body && paired.body.data && { keys: Object.keys(paired.body.data) });
+
+    // 配对时顺带下发"现在能连哪些地址"：手机换了网络不用重新配对
+    const srvInfo = paired.body && paired.body.data && paired.body.data.server;
+    ok('配对响应带地址清单', !!srvInfo && Array.isArray(srvInfo.lan) && Array.isArray(srvInfo.tailnet)
+      && srvInfo.device_port === port, srvInfo);
+
+    // 每次同步也能取回最新地址（DHCP 换了 IP 之后靠这个自愈）
+    const stEndpoints = await dev(port, 'GET', '/sync/state', null, token);
+    ok('同步状态里带最新地址',
+      stEndpoints.body && stEndpoints.body.data.endpoints && Array.isArray(stEndpoints.body.data.endpoints.lan)
+        && stEndpoints.body.data.endpoints.device_port === port,
+      stEndpoints.body && stEndpoints.body.data && stEndpoints.body.data.endpoints);
 
     const badToken = await dev(port, 'GET', '/sync/state', null, 'pj_ffffffffffffffffffffffffffffffffffffffffffffffff');
     ok('伪造令牌 401', badToken.status === 401, badToken.status);

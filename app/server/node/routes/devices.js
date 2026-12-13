@@ -146,11 +146,27 @@ router.post('/devices/pair', pairRateLimit, (req, res) => {
       return res.json({ code: 1002, data: null, message: '配对码无效或已过期，请在网页端重新生成' });
     }
     const dev = deviceAuth.createDevice({ name, ip: req.ip, createdBy: 'pair' });
+    // 顺带告诉客户端「本机现在还有哪些地址可连」（2026-12-13）。
+    // 为什么在配对响应里给：手机配对时填的可能是一个局域网 IP，回到家/出门后这个地址
+    // 会变（DHCP、换 Wi-Fi、走 Tailscale）。客户端拿到这一份清单，就能在家里走 lan、
+    // 出门走 tailnet，不用让用户去路由器后台找地址。
+    const baseUrls = require('../services/lan-info').urls(config.DEVICE_PORT);
     res.json({
       code: 0,
       // token 与 sign_key 都只在这里出现一次：服务端只存 token 的 sha256，
       // 丢了只能重新配对 —— 这是有意的，别为了"方便找回"存明文。
-      data: { device_id: dev.id, name: dev.name, token: dev.token, sign_key: dev.signKey },
+      data: {
+        device_id: dev.id,
+        name: dev.name,
+        token: dev.token,
+        sign_key: dev.signKey,
+        server: {
+          device_port: config.DEVICE_PORT,
+          discover_port: config.DISCOVER_PORT,
+          lan: baseUrls.lan,
+          tailnet: baseUrls.tailnet,
+        },
+      },
       message: 'success',
     });
   } catch (e) {

@@ -102,6 +102,21 @@
       <div class="row">
         <button class="danger" id="btnOff">关闭通道</button>
       </div>
+      <div id="addrBox" style="display:none">
+        <div class="hint" style="margin-top:14px">
+          手机和这台 NAS 在<b>同一个 Wi-Fi</b> 时，可以直接用下面这行地址（最快、不出局域网）：
+        </div>
+        <div id="addrLan" class="code" style="font-size:16px;letter-spacing:0"></div>
+        <div id="addrTail" class="hint" style="display:none">
+          出门在外（已装 Tailscale 并登进同一网络）时用：
+          <span id="addrTailText"></span>
+        </div>
+        <div class="hint" style="margin-top:8px">
+          也可以完全<b>不填地址</b>：App 首次启动页点「自动发现」，会在同一 Wi-Fi 内广播寻找本机
+          （UDP <span id="discText">7802</span>，只回内网来源，不含任何密钥）。<br />
+          地址会随路由器分配而变，变了不用重新配对 —— App 每次同步都会从服务端取回最新地址清单。
+        </div>
+      </div>
     </div>
 
     <div class="msg" id="chMsg"></div>
@@ -228,6 +243,24 @@
     $('allowPublic').checked = !!st.allow_public;
     $('consent').checked = false;
     $('btnOn').disabled = true;
+
+    // 地址清单：手机端不用去路由器后台找 IP。取不到就整块不显示（不影响配对）
+    var addr = st.addresses || {};
+    var lanList = addr.lan || [];
+    var tailList = addr.tailnet || [];
+    if (st.enabled && st.listening && (lanList.length || tailList.length)) {
+      $('addrBox').style.display = '';
+      $('addrLan').textContent = lanList.length ? lanList[0] : '（未检测到局域网地址，可能不在 Wi-Fi 上）';
+      if (tailList.length) {
+        $('addrTail').style.display = '';
+        $('addrTailText').textContent = tailList[0];
+      } else {
+        $('addrTail').style.display = 'none';
+      }
+      if (st.discover && st.discover.port) $('discText').textContent = st.discover.port;
+    } else {
+      $('addrBox').style.display = 'none';
+    }
 
     // 通道关着的时候，配对区不可用（服务端也会拒绝，这里只是别让人白点）
     $('pairCard').className = 'card' + (channelOn ? '' : ' off');

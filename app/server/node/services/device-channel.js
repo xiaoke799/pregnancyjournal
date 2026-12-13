@@ -23,6 +23,11 @@
 const config = require('../config');
 const db = require('../db');
 const log = require('../logger');
+// 局域网自动发现（UDP）与「本机现在有哪些地址」：两者都比端口更"顺手好用"，
+// 失败不影响主通道（见各自文件头）。require 放在这里不会形成循环 ——
+// lan-discovery 内部是惰性 require 回本模块的。
+const lanDiscovery = require('./lan-discovery');
+const lanInfo = require('./lan-info');
 
 const KEY = 'device_channel';
 // 协议版本：改协议文案必须同时改这里，老用户会被要求重新同意（否则等于默认同意新条款）
@@ -66,6 +71,9 @@ function checkSource(ip) {
   const s = _normIp(ip);
   if (!s) return { allowed: false, reason: 'unknown' };
   if (s === '::1' || s === 'localhost') return { allowed: true, reason: 'loopback' };
+  // 127/8 也是本机（UDP 发现的自测、本机 App 调试都会从这里来）。
+  // 以前只认 ::1，导致 127.0.0.1 被判成 public-v4 —— 本机访问自己反而被拒。
+  if (/^127\./.test(s)) return { allowed: true, reason: 'loopback' };
   if (_isPrivateV4(s)) return { allowed: true, reason: 'private' };
   if (s.includes(':')) {
     const low = s.toLowerCase();
@@ -191,6 +199,8 @@ function startListener() {
       _state.lastError = null;
       const st = readSetting();
       log.startup('手机客户端通道已开启', { port, allow_public: st.allow_public });
+      // 端口起来之后再开发现：反过来的话，手机上可能先发现一个还没在听的端口
+      lanDiscovery.start();
     });
     return { ok: true, port };
   } catch (e) {
@@ -201,6 +211,8 @@ function startListener() {
 }
 
 function stopListener() {
+  // 发现先关：端口关了还回包，客户端会拿到一个连不上的地址
+  lanDiscovery.stop();
   if (!_srv) return;
   try {
     _srv.close(() => log.startup('手机客户端通道已关闭'));
@@ -233,10 +245,16 @@ function status() {
     const row = db.queryOne('SELECT COUNT(*) AS n FROM device WHERE revoked_at IS NULL');
     deviceCount = row ? Number(row.n) || 0 : 0;
   } catch (e) { /* 表还没建好时按 0 显示 */ }
+  const urls = lanInfo.urls(config.DEVICE_PORT);
   return {
     enabled: st.enabled,
     listening: !!_srv,
     port: config.DEVICE_PORT,
+    // 本机现在可直连的地址：手机在同一 Wi-Fi 时用 lan 那一组，在外面用 tailnet。
+    // 网页端「手机客户端」页把这几行显示出来，用户就知道配对页该填哪个。
+    addresses: urls,
+    // 局域网自动发现（UDP）：手机在同一 Wi-Fi 下可以不用输地址，直接扫到本机
+    discover: Object.assign({ port: config.DISCOVER_PORT }, lanDiscovery.status()),
     consent_at: st.consent_at,
     consent_version: st.consent_version,
     consent_required_version: CONSENT_VERSION,
