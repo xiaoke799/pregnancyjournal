@@ -413,6 +413,18 @@
         </div>
       </div>
 
+      <!-- 手机客户端：只是一个入口，真正的开关在 pair.html 上（要勾同意才会开端口） -->
+      <div class="section">
+        <h3>手机客户端</h3>
+        <div class="setting-item" style="flex-wrap: wrap; gap: 10px;">
+          <n-button type="primary" @click="openPairPage">配对手机 App</n-button>
+        </div>
+        <div class="setting-hint">
+          给安卓 / iOS App 用的通道<b>默认关闭</b>：在配对页读完说明、勾选同意后才会开启，用毕可随时关闭。<br />
+          只在飞牛桌面里用网页版的话完全不需要它；配对码 5 分钟有效、只能用一次。
+        </div>
+      </div>
+
       <!-- 推送渠道：企业微信 / 飞书（结构一致，共用一套模板） -->
       <div v-for="ch in pushChannelMeta" :key="ch.key" class="section wecom-section">
         <h3>{{ ch.name }}推送</h3>
@@ -1351,6 +1363,12 @@ async function exportViaDownload(opts: {
   } catch (e: any) {
     message.error('导出失败: ' + (e?.message || ''))
   }
+}
+
+// 配对页是随包的独立静态页（app/ui/pair.html），不经过 SPA 路由；
+// 用相对路径，网关前缀 /app/pregnancyjournal 会自动带上。
+function openPairPage() {
+  window.open('pair.html', '_blank', 'noopener')
 }
 
 async function handleExportCsv() {

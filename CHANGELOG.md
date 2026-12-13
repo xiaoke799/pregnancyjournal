@@ -18,6 +18,13 @@
 - **接口**：`GET /api/v1/devices`、`POST /api/v1/devices/pair-code`、`POST /api/v1/devices/pair`、
   `DELETE /api/v1/devices/:id`。
 
+- **开关默认关闭**：通道不再是"有端口就监听"。开关状态存在 `app_config.device_channel`
+  （`{enabled, consent_at, consent_version, by}`），**没有记录 = 关闭 = 端口不绑定**；
+  在「手机客户端」页必须勾选同意才能开启（服务端也校验 `consent:true`，缺失返回 1003），
+  首次开启记录同意时间与协议版本（`2026-12-13-v1`）。关闭立即 `server.close()`，
+  已配对设备令牌保留，重新开启后继续可用。fail-closed：读配置失败、协议版本不符都不开。
+- **接口**：`GET/POST /api/v1/devices/channel`（仅网关侧可改开关，设备端口无权修改）。
+
 ### 安全 / Security
 
 - 独立端口**删除一切 `X-Trim-*` 头**：该端口前面没有可信代理，认这些头等于允许自封管理员。
