@@ -1,6 +1,6 @@
 {
   "srcHash": "6ee08d46a45a958aec93a4dc205ec7dc0668fffbd833f00b5fc8c267ac3e71ca",
   "files": 77,
-  "builtAt": "2026-12-13T05:46:39.722Z",
+  "builtAt": "2026-12-13T10:36:54.453Z",
   "note": "由 tools/build/src_hash.js 在 npm run build 末尾写入；判据优先比哈希，mtime 只做回退"
 }
