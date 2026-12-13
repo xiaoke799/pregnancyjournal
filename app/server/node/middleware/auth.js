@@ -74,6 +74,7 @@ function authMiddleware(req, res, next) {
     }
     const token = extractDeviceToken(req);
     if (!token) {
+      try { require('../services/device-guard').fail(req.ip, 'missing-token'); } catch (e) { /* 限流不可用不影响返回 401 */ }
       return res.status(401).json({
         code: 401,
         data: null,
@@ -88,6 +89,8 @@ function authMiddleware(req, res, next) {
       return res.status(503).json({ code: 503, data: null, message: '服务尚未就绪，请稍后重试' });
     }
     if (!dev) {
+      // 计数但不区分"没这个令牌"和"已撤销"：对外一个口径，对内只用来限流
+      try { require('../services/device-guard').fail(req.ip, 'bad-token'); } catch (e) { /* ignore */ }
       return res.status(401).json({
         code: 401,
         data: null,
@@ -98,8 +101,13 @@ function authMiddleware(req, res, next) {
     // 明文端口上这两件事必须分开做 —— 只验令牌，同网段抓到包的人可以改请求体、可以重放。
     const sig = require('../services/device-sign').verifyRequest(req, dev);
     if (!sig.ok) {
+      // 签名失败是最常见的"设备那头出问题"：时钟漂移、sign_key 丢了、重放。
+      // 也要计数 —— 每一条都过一次 HMAC + nonce 落盘，狂刷能把盘写满。
+      try { require('../services/device-guard').fail(req.ip, 'bad-sign'); } catch (e) { /* ignore */ }
       return res.status(401).json({ code: 401, data: null, message: sig.message || '请求校验失败' });
     }
+    // 认证通了就把这个 IP 的失败计数清零：正常设备偶尔超时一次，不该越攒越多。
+    try { require('../services/device-guard').succeed(req.ip); } catch (e) { /* ignore */ }
     req.state = {
       user_id: `device:${dev.id}`,
       // 固定 false：设备端不参与任何管理员操作，见上面第 3 条

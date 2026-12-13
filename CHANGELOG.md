@@ -124,6 +124,41 @@
   跨站一律 403 —— 否则别的网页一段 fetch 就能替你开端口、签配对码。设备端口不受影响。
 - 设备端口响应头：`X-Content-Type-Options: nosniff` + `Cache-Control: no-store`。
 
+**失败限流与临时封禁（`services/device-guard.js`）**
+
+- 同一个来源 IP，5 分钟内累计 8 次认证类失败（缺令牌 / 令牌无效 / 签名不对 / 配对码不对）
+  ⇒ 封 15 分钟，期间**连正确令牌也返回 429**（带 `Retry-After` 与 `data.retry_after_s`）。
+  这是 IP 级闸门，不区分对错 —— 不这么做就挡不住"换着码试"的脚本，而每次试错都要过一次
+  HMAC 校验 + 一次 nonce 落盘，狂刷能把盘写满。
+- 认证成功一次即清零该 IP 的计数：正常手机偶尔超时、切网抖一下，不该越攒越靠近封禁。
+- 判定放在**进 express 之前**（`device-channel._handler`）：被封的请求不解析 body、不写业务日志。
+- 只记内存、最多跟踪 500 个 IP（淘汰最久没动静的），重启即清空 —— 它是降噪，不是处罚。
+- 状态页 `/devices/channel` 的 `guard` 字段给出 `blocked_now` / `failing_now` / `blocked_total`
+  与最近 3 条被封来源，能直接回答"现在是不是有人在试"。
+
+**设备动作审计（`services/device-audit.js`）**
+
+- `<DATA_DIR>/audit-device.log`，JSONL、`0600`、超 2MB 轮转 `.1`。记录：`pair`、`pair_fail`、
+  `upload`、`revoke`、`revoke_all`、`channel_on`、`channel_off`、`allow_public`、`guard_block`。
+- **只记元数据**：设备名、设备 id、来源 IP、字节数、谁点的开关。令牌 / `sign_key` / 配对码
+  一律不写（写入前按键名过滤，`token|sign_key|secret|password|code$` 全部丢弃）——
+  日志是给人看的，泄露一次就是永久泄露，套件里有断言盯着这一点。
+- 目的很具体：手机丢了要知道"什么时候撤的、撤了哪台"；通道被谁打开过、有没有开过
+  「允许公网来源」；配对码有没有被人试。
+
+### 客户端 / Client（Android）
+
+- `device_token` / `device_sign_key` / 组网 auth key 改为 **AndroidKeyStore（AES-256-GCM，
+  密钥不可导出）加密后落盘**，格式 `k1:<iv>:<密文>`。`allowBackup=false` 之外再加一层：
+  拿到 `pj_prefs.xml` 也解不开，备份恢复到别的手机也解不开（视为未配对，重新配一次即可）。
+- 老版本的明文**首次读取时自动迁移**成密文；解不出来（Keystore key 失效、文件被改）时
+  **清掉那一条并按未配对处理**，绝不退化成"把密文当令牌用"或"继续存明文"。
+- 地址输入**全角折半角**：中文输入法会把 `.` 打成 `。`、`:` 打成 `：`、数字打成全角，
+  界面上看起来一模一样却永远连不上（真机复现过 `192。168。1。9：7801`）。
+  配对码同理，`Char.isDigit()` 认全角数字但服务端不认，现在先折半角再筛数字。
+- 地址非法时给一句人话（"只要填 `192.168.1.9:7801` 这样的一个地址"），
+  不再把 `NumberFormatException` 的原文（`For input string: "7801http:"`）甩到界面上。
+
 ### 文档 / Docs
 
 - `docs/mobile-sync-protocol.md`：链路选择、传输安全边界、op 结构（含删除）、冲突语义、
@@ -131,6 +166,8 @@
   以及明确列出的"还没做"（应用层 HMAC、照片分块、checklist_item、字段级手工合并）。
   第七节补分块上传/断点续传，第一节补「地址从哪来」「局域网自动发现」与
   「什么时候走局域网（客户端策略）」（含伪应答与 AP 隔离的残留风险）。
+  安全边界一节补失败限流（429 语义、客户端该怎么退避）、审计日志的位置与内容，
+  以及客户端凭据"加密存储 + 备份不带"的要求。
 
 ---
 ## [Unreleased]

@@ -93,6 +93,15 @@ router.put('/uploads/:id', deviceOnly, (req, res) => {
 router.post('/uploads/:id/complete', deviceOnly, async (req, res) => {
   try {
     const out = await chunked.complete(req.params.id, req.state.device_id);
+    // 审计：这张（敏感）照片是谁传的、多大。只记元数据，不记文件名之外的任何内容。
+    try {
+      require('../services/device-audit').record('upload', {
+        device_id: req.state.device_id,
+        bytes: out && (out.size || out.bytes || out.total_bytes),
+        upload_id: req.params.id,
+        ip: req.ip,
+      });
+    } catch (e) { /* ignore */ }
     res.json({ code: 0, data: out, message: 'success' });
   } catch (e) {
     logger.warn('上传', `分块收尾失败: ${e.message}`);

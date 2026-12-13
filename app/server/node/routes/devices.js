@@ -142,10 +142,16 @@ router.post('/devices/pair', pairRateLimit, (req, res) => {
     }
     const r = deviceAuth.consumePairCode(code);
     if (!r.ok) {
+      // 配对码错了也计入失败限流：6 位只有 100 万种，靠"每码 5 次"挡不住换着码试，
+      // 要有一条按来源封的口子（见 services/device-guard.js）。
+      try { require('../services/device-guard').fail(req.ip, 'pair-code'); } catch (e) { /* ignore */ }
+      try { require('../services/device-audit').record('pair_fail', { ip: req.ip, name }); } catch (e) { /* ignore */ }
       // 不区分「不存在」和「已过期」：少给攻击者一个可用来判断码是否有效的信号
       return res.json({ code: 1002, data: null, message: '配对码无效或已过期，请在网页端重新生成' });
     }
     const dev = deviceAuth.createDevice({ name, ip: req.ip, createdBy: 'pair' });
+    // 审计：谁在什么时候配了一台设备（只记名字与来源，不记 token / sign_key）
+    try { require('../services/device-audit').record('pair', { ip: req.ip, device: dev.name, device_id: dev.id }); } catch (e) { /* ignore */ }
     // 顺带告诉客户端「本机现在还有哪些地址可连」（2026-12-13）。
     // 为什么在配对响应里给：手机配对时填的可能是一个局域网 IP，回到家/出门后这个地址
     // 会变（DHCP、换 Wi-Fi、走 Tailscale）。客户端拿到这一份清单，就能在家里走 lan、
@@ -189,6 +195,7 @@ router.post('/devices/pair', pairRateLimit, (req, res) => {
 router.post('/devices/revoke-all', requireBrowserUser, guardSameSite, (req, res) => {
   try {
     const n = deviceAuth.revokeAll();
+    try { require('../services/device-audit').record('revoke_all', { by: (req.state || {}).username || '', revoked: n }); } catch (e) { /* ignore */ }
     res.json({ code: 0, data: { revoked: n }, message: 'success' });
   } catch (e) {
     res.json({ code: 1001, data: null, message: e.message });
@@ -205,6 +212,15 @@ router.delete('/devices/:id', guardSameSite, (req, res) => {
   try {
     const ok = deviceAuth.revokeDevice(req.params.id);
     if (!ok) return res.json({ code: 1001, data: null, message: '设备不存在' });
+    // 撤销是最该留痕的一步：手机丢了、令牌泄露，事后要能查到"什么时候撤的、谁撤的"
+    try {
+      require('../services/device-audit').record('revoke', {
+        device_id: req.params.id,
+        by: (req.state || {}).username || '',
+        self: isSelf,
+        ip: req.ip,
+      });
+    } catch (e) { /* ignore */ }
     res.json({ code: 0, data: { revoked: true }, message: 'success' });
   } catch (e) {
     res.json({ code: 1001, data: null, message: e.message });
@@ -251,15 +267,19 @@ router.post('/devices/channel', requireBrowserUser, guardSameSite, (req, res) =>
           message: r.reason === 'no-port' ? '未配置端口，无法开启' : '开启失败：端口可能已被占用，请查看应用日志',
         });
       }
+      try { require('../services/device-audit').record('channel_on', { by, allow_public: body.allow_public === true, ip: req.ip }); } catch (e) { /* ignore */ }
       return res.json({ code: 0, data: r.status, message: 'success' });
     }
 
     if (body.allow_public !== undefined) {
       const r = deviceChannel.setAllowPublic(body.allow_public === true, { by });
+      // 「允许公网来源」是最该留痕的一步：它把来源白名单关掉了
+      try { require('../services/device-audit').record('allow_public', { by, value: body.allow_public === true, ip: req.ip }); } catch (e) { /* ignore */ }
       return res.json({ code: 0, data: r.status, message: 'success' });
     }
 
     const r = deviceChannel.disable({ by });
+    try { require('../services/device-audit').record('channel_off', { by, ip: req.ip }); } catch (e) { /* ignore */ }
     res.json({ code: 0, data: r.status, message: 'success' });
   } catch (e) {
     res.json({ code: 1001, data: null, message: e.message });

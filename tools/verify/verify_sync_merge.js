@@ -155,7 +155,10 @@ const dev = (port, method, p, body, token, opts) => {
     headers['x-pj-nonce'] = s.nonce;
     headers['x-pj-sign'] = s.sign;
   }
-  return httpReq({ host: '127.0.0.1', port, path: fullPath, method, headers }, body);
+  // opts.host：失败限流是按来源 IP 记的，测封禁时要换一个 127/8 里的地址，
+  // 别把主流程那条 127.0.0.1 一起封掉（Windows 上 127.0.0.0/8 全在 loopback）。
+  const host = (opts && opts.host) || '127.0.0.1';
+  return httpReq({ host, port, path: fullPath, method, headers }, body);
 };
 
 /** 分块上传：发一块原始字节（PUT /uploads/:id?offset=N，content-type: application/octet-stream） */
@@ -374,6 +377,15 @@ async function waitUp(base) {
     const codeRes = await gw(BASE, 'POST', '/api/v1/devices/pair-code', {});
     const pairCode = codeRes.body && codeRes.body.data && codeRes.body.data.code;
     ok('能签发一次性配对码', !!pairCode, codeRes.body);
+
+    // 错的配对码：只报"无效或已过期"，不区分"码不存在"和"码已用过"
+    const wrongCode = pairCode === '000000' ? '000001' : '000000';
+    const wrongPair = await dev(port, 'POST', '/devices/pair', { code: wrongCode, name: '猜码的' });
+    ok('配对码不对 → 1002', wrongPair.body && wrongPair.body.code === 1002, wrongPair.body);
+    ok('配对码不对时口径统一（不透露码是否真的存在）',
+      /无效或已过期/.test(String((wrongPair.body || {}).message || ''))
+      && !/不存在/.test(String((wrongPair.body || {}).message || '')),
+      wrongPair.body && wrongPair.body.message);
 
     const paired = await dev(port, 'POST', '/devices/pair', { code: pairCode, name: '回归测试机' });
     const token = paired.body && paired.body.data && paired.body.data.token;
@@ -819,6 +831,85 @@ async function waitUp(base) {
     // 重启后签名密钥、令牌都还在（备份里带 sign_key 的理由）：新 nonce 照常能用
     const afterRestart = await dev(port, 'GET', '/sync/state', null, token);
     ok('重启后新请求照常通过', afterRestart.status === 200, afterRestart.status);
+
+    // ---------- 失败限流（按来源 IP 封 15 分钟） ----------
+    // 放在最后：这一步会把一个来源 IP 封掉，前面的用例都还得能通。
+    // 为什么不用 127.0.0.2 当"另一个来源"：Windows 的 loopback 会把所有 127/8 都报成
+    // 127.0.0.1（实测），两边共用一个计数就测不出「互不牵连」。
+    // 改成连本机的局域网地址：那样 socket 的来源地址就是 192.168.x.x，是真正不同的 key。
+    const selfLan = (() => {
+      for (const list of Object.values(os.networkInterfaces())) {
+        for (const a of list || []) {
+          if (a.family === 'IPv4' && !a.internal) return a.address;
+        }
+      }
+      return null;
+    })();
+    const ATTACKER = selfLan || '127.0.0.1';
+    const VICTIM = selfLan ? '127.0.0.1' : null;
+    const codes = [];
+    for (let i = 0; i < 8; i++) {
+      const r = await dev(port, 'GET', '/sync/state', null, 'pj_' + 'a'.repeat(48), { host: ATTACKER });
+      codes.push(r.status);
+    }
+    ok('伪造令牌先一律 401（8 次）', codes.every((c) => c === 401), { host: ATTACKER, codes });
+
+    const blocked = await dev(port, 'GET', '/sync/state', null, 'pj_' + 'a'.repeat(48), { host: ATTACKER });
+    ok('8 次失败后该来源被封 → 429', blocked.status === 429,
+      { status: blocked.status, body: blocked.body });
+    ok('429 带 retry_after 提示', !!(blocked.body && blocked.body.data && blocked.body.data.retry_after_s > 0),
+      blocked.body && blocked.body.data);
+
+    // 封禁是 IP 级的：这时**正确令牌**从被封来源来也得吃 429（否则等于没封）
+    const goodButBlocked = await dev(port, 'GET', '/sync/state', null, token, { host: ATTACKER });
+    ok('封禁期内正确令牌也进不来（IP 级闸门）', goodButBlocked.status === 429, goodButBlocked.status);
+
+    if (VICTIM) {
+      // 别的来源完全不受影响 —— 封禁不能变成"一个人试错，全家断网"
+      const otherIp = await dev(port, 'GET', '/sync/state', null, token, { host: VICTIM });
+      ok('别的来源不受牵连', otherIp.status === 200, otherIp.status);
+
+      // 正常请求成功会清掉失败计数：抖一下不该被越攒越多
+      const threeFails = [];
+      for (let i = 0; i < 3; i++) {
+        const r = await dev(port, 'GET', '/sync/state', null, 'pj_' + 'b'.repeat(48), { host: VICTIM });
+        threeFails.push(r.status);
+      }
+      await dev(port, 'GET', '/sync/state', null, token, { host: VICTIM });
+      for (let i = 0; i < 5; i++) {
+        await dev(port, 'GET', '/sync/state', null, 'pj_' + 'b'.repeat(48), { host: VICTIM });
+      }
+      const stillOk = await dev(port, 'GET', '/sync/state', null, token, { host: VICTIM });
+      ok('中途成功过就重新计数（不会攒到封禁）', threeFails.every((c) => c === 401) && stillOk.status === 200,
+        { fails: threeFails, after: stillOk.status });
+    } else {
+      lines.push('  - 跳过「别的来源不受牵连」：本机没有非回环网卡可用（Not run）');
+    }
+
+    // 网页端能看到限流现场，但看不到完整 IP 列表
+    const chGuard = await gw(BASE, 'GET', '/api/v1/devices/channel');
+    const g = chGuard.body && chGuard.body.data && chGuard.body.data.guard;
+    ok('通道状态里带限流摘要', !!g && g.blocked_total >= 1 && g.blocked_now >= 1, g);
+    ok('限流摘要最多只露 3 条来源', !!g && Array.isArray(g.recent_blocks) && g.recent_blocks.length <= 3, g && g.recent_blocks);
+
+    // ---------- 审计日志 ----------
+    const auditPath = path.join(DATA_DIR, 'audit-device.log');
+    ok('审计日志已落盘', fs.existsSync(auditPath), auditPath);
+    let auditRaw = '';
+    try { auditRaw = fs.readFileSync(auditPath, 'utf8'); } catch (e) { /* ignore */ }
+    const auditLines = auditRaw.split('\n').filter(Boolean).map((l) => {
+      try { return JSON.parse(l); } catch (e) { return null; }
+    }).filter(Boolean);
+    const actions = auditLines.map((x) => x.action);
+    ok('审计记下了配对成功', actions.includes('pair'), actions);
+    ok('审计记下了配对失败', actions.includes('pair_fail'), actions);
+    ok('审计记下了上传完成', actions.includes('upload'), actions);
+    ok('审计记下了开通道', actions.includes('channel_on'), actions);
+    ok('审计记下了封禁', actions.includes('guard_block'), actions);
+    // 审计里绝不能出现凭据本身：日志是给人看的，泄露一次就永久泄露
+    ok('审计不含令牌明文', !auditRaw.includes(String(token)), null);
+    ok('审计不含签名密钥明文', !auditRaw.includes(String(signKey)), null);
+    ok('审计不含配对码', !auditRaw.includes(String(pairCode)), null);
   } catch (e) {
     fail++;
     lines.push('  ✘ 异常: ' + e.message);

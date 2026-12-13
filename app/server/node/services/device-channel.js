@@ -28,6 +28,9 @@ const log = require('../logger');
 // lan-discovery 内部是惰性 require 回本模块的。
 const lanDiscovery = require('./lan-discovery');
 const lanInfo = require('./lan-info');
+// 失败限流：认证类失败（缺令牌/令牌无效/签名不对/配对码不对）累计到阈值就临时封这个 IP。
+// 判定放在进 express 之前 —— 被封的请求不该走到路由、不该解析 body、不该写业务日志。
+const deviceGuard = require('./device-guard');
 
 const KEY = 'device_channel';
 // 协议版本：改协议文案必须同时改这里，老用户会被要求重新同意（否则等于默认同意新条款）
@@ -149,10 +152,11 @@ function _handler(req, res) {
 
   // 来源闸门：在进 express 之前判，省掉整条中间件链的开销，也让"被挡"这件事只有一处
   const st = readSetting();
+  const srcIp = (req.socket && req.socket.remoteAddress) || '';
   if (!st.allow_public) {
-    const src = checkSource(req.socket && req.socket.remoteAddress);
+    const src = checkSource(srcIp);
     if (!src.allowed) {
-      _noteBlocked((req.socket && req.socket.remoteAddress) || '');
+      _noteBlocked(srcIp);
       res.statusCode = 403;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       return res.end(JSON.stringify({
@@ -161,6 +165,23 @@ function _handler(req, res) {
         message: '该通道只接受内网或组网（Tailscale 等）来源；如确需公网访问，请在网页端开启「允许公网来源」',
       }));
     }
+  }
+
+  // 失败限流：同一个来源反复认证失败（旧令牌、扫 `pj_`、刷配对码、时钟不对导致签名永远超时）
+  // ⇒ 封 15 分钟。放在来源闸门之后：被封的一般是内网来源，公网来源上面已经 403 了。
+  // 注意它**不区分对错**：封禁期内即便带上正确令牌也返回 429 —— IP 级闸门才挡得住放大器。
+  const remainMs = deviceGuard.blockedRemain(srcIp);
+  if (remainMs > 0) {
+    const retryS = Math.ceil(remainMs / 1000);
+    res.statusCode = 429;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Retry-After', String(retryS));
+    res.setHeader('Cache-Control', 'no-store');
+    return res.end(JSON.stringify({
+      code: 429,
+      data: { retry_after_s: retryS },
+      message: `来源认证失败次数过多，已临时限制；${Math.ceil(retryS / 60)} 分钟后再试`,
+    }));
   }
 
   const url = req.url || '/';
@@ -266,6 +287,8 @@ function status() {
     last_blocked_ip: _state.lastBlockedIp,
     last_blocked_at: _state.lastBlockedAt,
     last_error: _state.lastError,
+    // 失败限流的现场：网页端据此显示"最近有人在试"
+    guard: deviceGuard.stats(),
   };
 }
 
