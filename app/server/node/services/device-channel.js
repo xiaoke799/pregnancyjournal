@@ -7,14 +7,17 @@
  * 所以默认必须是**关**的，只有用户明确同意后才监听，而且同意这件事要留痕。
  *
  * 【状态存在哪】
- * app_config 的 `device_channel` 一行（JSON）：enabled / consent_at / consent_version / by。
+ * app_config 的 `device_channel` 一行（JSON）：
+ * enabled / consent_at / consent_version / enabled_at / allow_public / by。
  * 为什么不用环境变量：开关要能在网页上随时改、改完立刻生效，而环境变量在启动时就固定了。
  *
- * 【fail-closed 的三条】
+ * 【fail-closed 的四条】
  *   ① 没有 consent_version 或版本不匹配 ⇒ 即使 enabled=true 也不监听（协议改过要重新同意）；
  *   ② 端口被别人占用 ⇒ 只记 lastError，不影响主服务；
  *   ③ 关闭开关 ⇒ 立刻 close()，不等重启；已签发的令牌保留（重新开启后继续有效），
- *      要作废请到配对页逐台撤销。
+ *      要作废请到配对页逐台撤销或「撤销全部」；
+ *   ④ **来源不在内网/组网网段 ⇒ 直接 403，不进 express**（见 isAllowedSource）。
+ *      这一条是防"哪天路由器把 7801 映射出去了"——那时端口虽开，公网来源仍然进不来。
  */
 
 const config = require('../config');
@@ -27,23 +30,85 @@ const CONSENT_VERSION = '2026-12-13-v1';
 
 let _srv = null;
 let _app = null;
-const _state = { lastError: null };
+const _state = { lastError: null, blocked: 0, lastBlockedIp: '', lastBlockedAt: null };
 
+// ============ 来源判定 ============
+// 只接受「本机 / 局域网 / 组网（Tailscale 等 CGNAT 与 ULA）」来源。
+// 这些网段覆盖了正常用法：手机在家连 Wi-Fi、在外面连 Tailscale，
+// 都不需要把端口开到公网；反过来，任何公网扫描都会在进 express 之前被挡掉。
+function _normIp(ip) {
+  let s = String(ip || '').trim();
+  if (s.startsWith('::ffff:')) s = s.slice(7); // IPv4-mapped IPv6
+  const zone = s.indexOf('%');
+  if (zone > 0) s = s.slice(0, zone);          // fe80::1%eth0
+  return s;
+}
+
+function _isPrivateV4(s) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+  if (!m) return false;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  if (m.slice(1).some((x) => Number(x) > 255)) return false;
+  if (a === 10) return true;                       // 10.0.0.0/8
+  if (a === 127) return true;                      // 本机
+  if (a === 192 && b === 168) return true;         // 192.168.0.0/16
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+  if (a === 169 && b === 254) return true;         // link-local
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10（Tailscale / CGNAT）
+  return false;
+}
+
+/**
+ * @returns {{ allowed: boolean, reason: string }}
+ * 只做"来源是否属于内网/组网"的判断，不做身份判断（身份在 middleware/auth.js）。
+ */
+function checkSource(ip) {
+  const s = _normIp(ip);
+  if (!s) return { allowed: false, reason: 'unknown' };
+  if (s === '::1' || s === 'localhost') return { allowed: true, reason: 'loopback' };
+  if (_isPrivateV4(s)) return { allowed: true, reason: 'private' };
+  if (s.includes(':')) {
+    const low = s.toLowerCase();
+    // fe80::/10 链路本地；fc00::/7 唯一本地地址（Tailscale 的 fd7a:115c:a1e0::/48 落在这里）
+    if (low.startsWith('fe8') || low.startsWith('fe9') || low.startsWith('fea') || low.startsWith('feb')) {
+      return { allowed: true, reason: 'link-local' };
+    }
+    if (low.startsWith('fc') || low.startsWith('fd')) return { allowed: true, reason: 'ula' };
+    return { allowed: false, reason: 'public-v6' };
+  }
+  return { allowed: false, reason: 'public-v4' };
+}
+
+function _noteBlocked(ip) {
+  _state.blocked += 1;
+  _state.lastBlockedIp = String(ip || '');
+  _state.lastBlockedAt = new Date().toISOString();
+  // 刷屏保护：只在第 1 次和每 50 次时落一条日志，别让扫描把 info.log 灌满
+  if (_state.blocked === 1 || _state.blocked % 50 === 0) {
+    log.warn('设备通道', `已拦截非内网来源访问（累计 ${_state.blocked} 次）`, { ip: _state.lastBlockedIp });
+  }
+}
+
+// ============ 开关读写 ============
 function readSetting() {
   try {
     const row = db.queryOne('SELECT value FROM app_config WHERE key = ?', [KEY]);
-    if (!row || !row.value) return { enabled: false, consent_at: null, consent_version: null };
+    if (!row || !row.value) {
+      return { enabled: false, consent_at: null, consent_version: null, enabled_at: null, allow_public: false };
+    }
     const o = JSON.parse(row.value);
     return {
       enabled: !!o.enabled,
       consent_at: o.consent_at || null,
       consent_version: o.consent_version || null,
+      enabled_at: o.enabled_at || null,
+      allow_public: !!o.allow_public,
       by: o.by || '',
     };
   } catch (e) {
     // 读坏了一律按「关」处理：读不出来不等于可以开
     log.warn('设备通道', `读取开关失败，按关闭处理: ${e.message}`);
-    return { enabled: false, consent_at: null, consent_version: null };
+    return { enabled: false, consent_at: null, consent_version: null, enabled_at: null, allow_public: false };
   }
 }
 
@@ -61,6 +126,7 @@ function writeSetting(obj) {
   }
 }
 
+// ============ 监听 ============
 /** 只服务 /api：静态页与 SPA 兜底在这个端口上不存在，缩小暴露面。 */
 function _handler(req, res) {
   req._deviceChannel = true;
@@ -70,11 +136,29 @@ function _handler(req, res) {
   delete req.headers['x-trim-userid'];
   delete req.headers['x-trim-isadmin'];
   delete req.headers['x-trim-username'];
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'no-store');
+
+  // 来源闸门：在进 express 之前判，省掉整条中间件链的开销，也让"被挡"这件事只有一处
+  const st = readSetting();
+  if (!st.allow_public) {
+    const src = checkSource(req.socket && req.socket.remoteAddress);
+    if (!src.allowed) {
+      _noteBlocked((req.socket && req.socket.remoteAddress) || '');
+      res.statusCode = 403;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      return res.end(JSON.stringify({
+        code: 403,
+        data: null,
+        message: '该通道只接受内网或组网（Tailscale 等）来源；如确需公网访问，请在网页端开启「允许公网来源」',
+      }));
+    }
+  }
+
   const url = req.url || '/';
   if (url !== '/api' && !url.startsWith('/api/') && !url.startsWith('/api?')) {
     res.statusCode = 404;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-store');
     return res.end(JSON.stringify({ code: 404, data: null, message: '该端口只提供 API' }));
   }
   return _app(req, res);
@@ -105,7 +189,8 @@ function startListener() {
     });
     _srv.listen(port, '0.0.0.0', () => {
       _state.lastError = null;
-      log.startup('手机客户端通道已开启', { port });
+      const st = readSetting();
+      log.startup('手机客户端通道已开启', { port, allow_public: st.allow_public });
     });
     return { ok: true, port };
   } catch (e) {
@@ -156,7 +241,12 @@ function status() {
     consent_version: st.consent_version,
     consent_required_version: CONSENT_VERSION,
     consent_ok: st.consent_version === CONSENT_VERSION,
+    enabled_at: st.enabled_at,
+    allow_public: st.allow_public,
     device_count: deviceCount,
+    blocked_count: _state.blocked,
+    last_blocked_ip: _state.lastBlockedIp,
+    last_blocked_at: _state.lastBlockedAt,
     last_error: _state.lastError,
   };
 }
@@ -165,16 +255,20 @@ function status() {
  * 开启。必须带 consent=true —— 这一条不是形式：页面上是个勾选框，
  * 服务端再判一次，避免有人用脚本把通道打开却没走同意流程。
  */
-function enable({ by, consent }) {
+function enable({ by, consent, allowPublic }) {
   if (!consent) return { ok: false, reason: 'no-consent' };
+  const prev = readSetting();
   writeSetting({
     enabled: true,
     consent_at: new Date().toISOString(),
     consent_version: CONSENT_VERSION,
+    // 开启时间用于页面显示"这次开了多久"；重复开启就等于续一次，便于看出没关过的通道
+    enabled_at: prev.enabled && prev.enabled_at ? prev.enabled_at : new Date().toISOString(),
+    allow_public: allowPublic === undefined ? prev.allow_public : !!allowPublic,
     by: by || '',
   });
   const r = startListener();
-  log.info('设备通道', '用户同意协议并开启通道', { by: by || '', ok: r.ok });
+  log.info('设备通道', '用户同意协议并开启通道', { by: by || '', ok: r.ok, allow_public: !!allowPublic });
   return { ok: r.ok, reason: r.reason, status: status() };
 }
 
@@ -184,6 +278,8 @@ function disable({ by }) {
     enabled: false,
     consent_at: st.consent_at,          // 保留历史同意记录，便于回溯
     consent_version: st.consent_version,
+    enabled_at: st.enabled_at,
+    allow_public: st.allow_public,
     by: by || '',
   });
   stopListener();
@@ -191,4 +287,25 @@ function disable({ by }) {
   return { ok: true, status: status() };
 }
 
-module.exports = { attach, status, enable, disable, CONSENT_VERSION, KEY };
+/**
+ * 只改「是否允许公网来源」，不动开关本身。
+ * 端口监听是 0.0.0.0，这一项只影响请求进不进得来 —— 改完立即生效，不用重开端口。
+ */
+function setAllowPublic(allow, { by }) {
+  const st = readSetting();
+  writeSetting({
+    enabled: st.enabled,
+    consent_at: st.consent_at,
+    consent_version: st.consent_version,
+    enabled_at: st.enabled_at,
+    allow_public: !!allow,
+    by: by || '',
+  });
+  log.info('设备通道', `来源策略改为：${allow ? '允许公网来源' : '仅内网/组网来源'}`, { by: by || '' });
+  return { ok: true, status: status() };
+}
+
+module.exports = {
+  attach, status, enable, disable, setAllowPublic,
+  checkSource, CONSENT_VERSION, KEY,
+};

@@ -39,6 +39,37 @@ function requireBrowserUser(req, res, next) {
   });
 }
 
+/**
+ * 同站校验（CSRF）：网关侧的写接口靠 NAS 会话，而会话是浏览器自动带的 ——
+ * 别的网站上一个表单/一段 fetch 就能替你"点开关""生成配对码"。
+ * 这里只拦**跨站信号**，不拦命令行（curl 不带这些头，也就没有浏览器代发的风险）：
+ *   · Sec-Fetch-Site: cross-site ⇒ 拒（现代浏览器一定带）
+ *   · Origin 与 Host 不一致 ⇒ 拒（老浏览器没有 Sec-Fetch-Site，但有 Origin）
+ * 设备端口不走这条：那边是 Bearer 令牌，浏览器不会自动代发，不存在 CSRF。
+ */
+function guardSameSite(req, res, next) {
+  if (req._deviceChannel) return next();
+  const sfs = String(req.get('sec-fetch-site') || '').toLowerCase();
+  if (sfs === 'cross-site') {
+    log.warn('设备', '拒绝跨站请求', { path: req.path, sfs });
+    return res.status(403).json({ code: 403, data: null, message: '拒绝跨站请求' });
+  }
+  const origin = req.get('origin');
+  if (origin) {
+    let host = '';
+    try {
+      host = new URL(origin).host;
+    } catch (e) {
+      return res.status(403).json({ code: 403, data: null, message: '来源不合法' });
+    }
+    if (host !== req.get('host')) {
+      log.warn('设备', '拒绝异源请求', { path: req.path, origin });
+      return res.status(403).json({ code: 403, data: null, message: '拒绝异源请求' });
+    }
+  }
+  next();
+}
+
 // 配对接口的 IP 限流：6 位码的真正防线是"5 分钟 + 一次性 + 5 次"，这里再兜一层，
 // 防止有人用不同配对码把同一个 IP 的尝试次数刷成天文数字。
 const _pairHits = new Map(); // ip -> { count, resetAt }
@@ -79,7 +110,7 @@ router.get('/devices', requireBrowserUser, (req, res) => {
 });
 
 /** POST /pair-code —— 生成配对码 */
-router.post('/devices/pair-code', requireBrowserUser, (req, res) => {
+router.post('/devices/pair-code', requireBrowserUser, guardSameSite, (req, res) => {
   try {
     const st = req.state || {};
     const { code, expiresIn } = deviceAuth.issuePairCode(st.username || st.user_id || '');
@@ -130,7 +161,20 @@ router.post('/devices/pair', pairRateLimit, (req, res) => {
  * DELETE /:id —— 撤销设备。
  * 允许两种调用者：① 网页端登录用户（管理处任何设备）；② 设备撤销自己（token 被泄露时自救）。
  */
-router.delete('/devices/:id', (req, res) => {
+/**
+ * POST /devices/revoke-all —— 撤销全部设备（手机丢了、记不清是哪一台时的兜底）。
+ * 只允许网关登录用户；设备自己无权一次性踢掉全家。
+ */
+router.post('/devices/revoke-all', requireBrowserUser, guardSameSite, (req, res) => {
+  try {
+    const n = deviceAuth.revokeAll();
+    res.json({ code: 0, data: { revoked: n }, message: 'success' });
+  } catch (e) {
+    res.json({ code: 1001, data: null, message: e.message });
+  }
+});
+
+router.delete('/devices/:id', guardSameSite, (req, res) => {
   const st = req.state || {};
   const isSelf = st.auth_source === 'device' && st.device_id === req.params.id;
   const isBrowser = config.APP_MODE === 'dev' || st.auth_source === 'gateway';
@@ -160,13 +204,14 @@ router.get('/devices/channel', requireBrowserUser, (req, res) => {
 });
 
 /**
- * POST /devices/channel —— 开 / 关通道。
- * body: { enabled: true, consent: true }  ← 开启必须显式同意
+ * POST /devices/channel —— 开 / 关通道，或只改来源策略。
+ * body: { enabled: true, consent: true, allow_public?: false }  ← 开启必须显式同意
+ *       { allow_public: true }                                  ← 只改来源策略（不动开关）
  *
  * 【为什么要服务端再判一次 consent】页面上的勾选框只是 UI，
  * 关掉之后一个 fetch 就能把通道打开 —— 那样「同意协议」就变成了摆设。
  */
-router.post('/devices/channel', requireBrowserUser, (req, res) => {
+router.post('/devices/channel', requireBrowserUser, guardSameSite, (req, res) => {
   try {
     const deviceChannel = require('../services/device-channel');
     const body = req.body || {};
@@ -177,7 +222,7 @@ router.post('/devices/channel', requireBrowserUser, (req, res) => {
       if (body.consent !== true) {
         return res.json({ code: 1003, data: null, message: '开启前需要先阅读并勾选同意使用说明' });
       }
-      const r = deviceChannel.enable({ by, consent: true });
+      const r = deviceChannel.enable({ by, consent: true, allowPublic: body.allow_public });
       if (!r.ok) {
         return res.json({
           code: 1004,
@@ -185,6 +230,11 @@ router.post('/devices/channel', requireBrowserUser, (req, res) => {
           message: r.reason === 'no-port' ? '未配置端口，无法开启' : '开启失败：端口可能已被占用，请查看应用日志',
         });
       }
+      return res.json({ code: 0, data: r.status, message: 'success' });
+    }
+
+    if (body.allow_public !== undefined) {
+      const r = deviceChannel.setAllowPublic(body.allow_public === true, { by });
       return res.json({ code: 0, data: r.status, message: 'success' });
     }
 

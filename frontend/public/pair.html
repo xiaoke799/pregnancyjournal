@@ -80,7 +80,8 @@
         就能读取并写入这个家庭的孕期数据。因此请确认：
         <br />① 只在你自己的手机上配对；
         <br />② 令牌泄露等同数据泄露，手机丢失请第一时间回本页撤销；
-        <br />③ 只在飞牛桌面里用网页版时，<b>完全不需要</b>开启这个开关。
+        <br />③ 只在飞牛桌面里用网页版时，<b>完全不需要</b>开启这个开关；
+        <br />④ 通道默认只接受<b>内网与组网地址</b>（如 Tailscale），公网来源会被直接拒绝。
       </div>
       <label class="check">
         <input type="checkbox" id="consent" />
@@ -93,6 +94,10 @@
 
     <div id="chOn" style="display:none">
       <p class="hint">通道已开启，设备令牌未泄露前可以正常使用。不用时建议关掉。</p>
+      <label class="check">
+        <input type="checkbox" id="allowPublic" />
+        <span>允许公网来源访问（<b>不推荐</b>：默认只接受内网与组网地址，如 Tailscale）</span>
+      </label>
       <div class="row">
         <button class="danger" id="btnOff">关闭通道</button>
       </div>
@@ -121,9 +126,15 @@
 
   <!-- ③ 设备列表 -->
   <div class="card">
-    <h2>已配对设备</h2>
+    <h2 style="justify-content: space-between;">
+      <span>已配对设备</span>
+      <button class="danger" id="revokeAll" style="font-size:13px;padding:5px 12px;">撤销全部</button>
+    </h2>
     <div id="list"><div class="empty">加载中…</div></div>
-    <div class="hint" style="margin-top:12px">撤销后，那台设备的下一次请求就会失效（不用重启服务）。</div>
+    <div class="hint" style="margin-top:12px">
+      撤销后，那台设备的下一次请求就会失效（不用重启服务）。<br />
+      手机丢了又记不清是哪一台时，直接「撤销全部」，重新配对即可。
+    </div>
   </div>
 </div>
 
@@ -192,20 +203,47 @@
       pill.className = 'pill'; pill.textContent = '已关闭';
     }
 
-    var desc = '这台 NAS 上的网页版不需要它；只有装了手机 App 才需要开启。';
-    if (st.enabled && st.listening) desc = '端口 ' + st.port + ' 正在监听，已配对 ' + st.device_count + ' 台设备。';
-    if (st.enabled && !st.listening) desc = '开关是开的，但端口没有监听成功' + (st.last_error ? '：' + st.last_error : '（端口可能被占用）');
-    if (st.enabled && st.consent_at) desc += ' 上次同意时间：' + fmt(st.consent_at);
-    $('chDesc').textContent = desc;
+    var lines = [];
+    if (st.enabled && st.listening) {
+      lines.push('端口 ' + st.port + ' 正在监听，已配对 ' + st.device_count + ' 台设备。');
+      lines.push(st.allow_public
+        ? '来源策略：允许公网访问（暴露面更大，建议尽快改回）'
+        : '来源策略：仅内网与组网地址（公网来源一律拒绝）');
+      if (st.enabled_at) lines.push('本次开启时间：' + fmt(st.enabled_at));
+    } else if (st.enabled && !st.listening) {
+      lines.push('开关是开的，但端口没有监听成功' + (st.last_error ? '：' + st.last_error : '（端口可能被占用）'));
+    } else {
+      lines.push('这台 NAS 上的网页版不需要它；只有装了手机 App 才需要开启。');
+    }
+    if (st.blocked_count > 0) {
+      lines.push('已拦截 ' + st.blocked_count + ' 次非内网来源访问'
+        + (st.last_blocked_ip ? '（最近：' + st.last_blocked_ip + (st.last_blocked_at ? '，' + fmt(st.last_blocked_at) : '') + '）' : ''));
+    }
+    $('chDesc').textContent = lines.join('　·　');
+    $('chDesc').style.lineHeight = '1.8';
 
     $('chOff').style.display = channelOn ? 'none' : '';
     $('chOn').style.display = channelOn ? '' : 'none';
+    $('allowPublic').checked = !!st.allow_public;
     $('consent').checked = false;
     $('btnOn').disabled = true;
 
     // 通道关着的时候，配对区不可用（服务端也会拒绝，这里只是别让人白点）
     $('pairCard').className = 'card' + (channelOn ? '' : ' off');
     $('gen').disabled = !channelOn;
+  }
+
+  // 统一的开关接口封装：body 决定是开、是关、还是只改来源策略
+  function postChannel(body, onOk, onErr) {
+    fetch(API + '/channel', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (j) { onOk(j.code === 0, j); })
+      .catch(onErr);
   }
 
   $('consent').onchange = function () {
@@ -228,6 +266,40 @@
         else { msg('chMsg', j.message || '开启失败', 'err'); $('btnOn').disabled = !$('consent').checked; }
       })
       .catch(function (e) { msg('chMsg', '开启失败：' + e.message, 'err'); $('btnOn').disabled = false; });
+  };
+
+  $('allowPublic').onchange = function () {
+    var on = $('allowPublic').checked;
+    if (on && !confirm('允许公网来源后，任何能连到这台 NAS 公网地址的人都能看到登录框并尝试配对码。\n仅在你确实需要通过公网直连时使用。确定开启？')) {
+      $('allowPublic').checked = false;
+      return;
+    }
+    $('allowPublic').disabled = true;
+    postChannel({ allow_public: on }, function (ok, j) {
+      $('allowPublic').disabled = false;
+      if (ok) { msg('chMsg', on ? '已允许公网来源' : '已改为仅内网/组网来源', 'ok'); renderChannel(j.data); }
+      else { $('allowPublic').checked = !on; msg('chMsg', j.message || '修改失败', 'err'); }
+    }, function (e) {
+      $('allowPublic').disabled = false;
+      $('allowPublic').checked = !on;
+      msg('chMsg', '修改失败：' + e.message, 'err');
+    });
+  };
+
+  $('revokeAll').onclick = function () {
+    if (!confirm('撤销全部设备？所有手机都要重新配对才能继续使用。')) return;
+    var btn = $('revokeAll');
+    btn.disabled = true;
+    fetch(API + '/revoke-all', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        btn.disabled = false;
+        if (j.code === 0) {
+          msg('msg', '已撤销 ' + ((j.data && j.data.revoked) || 0) + ' 台设备', 'ok');
+          loadDevices(); loadChannel();
+        } else { msg('msg', j.message || '撤销失败', 'err'); }
+      })
+      .catch(function (e) { btn.disabled = false; msg('msg', '撤销失败：' + e.message, 'err'); });
   };
 
   $('btnOff').onclick = function () {

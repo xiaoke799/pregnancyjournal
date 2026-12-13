@@ -150,6 +150,20 @@ function revokeDevice(id) {
   return true;
 }
 
+/**
+ * 撤销所有仍然生效的设备（手机丢了又记不清是哪一台时用）。
+ * @returns {number} 实际撤销的条数
+ */
+function revokeAll() {
+  const row = db.queryOne('SELECT COUNT(*) AS n FROM device WHERE revoked_at IS NULL');
+  const n = row ? Number(row.n) || 0 : 0;
+  if (!n) return 0;
+  db.run(`UPDATE device SET revoked_at = datetime('now') WHERE revoked_at IS NULL`);
+  _lastTouch.clear();
+  log.info('设备', `已撤销全部设备: ${n} 台`);
+  return n;
+}
+
 module.exports = {
   hashToken,
   newToken,
@@ -160,5 +174,6 @@ module.exports = {
   touchDevice,
   listDevices,
   revokeDevice,
+  revokeAll,
   PAIR_TTL_MS,
 };
