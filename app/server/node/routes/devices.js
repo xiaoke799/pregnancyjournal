@@ -146,4 +146,53 @@ router.delete('/devices/:id', (req, res) => {
   }
 });
 
+/**
+ * GET /devices/channel —— 通道开关状态（网页端）
+ * 只读，供页面渲染开关与提示；不含任何凭据。
+ */
+router.get('/devices/channel', requireBrowserUser, (req, res) => {
+  try {
+    const deviceChannel = require('../services/device-channel');
+    res.json({ code: 0, data: deviceChannel.status(), message: 'success' });
+  } catch (e) {
+    res.json({ code: 1001, data: null, message: e.message });
+  }
+});
+
+/**
+ * POST /devices/channel —— 开 / 关通道。
+ * body: { enabled: true, consent: true }  ← 开启必须显式同意
+ *
+ * 【为什么要服务端再判一次 consent】页面上的勾选框只是 UI，
+ * 关掉之后一个 fetch 就能把通道打开 —— 那样「同意协议」就变成了摆设。
+ */
+router.post('/devices/channel', requireBrowserUser, (req, res) => {
+  try {
+    const deviceChannel = require('../services/device-channel');
+    const body = req.body || {};
+    const st = req.state || {};
+    const by = st.username || st.user_id || '';
+
+    if (body.enabled) {
+      if (body.consent !== true) {
+        return res.json({ code: 1003, data: null, message: '开启前需要先阅读并勾选同意使用说明' });
+      }
+      const r = deviceChannel.enable({ by, consent: true });
+      if (!r.ok) {
+        return res.json({
+          code: 1004,
+          data: r.status || null,
+          message: r.reason === 'no-port' ? '未配置端口，无法开启' : '开启失败：端口可能已被占用，请查看应用日志',
+        });
+      }
+      return res.json({ code: 0, data: r.status, message: 'success' });
+    }
+
+    const r = deviceChannel.disable({ by });
+    res.json({ code: 0, data: r.status, message: 'success' });
+  } catch (e) {
+    res.json({ code: 1001, data: null, message: e.message });
+  }
+});
+
 module.exports = router;

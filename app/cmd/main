@@ -134,6 +134,7 @@ start_app() {
     log_msg "SOCKET_PATH: ${SOCKET_PATH}"
     log_msg "LOG_FILE: ${LOG_FILE}"
     log_msg "STORAGE_DIR: ${STORAGE_DIR}"
+    log_msg "DEVICE_PORT: 7801 (自建客户端通道，需设备令牌)"
 
     # 诊断：Node 是否可用
     if ! command -v node >/dev/null 2>&1; then
@@ -189,6 +190,10 @@ start_app() {
         export TRIM_PKGVAR='${TRIM_PKGVAR}'
         export TRIM_DATA_SHARE_PATHS='${TRIM_DATA_SHARE_PATHS:-}'
         export TRIM_SERVICE_PORT='3867'
+        # 自建客户端（Android / iOS）专用端口（2026-12-13）。
+        # 与统一网关并行：网关走 Unix Socket + NAS 登录态，这条走 TCP + 设备令牌。
+        # 鉴权不在这里做 —— 由 middleware/auth.js 的 _deviceChannel 分支强制校验。
+        export PJ_DEVICE_PORT='7801'
         node '${SERVER_ENTRY}'
     " >> "${LOG_FILE}" 2>&1 < /dev/null &
 

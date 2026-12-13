@@ -21,7 +21,8 @@
     background: var(--card); border: 1px solid var(--line); border-radius: 14px;
     padding: 18px; margin-bottom: 16px;
   }
-  h2 { font-size: 15px; margin: 0 0 10px; font-weight: 600; }
+  .card.off { opacity: .55; }
+  h2 { font-size: 15px; margin: 0 0 10px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
   p { margin: 0 0 10px; }
   .hint { color: var(--muted); font-size: 13px; }
   button {
@@ -32,6 +33,16 @@
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   button.danger { color: var(--warn); border-color: #e6c9c4; }
   button[disabled] { opacity: .55; cursor: not-allowed; }
+  .pill { font-size: 11px; padding: 2px 9px; border-radius: 99px; background: #f2ece8; color: var(--muted); font-weight: 400; }
+  .pill.on { background: #e6f1eb; color: var(--ok); }
+  .pill.err { background: #f7e6e2; color: var(--warn); }
+  .agree {
+    background: #faf5f1; border: 1px solid var(--line); border-radius: 10px;
+    padding: 12px 14px; font-size: 13px; line-height: 1.75; color: #574b47; margin: 12px 0;
+  }
+  .agree b { color: var(--warn); }
+  label.check { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; margin: 10px 0 14px; cursor: pointer; }
+  label.check input { margin-top: 4px; }
   .code {
     font: 600 40px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
     letter-spacing: 8px; text-align: center; padding: 18px 0 10px; color: var(--accent);
@@ -49,14 +60,49 @@
   .msg.ok { color: var(--ok); }
   ol { margin: 0; padding-left: 20px; }
   ol li { margin-bottom: 6px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>手机客户端</h1>
-  <div class="sub">给 Android / iOS App 配对设备令牌。令牌只在配对成功时显示一次。</div>
+  <div class="sub">给 Android / iOS App 用的额外通道。默认关闭，只在飞牛桌面里用网页版时不需要它。</div>
 
+  <!-- ① 通道开关 -->
   <div class="card">
+    <h2>外网访问通道 <span class="pill" id="chPill">检查中…</span></h2>
+    <p class="hint" id="chDesc">正在读取状态…</p>
+
+    <div id="chOff">
+      <div class="agree">
+        开启后，孕程记会在本机 <b id="portText">7801</b> 端口额外提供一个手机客户端入口。
+        任何持有有效设备令牌的设备，只要网络能连到这台 NAS（例如通过组网工具从外网连入），
+        就能读取并写入这个家庭的孕期数据。因此请确认：
+        <br />① 只在你自己的手机上配对；
+        <br />② 令牌泄露等同数据泄露，手机丢失请第一时间回本页撤销；
+        <br />③ 只在飞牛桌面里用网页版时，<b>完全不需要</b>开启这个开关。
+      </div>
+      <label class="check">
+        <input type="checkbox" id="consent" />
+        <span>我已阅读并同意上述说明，理解开启后数据入口会扩大到本机端口。</span>
+      </label>
+      <div class="row">
+        <button class="primary" id="btnOn" disabled>开启通道</button>
+      </div>
+    </div>
+
+    <div id="chOn" style="display:none">
+      <p class="hint">通道已开启，设备令牌未泄露前可以正常使用。不用时建议关掉。</p>
+      <div class="row">
+        <button class="danger" id="btnOff">关闭通道</button>
+      </div>
+    </div>
+
+    <div class="msg" id="chMsg"></div>
+  </div>
+
+  <!-- ② 配对 -->
+  <div class="card" id="pairCard">
     <h2>添加一台设备</h2>
     <ol class="hint">
       <li>点下面的按钮生成 6 位配对码（5 分钟内有效，且只能用一次）。</li>
@@ -73,6 +119,7 @@
     <div class="msg" id="msg"></div>
   </div>
 
+  <!-- ③ 设备列表 -->
   <div class="card">
     <h2>已配对设备</h2>
     <div id="list"><div class="empty">加载中…</div></div>
@@ -85,6 +132,7 @@
   // 页面地址形如 /app/pregnancyjournal/pair.html，相对路径会自动带上网关前缀
   var API = 'api/v1/devices';
   var timer = null;
+  var channelOn = false;
 
   function $(id) { return document.getElementById(id); }
 
@@ -95,80 +143,116 @@
     return n;
   }
 
-  function msg(text, kind) {
-    var m = $('msg');
+  function msg(id, text, kind) {
+    var m = $(id);
     m.textContent = text || '';
     m.className = 'msg' + (kind ? ' ' + kind : '');
   }
 
   function fmt(ts) {
     if (!ts) return '';
-    // SQLite datetime('now') 是 UTC，没有时区标记；补上 Z 再按本地时间显示
-    var d = new Date(ts.replace(' ', 'T') + 'Z');
-    if (isNaN(d.getTime())) return ts;
+    // SQLite datetime('now')/ISO 都按 UTC 存；补 Z 再按本地时间显示
+    var s = String(ts).replace(' ', 'T');
+    if (!/[Zz]|[+\-]\d\d:?\d\d$/.test(s)) s += 'Z';
+    var d = new Date(s);
+    if (isNaN(d.getTime())) return String(ts);
     var p = function (n) { return n < 10 ? '0' + n : '' + n; };
     return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) +
       ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
   }
 
-  function load() {
-    fetch(API, { credentials: 'same-origin' })
+  // ---------- 通道开关 ----------
+  function loadChannel() {
+    return fetch(API + '/channel', { credentials: 'same-origin' })
       .then(function (r) { return r.json(); })
       .then(function (j) {
-        var box = $('list');
-        box.innerHTML = '';
         if (j.code !== 0) {
-          box.appendChild(el('div', 'empty', j.message || '加载失败'));
+          $('chPill').textContent = '读取失败';
+          $('chDesc').textContent = j.message || '';
           return;
         }
-        var rows = j.data || [];
-        if (!rows.length) {
-          box.appendChild(el('div', 'empty', '还没有配对过设备'));
-          return;
-        }
-        rows.forEach(function (d) {
-          var row = el('div', 'dev');
-          var left = el('div');
-          var name = el('span', 'name', d.name);
-          left.appendChild(name);
-          var active = !d.revoked_at;
-          var tag = el('span', 'tag' + (active ? ' on' : ''), active ? '生效中' : '已撤销');
-          left.appendChild(tag);
-          var meta = el('div', 'meta',
-            '最近活跃：' + (d.last_seen_at ? fmt(d.last_seen_at) : '从未') +
-            (d.last_ip ? ' · ' + d.last_ip : ''));
-          left.appendChild(meta);
-          row.appendChild(left);
-          if (active) {
-            var btn = el('button', 'danger', '撤销');
-            btn.onclick = function () { revoke(d.id, d.name, btn); };
-            row.appendChild(btn);
-          }
-          box.appendChild(row);
-        });
+        renderChannel(j.data);
       })
       .catch(function (e) {
-        $('list').innerHTML = '';
-        $('list').appendChild(el('div', 'empty', '加载失败：' + e.message));
+        $('chPill').textContent = '读取失败';
+        $('chDesc').textContent = e.message;
       });
   }
 
-  function revoke(id, name, btn) {
-    if (!confirm('撤销「' + name + '」？这台设备之后将无法访问数据，需要重新配对。')) return;
-    btn.disabled = true;
-    fetch(API + '/' + encodeURIComponent(id), { method: 'DELETE', credentials: 'same-origin' })
-      .then(function (r) { return r.json(); })
-      .then(function (j) {
-        if (j.code === 0) { msg('已撤销「' + name + '」', 'ok'); load(); }
-        else { btn.disabled = false; msg(j.message || '撤销失败', 'err'); }
-      })
-      .catch(function (e) { btn.disabled = false; msg('撤销失败：' + e.message, 'err'); });
+  function renderChannel(st) {
+    channelOn = !!st.enabled;
+    $('portText').textContent = st.port || '7801';
+
+    var pill = $('chPill');
+    if (st.enabled && st.listening) {
+      pill.className = 'pill on'; pill.textContent = '已开启';
+    } else if (st.enabled && !st.listening) {
+      pill.className = 'pill err'; pill.textContent = '已开启但未监听';
+    } else {
+      pill.className = 'pill'; pill.textContent = '已关闭';
+    }
+
+    var desc = '这台 NAS 上的网页版不需要它；只有装了手机 App 才需要开启。';
+    if (st.enabled && st.listening) desc = '端口 ' + st.port + ' 正在监听，已配对 ' + st.device_count + ' 台设备。';
+    if (st.enabled && !st.listening) desc = '开关是开的，但端口没有监听成功' + (st.last_error ? '：' + st.last_error : '（端口可能被占用）');
+    if (st.enabled && st.consent_at) desc += ' 上次同意时间：' + fmt(st.consent_at);
+    $('chDesc').textContent = desc;
+
+    $('chOff').style.display = channelOn ? 'none' : '';
+    $('chOn').style.display = channelOn ? '' : 'none';
+    $('consent').checked = false;
+    $('btnOn').disabled = true;
+
+    // 通道关着的时候，配对区不可用（服务端也会拒绝，这里只是别让人白点）
+    $('pairCard').className = 'card' + (channelOn ? '' : ' off');
+    $('gen').disabled = !channelOn;
   }
 
+  $('consent').onchange = function () {
+    $('btnOn').disabled = !$('consent').checked;
+  };
+
+  $('btnOn').onclick = function () {
+    if (!$('consent').checked) return;
+    $('btnOn').disabled = true;
+    msg('chMsg', '');
+    fetch(API + '/channel', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: true, consent: true })
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (j.code === 0) { msg('chMsg', '通道已开启', 'ok'); renderChannel(j.data); }
+        else { msg('chMsg', j.message || '开启失败', 'err'); $('btnOn').disabled = !$('consent').checked; }
+      })
+      .catch(function (e) { msg('chMsg', '开启失败：' + e.message, 'err'); $('btnOn').disabled = false; });
+  };
+
+  $('btnOff').onclick = function () {
+    if (!confirm('关闭后手机 App 立刻连不上（已配对设备的令牌会保留，重新开启后继续有效）。确定关闭？')) return;
+    $('btnOff').disabled = true;
+    fetch(API + '/channel', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: false })
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        $('btnOff').disabled = false;
+        if (j.code === 0) { msg('chMsg', '通道已关闭', 'ok'); renderChannel(j.data); }
+        else { msg('chMsg', j.message || '关闭失败', 'err'); }
+      })
+      .catch(function (e) { $('btnOff').disabled = false; msg('chMsg', '关闭失败：' + e.message, 'err'); });
+  };
+
+  // ---------- 配对 ----------
   $('gen').onclick = function () {
     var btn = $('gen');
     btn.disabled = true;
-    msg('');
+    msg('msg', '');
     fetch(API + '/pair-code', {
       method: 'POST',
       credentials: 'same-origin',
@@ -179,7 +263,7 @@
       .then(function (j) {
         btn.disabled = false;
         if (j.code !== 0) {
-          msg(j.message || '生成失败：请确认已登录 NAS 账号', 'err');
+          msg('msg', j.message || '生成失败：请确认已登录 NAS 账号', 'err');
           return;
         }
         $('codeBox').style.display = '';
@@ -188,7 +272,7 @@
       })
       .catch(function (e) {
         btn.disabled = false;
-        msg('生成失败：' + e.message, 'err');
+        msg('msg', '生成失败：' + e.message, 'err');
       });
   };
 
@@ -211,7 +295,60 @@
     timer = setInterval(tick, 1000);
   }
 
-  load();
+  // ---------- 设备列表 ----------
+  function loadDevices() {
+    fetch(API, { credentials: 'same-origin' })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        var box = $('list');
+        box.innerHTML = '';
+        if (j.code !== 0) {
+          box.appendChild(el('div', 'empty', j.message || '加载失败'));
+          return;
+        }
+        var rows = j.data || [];
+        if (!rows.length) {
+          box.appendChild(el('div', 'empty', '还没有配对过设备'));
+          return;
+        }
+        rows.forEach(function (d) {
+          var row = el('div', 'dev');
+          var left = el('div');
+          left.appendChild(el('span', 'name', d.name));
+          var active = !d.revoked_at;
+          left.appendChild(el('span', 'tag' + (active ? ' on' : ''), active ? '生效中' : '已撤销'));
+          left.appendChild(el('div', 'meta',
+            '最近活跃：' + (d.last_seen_at ? fmt(d.last_seen_at) : '从未') +
+            (d.last_ip ? ' · ' + d.last_ip : '')));
+          row.appendChild(left);
+          if (active) {
+            var btn = el('button', 'danger', '撤销');
+            btn.onclick = function () { revoke(d.id, d.name, btn); };
+            row.appendChild(btn);
+          }
+          box.appendChild(row);
+        });
+      })
+      .catch(function (e) {
+        $('list').innerHTML = '';
+        $('list').appendChild(el('div', 'empty', '加载失败：' + e.message));
+      });
+  }
+
+  function revoke(id, name, btn) {
+    if (!confirm('撤销「' + name + '」？这台设备之后将无法访问数据，需要重新配对。')) return;
+    btn.disabled = true;
+    fetch(API + '/' + encodeURIComponent(id), { method: 'DELETE', credentials: 'same-origin' })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (j.code === 0) { msg('msg', '已撤销「' + name + '」', 'ok'); loadDevices(); loadChannel(); }
+        else { btn.disabled = false; msg('msg', j.message || '撤销失败', 'err'); }
+      })
+      .catch(function (e) { btn.disabled = false; msg('msg', '撤销失败：' + e.message, 'err'); });
+  }
+
+  loadChannel();
+  loadDevices();
 })();
 </script>
 </body>
