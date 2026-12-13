@@ -63,7 +63,13 @@ $indexHtml = Join-Path $AppUi "index.html"
 # 🔴 2026-12-08：app/ui 根目录只允许 index.html。有验证套件会把 `_tmp_*.html`
 #    变体写在这里（进程被看门狗/外壳强杀时来不及 unlink），上一次满跑就把
 #    `_tmp_fuzz_weekly.html` 留在了产物目录里 —— 会被原样打进包发给用户。
-$strayHtml = @(Get-ChildItem -LiteralPath $AppUi -Filter *.html -File | Where-Object { $_.Name -ne 'index.html' })
+# 2026-12-13：加白名单，只放**随包发布的真实页面**（源码在 frontend/public/ 下，
+#    由 vite 原样拷进 app/ui），不是给调试产物开口子：
+#      · pair.html —— 手机客户端配对页（生成配对码 / 撤销设备）
+#    往这里加条目必须同时满足两条：① 源码在 frontend/public 下、能重新生成；
+#    ② 已加进 .gitignore（它是产物，不进版本库）。否则下次打包会先被「工作区有未提交改动」拦下。
+$allowedHtml = @('index.html', 'pair.html')
+$strayHtml = @(Get-ChildItem -LiteralPath $AppUi -Filter *.html -File | Where-Object { $allowedHtml -notcontains $_.Name })
 if ($strayHtml.Count -gt 0) {
     $errors += ("app/ui 根目录有非入口 html（调试产物会进包）: " + (($strayHtml | ForEach-Object Name) -join ', '))
 }

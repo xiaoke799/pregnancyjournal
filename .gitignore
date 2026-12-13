@@ -28,6 +28,7 @@ _verify_extract/
 # ---- 前端构建产物（vite build 输出，可重新生成）----
 app/ui/assets/
 app/ui/index.html
+app/ui/pair.html
 app/ui/favicon.png
 app/ui/images/
 ui/assets/
