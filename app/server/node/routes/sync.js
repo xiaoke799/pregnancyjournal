@@ -56,7 +56,7 @@ router.get('/sync/pull', (req, res) => {
 
 router.get('/sync/state', (req, res) => {
   try {
-    res.json({ code: 0, data: sync.state(deviceIdOf(req)), message: 'success' });
+    res.json({ code: 0, data: sync.state(deviceIdOf(req), req.ip), message: 'success' });
   } catch (e) {
     res.json({ code: 1001, data: null, message: e.message });
   }

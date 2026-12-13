@@ -61,8 +61,10 @@ function _rateOk(ip, now) {
   return true;
 }
 
-function _payload() {
-  const urls = lanInfo.urls(config.DEVICE_PORT);
+function _payload(sourceIp) {
+  // 地址按"和提问者同网段优先"排好：手机就在这个 Wi-Fi 里，同 /24 那条一定排第一，
+  // 客户端不用挨个试、也不用白等一次超时。
+  const urls = lanInfo.urls(config.DEVICE_PORT, sourceIp);
   return Buffer.from(JSON.stringify({
     app: 'pregnancyjournal',
     v: 1,
@@ -71,6 +73,8 @@ function _payload() {
     discover_port: config.DISCOVER_PORT,
     lan: urls.lan,
     tailnet: urls.tailnet,
+    // 明确告诉客户端"你现在这个位置该走哪条"：同一 Wi-Fi → lan；从组网过来 → tailnet
+    preferred: lanInfo.preferredForSource(sourceIp),
     pairing_required: true,
   }), 'utf8');
 }
@@ -90,7 +94,7 @@ function start() {
         if (!_allowedSource(ip)) return;
         const now = Date.now();
         if (!_rateOk(ip, now)) return;
-        sock.send(_payload(), rinfo.port, rinfo.address);
+        sock.send(_payload(ip), rinfo.port, rinfo.address);
       } catch (e) {
         // 发现失败绝不能影响主服务：这条通道是"顺手好用"，不是必需品
         log.warn('发现', `回包失败: ${e.message}`);

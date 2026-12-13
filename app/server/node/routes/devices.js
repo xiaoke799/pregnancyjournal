@@ -150,7 +150,9 @@ router.post('/devices/pair', pairRateLimit, (req, res) => {
     // 为什么在配对响应里给：手机配对时填的可能是一个局域网 IP，回到家/出门后这个地址
     // 会变（DHCP、换 Wi-Fi、走 Tailscale）。客户端拿到这一份清单，就能在家里走 lan、
     // 出门走 tailnet，不用让用户去路由器后台找地址。
-    const baseUrls = require('../services/lan-info').urls(config.DEVICE_PORT);
+    // 清单按"和这次请求同网段优先"排序 —— 手机此刻就在这个网里，第一条就是它能连通的。
+    const lanInfo = require('../services/lan-info');
+    const baseUrls = lanInfo.urls(config.DEVICE_PORT, req.ip);
     res.json({
       code: 0,
       // token 与 sign_key 都只在这里出现一次：服务端只存 token 的 sha256，
@@ -163,6 +165,7 @@ router.post('/devices/pair', pairRateLimit, (req, res) => {
         server: {
           device_port: config.DEVICE_PORT,
           discover_port: config.DISCOVER_PORT,
+          preferred: lanInfo.preferredForSource(req.ip),
           lan: baseUrls.lan,
           tailnet: baseUrls.tailnet,
         },

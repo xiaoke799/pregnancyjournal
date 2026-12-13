@@ -24,8 +24,11 @@ const CACHE_MS = 10 * 1000;
 let _cache = null;
 let _cacheAt = 0;
 
-// 容器/虚拟网卡：名字命中这些前缀的一律不列
-const VIRTUAL_NAME = /^(docker|br-|veth|cni|flannel|virbr|vmnet|vboxnet|zt|tun|tap|lo\b|Loopback)/i;
+// 容器/虚拟网卡：名字里**含**这些片段的一律不列。
+// 注意是"含"不是"以…开头"：Windows 上网卡名是「VMware Network Adapter VMnet8」
+// 「vEthernet (WSL (Hyper-V firewall))」这种，按开头匹配就漏了 —— 真机上漏过一次，
+// 手机拿到 192.168.116.1（VMware NAT）去连，每次都先白等几秒超时。
+const VIRTUAL_NAME = /(docker|br-|veth|\bcni\b|flannel|virbr|vmnet|vboxnet|vmware|virtualbox|hyper-v|vethernet|wsl|\bzt\b|\btun\d|\btap\d|tailscale|loopback)/i;
 
 function _classify(ip) {
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(ip || ''));
@@ -63,8 +66,14 @@ function snapshot() {
       const isV4 = info.family === 4 || info.family === 'IPv4';
       if (!isV4 || info.internal) continue;
       const kind = _classify(info.address);
-      if (kind === 'lan') lan.push(info.address);
-      else if (kind === 'tailnet') tailnet.push(info.address);
+      if (kind === 'lan') {
+        // 169.254/16 = 系统自己编的地址（没拿到 DHCP）。留着只会让客户端去连一个
+        // 谁都不在的网段；来源判定那边仍然放行这个网段，只是不作为"可连地址"推荐。
+        if (/^169\.254\./.test(info.address)) continue;
+        lan.push(info.address);
+      } else if (kind === 'tailnet') {
+        tailnet.push(info.address);
+      }
     }
   }
   const uniq = (arr) => [...new Set(arr)].sort((x, y) => {
@@ -79,15 +88,51 @@ function snapshot() {
   return _cache;
 }
 
+/**
+ * 把地址清单按"和调用方同网段优先"重排。
+ *
+ * 为什么需要：一台机器可能同时有好几个内网地址（多网卡、软路由、家庭有 2.4G/5G 两个网段），
+ * 只有跟对方同段的那一个才是走得通的。客户端只能挨个试，第一次试错就要白等一次超时。
+ * 服务端看得见请求来源 IP，所以替它排好序：同 /24 的放最前面。
+ *
+ * @param {string[]} list
+ * @param {string} sourceIp 请求来源（可能是 100.x 组网地址，那就排不出同段，原序返回）
+ */
+function orderForSource(list, sourceIp) {
+  const src = String(sourceIp || '').replace(/^::ffff:/, '');
+  const m = /^(\d{1,3}\.\d{1,3}\.\d{1,3})\.\d{1,3}$/.exec(src);
+  if (!m || !Array.isArray(list) || list.length < 2) return list || [];
+  const prefix = m[1] + '.';
+  return [...list].sort((a, b) => {
+    const ax = a.startsWith(prefix) ? 0 : 1;
+    const bx = b.startsWith(prefix) ? 0 : 1;
+    return ax - bx;
+  });
+}
+
+/**
+ * 这个来源更适合走哪条路？给客户端一个明确的默认值，别让它猜。
+ * @returns {'lan'|'tailnet'|null}
+ */
+function preferredForSource(sourceIp) {
+  const src = String(sourceIp || '').replace(/^::ffff:/, '');
+  const kind = _classify(src);
+  if (kind === 'tailnet') return 'tailnet';
+  if (kind === 'lan') return /^169\.254\./.test(src) ? null : 'lan';
+  if (/^127\./.test(src)) return 'lan'; // 本机自测：当成"局域网直连"看
+  return null;
+}
+
 /** 按设备端口拼出可直连的基地址（客户端拿去替换自己保存的 baseUrl） */
-function urls(port) {
+function urls(port, sourceIp) {
   const p = Number(port) || 0;
   if (!p) return { lan: [], tailnet: [] };
   const s = snapshot();
+  const lan = orderForSource(s.lan, sourceIp);
   return {
-    lan: s.lan.map((ip) => `http://${ip}:${p}`),
+    lan: lan.map((ip) => `http://${ip}:${p}`),
     tailnet: s.tailnet.map((ip) => `http://${ip}:${p}`),
   };
 }
 
-module.exports = { snapshot, urls, _classify };
+module.exports = { snapshot, urls, orderForSource, preferredForSource, _classify };

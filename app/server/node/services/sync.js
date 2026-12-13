@@ -447,18 +447,26 @@ function pull({ since, tables, limit } = {}) {
   };
 }
 
-function state(deviceId) {
+function state(deviceId, sourceIp) {
   const open = db.queryOne('SELECT COUNT(*) AS n FROM sync_conflict WHERE resolved_at IS NULL');
   const mine = deviceId
     ? db.queryOne('SELECT COUNT(*) AS n FROM sync_conflict WHERE resolved_at IS NULL AND device_id = ?', [deviceId])
     : null;
+  const lanInfo = require('./lan-info');
   return {
     server_time: nowTs(),
     // 本机当前可直连的地址（2026-12-13）：配对后 IP 变了，客户端也不用重新配对，
     // 从这里拿新地址即可。lan = 同一 Wi-Fi 下用，tailnet = 出门走组网用。
+    // 排序按"和这个请求同网段优先"：手机在家时第一条就是局域网，客户端直接换过去。
+    // `preferred` 是服务端给的默认值（同一 Wi-Fi → lan，从组网过来 → tailnet），
+    // 客户端自己仍然可以按连通性改主意，这个字段只是省一次试错。
     endpoints: Object.assign(
-      { device_port: config.DEVICE_PORT, discover_port: config.DISCOVER_PORT },
-      require('./lan-info').urls(config.DEVICE_PORT),
+      {
+        device_port: config.DEVICE_PORT,
+        discover_port: config.DISCOVER_PORT,
+        preferred: lanInfo.preferredForSource(sourceIp),
+      },
+      lanInfo.urls(config.DEVICE_PORT, sourceIp),
     ),
     epoch: db.getSyncEpoch(),
     sync_tables: Object.keys(TABLES).filter((t) => TABLES[t].mode === 'upsert'),

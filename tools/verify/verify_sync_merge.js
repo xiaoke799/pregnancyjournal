@@ -281,6 +281,24 @@ async function waitUp(base) {
 }
 
 (async () => {
+  // ---------- 地址清单的纯函数（不需要起服务） ----------
+  // 排序错了的表现很隐蔽：手机在家却先连一个连不通的网段，每次都白等一次超时，
+  // 用户只会觉得"这个 App 很慢"，不会想到是地址顺序。
+  const lanInfo = require(path.join(SERVER_DIR, 'services', 'lan-info.js'));
+  const ordered = lanInfo.orderForSource(['10.1.1.5', '192.168.9.7'], '192.168.9.20');
+  ok('同网段地址排到最前', ordered[0] === '192.168.9.7', ordered);
+  const untouched = lanInfo.orderForSource(['10.1.1.5', '192.168.9.7'], '100.75.87.5');
+  ok('组网来源时不乱排（没有同段就不动）', untouched[0] === '10.1.1.5', untouched);
+  ok('来源分类：内网 → lan', lanInfo.preferredForSource('192.168.1.9') === 'lan');
+  ok('来源分类：组网 → tailnet', lanInfo.preferredForSource('100.75.87.5') === 'tailnet');
+  ok('来源分类：公网 → null', lanInfo.preferredForSource('125.84.148.81') === null);
+  const snap = lanInfo.snapshot();
+  // 169.254/16 是"没拿到 DHCP 时系统自己编的地址"，推给手机只会让它去连一个谁都不在的网段
+  ok('地址清单里没有 169.254 自编地址', !snap.lan.some((ip) => ip.startsWith('169.254.')), snap.lan);
+  // 开发机上这条会真咬人：VMware 的 VMnet1/VMnet8 是 192.168.x，以前按"名字以 vmnet 开头"
+  // 匹配漏掉了它们，手机拿着 192.168.116.1 去连，每次都白等几秒。现在改成"名字里含"。
+  ok('地址清单里没有 VMware 虚拟网段', !snap.lan.some((ip) => /^192\.168\.(116|95)\./.test(ip)), snap.lan);
+
   fs.rmSync(DATA_DIR, { recursive: true, force: true });
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const port = await freePort();
@@ -325,6 +343,10 @@ async function waitUp(base) {
     ok('发现响应带设备端口',
       probeOn.got && probeOn.json && probeOn.json.device_port === port, probeOn.got && probeOn.json);
 
+    // "默认用局域网"的服务端一半：明确回一句 preferred，客户端不用自己猜来源类型
+    ok('发现响应带 preferred=lan（本机探测）',
+      probeOn.got && probeOn.json && probeOn.json.preferred === 'lan', probeOn.got && probeOn.json);
+
     const probeJunk = await udpProbe(udpPort, 'hello', 500);
     ok('不含 PJ 的探测包不回（不做通用信息透露）', probeJunk.got === false, probeJunk);
 
@@ -364,12 +386,17 @@ async function waitUp(base) {
     const srvInfo = paired.body && paired.body.data && paired.body.data.server;
     ok('配对响应带地址清单', !!srvInfo && Array.isArray(srvInfo.lan) && Array.isArray(srvInfo.tailnet)
       && srvInfo.device_port === port, srvInfo);
+    ok('配对响应带 preferred', !!srvInfo && srvInfo.preferred === 'lan', srvInfo && srvInfo.preferred);
 
     // 每次同步也能取回最新地址（DHCP 换了 IP 之后靠这个自愈）
     const stEndpoints = await dev(port, 'GET', '/sync/state', null, token);
     ok('同步状态里带最新地址',
       stEndpoints.body && stEndpoints.body.data.endpoints && Array.isArray(stEndpoints.body.data.endpoints.lan)
         && stEndpoints.body.data.endpoints.device_port === port,
+      stEndpoints.body && stEndpoints.body.data && stEndpoints.body.data.endpoints);
+    ok('同步状态里带 preferred',
+      stEndpoints.body && stEndpoints.body.data.endpoints
+        && stEndpoints.body.data.endpoints.preferred === 'lan',
       stEndpoints.body && stEndpoints.body.data && stEndpoints.body.data.endpoints);
 
     const badToken = await dev(port, 'GET', '/sync/state', null, 'pj_ffffffffffffffffffffffffffffffffffffffffffffffff');
