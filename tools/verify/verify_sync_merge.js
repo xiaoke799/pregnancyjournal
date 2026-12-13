@@ -1,0 +1,276 @@
+/**
+ * 增量同步（手机端数据合并）端到端回归
+ *
+ * 【为什么必须有这套】
+ * 这段代码是"手机离线记录 → 联网回传"的唯一入口，出错的样子都很安静：
+ *   · 幂等坏了 ⇒ 地铁里重发 5 次，库里 5 条同样的体重；
+ *   · 冲突判定坏了 ⇒ 家人刚改的那笔被静默覆盖，谁也不知道；
+ *   · 删除留痕坏了 ⇒ 网页上删掉的记录在手机上一直显示，改了再推回来就"复活"；
+ *   · 恢复后没换代次 ⇒ 手机拿着旧游标，永远补不齐恢复丢掉的记录。
+ * 这些都不是崩溃，而是**错得很像正常**，所以要用真进程 + 真请求验一遍。
+ *
+ * 【怎么跑】独立数据目录 + 独立命名管道（模拟飞牛网关）+ 独立设备端口 + 独立服务进程。
+ * ⚠️ 绝不在本进程里 require 服务端 db.js：那会和跑着的应用共用同一个 sqlite 文件。
+ * ⚠️ 端口不要写死：先向系统要一个空闲端口，再交给服务进程。
+ *
+ * 跑法：node verify_sync_merge.js
+ */
+'use strict';
+
+const { spawn } = require('child_process');
+const http = require('http');
+const net = require('net');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { SERVER_DIR } = require('./_env');
+const DATA_DIR = path.join(os.tmpdir(), `pj-sync-suite-${process.pid}`);
+const PIPE = process.platform === 'win32'
+  ? `\\\\.\\pipe\\pj-sync-suite-${process.pid}`
+  : path.join(os.tmpdir(), `pj-sync-suite-${process.pid}.sock`);
+
+let pass = 0;
+let fail = 0;
+const lines = [];
+function ok(name, cond, extra) {
+  if (cond) { pass++; lines.push(`  ✔ ${name}`); }
+  else { fail++; lines.push(`  ✘ ${name}${extra === undefined ? '' : ' —— ' + JSON.stringify(extra)}`); }
+}
+
+function httpReq(opts, body) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(opts, (res) => {
+      let buf = '';
+      res.on('data', (d) => { buf += d; });
+      res.on('end', () => {
+        let json = null;
+        try { json = JSON.parse(buf); } catch (e) { /* 非 JSON 原样返回 */ }
+        resolve({ status: res.statusCode, body: json, raw: buf });
+      });
+    });
+    req.on('error', reject);
+    if (body) req.write(JSON.stringify(body));
+    req.end();
+  });
+}
+
+/** 模拟飞牛统一网关（Unix socket + X-Trim-* 头） */
+const gw = (base, method, p, body) => httpReq({
+  socketPath: PIPE,
+  path: `${base}${p}`,
+  method,
+  headers: {
+    'content-type': 'application/json',
+    'x-trim-userid': '1000', 'x-trim-isadmin': 'true', 'x-trim-username': 'admin',
+  },
+}, body);
+
+/** 模拟自建 App（独立端口 + 设备令牌） */
+const dev = (port, method, p, body, token) => httpReq({
+  host: '127.0.0.1',
+  port,
+  path: `/api/v1${p}`,
+  method,
+  headers: Object.assign({ 'content-type': 'application/json' }, token ? { authorization: `Bearer ${token}` } : {}),
+}, body);
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const p = srv.address().port;
+      srv.close(() => resolve(p));
+    });
+  });
+}
+
+async function waitUp(base) {
+  for (let i = 0; i < 120; i++) {
+    try {
+      const r = await gw(base, 'GET', '/api/health');
+      if (r.body) return true;
+    } catch (e) { /* 还没起来 */ }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  return false;
+}
+
+(async () => {
+  fs.rmSync(DATA_DIR, { recursive: true, force: true });
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const port = await freePort();
+  const BASE = '/app/pregnancyjournal';
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: SERVER_DIR,
+    env: Object.assign({}, process.env, {
+      APP_MODE: 'fnos',
+      FNOS_SOCKET_PATH: PIPE,
+      PJ_DEVICE_PORT: String(port),
+      STORAGE_DIR: DATA_DIR,
+    }),
+    stdio: 'ignore',
+  });
+
+  try {
+    ok('服务进程起来了', await waitUp(BASE));
+
+    // ---------- 通道开关：默认关闭、缺同意拒绝 ----------
+    const ch0 = await gw(BASE, 'GET', '/api/v1/devices/channel');
+    ok('通道默认关闭', ch0.body && ch0.body.code === 0 && ch0.body.data.enabled === false, ch0.body && ch0.body.data);
+
+    const chNoConsent = await gw(BASE, 'POST', '/api/v1/devices/channel', { enabled: true });
+    ok('缺同意不能开通道（1003）', chNoConsent.body && chNoConsent.body.code === 1003, chNoConsent.body);
+
+    const ch1 = await gw(BASE, 'POST', '/api/v1/devices/channel', { enabled: true, consent: true });
+    ok('勾同意后开启', ch1.body && ch1.body.code === 0, ch1.body);
+
+    // ---------- 配对 ----------
+    const codeRes = await gw(BASE, 'POST', '/api/v1/devices/pair-code', {});
+    const pairCode = codeRes.body && codeRes.body.data && codeRes.body.data.code;
+    ok('能签发一次性配对码', !!pairCode, codeRes.body);
+
+    const paired = await dev(port, 'POST', '/devices/pair', { code: pairCode, name: '回归测试机' });
+    const token = paired.body && paired.body.data && paired.body.data.token;
+    ok('配对换到设备令牌', !!token && String(token).startsWith('pj_'), paired.body);
+
+    const badToken = await dev(port, 'GET', '/sync/state', null, 'pj_ffffffffffffffffffffffffffffffffffffffffffffffff');
+    ok('伪造令牌 401', badToken.status === 401, badToken.status);
+
+    // ---------- 写入 + 幂等 ----------
+    const pregId = 'preg-suite-1';
+    const p1 = await dev(port, 'POST', '/sync/push', {
+      ops: [{ op_id: 'op-preg', table: 'pregnancy', id: pregId,
+        data: { id: pregId, last_period_date: '2026-08-01', due_date: '2027-05-08' } }],
+    }, token);
+    ok('孕期写入 applied', p1.body && p1.body.data.applied.length === 1, p1.body);
+
+    const p1again = await dev(port, 'POST', '/sync/push', {
+      ops: [{ op_id: 'op-preg', table: 'pregnancy', id: pregId,
+        data: { id: pregId, last_period_date: '2026-08-01', due_date: '2027-05-08' } }],
+    }, token);
+    ok('同 op_id 重发不写第二遍', p1again.body && p1again.body.data.duplicates.includes('op-preg')
+      && p1again.body.data.applied.length === 0, p1again.body);
+
+    const diaryId = 'diary-suite-1';
+    const p2 = await dev(port, 'POST', '/sync/push', {
+      ops: [{ op_id: 'op-diary', table: 'diary_entry', id: diaryId,
+        data: { id: diaryId, pregnancy_id: pregId, entry_date: '2026-12-13', content: '第一版' } }],
+    }, token);
+    ok('日记新建 applied', p2.body && p2.body.data.applied.length === 1, p2.body);
+
+    // ---------- 拉取：代次 / 删除 ----------
+    const pull1 = await dev(port, 'GET', '/sync/pull?since=1970-01-01%2000:00:00', null, token);
+    ok('拉取返回数据代次 epoch', pull1.body && pull1.body.data.epoch === 1, pull1.body && pull1.body.data);
+    ok('首次拉取没有删除', pull1.body && pull1.body.data.deletions.length === 0, pull1.body && pull1.body.data.deletions);
+    const diaryRow = (pull1.body.data.tables.diary_entry || []).find((r) => r.id === diaryId);
+    ok('新建的日记能拉到', !!diaryRow, null);
+
+    const st = await dev(port, 'GET', '/sync/state', null, token);
+    ok('state 声明支持删除同步', st.body && st.body.data.supports_delete === true
+      && st.body.data.tombstone_keep_days > 0, st.body && st.body.data);
+
+    // ---------- 冲突：不覆盖 ----------
+    const badBase = await dev(port, 'POST', '/sync/push', {
+      ops: [{ op_id: 'op-diary-bad', table: 'diary_entry', id: diaryId,
+        base_updated_at: '2000-01-01 00:00:00', data: { content: '被别人抢先改的版本' } }],
+    }, token);
+    ok('错误 base 的修改转冲突', badBase.body && badBase.body.data.conflicts.length === 1, badBase.body);
+
+    const pull2 = await dev(port, 'GET', '/sync/pull?since=1970-01-01%2000:00:00', null, token);
+    const stillDiary = (pull2.body.data.tables.diary_entry || []).find((r) => r.id === diaryId);
+    ok('冲突时服务器那份没被覆盖', !!stillDiary && stillDiary.content === '第一版', stillDiary && stillDiary.content);
+
+    const conflicts = await gw(BASE, 'GET', '/api/v1/sync/conflicts');
+    const cDel = (conflicts.body.data || []).find((c) => c.row_id === diaryId);
+    ok('冲突列表带服务器当前行与差异字段', !!cDel && cDel.server_exists === true
+      && Array.isArray(cDel.changed_fields) && cDel.changed_fields.includes('content'), cDel && cDel.changed_fields);
+    ok('冲突列表带中文表名', !!cDel && cDel.table_label === '日记', cDel && cDel.table_label);
+
+    // ---------- 删除同步 ----------
+    const delBad = await dev(port, 'POST', '/sync/push', {
+      ops: [{ op_id: 'op-del-bad', op: 'delete', table: 'diary_entry', id: diaryId,
+        base_updated_at: '2000-01-01 00:00:00' }],
+    }, token);
+    ok('错误 base 的删除也转冲突（不替人删）', delBad.body && delBad.body.data.conflicts.length === 1
+      && delBad.body.data.conflicts[0].op === 'delete', delBad.body);
+
+    const drId = 'dr-suite-1';
+    await dev(port, 'POST', '/sync/push', {
+      ops: [{ op_id: 'op-dr', table: 'daily_record', id: drId,
+        data: { id: drId, pregnancy_id: pregId, record_date: '2026-12-01', weight: 60 } }],
+    }, token);
+    const pull3 = await dev(port, 'GET', '/sync/pull?since=1970-01-01%2000:00:00', null, token);
+    const drRow = (pull3.body.data.tables.daily_record || []).find((r) => r.id === drId);
+    ok('每日记录写入', !!drRow, null);
+
+    const delOk = await dev(port, 'POST', '/sync/push', {
+      ops: [{ op_id: 'op-del-dr', op: 'delete', table: 'daily_record', id: drId, base_updated_at: drRow.updated_at }],
+    }, token);
+    ok('正确 base 的删除 applied', delOk.body && delOk.body.data.applied.includes('op-del-dr'), delOk.body);
+
+    const pull4 = await dev(port, 'GET', '/sync/pull?since=1970-01-01%2000:00:00', null, token);
+    ok('删掉的行不在拉取结果里', !(pull4.body.data.tables.daily_record || []).some((r) => r.id === drId), null);
+    ok('删除留痕随拉取下发', pull4.body.data.deletions.some((d) => d.id === drId && d.table === 'daily_record'),
+      pull4.body.data.deletions);
+
+    const delAgain = await dev(port, 'POST', '/sync/push', {
+      ops: [{ op_id: 'op-del-dr-2', op: 'delete', table: 'daily_record', id: drId, base_updated_at: drRow.updated_at }],
+    }, token);
+    ok('重复删除幂等（算 applied）', delAgain.body && delAgain.body.data.applied.includes('op-del-dr-2'), delAgain.body);
+
+    // 同一 id 又写回来：留痕必须抹掉，否则客户端刚写的数据会被自己的删除通知删掉
+    await dev(port, 'POST', '/sync/push', {
+      ops: [{ op_id: 'op-dr-again', table: 'daily_record', id: drId,
+        data: { id: drId, pregnancy_id: pregId, record_date: '2026-12-02', weight: 61 } }],
+    }, token);
+    const pull5 = await dev(port, 'GET', '/sync/pull?since=1970-01-01%2000:00:00', null, token);
+    ok('写回同一 id 后删除留痕被清除', !pull5.body.data.deletions.some((d) => d.id === drId), pull5.body.data.deletions);
+
+    // ---------- 冲突结案（采纳客户端的删除） ----------
+    const delConflict = (await gw(BASE, 'GET', '/api/v1/sync/conflicts')).body.data
+      .find((c) => c.row_id === diaryId && c.client_is_delete);
+    ok('删除类冲突被标记', !!delConflict, null);
+    const resolved = await gw(BASE, 'POST', `/api/v1/sync/conflicts/${delConflict.id}/resolve`, { resolution: 'client' });
+    ok('采纳客户端删除成功', resolved.body && resolved.body.code === 0, resolved.body);
+
+    const pull6 = await dev(port, 'GET', '/sync/pull?since=1970-01-01%2000:00:00', null, token);
+    ok('日记已被真的删掉', !(pull6.body.data.tables.diary_entry || []).some((r) => r.id === diaryId), null);
+    ok('删除日记也留了痕', pull6.body.data.deletions.some((d) => d.id === diaryId), pull6.body.data.deletions);
+
+    // ---------- 级联删除也要留痕 ----------
+    const pregNow = (pull6.body.data.tables.pregnancy || []).find((r) => r.id === pregId);
+    const delPreg = await dev(port, 'POST', '/sync/push', {
+      ops: [{ op_id: 'op-del-preg', op: 'delete', table: 'pregnancy', id: pregId, base_updated_at: pregNow.updated_at }],
+    }, token);
+    ok('删除孕期 applied', delPreg.body && delPreg.body.data.applied.includes('op-del-preg'), delPreg.body);
+    const pull7 = await dev(port, 'GET', '/sync/pull?since=1970-01-01%2000:00:00', null, token);
+    ok('子表随级联删除也留痕', pull7.body.data.deletions.some((d) => d.id === drId && d.table === 'daily_record'),
+      pull7.body.data.deletions);
+
+    // ---------- 白名单 / 上限 ----------
+    const forbidden = await dev(port, 'POST', '/sync/push', {
+      ops: [{ op_id: 'op-dev', table: 'device', id: 'x', data: { id: 'x', name: 'evil' } }],
+    }, token);
+    ok('凭据表拒收', forbidden.body && forbidden.body.data.rejected.length === 1, forbidden.body);
+
+    const tooMany = Array.from({ length: 201 }, (_, i) => ({
+      op_id: `bulk-${i}`, table: 'daily_record', id: `bulk-${i}`,
+      data: { id: `bulk-${i}`, pregnancy_id: pregId, record_date: '2026-12-03' },
+    }));
+    const bulk = await dev(port, 'POST', '/sync/push', { ops: tooMany }, token);
+    ok('超过 200 条整批拒绝', bulk.status === 400, bulk.status);
+  } catch (e) {
+    fail++;
+    lines.push('  ✘ 异常: ' + e.message);
+    lines.push(e.stack || '');
+  } finally {
+    try { child.kill(); } catch (e) { /* ignore */ }
+    await new Promise((r) => setTimeout(r, 600));
+    try { fs.rmSync(DATA_DIR, { recursive: true, force: true }); } catch (e) { /* ignore */ }
+  }
+
+  console.log(lines.join('\n'));
+  console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
+  process.exit(fail === 0 ? 0 : 1);
+})();

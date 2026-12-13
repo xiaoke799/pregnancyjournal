@@ -441,6 +441,22 @@ const RULES = [
     why: '存储迁移：落假标记 ⇒ 数据还在但应用认为已经搬完，重启后指向空目录',
   },
   {
+    id: 'server-sync',
+    // 2026-12-13：手机端通道 + 增量同步。这四份文件是「手机离线记录回传」的唯一入口，
+    // 出错的表现全是安静型的：幂等坏了→同一条记录存五份；冲突判定坏了→家人刚改的被覆盖；
+    // 留痕坏了→网页删掉的在手机复活；恢复后没换代次→手机拿旧游标永远补不齐。
+    // 单独一套端到端（verify_sync_merge）盯业务语义，配对/令牌那一侧复用鉴权套件。
+    match: /^app\/server\/node\/services\/(sync|sync-tables|device-auth|device-channel)\.js$/i,
+    suites: ['verify_sync_merge', 'verify_admin_gate', 't14_access_control', 'verify_backup_schema_coverage'],
+    why: '设备令牌/配对码、通道开关与来源白名单、增量同步的幂等与冲突、删除留痕与新表结构：错在"放行"或"静默覆盖"上，没有任何报错可依赖',
+  },
+  {
+    id: 'server-route-sync',
+    match: /^app\/server\/node\/routes\/(sync|devices)\.js$/i,
+    suites: ['verify_sync_merge', 'verify_admin_gate', 't14_access_control'],
+    why: '同步/配对接口层：唯一免令牌入口是 POST /devices/pair，多放一个就是后门',
+  },
+  {
     id: 'verify-self',
     match: /^tools\/verify\//i,
     // 改护栏自己，最容易写出「检查恒绿」的脚本 —— 让护栏自己被查一遍。

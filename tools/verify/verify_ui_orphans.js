@@ -28,9 +28,13 @@ const ASSETS = path.join(UI, 'assets');
 const assets = new Set(fs.readdirSync(ASSETS));
 const reachable = new Set();
 // 只认 index.html；其余根级 html 视为**不该存在的调试产物**
+// 2026-12-13：`pair.html` 是例外 —— 设备配对的独立页面（自包含，不引 hash chunk），
+// build.ps1 已显式放行它。白名单写死在这里而不是"放过所有 html"：
+// 调试探针往 app/ui 里丢的临时页面仍然要判红（否则孤儿判定会被旧 chunk 带偏）。
+const SHIPPED_HTML = new Set(['index.html', 'pair.html']);
 const rootHtml = fs.readdirSync(UI).filter((f) => f.endsWith('.html'));
-const strays = rootHtml.filter((f) => f !== 'index.html');
-const queue = rootHtml.filter((f) => f === 'index.html');
+const strays = rootHtml.filter((f) => !SHIPPED_HTML.has(f));
+const queue = rootHtml.filter((f) => SHIPPED_HTML.has(f));
 
 while (queue.length) {
   const f = queue.pop();
