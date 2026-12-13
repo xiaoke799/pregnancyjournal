@@ -90,13 +90,28 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   process.on('exit', cleanup);
 
   // 等 socket 就绪
+  // ⚠️ 只判 health 200 不够（2026-12-13 实测被咬过）：端口 38471 是写死的，上一次跑
+  // 泄漏的服务（或别的套件）还占着时，本进程 spawn 会 EADDRINUSE 退出，而请求打到
+  // **别人的服务**上 —— 结果就是「上传成功、读回 3 条、磁盘 0 个文件」这种看着像
+  // 代码坏了、实际在测陌生人的红灯（也可能反过来假绿）。所以必须核对 health.pid
+  // 就是自己起的那个进程，对不上直接判失败，不许继续往下测。
   let ready = false;
+  let foreign = null;
+  const mine = child.pid;
   for (let i = 0; i < 60; i++) {
     await sleep(300);
     try {
       const r = await req('GET', '/api/health');
-      if (r.status === 200) { ready = true; break; }
+      if (r.status === 200) {
+        if (r.json && r.json.pid && r.json.pid !== mine) { foreign = r.json.pid; break; }
+        ready = true; break;
+      }
     } catch (e) { /* 还没起来 */ }
+  }
+  if (foreign) {
+    console.log(`✘ 端口 ${PORT} 上跑的不是本套起的服务（pid=${foreign}，本进程子进程 pid=${mine}）。`);
+    console.log('  上一次跑留下的服务没退干净？先杀掉占用该端口的 node，或换 PJ_TCP_PORT 再跑。');
+    cleanup(); process.exit(2);
   }
   if (!ready) {
     console.log('服务未就绪。server 输出末尾：\n' + srvLog.slice(-1500));
