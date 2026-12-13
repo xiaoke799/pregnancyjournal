@@ -14,8 +14,8 @@
 
 | 方式 | 地址 | 鉴权 | 适用 |
 |---|---|---|---|
-| **组网（推荐）** | `http://<tailscale-ip>:7801` | 设备令牌 | 在外也能连，不经过第三方服务器 |
-| 局域网 | `http://192.168.x.x:7801` | 设备令牌 | 在家 |
+| **组网（推荐）** | `http://<tailscale-ip>:7801` | 设备令牌 + 请求签名 | 在外也能连，不经过第三方服务器 |
+| 局域网 | `http://192.168.x.x:7801` | 设备令牌 + 请求签名 | 在家 |
 | 统一网关 | `https://nas/app/pregnancyjournal`（浏览器） | NAS 登录态 | 只有网页端 |
 
 独立端口（7801）默认**不监听**：要在网页「设置 → 手机客户端 → 配对手机 App」里勾选同意后开启。
@@ -34,9 +34,49 @@
 | 弱网重试写重 | 每条 op 带 `op_id`，服务端 30 天内回执去重（`sync_receipt`） |
 | 客户端乱写字段 / 越权 | 表与列都过白名单；`device` / `app_config` / `push_log` 等表一律拒收；`updated_at` / `created_at` 由服务端定 |
 | 一条请求打爆内存 | 单次 ≤ 200 条、单条 ≤ 256KB、请求体 ≤ 50MB（全局 express 限制） |
+| 同网段抓到包改请求体 | 每个请求带 `X-PJ-Sign`（HMAC-SHA256），请求体摘要进签名；改一个字节就 401 |
+| 抓到包原样重放 | 签名含时间戳（±5 分钟）与一次性 nonce（10 分钟内不可复用），重放被拒 |
 
-> 未做（明确记录）：应用层 HMAC 签名。当前信任边界是"令牌 + 加密隧道"；
-> 若将来要在不受信任的公网反向代理后面跑，再加 `X-Pj-Sign = HMAC(token, method+path+body+ts+nonce)`。
+### 请求签名怎么算（客户端必读）
+
+配对响应里除 `token` 之外还有 `sign_key`（`sk_...`，只在这一次出现）。之后每个 `/api/v1/...`
+请求都要带三个头：
+
+```
+X-PJ-Ts:    1780000000            // Unix 秒
+X-PJ-Nonce: 8f3a...（≥16 字符，每次随机）
+X-PJ-Sign:  hex(HMAC-SHA256(sign_key, 待签串))
+```
+
+待签串（**一字不差**，`\n` 是单个换行）：
+
+```
+${ts}\n${nonce}\n${METHOD}\n${pathWithQuery}\n${bodyDigest}
+```
+
+- `METHOD` 大写；`pathWithQuery` 含 `/api/v1` 前缀与查询串，例如 `/api/v1/sync/pull?since=...`
+- `bodyDigest`：普通请求 = `sha256(原始请求体字节)` 的小写 hex（GET 无请求体时取空串的 sha256，
+  即 `e3b0c442...b855`）；**multipart 上传** = `multipart:<Content-Length>`
+  （文件字节不进摘要：几 MB 全读进来再算一遍不划算，上传的字节完整性靠隧道/TLS）
+
+Node 参考：
+
+```js
+const crypto = require('crypto');
+const body = JSON.stringify(payload);            // 和实际发出去的那份必须完全一致
+const digest = crypto.createHash('sha256').update(Buffer.from(body, 'utf8')).digest('hex');
+const ts = String(Math.floor(Date.now() / 1000));
+const nonce = crypto.randomBytes(16).toString('hex');
+const text = `${ts}\n${nonce}\nPOST\n/api/v1/sync/push\n${digest}`;
+const sign = crypto.createHmac('sha256', signKey).update(text).digest('hex');
+```
+
+Android（`Mac.getInstance("HmacSHA256")` + `Base64`/hex 输出）、iOS（`CryptoKit.HMAC<SHA256>`）
+算的是同一串，注意三件事：**body 的字节要和发出去的一致**（重新序列化会变）、
+**hex 用小写**、**手机时钟要自动同步**（偏差超 5 分钟会被拒，这是刻意为了防重放）。
+
+唯一免签的入口是 `POST /api/v1/devices/pair`（那时还没有 `sign_key`）。
+`sign_key` 只在下单时下发一次，服务端不留明文副本；丢了就撤销设备重新配对。
 
 ## 三、一条 op 长什么样
 
@@ -217,9 +257,11 @@ App 侧可以只做两件事：同步结束发现 `conflicts` 非空时提示"�
 
 ## 九、还没做的（避免误会）
 
-- **应用层 HMAC**：现在靠 TLS（或组网 tunnel）保证传输完整，没有在报文级再加签名。
-  要防"设备令牌泄露后被重放"，下一轮做 `X-PJ-Sign`（时间戳 + HMAC-SHA256，时钟容差 5 分钟）。
 - **照片分块 / 断点续传 / 逐字节 `sha256` 回执**：现在整文件上传，弱网大图会整张重传。
+  签名里 multipart 只锁了 `Content-Length`（见第二节），**文件字节本身没进签名** ——
+  要防"同网段换掉照片内容"，得等服务端落盘后算 sha256 与客户端声明比对，这块还没做。
+- **签名不覆盖「来源 IP」**：nonce 表在内存里，服务重启后 10 分钟内的旧包理论上可重放一次
+  （时钟窗口还没过）。影响很小，要彻底解决得把 nonce 落库。
 - **`updated_at` 是秒级精度**（SQLite `datetime('now')`）：同一秒里对**同一行**写两次，
   第二笔看到的服务器版本与自己的 base 相同 ⇒ 会被当成"还是那一版"直接写入。
   单机顺序操作无感；两台设备在同一秒改同一行才可能漏判一次冲突。

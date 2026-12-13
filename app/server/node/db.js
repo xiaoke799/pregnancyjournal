@@ -478,6 +478,10 @@ CREATE TABLE IF NOT EXISTS device (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
   token_hash TEXT NOT NULL UNIQUE,
+  -- 请求签名用的共享密钥（配对时生成，只回给设备一次）。
+  -- 与 token_hash 不同，这里必须是明文：校验 HMAC 需要 key 本身。
+  -- 代价上限 = 「库泄露的人能伪造签名，但仍然没有令牌明文」。
+  sign_key TEXT,
   scope TEXT NOT NULL DEFAULT 'write',
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   last_seen_at TEXT,
@@ -785,6 +789,11 @@ function migrateDb() {
     // 补完由下面 migrateDb 末尾的 UPDATE 用 created_at 回填。
     checklist_item: {
       updated_at: null,
+    },
+    // 设备端口请求签名（0.0.39）：老库补 sign_key，补出来是 NULL ⇒
+    // 那台设备在中间件里会被拒（要求重新配对），不会变成"没 key 就免签"的后门。
+    device: {
+      sign_key: null,
     },
   };
 

@@ -94,6 +94,12 @@ function authMiddleware(req, res, next) {
         message: '设备令牌无效或已被撤销：请在 App 里重新配对',
       });
     }
+    // 令牌只证明"你是谁"；签名才证明"这条请求是你刚发的、中途没被改过"。
+    // 明文端口上这两件事必须分开做 —— 只验令牌，同网段抓到包的人可以改请求体、可以重放。
+    const sig = require('../services/device-sign').verifyRequest(req, dev);
+    if (!sig.ok) {
+      return res.status(401).json({ code: 401, data: null, message: sig.message || '请求校验失败' });
+    }
     req.state = {
       user_id: `device:${dev.id}`,
       // 固定 false：设备端不参与任何管理员操作，见上面第 3 条

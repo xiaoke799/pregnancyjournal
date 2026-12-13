@@ -237,7 +237,10 @@ const assert = (c, n, e) => { c ? ok(n, e) : ng(n, e); };
   {
     const srv = fs.readFileSync(path.join(SERVER_DIR, 'server.js'), 'utf8');
     const ex = fs.readFileSync(path.join(SERVER_DIR, 'routes/export.js'), 'utf8');
-    const mLimit = /express\.json\(\{ limit: '(\d+)mb' \}\)/.exec(srv);
+    // 2026-12-13：express.json 现在多挂了一个 verify（留原始字节给请求签名算摘要），
+    // 所以只锚住 `limit: 'Nmb'` 这一段，不再要求它后面紧跟着 `}`。
+    // 断言的实质没变：两处数字必须相等。
+    const mLimit = /express\.json\(\{\s*limit: '(\d+)mb'/.exec(srv);
     const mMax = /MAX_PAYLOAD_BYTES = (\d+) \* 1024 \* 1024/.exec(ex);
     assert(!!mLimit && !!mMax, '两处上限都能解析出来');
     assert(Number(mLimit[1]) === Number(mMax[1]),

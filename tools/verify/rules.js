@@ -446,9 +446,9 @@ const RULES = [
     // 出错的表现全是安静型的：幂等坏了→同一条记录存五份；冲突判定坏了→家人刚改的被覆盖；
     // 留痕坏了→网页删掉的在手机复活；恢复后没换代次→手机拿旧游标永远补不齐。
     // 单独一套端到端（verify_sync_merge）盯业务语义，配对/令牌那一侧复用鉴权套件。
-    match: /^app\/server\/node\/services\/(sync|sync-tables|device-auth|device-channel)\.js$/i,
+    match: /^app\/server\/node\/services\/(sync|sync-tables|device-auth|device-channel|device-sign)\.js$/i,
     suites: ['verify_sync_merge', 'verify_admin_gate', 't14_access_control', 'verify_backup_schema_coverage'],
-    why: '设备令牌/配对码、通道开关与来源白名单、增量同步的幂等与冲突、删除留痕与新表结构：错在"放行"或"静默覆盖"上，没有任何报错可依赖',
+    why: '设备令牌/配对码/请求签名、通道开关与来源白名单、增量同步的幂等与冲突、删除留痕与新表结构：错在"放行"或"静默覆盖"上，没有任何报错可依赖',
   },
   {
     id: 'server-route-sync',

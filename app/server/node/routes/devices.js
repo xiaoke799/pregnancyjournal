@@ -148,7 +148,9 @@ router.post('/devices/pair', pairRateLimit, (req, res) => {
     const dev = deviceAuth.createDevice({ name, ip: req.ip, createdBy: 'pair' });
     res.json({
       code: 0,
-      data: { device_id: dev.id, name: dev.name, token: dev.token },
+      // token 与 sign_key 都只在这里出现一次：服务端只存 token 的 sha256，
+      // 丢了只能重新配对 —— 这是有意的，别为了"方便找回"存明文。
+      data: { device_id: dev.id, name: dev.name, token: dev.token, sign_key: dev.signKey },
       message: 'success',
     });
   } catch (e) {

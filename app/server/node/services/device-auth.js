@@ -39,6 +39,15 @@ function newToken() {
   return TOKEN_PREFIX + crypto.randomBytes(24).toString('hex');
 }
 
+/**
+ * 请求签名密钥。43 字符 base64url（256 bit），只在配对响应里出现一次。
+ * 与 token 分开的理由见 services/device-sign.js 文件头：token 走 Bearer 头（可能被日志、
+ * 抓包看到），sign_key 只进 HMAC 计算、永不随请求发出，泄露面更小。
+ */
+function newSignKey() {
+  return 'sk_' + crypto.randomBytes(32).toString('base64url');
+}
+
 // ============ 配对码（内存） ============
 const _codes = new Map(); // code -> { expiresAt, tries, createdBy }
 
@@ -94,24 +103,26 @@ function consumePairCode(code) {
 // ============ 设备表 ============
 function createDevice({ name, ip, createdBy }) {
   const token = newToken();
+  const signKey = newSignKey();
   const id = db.generateId();
   const safeName = String(name || '').trim().slice(0, 40) || '未命名设备';
   db.run(
-    `INSERT INTO device (id, name, token_hash, scope, created_at) VALUES (?, ?, ?, 'write', datetime('now'))`,
-    [id, safeName, hashToken(token)]
+    `INSERT INTO device (id, name, token_hash, sign_key, scope, created_at) VALUES (?, ?, ?, ?, 'write', datetime('now'))`,
+    [id, safeName, hashToken(token), signKey]
   );
   log.info('设备', `新设备已配对: ${safeName}`, { id, ip: ip || '', by: createdBy || '' });
-  return { id, name: safeName, token };
+  return { id, name: safeName, token, signKey };
 }
 
 /**
  * 校验 token。命中返回设备行，否则 null。
  * ⚠️ 每次请求都查库：撤销必须**立即**生效，不能在进程里缓存"这台设备已通过"。
+ * 返回行里带 sign_key —— 中间件紧接着要拿它校验请求签名。
  */
 function verifyToken(token) {
   if (!token || typeof token !== 'string') return null;
   const row = db.queryOne(
-    'SELECT id, name, scope, revoked_at FROM device WHERE token_hash = ?',
+    'SELECT id, name, scope, sign_key, revoked_at FROM device WHERE token_hash = ?',
     [hashToken(token)]
   );
   if (!row || row.revoked_at) return null;
@@ -167,6 +178,7 @@ function revokeAll() {
 module.exports = {
   hashToken,
   newToken,
+  newSignKey,
   issuePairCode,
   consumePairCode,
   createDevice,

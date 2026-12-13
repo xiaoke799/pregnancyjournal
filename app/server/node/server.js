@@ -35,8 +35,14 @@ if (config.DATABASE_PATH) {
 
 const app = express();
 
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+// `verify` 里把原始字节留一份给请求签名校验用（services/device-sign.js 要算 sha256）。
+// 直接引用 buf、不复制：那是 body-parser 已经收集好的 Buffer，多存一个指针不额外占内存。
+// 只对 JSON / urlencoded 生效；multipart 上传不解析，摘要规则是 `multipart:<Content-Length>`。
+const _keepRawBody = (req, res, buf) => {
+  if (buf && buf.length) req._rawBody = buf;
+};
+app.use(express.json({ limit: '50mb', verify: _keepRawBody }));
+app.use(express.urlencoded({ extended: true, limit: '50mb', verify: _keepRawBody }));
 
 // 禁止 API 响应被浏览器/代理缓存（解决 304 导致数据不刷新问题）
 app.use('/api/', (req, res, next) => {

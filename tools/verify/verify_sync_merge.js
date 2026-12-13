@@ -23,6 +23,7 @@ const net = require('net');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
 const { SERVER_DIR } = require('./_env');
 const DATA_DIR = path.join(os.tmpdir(), `pj-sync-suite-${process.pid}`);
 const PIPE = process.platform === 'win32'
@@ -65,14 +66,38 @@ const gw = (base, method, p, body) => httpReq({
   },
 }, body);
 
-/** 模拟自建 App（独立端口 + 设备令牌） */
-const dev = (port, method, p, body, token) => httpReq({
-  host: '127.0.0.1',
-  port,
-  path: `/api/v1${p}`,
-  method,
-  headers: Object.assign({ 'content-type': 'application/json' }, token ? { authorization: `Bearer ${token}` } : {}),
-}, body);
+/** 模拟自建 App（独立端口 + 设备令牌 + 请求签名） */
+let signKey = null; // 配对响应里拿到，之后每个请求都要用它算 HMAC
+
+function sha256Hex(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+/**
+ * 照着 services/device-sign.js 的签名串算一份签名。
+ * 这里刻意**不复用服务端模块**：套件要与客户端同一个视角，抄错了就该红。
+ */
+function makeSign(method, fullPath, bodyStr, opts) {
+  const ts = String(opts && opts.ts !== undefined ? opts.ts : Math.floor(Date.now() / 1000));
+  const nonce = (opts && opts.nonce) || crypto.randomBytes(16).toString('hex');
+  const digest = sha256Hex(Buffer.from(bodyStr || '', 'utf8'));
+  const text = `${ts}\n${nonce}\n${method.toUpperCase()}\n${fullPath}\n${digest}`;
+  const sign = crypto.createHmac('sha256', signKey).update(text).digest('hex');
+  return { ts, nonce, sign: (opts && opts.badSign) ? sign.replace(/^./, (c) => (c === '0' ? '1' : '0')) : sign };
+}
+
+const dev = (port, method, p, body, token, opts) => {
+  const fullPath = `/api/v1${p}`;
+  const payload = body ? JSON.stringify(body) : '';
+  const headers = Object.assign({ 'content-type': 'application/json' }, token ? { authorization: `Bearer ${token}` } : {});
+  if (token && signKey && !(opts && opts.noSign)) {
+    const s = makeSign(method, fullPath, payload, opts);
+    headers['x-pj-ts'] = String(s.ts);
+    headers['x-pj-nonce'] = s.nonce;
+    headers['x-pj-sign'] = s.sign;
+  }
+  return httpReq({ host: '127.0.0.1', port, path: fullPath, method, headers }, body);
+};
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -134,8 +159,38 @@ async function waitUp(base) {
     const token = paired.body && paired.body.data && paired.body.data.token;
     ok('配对换到设备令牌', !!token && String(token).startsWith('pj_'), paired.body);
 
+    signKey = paired.body && paired.body.data && paired.body.data.sign_key;
+    ok('配对同时下发签名密钥', !!signKey && String(signKey).startsWith('sk_'), paired.body && paired.body.data && { keys: Object.keys(paired.body.data) });
+
     const badToken = await dev(port, 'GET', '/sync/state', null, 'pj_ffffffffffffffffffffffffffffffffffffffffffffffff');
     ok('伪造令牌 401', badToken.status === 401, badToken.status);
+
+    // ---------- 请求签名（防篡改 / 防重放） ----------
+    const noSig = await dev(port, 'GET', '/sync/state', null, token, { noSign: true });
+    ok('不带签名 401', noSig.status === 401, { status: noSig.status, msg: noSig.body && noSig.body.message });
+
+    const badSig = await dev(port, 'GET', '/sync/state', null, token, { badSign: true });
+    ok('签名不对 401', badSig.status === 401, { status: badSig.status, msg: badSig.body && badSig.body.message });
+
+    const staleTs = await dev(port, 'GET', '/sync/state', null, token, { ts: Math.floor(Date.now() / 1000) - 3600 });
+    ok('时间戳过旧 401', staleTs.status === 401, { status: staleTs.status, msg: staleTs.body && staleTs.body.message });
+
+    const fixed = { ts: Math.floor(Date.now() / 1000), nonce: crypto.randomBytes(16).toString('hex') };
+    const first = await dev(port, 'GET', '/sync/state', null, token, fixed);
+    const replay = await dev(port, 'GET', '/sync/state', null, token, fixed);
+    ok('同一 nonce 重放被拒', first.status === 200 && replay.status === 401,
+      { first: first.status, replay: replay.status, msg: replay.body && replay.body.message });
+
+    // 篡改：用一套签名，但发另一份 body —— 摘要对不上必须被拒
+    const goodSigForA = makeSign('POST', '/api/v1/sync/push', JSON.stringify({ ops: [] }));
+    const tampered = await httpReq({
+      host: '127.0.0.1', port, path: '/api/v1/sync/push', method: 'POST',
+      headers: {
+        'content-type': 'application/json', authorization: `Bearer ${token}`,
+        'x-pj-ts': String(goodSigForA.ts), 'x-pj-nonce': goodSigForA.nonce, 'x-pj-sign': goodSigForA.sign,
+      },
+    }, { ops: [{ op_id: 'op-tamper', table: 'pregnancy', id: 'preg-tamper', data: { id: 'preg-tamper' } }] });
+    ok('请求体被改过 401', tampered.status === 401, { status: tampered.status, msg: tampered.body && tampered.body.message });
 
     // ---------- 写入 + 幂等 ----------
     const pregId = 'preg-suite-1';

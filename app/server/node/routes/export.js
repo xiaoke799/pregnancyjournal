@@ -549,7 +549,9 @@ const TABLE_COLUMNS = {
   dose_checkin: ['id','pregnancy_id','plan_id','date','taken_at','created_at'],
   app_config: ['id','key','value','description','created_at','updated_at'],
   push_log: ['id','push_type','push_content','status','error_message','pushed_at','created_at','payload','channel'],
-  device: ['id','name','token_hash','scope','created_at','last_seen_at','last_ip','revoked_at'],
+  // sign_key 有意进备份：它单独拿出来没有用（还得有 token 才能认证，而库里只有
+  // token 的 sha256）。放进来的好处是「恢复备份后已配对的手机不用重配」。
+  device: ['id','name','token_hash','sign_key','scope','created_at','last_seen_at','last_ip','revoked_at'],
   sync_receipt: ['op_id','device_id','table_name','row_id','result','detail','created_at'],
   sync_conflict: ['id','device_id','table_name','row_id','client_payload','base_updated_at','server_updated_at','created_at','resolved_at','resolution','resolved_by'],
   sync_tombstone: ['table_name','row_id','deleted_at'],
