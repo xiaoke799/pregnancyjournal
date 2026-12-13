@@ -4,86 +4,60 @@
 
 ---
 
-## [0.0.41] - 2026-12-13
-
-### 新增 / Added
-
-- **增量同步接口（为 App 数据合并铺路）**：
-  - `POST /api/v1/sync/push`：批量提交（≤200 条 / 单条 ≤256KB）。每条 op 带 `op_id` + `id` +
-    `base_updated_at`；同 `op_id` 重试走 `sync_receipt` 回执去重，弱网重发不会写两份。
-  - `GET /api/v1/sync/pull?since=…`：按各表 `updated_at >= since` 增量拉取（重叠由客户端按 id 去重），
-    `truncated` 提示"该表还有更多"。
-  - **冲突不覆盖**：客户端基于的版本与服务端当前版本不一致时，写入 `sync_conflict` 并原样返回
-    `conflict_id`，服务器那份保持不变。
-  - `GET /api/v1/sync/conflicts`、`POST /api/v1/sync/conflicts/:id/resolve`
-    （`client` 用客户端版本覆盖 / `server` 保留服务器版本）。
-  - `GET /api/v1/sync/state`：服务器时间、可同步表清单、未解决冲突数、批量上限。
-- **表白名单与两种合并语义**：`upsert`（有 updated_at，判冲突）与 `append`（宫缩/胎动/打卡，
-  只追加 + 唯一索引兜底）。`device` / `app_config` / `push_log` 等表一律拒收。
-- **文档**：`docs/mobile-sync-protocol.md` —— 链路选择、传输安全边界、op 结构、冲突语义、
-  拉取游标、照片上传顺序、离线一天后的典型时序，以及明确列出的"尚未做"（删除同步 tombstone、
-  冲突 UI、应用层 HMAC、照片分块）。
-
-### 变更 / Changed
-
-- `db.js` 新增 `sync_receipt` / `sync_conflict` 两张表与两个索引（不改动任何业务表结构）。
-
----
-
-## [0.0.40] - 2026-12-13
-
-### 安全 / Security
-
-- **来源白名单（默认只认内网/组网）**：设备端口在进 express 之前先判来源，
-  只接受 loopback、`10/8`、`172.16/12`、`192.168/16`、`169.254/16`、`100.64/10`（Tailscale 等组网）、
-  `fe80::/10`、`fc00::/7`。公网来源直接 403 + 计数 + 节流日志（每 50 次一条），
-  不进中间件链。这样即便哪天路由器把 7801 映射出去，端口开着也进不来。
-- **可显式放开**：「允许公网来源」是个二次确认的开关（默认关），只在确实需要公网直连时才用；
-  改完立即生效（每个请求读一次开关，端口不用重开）。状态页会显示当前策略与已拦截次数。
-- **同站校验（CSRF）**：配对码、开关、撤销设备这几个网关侧写接口加了 `Sec-Fetch-Site` /
-  `Origin` 校验，跨站请求一律 403 —— 否则别的网页上一段 fetch 就能替你开端口、签配对码。
-  设备端口不受影响（Bearer 令牌，浏览器不会自动代发）。
-
-### 新增 / Added
-
-- **一键撤销全部设备**：`POST /api/v1/devices/revoke-all`，配对页上有按钮（带二次确认）。
-  手机丢了又记不清是哪一台时不用逐台找。
-- **开启时间与拦截计数**：开关状态里多了 `enabled_at` / `blocked_count` / `last_blocked_ip`，
-  页面上直接显示"这次开了多久""被挡了多少次公网探测"。
-- **设备端口响应头**：`X-Content-Type-Options: nosniff` + `Cache-Control: no-store`。
-
----
-
 ## [0.0.39] - 2026-12-13
 
+> 这一版还没正式发布，改动都记在这里，不再单独跳版本号。
+
 ### 新增 / Added
 
-- **自建客户端通道（为 Android / iOS 端铺路）**：新增独立端口 `PJ_DEVICE_PORT`（默认 7801），
-  与统一网关并行 —— 网关继续服务浏览器（NAS 登录态），独立端口服务自建 App（设备令牌）。
-  独立端口只放行 `/api`，静态页与 SPA 兜底在该端口上不存在。
-- **设备令牌**：`device` 表按设备一条记录，库里只存 `sha256(token)`；令牌可随时撤销，
-  撤销后下一次请求即 401（每请求查库，不做进程内缓存）。
-- **配对流程**：网页端 `pair.html` 生成一次性 6 位配对码（5 分钟有效、最多试 5 次、每 IP 限流），
-  App 用码换令牌，令牌只回一次。
-- **接口**：`GET /api/v1/devices`、`POST /api/v1/devices/pair-code`、`POST /api/v1/devices/pair`、
-  `DELETE /api/v1/devices/:id`。
+**自建客户端通道（为 Android / iOS 铺路）**
 
-- **开关默认关闭**：通道不再是"有端口就监听"。开关状态存在 `app_config.device_channel`
-  （`{enabled, consent_at, consent_version, by}`），**没有记录 = 关闭 = 端口不绑定**；
-  在「手机客户端」页必须勾选同意才能开启（服务端也校验 `consent:true`，缺失返回 1003），
-  首次开启记录同意时间与协议版本（`2026-12-13-v1`）。关闭立即 `server.close()`，
-  已配对设备令牌保留，重新开启后继续可用。fail-closed：读配置失败、协议版本不符都不开。
-- **接口**：`GET/POST /api/v1/devices/channel`（仅网关侧可改开关，设备端口无权修改）。
+- 独立端口 `PJ_DEVICE_PORT`（默认 7801），与统一网关并行：网关继续服务浏览器（飞牛登录态），
+  独立端口服务自建 App（设备令牌）。该端口只放行 `/api`，没有静态页与 SPA 兜底。
+- **设备令牌**：`device` 表一设备一条，库里只存 `sha256(token)`；撤销后下一次请求即 401
+  （每请求查库，不做进程内缓存）。
+- **配对**：网页端 `pair.html` 生成一次性 6 位码（5 分钟、每 IP 限流、单码最多试 5 次），
+  App 拿码换令牌，令牌只回一次。接口：`GET /api/v1/devices`、`POST /devices/pair-code`、
+  `POST /devices/pair`、`DELETE /devices/:id`、`POST /devices/revoke-all`。
+- **开关默认关闭**：状态存 `app_config.device_channel`（`{enabled, consent_at, consent_version, by}`），
+  **没有记录 = 关闭 = 端口不绑定**；必须在「手机客户端」页勾选同意才能开（服务端也校验
+  `consent:true`，缺失返回 1003），首次开启记下同意时间与协议版本 `2026-12-13-v1`。
+  关闭立即 `server.close()`，已配对令牌保留。fail-closed：读配置失败、协议版本不符都不开。
+
+**数据合并（增量同步 v1）**
+
+- `POST /api/v1/sync/push`：批量提交（≤200 条 / 单条 ≤256KB）。每条 op 带 `op_id` + `id` +
+  `base_updated_at`；同 `op_id` 重试走 `sync_receipt` 回执去重，弱网重发不会写两份。
+- `GET /api/v1/sync/pull?since=…`：按各表 `updated_at >= since` 增量拉取（重叠由客户端按 id 去重），
+  `truncated` 提示"该表还有更多"。
+- **冲突不覆盖**：客户端基于的版本与服务端当前版本不一致时，写 `sync_conflict` 并返回
+  `conflict_id`，服务器那份保持不变。`GET /sync/conflicts`、
+  `POST /sync/conflicts/:id/resolve`（`client` 覆盖 / `server` 保留）。
+- `GET /api/v1/sync/state`：服务器时间、可同步表清单、未解决冲突数、批量上限。
+- **表白名单与两种语义**：`upsert`（有 `updated_at`，判冲突）与 `append`（宫缩 / 胎动 / 打卡，
+  只追加 + 唯一索引兜底）。`device` / `app_config` / `push_log` 等表一律拒收。
 
 ### 安全 / Security
 
 - 独立端口**删除一切 `X-Trim-*` 头**：该端口前面没有可信代理，认这些头等于允许自封管理员。
 - 设备令牌**固定 `is_admin=false`**：`/logs`、推送密钥写入、恢复码重置三处管理员闸门对设备端一律 403。
-- 设备令牌只接受 `Authorization: Bearer` 与 `X-Device-Token`，**不接受 URL query**（避免令牌进入访问日志）。
-- 配对码接口只能由网关登录用户签发，设备端口无法自助开户。
+- 令牌只认 `Authorization: Bearer` 与 `X-Device-Token`，**不接受 URL query**（避免进访问日志）。
+- **来源白名单**：设备端口在进 express 之前先判来源，只接受 loopback、`10/8`、`172.16/12`、
+  `192.168/16`、`169.254/16`、`100.64/10`（Tailscale 等组网）、`fe80::/10`、`fc00::/7`。
+  公网来源直接 403 + 计数 + 节流日志（每 50 次一条）。即便哪天路由器把 7801 映射出去也进不来。
+- **可显式放开**：「允许公网来源」是二次确认的开关（默认关），改完立即生效（每请求读一次）；
+  状态页显示当前策略与已拦截次数（`blocked_count` / `last_blocked_ip` / `enabled_at`）。
+- **同站校验（CSRF）**：配对码、开关、撤销设备这几个网关侧写接口校验 `Sec-Fetch-Site` / `Origin`，
+  跨站一律 403 —— 否则别的网页一段 fetch 就能替你开端口、签配对码。设备端口不受影响。
+- 设备端口响应头：`X-Content-Type-Options: nosniff` + `Cache-Control: no-store`。
+
+### 文档 / Docs
+
+- `docs/mobile-sync-protocol.md`：链路选择、传输安全边界、op 结构、冲突语义、拉取游标、
+  照片上传顺序、离线一天后的典型时序，以及明确列出的"尚未做"（删除 tombstone、冲突 UI、
+  应用层 HMAC、照片分块）。
 
 ---
-
 ## [Unreleased]
 
 > 对照飞牛官方开发者文档（2026-12-02/03 那批更新）做的一轮打包合规收敛。
