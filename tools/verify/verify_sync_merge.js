@@ -781,6 +781,45 @@ async function waitUp(base) {
     const hugeChunk = await devChunk(port, init5.body.data.upload_id, 0, Buffer.alloc(9 * 1024 * 1024, 1), token);
     ok('分块：单块超过 8MB 拒绝', hugeChunk.status === 413, hugeChunk.status);
 
+    // 目标口子上限：init 在传字节之前就按真实闸门拒掉（fail-fast，别把注定被收尾驳回的大块白传）
+    const MB = 1024 * 1024;
+    const diaryBig = await dev(port, 'POST', '/uploads', {
+      filename: 'note.jpg', mime: 'image/jpeg', size: 6 * MB, sha256: 'f'.repeat(64), target: 'diary_image',
+    }, token);
+    ok('分块：日记插图 6MB 超 5MB 闸门，init 即拒', diaryBig.status === 413, diaryBig.status);
+
+    const reportBig = await dev(port, 'POST', '/uploads', {
+      filename: 'report.pdf', mime: 'application/pdf', size: 60 * MB, sha256: 'f'.repeat(64), target: 'checkup_report',
+    }, token);
+    ok('分块：检查单报告 60MB 超 50MB 闸门，init 即拒', reportBig.status === 413, reportBig.status);
+
+    const photoOk = await dev(port, 'POST', '/uploads', {
+      filename: 'big.png', mime: 'image/png', size: 60 * MB, sha256: 'a'.repeat(64), target: 'photo',
+    }, token);
+    ok('分块：相册照片 60MB 在 100MB 内放行，max_bytes 对应相册口子',
+      photoOk.body && photoOk.body.code === 0 && photoOk.body.data.max_bytes === 100 * MB, photoOk.body);
+    if (photoOk.body && photoOk.body.data && photoOk.body.data.upload_id) {
+      await dev(port, 'DELETE', `/uploads/${photoOk.body.data.upload_id}`, null, token);
+    }
+
+    const diaryOk = await dev(port, 'POST', '/uploads', {
+      filename: 'note.jpg', mime: 'image/jpeg', size: 4 * MB, sha256: 'b'.repeat(64), target: 'diary_image',
+    }, token);
+    ok('分块：日记插图 4MB 在 5MB 内放行，max_bytes 对应日记口子',
+      diaryOk.body && diaryOk.body.code === 0 && diaryOk.body.data.max_bytes === 5 * MB, diaryOk.body);
+    if (diaryOk.body && diaryOk.body.data && diaryOk.body.data.upload_id) {
+      await dev(port, 'DELETE', `/uploads/${diaryOk.body.data.upload_id}`, null, token);
+    }
+
+    const unknownTarget = await dev(port, 'POST', '/uploads', {
+      filename: 'x.bin', mime: 'application/octet-stream', size: 60 * MB, sha256: 'c'.repeat(64), target: 'weird',
+    }, token);
+    ok('分块：认不出的目标回退通用 100MB 上限',
+      unknownTarget.body && unknownTarget.body.code === 0 && unknownTarget.body.data.max_bytes === 100 * MB, unknownTarget.body);
+    if (unknownTarget.body && unknownTarget.body.data && unknownTarget.body.data.upload_id) {
+      await dev(port, 'DELETE', `/uploads/${unknownTarget.body.data.upload_id}`, null, token);
+    }
+
     // ---------- 冲突结案（采纳客户端的删除） ----------
     const delConflict = (await gw(BASE, 'GET', '/api/v1/sync/conflicts')).body.data
       .find((c) => c.row_id === diaryId && c.client_is_delete);

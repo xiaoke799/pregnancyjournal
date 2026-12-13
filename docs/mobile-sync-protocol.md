@@ -364,7 +364,7 @@ App 侧可以只做两件事：同步结束发现 `conflicts` 非空时提示"�
 
 | 步骤 | 请求 | 说明 |
 |---|---|---|
-| 1 建会话 | `POST /api/v1/uploads`，体 `{filename, mime, size, sha256}` | `size` 是整份文件字节数（≤100MB），`sha256` 是整份文件的 sha256。返回 `upload_id`、`chunk_size` |
+| 1 建会话 | `POST /api/v1/uploads`，体 `{filename, mime, size, sha256, target?}` | `size` 是整份文件字节数，`sha256` 是整份文件的 sha256。可选 `target`：`photo` / `diary_image` / `checkup_report`；带上后 init 就按该口子的真实上限（100 / 5 / 50MB）fail-fast 拒掉超限文件，避免把注定被收尾驳回的大块白传。不传或认不出时回退通用 100MB。返回 `upload_id`、`chunk_size`、`max_bytes` |
 | 2 传块 | `PUT /api/v1/uploads/:id?offset=N`，`Content-Type: application/octet-stream`，体 = 这一块的原始字节 | `offset` 必须等于服务端已收字节数。对不上回 **409**，`data.offset` 就是"已经收到多少" —— 从那儿接着发，**不要从头再来**。单块 ≤8MB |
 | 3 问进度 | `GET /api/v1/uploads/:id` | 切后台回来 / 换网络后先问一句，拿 `offset` 续传 |
 | 4 收尾 | `POST /api/v1/uploads/:id/complete` | 服务端校验总字节数 + 整份 sha256；不符回 **400** 并**作废会话**（内容已不可能是用户那张图） |

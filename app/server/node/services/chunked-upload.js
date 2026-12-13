@@ -45,6 +45,23 @@ const MAX_BYTES = 100 * 1024 * 1024;
 const CHUNK_SIZE = 4 * 1024 * 1024;
 /** 单块硬上限：比推荐值留一倍余量，防止有人一块塞 100MB 打爆内存 */
 const MAX_CHUNK_BYTES = 8 * 1024 * 1024;
+
+/**
+ * 各业务口子的真实体积上限（与 photo.js / daily-record.js / checkup.js 的 multer + staged 闸门一致）。
+ * 分块 init 据此在传字节之前就拒掉超口子的文件：一个 60MB 的检查单报告若等到收尾才被 50MB
+ * 闸门驳回，前面好几块白传了。init 只是 fail-fast，收尾 `attachStaged` 仍按真实闸门再验一次。
+ */
+const TARGET_MAX_BYTES = {
+  photo: 100 * 1024 * 1024,
+  diary_image: 5 * 1024 * 1024,
+  checkup_report: 50 * 1024 * 1024,
+};
+
+/** 未声明目标 / 目标不在表里时，回退到通用 100MB 上限。 */
+function capForTarget(target) {
+  const t = String(target || '').trim();
+  return TARGET_MAX_BYTES[t] || MAX_BYTES;
+}
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const STAGING_TTL_MS = 6 * 60 * 60 * 1000;
 const ID_RE = /^[a-f0-9-]{36}$/;
@@ -120,16 +137,19 @@ function _rmDir(dir) {
 
 /**
  * 建一个上传会话。
+ * @param {string} [target] 目标口子：'photo' | 'diary_image' | 'checkup_report'；
+ *   不传或认不出时回退通用 100MB。init 按该口子的真实上限 fail-fast。
  * @returns {{ upload_id:string, offset:number, chunk_size:number, max_bytes:number }}
  */
-function create({ deviceId, filename, mime, size, sha256 }) {
+function create({ deviceId, filename, mime, size, sha256, target }) {
   if (!deviceId) throw Object.assign(new Error('缺少设备身份'), { status: 403 });
   const total = Number(size);
   if (!Number.isFinite(total) || total <= 0) {
     throw Object.assign(new Error('size 必须是正整数（字节）'), { status: 400 });
   }
-  if (total > MAX_BYTES) {
-    throw Object.assign(new Error(`文件过大：最大 ${Math.floor(MAX_BYTES / 1048576)}MB`), { status: 413 });
+  const cap = capForTarget(target);
+  if (total > cap) {
+    throw Object.assign(new Error(`文件过大：该口子最大 ${Math.floor(cap / 1048576)}MB`), { status: 413 });
   }
   const declared = String(sha256 || '').trim().toLowerCase();
   if (!/^[0-9a-f]{64}$/.test(declared)) {
@@ -143,13 +163,14 @@ function create({ deviceId, filename, mime, size, sha256 }) {
     device_id: deviceId,
     filename: _safeName(filename),
     mime: String(mime || 'application/octet-stream').slice(0, 120),
+    target: String(target || '').trim() || null,
     size: total,
     sha256: declared,
     state: 'open',
     created_at: Date.now(),
   });
   logger.info('上传', `分块会话已创建: ${id} size=${total} name=${_safeName(filename)}`);
-  return { upload_id: id, offset: 0, chunk_size: CHUNK_SIZE, max_bytes: MAX_BYTES };
+  return { upload_id: id, offset: 0, chunk_size: CHUNK_SIZE, max_bytes: cap };
 }
 
 /** 取一个会话（校验归属）。找不到 / 不属于本设备 → null（对外统一"会话不存在"）。 */
@@ -333,7 +354,9 @@ module.exports = {
   MAX_BYTES,
   CHUNK_SIZE,
   MAX_CHUNK_BYTES,
+  TARGET_MAX_BYTES,
   SESSION_TTL_MS,
+  capForTarget,
   create,
   stat,
   append,

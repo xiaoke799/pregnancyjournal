@@ -46,6 +46,7 @@ router.post('/uploads', deviceOnly, (req, res) => {
       mime: b.mime,
       size: b.size,
       sha256: b.sha256,
+      target: b.target,
     });
     res.json({ code: 0, data: out, message: 'success' });
   } catch (e) {
