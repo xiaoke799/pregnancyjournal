@@ -42,7 +42,8 @@ const reportMeta = require('../services/report-meta');
 // 恢复码：会覆盖数据的那 5 条接口先校验口令（防误恢复），见文件头注释
 const restoreCode = require('../services/restore-code');
 // 忘记恢复码的「清空」出口是本文件唯一挂管理员闸门的路由，用【具名】引入（别改成整体 require）
-const { requireAdmin } = require('../middleware/auth');
+// 恢复码的查询/设置只接受网页端网关身份，设备令牌一律 403（设备不能探/改恢复码）
+const { requireAdmin, requireBrowserUser } = require('../middleware/auth');
 // app_config 的写都排队，避免与其它配置写撞车
 const { serialize } = require('../services/write-queue');
 
@@ -1655,7 +1656,7 @@ router.post('/backup', verifyAuth, async (req, res) => {
 //   恢复类 5 条                → 入参带 restore_code，由 checkOrMessage 统一判
 // 码本身只存 sha256，不落明文（app_config 会随备份导出，明文等于把确认变成自动通过）。
 // ============================================================================
-router.get('/restore-code/status', async (req, res) => {
+router.get('/restore-code/status', requireBrowserUser, async (req, res) => {
   try {
     res.json({ code: 0, data: { has_code: await restoreCode.hasCode() }, message: 'success' });
   } catch (error) {
@@ -1663,7 +1664,7 @@ router.get('/restore-code/status', async (req, res) => {
   }
 });
 
-router.post('/restore-code', (req, res) => serialize(async () => {
+router.post('/restore-code', requireBrowserUser, (req, res) => serialize(async () => {
   try {
     const { code, old_code } = req.body || {};
     const uid = req.state && req.state.user_id;

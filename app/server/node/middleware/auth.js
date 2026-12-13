@@ -222,7 +222,28 @@ function requireAdmin(req, res, next) {
   });
 }
 
+/**
+ * 「浏览器（网关登录）身份」闸门：只接受经统一网关登录的真实用户，拒绝设备令牌。
+ *
+ * 【为什么需要】恢复码的查询/设置属于网页端管理面，手机端（设备令牌）没有理由碰：
+ *   · 设备令牌被拿到（手机丢了、备份被还原到别的机器）也不能改/探恢复码；
+ *   · 设备通道与网关是两套信任边界，恢复码闸门不能被设备身份绕开。
+ *
+ * 语义与 `requireAdmin` 对齐：dev 模式放行便于本地调试；fnos 下非 gateway 来源一律 403。
+ */
+function requireBrowserUser(req, res, next) {
+  if (config.APP_MODE === 'dev') return next();
+  const st = req.state || {};
+  if (st.auth_source === 'gateway') return next();
+  return res.status(403).json({
+    code: 403,
+    data: null,
+    message: '需要先在网页端登录 NAS 账号才能操作恢复码',
+  });
+}
+
 module.exports = authMiddleware;
-// 具名导出：供路由挂闸门用（`router.post('/restore', requireAdmin, handler)`）
+// 具名导出：供路由挂闸门用（`router.post('/restore-code', requireBrowserUser, handler)`）
 module.exports.requireAdmin = requireAdmin;
+module.exports.requireBrowserUser = requireBrowserUser;
 module.exports.isDirectLocal = isDirectLocal;

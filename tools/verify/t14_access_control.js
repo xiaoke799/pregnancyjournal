@@ -47,7 +47,7 @@ function fakeGateway(opts = {}) {
         user_id: opts.identity.uid || '',
         username: opts.identity.uid ? 'u' + opts.identity.uid : '',
         is_admin: opts.identity.isAdmin ? 'true' : 'false',
-        auth_source: opts.identity.uid ? 'gateway' : 'none',
+        auth_source: opts.identity.source || (opts.identity.uid ? 'gateway' : 'none'),
       };
     }
     next();
@@ -152,6 +152,26 @@ function fakeGateway(opts = {}) {
     const { s, p } = await mkApp(fakeGateway({ identity: { uid: '1000', isAdmin: false }, ip: undefined }));
     const r = await call(p, 'GET', '/api/v1/export/csv?pregnancy_id=x');
     ok(r.status !== 401, '有已认证身份 → 能通过 verifyAuth（不会误拦）', r.status);
+    s.close();
+  }
+
+  console.log('=== O7：设备令牌不能探/改恢复码（恢复码面只接受网页网关身份）===');
+  {
+    config.APP_MODE = 'fnos';
+    const { s, p } = await mkApp(fakeGateway({ identity: { uid: 'device:abc', source: 'device', isAdmin: false }, ip: undefined }));
+    const st = await call(p, 'GET', '/api/v1/restore-code/status');
+    ok(st.status === 403, '【关键】设备令牌 GET /restore-code/status → 403（不得泄露是否设过码）', st.status + ' ' + String(st.raw).slice(0, 80));
+    const set = await call(p, 'POST', '/api/v1/restore-code', { 'Content-Type': 'application/json' });
+    ok(set.status === 403, '【关键】设备令牌 POST /restore-code → 403（设备不能设/改恢复码）', set.status + ' ' + String(set.raw).slice(0, 80));
+    s.close();
+  }
+  {
+    config.APP_MODE = 'fnos';
+    const { s, p } = await mkApp(fakeGateway({ identity: { uid: '1000', isAdmin: false }, ip: undefined }));
+    const st = await call(p, 'GET', '/api/v1/restore-code/status');
+    ok(st.status !== 403, '网页端普通用户 GET /restore-code/status 不被浏览器闸门误拦', st.status + ' ' + String(st.raw).slice(0, 80));
+    const set = await call(p, 'POST', '/api/v1/restore-code', { 'Content-Type': 'application/json' });
+    ok(set.status !== 403, '网页端普通用户 POST /restore-code 不被浏览器闸门误拦', set.status + ' ' + String(set.raw).slice(0, 80));
     s.close();
   }
 

@@ -146,6 +146,15 @@
 - 目的很具体：手机丢了要知道"什么时候撤的、撤了哪台"；通道被谁打开过、有没有开过
   「允许公网来源」；配对码有没有被人试。
 
+**恢复码面只接受网页网关身份**（2026-12-14 巡检）
+
+- `GET /restore-code/status`、`POST /restore-code` 原先只靠 `verifyAuth`（有身份即可），
+  已配对的设备令牌走设备端口也能探"是否设过恢复码"、并在没设过码时直接设码。
+  这两条现在挂 `requireBrowserUser`：fnos 生产模式下非网关（设备 / 无身份）一律 403，
+  dev 模式放行便于本地调试。恢复码的查询与设置属于网页端管理面，手机端没有理由碰；
+  设备令牌即便随丢失/备份被拿到，也不能探或改恢复码。`POST /restore-code/reset`
+  仍走 `requireAdmin`（仅管理员），口径不变。
+
 ### 客户端 / Client（Android）
 
 - `device_token` / `device_sign_key` / 组网 auth key 改为 **AndroidKeyStore（AES-256-GCM，

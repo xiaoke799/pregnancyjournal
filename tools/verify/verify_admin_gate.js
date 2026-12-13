@@ -175,7 +175,10 @@ const DAILY = [
   ok((exSrc.match(/requireAdmin/g) || []).length === 2,
     'export.js 里 requireAdmin 只出现 2 次 = 具名引入 1 次 + 重置恢复码 1 次（多一处=又回到身份闸门，少一处=忘了码就永远锁死）',
     (exSrc.match(/requireAdmin/g) || []).length);
-  ok(/const \{ requireAdmin \} = require\('\.\.\/middleware\/auth'\)/.test(exSrc), 'export.js 以具名方式引入 requireAdmin');
+  ok(/const \{ requireAdmin(, requireBrowserUser)? \} = require\('\.\.\/middleware\/auth'\)/.test(exSrc), 'export.js 以具名方式引入 requireAdmin');
+  ok(/requireBrowserUser/.test(exSrc), 'export.js 引入 requireBrowserUser（恢复码面只接受网页网关身份）');
+  ok(/router\.get\('\/restore-code\/status', requireBrowserUser/.test(exSrc), 'GET /restore-code/status 挂 requireBrowserUser（设备令牌不得探是否设过码）');
+  ok(/router\.post\('\/restore-code', requireBrowserUser/.test(exSrc), 'POST /restore-code 挂 requireBrowserUser（设备令牌不能设/改恢复码）');
   ok(/router\.post\('\/restore-code\/reset', requireAdmin/.test(exSrc), 'POST /restore-code/reset 挂 requireAdmin（忘记码的唯一出路，仅管理员）');
   ok(/restoreCode\.clearCode\(/.test(exSrc), '重置写的是 clearCode（只清空，不写入任何码）');
   ok(/restoreCode\.checkOrMessage/.test(exSrc), 'export.js 引入并调用 restoreCode.checkOrMessage');
