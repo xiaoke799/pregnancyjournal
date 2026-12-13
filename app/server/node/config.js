@@ -74,7 +74,7 @@ const config = {
   // 与统一网关并行：网关走 Unix Socket + NAS 登录态，这条走 TCP + 设备令牌。
   // ⚠️ 它是**面向公网**（经 Tailscale 等）的入口，所以鉴权不能省 —— 见 middleware/auth.js。
   DEVICE_PORT: parseInt(process.env.PJ_DEVICE_PORT || '0', 10) || 0,
-  APP_VERSION: '0.0.40',
+  APP_VERSION: '0.0.41',
   // FnOS 统一网关模式：优先用 FNOS_SOCKET_PATH（由 cmd/main 导出）
   FNOS_SOCKET_PATH: process.env.FNOS_SOCKET_PATH || '',
   TRIM_APPDEST: process.env.TRIM_APPDEST || '',

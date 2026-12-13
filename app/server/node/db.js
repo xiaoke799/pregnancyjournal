@@ -482,6 +482,34 @@ CREATE TABLE IF NOT EXISTS device (
   revoked_at TEXT
 );
 
+-- ============ 增量同步（手机端数据合并，2026-12-13） ============
+-- 两条原则：① 重复提交靠 op_id 幂等，不靠"客户端别重试"；
+--          ② 判出冲突就落表等人决定，不静默覆盖任何一方的数据。
+-- 这两个表只记"提交过什么""哪里冲突了"，不复制业务数据（冲突里只留客户端那份）。
+CREATE TABLE IF NOT EXISTS sync_receipt (
+  op_id TEXT PRIMARY KEY,
+  device_id TEXT,
+  table_name TEXT NOT NULL,
+  row_id TEXT NOT NULL,
+  result TEXT NOT NULL,
+  detail TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS sync_conflict (
+  id TEXT PRIMARY KEY,
+  device_id TEXT,
+  table_name TEXT NOT NULL,
+  row_id TEXT NOT NULL,
+  client_payload TEXT NOT NULL,
+  base_updated_at TEXT,
+  server_updated_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  resolved_at TEXT,
+  resolution TEXT,
+  resolved_by TEXT
+);
+
 -- ============ 索引 ============
 -- 此前一条索引都没有：热查询全部走全表扫描，记录攒到几百上千行后明显变慢。
 -- 覆盖列表/详情/看板最常用的「按孕期 + 日期」「按父记录 id」两类过滤。
@@ -507,6 +535,9 @@ CREATE INDEX IF NOT EXISTS idx_checklist_preg ON checklist (pregnancy_id);
 CREATE INDEX IF NOT EXISTS idx_push_log_created ON push_log (created_at);
 -- 月子记录：一天一条（upsert 依赖它兜底，避免并发双击插出两行）
 CREATE UNIQUE INDEX IF NOT EXISTS idx_postpartum_record_preg_date ON postpartum_record (pregnancy_id, record_date);
+-- 同步：回执按时间清理（30 天），冲突按"未解决"翻页
+CREATE INDEX IF NOT EXISTS idx_sync_receipt_created ON sync_receipt (created_at);
+CREATE INDEX IF NOT EXISTS idx_sync_conflict_open ON sync_conflict (resolved_at, created_at);
 `;
 
 function getDb() {

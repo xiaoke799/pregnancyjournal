@@ -4,6 +4,32 @@
 
 ---
 
+## [0.0.41] - 2026-12-13
+
+### 新增 / Added
+
+- **增量同步接口（为 App 数据合并铺路）**：
+  - `POST /api/v1/sync/push`：批量提交（≤200 条 / 单条 ≤256KB）。每条 op 带 `op_id` + `id` +
+    `base_updated_at`；同 `op_id` 重试走 `sync_receipt` 回执去重，弱网重发不会写两份。
+  - `GET /api/v1/sync/pull?since=…`：按各表 `updated_at >= since` 增量拉取（重叠由客户端按 id 去重），
+    `truncated` 提示"该表还有更多"。
+  - **冲突不覆盖**：客户端基于的版本与服务端当前版本不一致时，写入 `sync_conflict` 并原样返回
+    `conflict_id`，服务器那份保持不变。
+  - `GET /api/v1/sync/conflicts`、`POST /api/v1/sync/conflicts/:id/resolve`
+    （`client` 用客户端版本覆盖 / `server` 保留服务器版本）。
+  - `GET /api/v1/sync/state`：服务器时间、可同步表清单、未解决冲突数、批量上限。
+- **表白名单与两种合并语义**：`upsert`（有 updated_at，判冲突）与 `append`（宫缩/胎动/打卡，
+  只追加 + 唯一索引兜底）。`device` / `app_config` / `push_log` 等表一律拒收。
+- **文档**：`docs/mobile-sync-protocol.md` —— 链路选择、传输安全边界、op 结构、冲突语义、
+  拉取游标、照片上传顺序、离线一天后的典型时序，以及明确列出的"尚未做"（删除同步 tombstone、
+  冲突 UI、应用层 HMAC、照片分块）。
+
+### 变更 / Changed
+
+- `db.js` 新增 `sync_receipt` / `sync_conflict` 两张表与两个索引（不改动任何业务表结构）。
+
+---
+
 ## [0.0.40] - 2026-12-13
 
 ### 安全 / Security

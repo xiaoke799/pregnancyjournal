@@ -532,6 +532,7 @@ async function start() {
     './routes/push',
     './routes/logs',
     './routes/devices',
+    './routes/sync',
   ];
 
   loadedRoutes = 0;

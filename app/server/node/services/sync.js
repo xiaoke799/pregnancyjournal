@@ -1,0 +1,409 @@
+/**
+ * 增量同步（为 Android / iOS 端做数据合并，2026-12-13）
+ *
+ * 【这份东西解决什么问题】
+ * App 不可能一直在线。用户在手机上记了一笔体重，可能几小时后才有网，
+ * 也可能同一个孕期他和家人各记了一笔。所以「传上来」这件事必须满足三条：
+ *   ① 重复提交不会产生两份（幂等：op_id）；
+ *   ② 提交的是"我基于哪一版改的"（base_updated_at），服务器能判断是否已被别人改过；
+ *   ③ 判断出来冲突时**不静默覆盖**，而是落到 sync_conflict 里等人决定。
+ *
+ * 【为什么不做 change_log 触发器】
+ * 这套同步只服务"客户端 → NAS"的写入与"NAS → 客户端"的增量拉取。
+ * 拉取按各表自带的 updated_at 走（`>=` 而非 `>`，重叠由客户端按 id 去重），
+ * 不需要给每张表加触发器 —— 触发器会在备份/恢复/导出路径上多出一堆副作用。
+ *
+ * 【表的分类】
+ *   upsert：有 updated_at，能判冲突（daily_record / diary_entry / …）。
+ *   append：只追加、不改历史（宫缩、胎动），冲突概念不存在，按 id 去重即可。
+ *   其余表一律拒收：device / app_config / push_log 这类碰了就是越权。
+ *
+ * 【安全边界】
+ *   · 表名、列名都过白名单（列名取自 PRAGMA table_info，不接受客户端自造）；
+ *   · 客户端**不能**写 updated_at / created_at（由服务器定），也不能写 sync_* 内部表；
+ *   · 每条 op 的 id 长度、JSON 体积、批量条数都有上限，避免一条请求打爆内存；
+ *   · 鉴权仍由 middleware/auth.js 负责：设备令牌或网关身份，二选一。
+ */
+
+const db = require('../db');
+const log = require('../logger');
+
+const MAX_OPS = 200;            // 一次最多 200 条（客户端分页提交）
+const MAX_ROW_BYTES = 256 * 1024; // 单条记录 256KB 上限（照片走文件上传，不进这里）
+const MAX_ID_LEN = 64;
+const RECEIPT_KEEP_DAYS = 30;
+
+/** 表 → { mode }。upsert 走冲突检测；append 只追加。 */
+const TABLES = {
+  pregnancy: { mode: 'upsert' },
+  prenatal_checkup: { mode: 'upsert' },
+  custom_checkup: { mode: 'upsert' },
+  daily_record: { mode: 'upsert' },
+  lab_result: { mode: 'upsert' },
+  diary_entry: { mode: 'upsert' },
+  reminder: { mode: 'upsert' },
+  // schedule_dates 是复合主键（pregnancy_id + schedule_id）、没有 id 列，
+  // 与"一行一个 id"的同步模型不兼容：这表由服务端按孕期重建，客户端不需要写它。
+  habit_checkin: { mode: 'upsert' },
+  supplement_checkin: { mode: 'upsert' },
+  dose_plan: { mode: 'upsert' },
+  // dose_checkin 没有 updated_at（打卡是"发生了"，不是"被编辑"）：
+  // 按追加处理，幂等由唯一索引 (plan_id, date) 兜底。
+  dose_checkin: { mode: 'append' },
+  postpartum_record: { mode: 'upsert' },
+  pregnancy_photo: { mode: 'upsert' },
+  contraction: { mode: 'append' },
+  contraction_session: { mode: 'append' },
+  fetal_movement: { mode: 'append' },
+  fetal_movement_session: { mode: 'append' },
+};
+
+// 服务器说了算的列：客户端给了也丢掉
+const SERVER_COLUMNS = new Set(['updated_at', 'created_at']);
+
+/** 列名缓存：PRAGMA table_info 每张表只读一次 */
+const _cols = new Map();
+function tableColumns(table) {
+  if (_cols.has(table)) return _cols.get(table);
+  const rows = db.queryAll(`PRAGMA table_info(${table})`);
+  const set = new Set(rows.map((r) => r.name));
+  _cols.set(table, set);
+  return set;
+}
+
+/** 'YYYY-MM-DD HH:MM:SS' / ISO 统一成同一口径，便于比较"我基于哪一版改的"。 */
+function normTs(v) {
+  if (!v) return null;
+  let s = String(v).trim();
+  if (!s) return null;
+  s = s.replace('T', ' ');
+  if (s.endsWith('Z')) s = s.slice(0, -1);
+  const dot = s.indexOf('.');
+  if (dot > 0) s = s.slice(0, dot);
+  return s;
+}
+
+function nowTs() {
+  const r = db.queryOne("SELECT datetime('now') AS t");
+  return r ? r.t : new Date().toISOString().slice(0, 19).replace('T', ' ');
+}
+
+function _receipt(opId) {
+  return db.queryOne('SELECT * FROM sync_receipt WHERE op_id = ?', [opId]);
+}
+
+function _pruneReceipts() {
+  try {
+    db.run(`DELETE FROM sync_receipt WHERE created_at < datetime('now', '-${RECEIPT_KEEP_DAYS} day')`);
+  } catch (e) { /* 清理失败不影响主流程 */ }
+}
+
+/** 校验一条 op 的形状与字段；返回 { ok, error?, table?, cols? } */
+function validateOp(op, idx) {
+  const where = `第 ${idx + 1} 条`;
+  if (!op || typeof op !== 'object') return { ok: false, error: `${where}不是对象` };
+  const opId = String(op.op_id || '').trim();
+  if (!opId || opId.length > MAX_ID_LEN) return { ok: false, error: `${where} op_id 非法` };
+  const table = String(op.table || '');
+  if (!TABLES[table]) return { ok: false, error: `${where} 表 ${table || '(空)'} 不在同步白名单里` };
+  const id = String(op.id || '').trim();
+  if (!id || id.length > MAX_ID_LEN) return { ok: false, error: `${where} id 非法` };
+  if (!op.data || typeof op.data !== 'object' || Array.isArray(op.data)) {
+    return { ok: false, error: `${where} data 必须是对象` };
+  }
+  let size = 0;
+  try {
+    size = Buffer.byteLength(JSON.stringify(op.data), 'utf8');
+  } catch (e) {
+    return { ok: false, error: `${where} data 无法序列化` };
+  }
+  if (size > MAX_ROW_BYTES) return { ok: false, error: `${where} 记录过大（${size} 字节）` };
+
+  const cols = tableColumns(table);
+  const keys = Object.keys(op.data);
+  const bad = keys.filter((k) => !cols.has(k));
+  if (bad.length) return { ok: false, error: `${where} 未知字段: ${bad.join(',')}` };
+  // 客户端不能指定 id 为别的值；也不能改 updated_at / created_at
+  if (op.data.id != null && String(op.data.id) !== id) {
+    return { ok: false, error: `${where} data.id 与 id 不一致` };
+  }
+  return { ok: true, opId, table, id, cols, data: op.data };
+}
+
+function _writeReceipt({ opId, deviceId, table, rowId, result, detail }) {
+  db.run(
+    `INSERT OR REPLACE INTO sync_receipt (op_id, device_id, table_name, row_id, result, detail, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, datetime('now'))`,
+    [opId, deviceId || '', table, rowId, result, detail || '']
+  );
+}
+
+function _conflict({ deviceId, table, rowId, data, baseUpdatedAt, serverUpdatedAt }) {
+  const id = db.generateId();
+  db.run(
+    `INSERT INTO sync_conflict
+       (id, device_id, table_name, row_id, client_payload, base_updated_at, server_updated_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
+    [id, deviceId || '', table, rowId, JSON.stringify(data), baseUpdatedAt || null, serverUpdatedAt || null]
+  );
+  return id;
+}
+
+/** upsert 一行的实际 SQL 构造（列名来自白名单，值一律绑定参数） */
+function _applyUpsert({ table, id, cols, data }) {
+  const keys = Object.keys(data).filter((k) => k !== 'id' && !SERVER_COLUMNS.has(k));
+  // 不是每张表都有 updated_at / created_at（宫缩、胎动这类只追加的表就没有）
+  const hasUpdated = cols.has('updated_at');
+  const hasCreated = cols.has('created_at');
+  const exists = db.queryOne(`SELECT id FROM ${table} WHERE id = ?`, [id]);
+  if (exists) {
+    const sets = keys.map((k) => `${k} = ?`);
+    if (hasUpdated) sets.push(`updated_at = datetime('now')`);
+    const sql = sets.length
+      ? `UPDATE ${table} SET ${sets.join(', ')} WHERE id = ?`
+      : `UPDATE ${table} SET id = id WHERE id = ?`; // 没有可改列时不要拼出空 SET
+    db.run(sql, [...keys.map((k) => data[k]), id]);
+    return 'applied';
+  }
+  const allCols = ['id', ...keys];
+  const marks = allCols.map(() => '?');
+  const tailCols = [];
+  const tailVals = [];
+  if (hasCreated) { tailCols.push('created_at'); tailVals.push("datetime('now')"); }
+  if (hasUpdated) { tailCols.push('updated_at'); tailVals.push("datetime('now')"); }
+  const colSql = tailCols.length ? `, ${tailCols.join(', ')}` : '';
+  const valSql = tailVals.length ? `, ${tailVals.join(', ')}` : '';
+  db.run(
+    `INSERT INTO ${table} (${allCols.join(', ')}${colSql})
+     VALUES (${marks.join(', ')}${valSql})`,
+    [id, ...keys.map((k) => data[k])]
+  );
+  return 'applied';
+}
+
+/**
+ * 批量提交。
+ * @param {{ deviceId?: string, ops: Array }} input
+ * @returns {{ applied: string[], conflicts: object[], duplicates: string[], rejected: object[] }}
+ */
+function push({ deviceId, ops }) {
+  if (!Array.isArray(ops) || !ops.length) {
+    return { ok: false, error: 'ops 必须是非空数组', code: 400 };
+  }
+  if (ops.length > MAX_OPS) {
+    return { ok: false, error: `一次最多 ${MAX_OPS} 条，请分页提交`, code: 400 };
+  }
+  _pruneReceipts();
+
+  const applied = [];
+  const conflicts = [];
+  const duplicates = [];
+  const rejected = [];
+
+  db.beginTransaction();
+  try {
+    for (let i = 0; i < ops.length; i++) {
+      const v = validateOp(ops[i], i);
+      if (!v.ok) {
+        rejected.push({ index: i, reason: v.error });
+        continue;
+      }
+      const { opId, table, id, cols, data } = v;
+
+      // ① 幂等：同一条 op 重复提交（弱网重试）直接返回上次结果
+      const rc = _receipt(opId);
+      if (rc) {
+        if (rc.result === 'applied') duplicates.push(opId);
+        else if (rc.result === 'conflict') conflicts.push({ op_id: opId, table, id, conflict_id: rc.detail, duplicate: true });
+        else rejected.push({ index: i, reason: rc.detail || rc.result });
+        continue;
+      }
+
+      try {
+        if (TABLES[table].mode === 'append') {
+          const exists = db.queryOne(`SELECT id FROM ${table} WHERE id = ?`, [id]);
+          if (exists) {
+            _writeReceipt({ opId, deviceId, table, rowId: id, result: 'applied', detail: 'already-exists' });
+            duplicates.push(opId);
+            continue;
+          }
+          try {
+            _applyUpsert({ table, id, cols, data });
+          } catch (e) {
+            // 唯一索引拦下的（如 dose_checkin 的 plan_id+date）也算"已经记过了"，不算失败
+            if (/UNIQUE constraint failed/i.test(e.message)) {
+              _writeReceipt({ opId, deviceId, table, rowId: id, result: 'applied', detail: 'unique-conflict' });
+              duplicates.push(opId);
+              continue;
+            }
+            throw e;
+          }
+          _writeReceipt({ opId, deviceId, table, rowId: id, result: 'applied' });
+          applied.push(opId);
+          continue;
+        }
+
+        // ② upsert：有 base_updated_at 才敢覆盖，且必须与服务器当前版本一致
+        const cur = db.queryOne(`SELECT updated_at FROM ${table} WHERE id = ?`, [id]);
+        if (cur) {
+          const serverTs = normTs(cur.updated_at);
+          const baseTs = normTs(ops[i].base_updated_at);
+          if (!baseTs || baseTs !== serverTs) {
+            const cid = _conflict({ deviceId, table, rowId: id, data, baseUpdatedAt: baseTs, serverUpdatedAt: serverTs });
+            _writeReceipt({ opId, deviceId, table, rowId: id, result: 'conflict', detail: cid });
+            conflicts.push({ op_id: opId, table, id, conflict_id: cid, server_updated_at: serverTs, base_updated_at: baseTs });
+            continue;
+          }
+        } else if (normTs(ops[i].base_updated_at)) {
+          // 客户端以为这行存在、服务器却没有（可能被家人删了）：同样按冲突处理，不硬插
+          const cid = _conflict({ deviceId, table, rowId: id, data, baseUpdatedAt: normTs(ops[i].base_updated_at), serverUpdatedAt: null });
+          _writeReceipt({ opId, deviceId, table, rowId: id, result: 'conflict', detail: cid });
+          conflicts.push({ op_id: opId, table, id, conflict_id: cid, server_updated_at: null, base_updated_at: normTs(ops[i].base_updated_at) });
+          continue;
+        }
+
+        _applyUpsert({ table, id, cols, data });
+        _writeReceipt({ opId, deviceId, table, rowId: id, result: 'applied' });
+        applied.push(opId);
+      } catch (e) {
+        // 单条失败不拖垮整批：记进 rejected，其他照常提交
+        rejected.push({ index: i, reason: e.message });
+        _writeReceipt({ opId, deviceId, table, rowId: id, result: 'rejected', detail: e.message });
+      }
+    }
+    db.commitTransaction();
+  } catch (e) {
+    try { db.rollbackTransaction(); } catch (e2) { /* ignore */ }
+    log.error('同步', `提交失败已回滚: ${e.message}`);
+    return { ok: false, error: e.message, code: 500 };
+  }
+
+  if (applied.length || conflicts.length) {
+    log.info('同步', '客户端提交完成', {
+      device: deviceId || '', applied: applied.length, conflicts: conflicts.length,
+      duplicates: duplicates.length, rejected: rejected.length,
+    });
+  }
+  return { ok: true, applied, conflicts, duplicates, rejected, server_time: nowTs() };
+}
+
+/**
+ * 增量拉取：每张表取 updated_at >= since 的行（`>=` 是为了不漏同一秒的边界记录，
+ * 重叠由客户端按 id 去重）。append 表没有 updated_at，不在这里返回。
+ */
+function pull({ since, tables, limit } = {}) {
+  const sinceTs = normTs(since) || '1970-01-01 00:00:00';
+  const perTable = Math.min(Math.max(Number(limit) || 200, 1), 500);
+  const wanted = (Array.isArray(tables) && tables.length)
+    ? tables.filter((t) => TABLES[t] && TABLES[t].mode === 'upsert')
+    : Object.keys(TABLES).filter((t) => TABLES[t].mode === 'upsert');
+
+  const out = {};
+  const truncated = [];
+  const skipped = [];
+  for (const t of wanted) {
+    // 没 updated_at 的表（打卡类）无法按时间增量拉，交给业务接口按日期查
+    if (!tableColumns(t).has('updated_at')) { skipped.push(t); continue; }
+    const rows = db.queryAll(
+      `SELECT * FROM ${t} WHERE updated_at >= ? ORDER BY updated_at ASC LIMIT ?`,
+      [sinceTs, perTable]
+    );
+    out[t] = rows;
+    if (rows.length >= perTable) truncated.push(t);
+  }
+  return {
+    ok: true,
+    server_time: nowTs(),
+    since: sinceTs,
+    per_table_limit: perTable,
+    truncated, // 这些表还有更多，客户端应把 since 推进到本批最后一条再拉
+    skipped,   // 这些表没有 updated_at，不进增量拉取
+    tables: out,
+  };
+}
+
+function state(deviceId) {
+  const open = db.queryOne('SELECT COUNT(*) AS n FROM sync_conflict WHERE resolved_at IS NULL');
+  const mine = deviceId
+    ? db.queryOne('SELECT COUNT(*) AS n FROM sync_conflict WHERE resolved_at IS NULL AND device_id = ?', [deviceId])
+    : null;
+  return {
+    server_time: nowTs(),
+    sync_tables: Object.keys(TABLES).filter((t) => TABLES[t].mode === 'upsert'),
+    append_tables: Object.keys(TABLES).filter((t) => TABLES[t].mode === 'append'),
+    open_conflicts: open ? Number(open.n) || 0 : 0,
+    my_open_conflicts: mine ? Number(mine.n) || 0 : null,
+    max_ops_per_push: MAX_OPS,
+    max_row_bytes: MAX_ROW_BYTES,
+  };
+}
+
+function listConflicts({ onlyOpen = true, deviceId = null, limit = 100 } = {}) {
+  const where = [];
+  const params = [];
+  if (onlyOpen) where.push('resolved_at IS NULL');
+  if (deviceId) { where.push('device_id = ?'); params.push(deviceId); }
+  const sql = `SELECT * FROM sync_conflict ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+               ORDER BY created_at DESC LIMIT ?`;
+  const rows = db.queryAll(sql, [...params, Math.min(Math.max(Number(limit) || 100, 1), 500)]);
+  return rows.map((r) => ({
+    id: r.id,
+    device_id: r.device_id,
+    table: r.table_name,
+    row_id: r.row_id,
+    base_updated_at: r.base_updated_at,
+    server_updated_at: r.server_updated_at,
+    created_at: r.created_at,
+    resolved_at: r.resolved_at,
+    resolution: r.resolution,
+    client_payload: (() => { try { return JSON.parse(r.client_payload); } catch (e) { return null; } })(),
+  }));
+}
+
+/**
+ * 解决冲突。
+ * resolution = 'client'：用客户端的版本覆盖（会重新校验字段，仍走白名单）
+ *            = 'server'：保留服务器版本，只把冲突标记为已解决
+ */
+function resolveConflict({ id, resolution, by }) {
+  if (resolution !== 'client' && resolution !== 'server') {
+    return { ok: false, error: "resolution 只能是 'client' 或 'server'", code: 400 };
+  }
+  const row = db.queryOne('SELECT * FROM sync_conflict WHERE id = ?', [id]);
+  if (!row) return { ok: false, error: '冲突不存在', code: 404 };
+  if (row.resolved_at) return { ok: false, error: '该冲突已处理过', code: 409 };
+
+  if (resolution === 'client') {
+    const table = row.table_name;
+    if (!TABLES[table]) return { ok: false, error: '表不在白名单里', code: 400 };
+    let data;
+    try { data = JSON.parse(row.client_payload); } catch (e) { return { ok: false, error: '冲突数据损坏', code: 500 }; }
+    const cols = tableColumns(table);
+    const bad = Object.keys(data).filter((k) => !cols.has(k));
+    if (bad.length) return { ok: false, error: `未知字段: ${bad.join(',')}`, code: 400 };
+    db.beginTransaction();
+    try {
+      _applyUpsert({ table, id: row.row_id, cols, data });
+      db.run(
+        `UPDATE sync_conflict SET resolved_at = datetime('now'), resolution = 'client', resolved_by = ? WHERE id = ?`,
+        [by || '', id]
+      );
+      db.commitTransaction();
+    } catch (e) {
+      try { db.rollbackTransaction(); } catch (e2) { /* ignore */ }
+      return { ok: false, error: e.message, code: 500 };
+    }
+  } else {
+    db.run(
+      `UPDATE sync_conflict SET resolved_at = datetime('now'), resolution = 'server', resolved_by = ? WHERE id = ?`,
+      [by || '', id]
+    );
+  }
+  log.info('同步', `冲突已解决: ${resolution}`, { id, table: row.table_name, by: by || '' });
+  return { ok: true, id, resolution };
+}
+
+module.exports = {
+  push, pull, state, listConflicts, resolveConflict,
+  TABLES, MAX_OPS, MAX_ROW_BYTES,
+};
