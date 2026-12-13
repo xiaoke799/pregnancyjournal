@@ -13,6 +13,8 @@ const mediaExec = require('../services/media-exec');
 const { moveFileSync } = require('../services/fs-move');
 // 文件路径锚定：读接口统一走 path-guard（会 realpath 解析软链），不要在本文件再写一份前缀判断
 const pathGuard = require('../services/path-guard');
+// 分块上传收尾挂钩（2026-12-13）：请求头带 X-PJ-Staged-Upload 时把攒好的文件塞进 req.file
+const staged = require('../services/chunked-upload');
 // 会话（胎动计数 / 宫缩计时）→ 当天记录的汇总写回 + 明细查询
 const rollup = require('../services/daily-rollup');
 
@@ -105,6 +107,21 @@ const upload = multer({
   }
 });
 
+// 日记插图的类型判据抽成一份：分块上传（X-PJ-Staged-Upload）走的是另一条路，
+// 不经过 multer 的 fileFilter —— 判据复制两份迟早走偏，两边共用这个函数。
+const DIARY_IMG_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif'];
+const DIARY_IMG_MIMES = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'];
+function _checkDiaryImage(file) {
+  const ext = path.extname((file && file.originalname) || '').toLowerCase();
+  if (!DIARY_IMG_EXTS.includes(ext)) {
+    return { ok: false, message: '不支持的图片扩展名，仅允许 .jpg/.jpeg/.png/.webp/.heic/.heif' };
+  }
+  if (!DIARY_IMG_MIMES.includes(String((file && file.mimetype) || '').toLowerCase())) {
+    return { ok: false, message: '不支持的图片类型，仅允许 JPEG / PNG / WebP / HEIC' };
+  }
+  return { ok: true };
+}
+
 // 把 multer 的错误（体积超限 / 类型不符）转成 JSON，避免前端只看到「服务器内部错误」
 //
 // ⚠️ 字段名必须是 'file'：本项目所有上传接口都用 'file'
@@ -113,6 +130,11 @@ const upload = multer({
 // 这里曾写成 'image' ⇒ multer 抛 `Unexpected field` ⇒ **日记插图上传从来没成功过**
 // （HTTP 仍是 200，只带业务码 1001，日志里只有一行 warn，极难发现）。
 function uploadDiaryImage(req, res, next) {
+  // 分块上传收尾（2026-12-13）：字节已攒齐并验过 sha256，这里只做类型判定 + 交给业务逻辑
+  if (staged.attachStaged(req, res, next, {
+    maxBytes: 5 * 1024 * 1024,
+    check: _checkDiaryImage,
+  })) return;
   const mw = upload.single('file');
   return mw(req, res, (err) => {
     if (err) {

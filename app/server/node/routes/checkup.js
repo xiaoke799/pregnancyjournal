@@ -16,6 +16,8 @@ const heic = require('../services/heic');
 // 就再也收不回去（见该文件头注释）。
 const mediaExec = require('../services/media-exec');
 const pathGuard = require('../services/path-guard');
+// 分块上传收尾挂钩（2026-12-13）：请求头带 X-PJ-Staged-Upload 时把攒好的文件塞进 req.file
+const staged = require('../services/chunked-upload');
 const reportMeta = require('../services/report-meta');
 const { paging } = require('../services/paging');
 const { moveFileSync } = require('../services/fs-move');
@@ -100,15 +102,20 @@ const upload = multer({
 function uploadSingle(field) {
   const mw = upload.single(field);
   const after = require('../services/upload-verify').verifyUploadedFile;
-  return (req, res, next) => mw(req, res, (err) => {
-    if (err) {
-      const msg = err.code === 'LIMIT_FILE_SIZE' ? '文件过大，最大支持 50MB' : (err.message || '文件上传失败');
-      logger.warn('checkup', `上传失败: ${msg}`);
-      return res.json({ code: 1001, data: null, message: msg });
-    }
-    // 设备通道：落盘后复核 sha256（网页端直接放行，见 upload-verify.js）
-    after(req, res, next);
-  });
+  return (req, res, next) => {
+    // 分块上传收尾（2026-12-13）：报告/附件动辄几十 MB，弱网下更需要断点续传。
+    // 这里没有额外的类型白名单 —— 与 multer 那条路一致（这个口子本来就收任意附件）。
+    if (staged.attachStaged(req, res, next, { maxBytes: 50 * 1024 * 1024 })) return;
+    mw(req, res, (err) => {
+      if (err) {
+        const msg = err.code === 'LIMIT_FILE_SIZE' ? '文件过大，最大支持 50MB' : (err.message || '文件上传失败');
+        logger.warn('checkup', `上传失败: ${msg}`);
+        return res.json({ code: 1001, data: null, message: msg });
+      }
+      // 设备通道：落盘后复核 sha256（网页端直接放行，见 upload-verify.js）
+      after(req, res, next);
+    });
+  };
 }
 
 const CHECKUP_BASE = path.join(config.PHOTOS_DIR, 'checkups');

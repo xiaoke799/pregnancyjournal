@@ -157,6 +157,58 @@ const dev = (port, method, p, body, token, opts) => {
   return httpReq({ host: '127.0.0.1', port, path: fullPath, method, headers }, body);
 };
 
+/** 分块上传：发一块原始字节（PUT /uploads/:id?offset=N，content-type: application/octet-stream） */
+function devChunk(port, uploadId, offset, buf, token) {
+  const fullPath = `/api/v1/uploads/${uploadId}?offset=${offset}`;
+  const s = makeSign('PUT', fullPath, '', { digest: sha256Hex(buf) });
+  return rawReq({
+    host: '127.0.0.1', port, path: fullPath, method: 'PUT',
+    headers: {
+      'content-type': 'application/octet-stream',
+      'content-length': String(buf.length),
+      authorization: `Bearer ${token}`,
+      'x-pj-ts': String(s.ts), 'x-pj-nonce': s.nonce, 'x-pj-sign': s.sign,
+    },
+  }, buf);
+}
+
+/** 分块收尾：带 X-PJ-Staged-Upload 调原来的上传接口（业务字段放 JSON 体，文件不重传） */
+function devStaged(port, p, uploadId, token, body) {
+  const fullPath = `/api/v1${p}`;
+  const payload = body ? JSON.stringify(body) : '';
+  const s = makeSign('POST', fullPath, payload);
+  return rawReq({
+    host: '127.0.0.1', port, path: fullPath, method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${token}`,
+      'x-pj-ts': String(s.ts), 'x-pj-nonce': s.nonce, 'x-pj-sign': s.sign,
+      'x-pj-staged-upload': uploadId,
+    },
+  }, payload ? Buffer.from(payload, 'utf8') : null);
+}
+
+/** 按设备通道读回一个文件的原始字节（GET /photos/:id/file，签名覆盖空体） */
+function devGetBytes(port, p, token) {
+  const fullPath = `/api/v1${p}`;
+  const s = makeSign('GET', fullPath, '');
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1', port, path: fullPath, method: 'GET',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'x-pj-ts': String(s.ts), 'x-pj-nonce': s.nonce, 'x-pj-sign': s.sign,
+      },
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (d) => chunks.push(d));
+      res.on('end', () => resolve({ status: res.statusCode, bytes: Buffer.concat(chunks) }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
 function freePort() {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
@@ -184,7 +236,7 @@ async function waitUp(base) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const port = await freePort();
   const BASE = '/app/pregnancyjournal';
-  const child = spawn(process.execPath, ['server.js'], {
+  const spawnServer = () => spawn(process.execPath, ['server.js'], {
     cwd: SERVER_DIR,
     env: Object.assign({}, process.env, {
       APP_MODE: 'fnos',
@@ -194,6 +246,7 @@ async function waitUp(base) {
     }),
     stdio: 'ignore',
   });
+  let child = spawnServer();
 
   try {
     ok('服务进程起来了', await waitUp(BASE));
@@ -284,6 +337,11 @@ async function waitUp(base) {
       && st.body.data.tombstone_keep_days > 0, st.body && st.body.data);
     ok('state 告诉客户端照片/日记走哪个上传口', !!(st.body && st.body.data.upload
       && st.body.data.upload.photos && st.body.data.upload.diary_image), st.body && st.body.data.upload);
+    ok('state 广播了分块上传（客户端据此决定大文件怎么传）',
+      !!(st.body && st.body.data.upload && st.body.data.upload.chunked
+        && st.body.data.upload.chunked.chunk_size > 0
+        && st.body.data.upload.chunked.max_mb === 100),
+      st.body && st.body.data.upload && st.body.data.upload.chunked);
 
     // ---------- 文件引用：路径不得自造 ----------
     // 推一条 file_path 指向数据库的照片、再在网页上点「删除照片」，就会把库删了。
@@ -466,6 +524,119 @@ async function waitUp(base) {
         && stateUp.body.data.upload.signature.header === 'X-PJ-File-Sha256'),
       stateUp.body && stateUp.body.data && stateUp.body.data.upload && stateUp.body.data.upload.signature);
 
+    // ---------- 分块上传 / 断点续传 ----------
+    // 手机在 4G 上一次 POST 传 30MB 断了就得从头来。四步链：init → chunk → complete → staged 入库。
+    const BIG = Buffer.concat(Array.from({ length: 40 }, () => crypto.randomBytes(1024))); // 40KB，切成 3 块
+    const bigSha = sha256Hex(BIG);
+
+    const init1 = await dev(port, 'POST', '/uploads', {
+      filename: 'big.png', mime: 'image/png', size: BIG.length, sha256: bigSha,
+    }, token);
+    const uploadId = init1.body && init1.body.data && init1.body.data.upload_id;
+    ok('分块：建会话拿到 upload_id 与块大小',
+      !!uploadId && init1.body.data.chunk_size > 0 && init1.body.data.offset === 0, init1.body);
+
+    const st0 = await dev(port, 'GET', `/uploads/${uploadId}`, null, token);
+    ok('分块：一开始 offset=0', st0.body && st0.body.data.offset === 0, st0.body && st0.body.data);
+
+    const c1 = await devChunk(port, uploadId, 0, BIG.subarray(0, 16000), token);
+    ok('分块：第一块收下并回报 offset', c1.body && c1.body.code === 0 && c1.body.data.offset === 16000, c1.body);
+
+    // 断线重连后客户端不知道传到哪了：错 offset 必须回 409 + 当前 offset（而不是静默丢弃/从头覆盖）
+    const wrongOffset = await devChunk(port, uploadId, 0, BIG.subarray(0, 16000), token);
+    ok('分块：offset 不对 → 409 并告知已收到多少',
+      wrongOffset.status === 409 && wrongOffset.body && wrongOffset.body.data
+      && wrongOffset.body.data.offset === 16000, { status: wrongOffset.status, body: wrongOffset.body });
+
+    const st1 = await dev(port, 'GET', `/uploads/${uploadId}`, null, token);
+    ok('分块：状态查询给出续传点', st1.body && st1.body.data.offset === 16000, st1.body && st1.body.data);
+
+    const completeTooEarly = await dev(port, 'POST', `/uploads/${uploadId}/complete`, {}, token);
+    ok('分块：没收完就 complete → 409 + offset',
+      completeTooEarly.status === 409 && completeTooEarly.body.data
+      && completeTooEarly.body.data.offset === 16000, { status: completeTooEarly.status, body: completeTooEarly.body });
+
+    const c2 = await devChunk(port, uploadId, 16000, BIG.subarray(16000), token);
+    ok('分块：续传剩下的字节', c2.body && c2.body.data.offset === BIG.length, c2.body);
+
+    const done1 = await dev(port, 'POST', `/uploads/${uploadId}/complete`, {}, token);
+    ok('分块：complete 通过 sha256 校验', done1.body && done1.body.code === 0 && done1.body.data.ready === true,
+      done1.body);
+
+    const stagedOk = await devStaged(port, '/photos', uploadId, token, {});
+    // /photos 要 pregnancy_id / photo_type —— 缺了必须被业务层挡下（说明确实走到了 /photos）
+    ok('分块：staged 请求缺业务字段被业务层挡下（说明确实走到了 /photos）',
+      stagedOk.body && stagedOk.body.code === 1001, stagedOk.body && stagedOk.body.message);
+
+    // 正路：业务字段照旧放 JSON 体里
+    const init2 = await dev(port, 'POST', '/uploads', {
+      filename: 'big2.png', mime: 'image/png', size: BIG.length, sha256: bigSha,
+    }, token);
+    const uploadId2 = init2.body.data.upload_id;
+    await devChunk(port, uploadId2, 0, BIG, token);
+    await dev(port, 'POST', `/uploads/${uploadId2}/complete`, {}, token);
+    const staged2 = await devStaged(port, '/photos', uploadId2, token, { pregnancy_id: upPreg, photo_type: 'belly' });
+    ok('分块：staged 消费 → 走原有 /photos 入库', staged2.body && staged2.body.code === 0, staged2.body);
+    const newPhotoId = staged2.body && staged2.body.data && staged2.body.data.id;
+
+    const reConsume = await devStaged(port, '/photos', uploadId2, token, { pregnancy_id: upPreg, photo_type: 'belly' });
+    ok('分块：同一个 upload_id 不能消费第二次', reConsume.status === 404,
+      { status: reConsume.status, body: reConsume.body });
+
+    if (newPhotoId) {
+      const back = await devGetBytes(port, `/photos/${newPhotoId}/file`, token);
+      ok('分块：入库那张图的字节与本地一致（断点续传没拼错）',
+        back.status === 200 && sha256Hex(back.bytes) === bigSha,
+        { status: back.status, len: back.bytes.length });
+    } else {
+      ok('分块：入库那张图的字节与本地一致（断点续传没拼错）', false, '没有拿到 photo id');
+    }
+
+    // 内容与声明不符：complete 必须拒，且会话作废（别让人对着坏文件反复续传）
+    const BAD = Buffer.from('this is not the file you declared');
+    const init3 = await dev(port, 'POST', '/uploads', {
+      filename: 'bad.png', mime: 'image/png', size: BAD.length, sha256: 'b'.repeat(64),
+    }, token);
+    const uploadId3 = init3.body.data.upload_id;
+    await devChunk(port, uploadId3, 0, BAD, token);
+    const badComplete = await dev(port, 'POST', `/uploads/${uploadId3}/complete`, {}, token);
+    ok('分块：sha256 不符 → 400 并作废会话', badComplete.status === 400
+      && (await dev(port, 'GET', `/uploads/${uploadId3}`, null, token)).status === 404,
+      { status: badComplete.status, body: badComplete.body });
+
+    // 会话绑设备：另一台配对设备拿到 upload_id 也用不了
+    const code2 = await gw(BASE, 'POST', '/api/v1/devices/pair-code', {});
+    const key1 = signKey;
+    const paired2 = await dev(port, 'POST', '/devices/pair', { code: code2.body.data.code, name: '第二台' });
+    const token2 = paired2.body.data.token;
+    const key2 = paired2.body.data.sign_key;
+    const init4 = await dev(port, 'POST', '/uploads', {
+      filename: 'k.png', mime: 'image/png', size: PNG.length, sha256: sha256Hex(PNG),
+    }, token);
+    const uploadId4 = init4.body.data.upload_id;
+    signKey = key2;
+    const otherStat = await dev(port, 'GET', `/uploads/${uploadId4}`, null, token2);
+    const otherComplete = await dev(port, 'POST', `/uploads/${uploadId4}/complete`, {}, token2);
+    signKey = key1;
+    ok('分块：别的设备看不到也用不了这个会话',
+      otherStat.status === 404 && otherComplete.status === 404,
+      { stat: otherStat.status, complete: otherComplete.status });
+
+    // 网关（网页端）不许用分块通道
+    const gwUpload = await gw(BASE, 'POST', '/api/v1/uploads', { filename: 'x.png', size: 10, sha256: 'c'.repeat(64) });
+    ok('分块：网关请求 403（只给已配对客户端）', gwUpload.status === 403, gwUpload.status);
+
+    // 体积闸门：声明 101MB / 单块超限
+    const tooBig = await dev(port, 'POST', '/uploads', {
+      filename: 'huge.bin', mime: 'application/octet-stream', size: 101 * 1024 * 1024, sha256: 'd'.repeat(64),
+    }, token);
+    ok('分块：超过 100MB 直接拒', tooBig.status === 413, tooBig.status);
+    const init5 = await dev(port, 'POST', '/uploads', {
+      filename: 'huge2.bin', mime: 'application/octet-stream', size: 90 * 1024 * 1024, sha256: 'e'.repeat(64),
+    }, token);
+    const hugeChunk = await devChunk(port, init5.body.data.upload_id, 0, Buffer.alloc(9 * 1024 * 1024, 1), token);
+    ok('分块：单块超过 8MB 拒绝', hugeChunk.status === 413, hugeChunk.status);
+
     // ---------- 冲突结案（采纳客户端的删除） ----------
     const delConflict = (await gw(BASE, 'GET', '/api/v1/sync/conflicts')).body.data
       .find((c) => c.row_id === diaryId && c.client_is_delete);
@@ -499,6 +670,29 @@ async function waitUp(base) {
     }));
     const bulk = await dev(port, 'POST', '/sync/push', { ops: tooMany }, token);
     ok('超过 200 条整批拒绝', bulk.status === 400, bulk.status);
+
+    // ---------- nonce 落库：进程重启后仍然挡得住重放 ----------
+    // 内存去重表重启就没了。升级 / 崩溃 / NAS 重启是常态，攻击者只要抓一个窗口内的包
+    // 等重启后重发就能重放一次。这里真的重启一次进程，再用同一个 nonce 重发。
+    const rn = crypto.randomBytes(16).toString('hex');
+    const rnTs = Math.floor(Date.now() / 1000);
+    const beforeRestart = await dev(port, 'GET', '/sync/state', null, token, { nonce: rn, ts: rnTs });
+    ok('重启前这条请求是通的', beforeRestart.status === 200, beforeRestart.status);
+
+    child.kill();
+    await new Promise((r) => setTimeout(r, 800));
+    child = spawnServer();
+    ok('服务进程重启后恢复', await waitUp(BASE));
+
+    const replayAfterRestart = await dev(port, 'GET', '/sync/state', null, token, { nonce: rn, ts: rnTs });
+    ok('重启后同一个 nonce 重放仍被拒（nonce 已落库）',
+      replayAfterRestart.status === 401
+      && /已经处理过/.test(String((replayAfterRestart.body || {}).message || '')),
+      { status: replayAfterRestart.status, msg: replayAfterRestart.body && replayAfterRestart.body.message });
+
+    // 重启后签名密钥、令牌都还在（备份里带 sign_key 的理由）：新 nonce 照常能用
+    const afterRestart = await dev(port, 'GET', '/sync/state', null, token);
+    ok('重启后新请求照常通过', afterRestart.status === 200, afterRestart.status);
   } catch (e) {
     fail++;
     lines.push('  ✘ 异常: ' + e.message);

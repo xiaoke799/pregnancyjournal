@@ -483,6 +483,24 @@ function state(deviceId) {
         value: '文件字节的 sha256，小写十六进制（64 位）',
         note: '该头参与 X-PJ-Sign 的 multipart 摘要（multipart:<Content-Length>:<sha256>）；一次请求只传一个文件',
       },
+      // 弱网下的分块上传 / 断点续传（0.0.39）。客户端**优先用这条**传大于 ~2MB 的东西：
+      // 一次 POST 到底时，4G 上断在 80% 就得从头再来。
+      // 流程：init → PUT 每块 → complete → 带 X-PJ-Staged-Upload 调上面那三个接口之一。
+      // 收尾那一跳不带文件体，业务字段仍放原来的 JSON/表单位置。
+      chunked: {
+        init: 'POST /api/v1/uploads',
+        init_body: '{ filename, mime, size, sha256 }',
+        chunk: 'PUT /api/v1/uploads/:id?offset=N（Content-Type: application/octet-stream，原始字节）',
+        status: 'GET /api/v1/uploads/:id',
+        complete: 'POST /api/v1/uploads/:id/complete',
+        abort: 'DELETE /api/v1/uploads/:id',
+        finalize_header: 'X-PJ-Staged-Upload: <upload_id>',
+        chunk_size: require('./chunked-upload').CHUNK_SIZE,
+        max_mb: Math.floor(require('./chunked-upload').MAX_BYTES / 1048576),
+        max_chunk_mb: Math.floor(require('./chunked-upload').MAX_CHUNK_BYTES / 1048576),
+        // 409 时按返回的 data.offset 接着发，别从头再来
+        resume: 'offset 不符返回 409 + data.offset（服务端已收到多少字节）',
+      },
     },
   };
 }

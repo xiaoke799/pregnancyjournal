@@ -1,0 +1,347 @@
+/**
+ * 分块上传 / 断点续传（2026-12-13，v0.0.39）
+ *
+ * 【为什么要有这条通道】
+ * 手机端传照片、产检报告、视频时走的是**一次 POST 到底**的 multipart：4G 上 30MB 原图
+ * 传了 80% 断了，只能从头再来；切后台被系统杀掉、地铁里信号跳一下，同样全废。
+ * 网页端在同一个 Wi-Fi 下体会不到这个问题，手机端是常态。
+ *
+ * 【形状】四步，全部要签名（设备端口上本来就每请求必签）：
+ *   1. `POST /api/v1/uploads`                {filename, mime, size, sha256} → {upload_id, chunk_size}
+ *   2. `PUT  /api/v1/uploads/:id?offset=N`   请求体 = 这一块的原始字节（application/octet-stream）
+ *      —— offset 必须等于服务端当前已收字节数，否则 409 + 当前 offset（客户端据此续传）
+ *   3. `GET  /api/v1/uploads/:id`            → {offset, size}（断线重连后先问一句）
+ *   4. `POST /api/v1/uploads/:id/complete`   校验总字节数与 sha256 → 状态变 ready
+ *   然后带着 `X-PJ-Staged-Upload: <upload_id>` 调**原来那个上传接口**
+ *   （`POST /photos`、`POST /daily-records/diary-image`、`POST /checkups/:id/reports`），
+ *   由它们照旧做去重 / 转码 / 缩略图 / 入库。
+ *
+ * 【为什么收尾要复用原接口，而不是在完成时直接入库】
+ * 那三个接口里塞着内容去重、HEIC 转码、缩略图、路径闸门、字段校验……在"完成"里再写一遍
+ * 就是第二份真源，两边一定会走偏。这里只负责"把字节安全地攒齐并验明正身"，
+ * 把一份本地临时文件交给原来的 multer 包装（`req.file` 形状完全一致）。
+ *
+ * 【完整性靠什么保证】
+ *   · sha256 在**创建会话时**声明（那一刻的请求是签名的）；
+ *   · 每一块的上传请求也是签名的，摘要覆盖这一块的原始字节；
+ *   · 完成时把攒好的文件流式算一遍 sha256，与声明值比对，不符直接废掉会话；
+ *   · 因此"消费"这一跳即使不带文件体（请求体为空）也不影响完整性 —— 字节早就验过了。
+ *
+ * 【失败与清理】
+ *   · 会话 24 小时不用就删；已完成但没被消费的暂存文件 6 小时删；
+ *   · 会话绑 device_id：别的设备拿到 upload_id 也用不了（还要令牌 + 签名）；
+ *   · 目录在 DATA_DIR 下（持久化、升级不丢），启动时清一遍过期的。
+ */
+
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const config = require('../config');
+const logger = require('../logger');
+
+/** 单文件上限：与 photo.js 的 multer fileSize 保持一致（改一处要改两处，测试会盯） */
+const MAX_BYTES = 100 * 1024 * 1024;
+/** 推荐的块大小：4MB。手机端按这个切，弱网下重传代价可控 */
+const CHUNK_SIZE = 4 * 1024 * 1024;
+/** 单块硬上限：比推荐值留一倍余量，防止有人一块塞 100MB 打爆内存 */
+const MAX_CHUNK_BYTES = 8 * 1024 * 1024;
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+const STAGING_TTL_MS = 6 * 60 * 60 * 1000;
+const ID_RE = /^[a-f0-9-]{36}$/;
+
+const SESSION_ROOT = path.join(config.DATA_DIR, '.upload-sessions');
+const STAGING_ROOT = path.join(config.DATA_DIR, '.upload-staging');
+
+function _ensureDirs() {
+  for (const d of [SESSION_ROOT, STAGING_ROOT]) {
+    try {
+      if (!fs.existsSync(d)) fs.mkdirSync(d, { recursive: true });
+      fs.chmodSync(d, 0o700); // 里面是孕期照片/产检报告，与 .upload-tmp 同口径
+    } catch (e) { /* 运行时再建 */ }
+  }
+}
+_ensureDirs();
+
+function _sessionDir(id) {
+  return path.join(SESSION_ROOT, id);
+}
+function _partPath(id) {
+  return path.join(_sessionDir(id), 'part');
+}
+function _metaPath(id) {
+  return path.join(_sessionDir(id), 'meta.json');
+}
+
+function _readMeta(id) {
+  try {
+    const raw = fs.readFileSync(_metaPath(id), 'utf8');
+    return JSON.parse(raw);
+  } catch (e) {
+    return null;
+  }
+}
+
+function _writeMeta(id, meta) {
+  const p = _metaPath(id);
+  const tmp = `${p}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(meta), { mode: 0o600 });
+  fs.renameSync(tmp, p);
+}
+
+function _sizeOf(p) {
+  try { return fs.statSync(p).size; } catch (e) { return 0; }
+}
+
+function sha256File(file) {
+  return new Promise((resolve, reject) => {
+    const h = crypto.createHash('sha256');
+    const s = fs.createReadStream(file);
+    s.on('error', reject);
+    s.on('data', (b) => h.update(b));
+    s.on('end', () => resolve(h.digest('hex')));
+  });
+}
+
+/** 只留文件名，去掉任何目录成分；扩展名保留（业务层按扩展名判类型） */
+function _safeName(name) {
+  let base = String(name || '').replace(/\\/g, '/').split('/').pop() || '';
+  base = base.replace(/[\u0000-\u001f<>:"|?*]/g, '').trim();
+  if (!base) base = 'upload.bin';
+  if (base.length > 120) {
+    const ext = path.extname(base).slice(0, 10);
+    base = base.slice(0, 120 - ext.length) + ext;
+  }
+  return base;
+}
+
+function _rmDir(dir) {
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* 失败留待 TTL 清理 */ }
+}
+
+/**
+ * 建一个上传会话。
+ * @returns {{ upload_id:string, offset:number, chunk_size:number, max_bytes:number }}
+ */
+function create({ deviceId, filename, mime, size, sha256 }) {
+  if (!deviceId) throw Object.assign(new Error('缺少设备身份'), { status: 403 });
+  const total = Number(size);
+  if (!Number.isFinite(total) || total <= 0) {
+    throw Object.assign(new Error('size 必须是正整数（字节）'), { status: 400 });
+  }
+  if (total > MAX_BYTES) {
+    throw Object.assign(new Error(`文件过大：最大 ${Math.floor(MAX_BYTES / 1048576)}MB`), { status: 413 });
+  }
+  const declared = String(sha256 || '').trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(declared)) {
+    throw Object.assign(new Error('sha256 必须是 64 位十六进制（整份文件的 sha256）'), { status: 400 });
+  }
+  const id = crypto.randomUUID();
+  const dir = _sessionDir(id);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(_partPath(id), Buffer.alloc(0), { mode: 0o600 });
+  _writeMeta(id, {
+    device_id: deviceId,
+    filename: _safeName(filename),
+    mime: String(mime || 'application/octet-stream').slice(0, 120),
+    size: total,
+    sha256: declared,
+    state: 'open',
+    created_at: Date.now(),
+  });
+  logger.info('上传', `分块会话已创建: ${id} size=${total} name=${_safeName(filename)}`);
+  return { upload_id: id, offset: 0, chunk_size: CHUNK_SIZE, max_bytes: MAX_BYTES };
+}
+
+/** 取一个会话（校验归属）。找不到 / 不属于本设备 → null（对外统一"会话不存在"）。 */
+function _getOwned(id, deviceId) {
+  if (!ID_RE.test(String(id || ''))) return null;
+  const meta = _readMeta(id);
+  if (!meta) return null;
+  if (meta.device_id !== deviceId) return null;
+  return meta;
+}
+
+function stat(id, deviceId) {
+  const meta = _getOwned(id, deviceId);
+  if (!meta) return null;
+  return {
+    upload_id: id,
+    offset: _sizeOf(_partPath(id)),
+    size: meta.size,
+    state: meta.state,
+    chunk_size: CHUNK_SIZE,
+  };
+}
+
+/**
+ * 追加一块。
+ * @returns {{ offset:number, received:number }}
+ * @throws status 409 时带 offset（客户端据此续传）
+ */
+function append(id, deviceId, offset, buf) {
+  const meta = _getOwned(id, deviceId);
+  if (!meta) throw Object.assign(new Error('上传会话不存在或已过期'), { status: 404 });
+  if (meta.state !== 'open') {
+    throw Object.assign(new Error('这个会话已经收完，不能再追加'), { status: 409, offset: meta.size });
+  }
+  if (!Buffer.isBuffer(buf) || buf.length === 0) {
+    throw Object.assign(new Error('请求体为空：这一块要放原始字节'), { status: 400 });
+  }
+  if (buf.length > MAX_CHUNK_BYTES) {
+    throw Object.assign(new Error(`单块过大：最大 ${Math.floor(MAX_CHUNK_BYTES / 1048576)}MB`), { status: 413 });
+  }
+  const part = _partPath(id);
+  const current = _sizeOf(part);
+  if (Number(offset) !== current) {
+    // 断点续传的关键：告诉客户端"我这儿到哪了"，它从那儿接着发，别从头再来
+    throw Object.assign(new Error(`偏移不对：服务端已收到 ${current} 字节`), { status: 409, offset: current });
+  }
+  if (current + buf.length > meta.size) {
+    throw Object.assign(new Error('这一块超出了声明的文件大小'), { status: 400, offset: current });
+  }
+  fs.appendFileSync(part, buf);
+  const received = current + buf.length;
+  return { offset: received, received };
+}
+
+/**
+ * 收尾：总字节数 + sha256 都要对上。
+ * 不符 → 废掉会话（内容已经不可能是用户那张图了，留着只会让人反复续传出坏文件）。
+ */
+async function complete(id, deviceId) {
+  const meta = _getOwned(id, deviceId);
+  if (!meta) throw Object.assign(new Error('上传会话不存在或已过期'), { status: 404 });
+  const part = _partPath(id);
+  const got = _sizeOf(part);
+  if (meta.state === 'ready') return { upload_id: id, offset: got, size: meta.size, ready: true };
+  if (got !== meta.size) {
+    throw Object.assign(
+      new Error(`还没收完：已收 ${got} / ${meta.size} 字节`),
+      { status: 409, offset: got },
+    );
+  }
+  const actual = await sha256File(part);
+  if (actual !== meta.sha256) {
+    _rmDir(_sessionDir(id));
+    logger.warn('上传', `分块内容校验失败，会话已作废: ${id}（声明 ${meta.sha256.slice(0, 12)}… 实际 ${actual.slice(0, 12)}…）`);
+    throw Object.assign(new Error('文件内容校验失败（sha256 不符），请重新上传'), { status: 400 });
+  }
+  _writeMeta(id, { ...meta, state: 'ready', verified_at: Date.now() });
+  logger.info('上传', `分块会话校验通过: ${id} size=${meta.size}`);
+  return { upload_id: id, offset: got, size: meta.size, ready: true };
+}
+
+/**
+ * 消费一个已就绪的会话：把攒好的字节搬到一个暂存文件，交出 {path, originalname, mimetype, size}。
+ * 交出去之后会话目录就删了 —— 同一个 upload_id 不能被用第二次（否则一份字节能入库两条记录，
+ * 去重索引会指向被搬走的路径）。
+ */
+function consume(id, deviceId) {
+  const meta = _getOwned(id, deviceId);
+  if (!meta) throw Object.assign(new Error('上传会话不存在或已过期'), { status: 404 });
+  if (meta.state !== 'ready') {
+    throw Object.assign(new Error('这个上传还没完成校验（先调 /complete）'), { status: 409 });
+  }
+  const ext = path.extname(meta.filename) || '';
+  const staged = path.join(STAGING_ROOT, `${crypto.randomUUID()}${ext}`);
+  fs.renameSync(_partPath(id), staged);
+  try { fs.chmodSync(staged, 0o600); } catch (e) { /* Windows 无害 */ }
+  _rmDir(_sessionDir(id));
+  return {
+    path: staged,
+    originalname: meta.filename,
+    mimetype: meta.mime,
+    size: meta.size,
+  };
+}
+
+function abort(id, deviceId) {
+  const meta = _getOwned(id, deviceId);
+  if (!meta) return false;
+  _rmDir(_sessionDir(id));
+  return true;
+}
+
+/** 启动/定时清理：过期会话、没被消费的暂存文件 */
+function prune(now = Date.now()) {
+  let removed = 0;
+  try {
+    for (const name of fs.readdirSync(SESSION_ROOT)) {
+      const dir = path.join(SESSION_ROOT, name);
+      let st;
+      try { st = fs.statSync(dir); } catch (e) { continue; }
+      if (now - st.mtimeMs > SESSION_TTL_MS) { _rmDir(dir); removed += 1; }
+    }
+    for (const name of fs.readdirSync(STAGING_ROOT)) {
+      const p = path.join(STAGING_ROOT, name);
+      let st;
+      try { st = fs.statSync(p); } catch (e) { continue; }
+      if (now - st.mtimeMs > STAGING_TTL_MS) {
+        try { fs.unlinkSync(p); removed += 1; } catch (e) { /* ignore */ }
+      }
+    }
+  } catch (e) {
+    logger.warn('上传', `清理过期上传会话失败：${e.message}`);
+  }
+  if (removed) logger.info('上传', `清理过期上传会话 ${removed} 项`);
+  return removed;
+}
+
+/**
+ * 给三个上传接口共用的挂钩：请求里带 `X-PJ-Staged-Upload` 就把分块攒好的文件塞进 `req.file`。
+ *
+ * @param opts.maxBytes 该接口自己的上限（日记插图 5MB、报告 50MB、相册 100MB）
+ * @param opts.check    额外的类型判定，返回 {ok:true} 或 {ok:false, message}
+ * @returns true = 已接管（调用方不要再跑 multer）；false = 不是分块收尾，照旧走 multer
+ */
+function attachStaged(req, res, next, opts = {}) {
+  const raw = req.headers['x-pj-staged-upload'];
+  if (!raw) return false;
+  const id = String(raw).trim();
+  const fail = (status, message) => {
+    res.status(status).json({ code: status === 404 ? 1006 : 1001, data: null, message });
+    return true;
+  };
+  // 分块上传只对设备端口开放：网关/网页请求带这个头没有任何理由，直接拒
+  if (!req._deviceChannel) return fail(403, '分块上传只对已配对的自建客户端开放');
+  let file;
+  try {
+    file = consume(id, req.state && req.state.device_id);
+  } catch (e) {
+    return fail(e.status || 400, e.message);
+  }
+  const maxBytes = Number(opts.maxBytes) || MAX_BYTES;
+  if (file.size > maxBytes) {
+    try { fs.unlinkSync(file.path); } catch (e) { /* ignore */ }
+    return fail(413, `文件过大：最大 ${Math.floor(maxBytes / 1048576)}MB`);
+  }
+  if (typeof opts.check === 'function') {
+    const verdict = opts.check(file);
+    if (verdict && verdict.ok === false) {
+      try { fs.unlinkSync(file.path); } catch (e) { /* ignore */ }
+      return fail(400, verdict.message || '不支持的文件类型');
+    }
+  }
+  req.file = file;
+  req._stagedUploadId = id;
+  logger.info('上传', `分块会话已交付给业务接口: ${id} → ${path.basename(file.path)} (${file.size} B)`);
+  next();
+  return true;
+}
+
+module.exports = {
+  MAX_BYTES,
+  CHUNK_SIZE,
+  MAX_CHUNK_BYTES,
+  SESSION_TTL_MS,
+  create,
+  stat,
+  append,
+  complete,
+  consume,
+  abort,
+  prune,
+  attachStaged,
+  sha256File,
+  _roots: { SESSION_ROOT, STAGING_ROOT },
+};

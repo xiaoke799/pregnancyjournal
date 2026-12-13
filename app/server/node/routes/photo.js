@@ -23,6 +23,8 @@ const { serialize } = require('../services/write-queue');
 const mediaDedup = require('../services/media-dedup');
 const photoTags = require('../services/photo-tags');
 const { moveFileSync } = require('../services/fs-move');
+// 分块上传收尾挂钩：请求头带 X-PJ-Staged-Upload 时，把攒好的文件塞进 req.file
+const staged = require('../services/chunked-upload');
 
 const VIDEO_EXTS = new Set([
   'mp4', 'webm', 'mov', 'avi', 'ogg', 'mkv', 'flv', 'wmv', 'm4v',
@@ -74,15 +76,26 @@ const upload = multer({
 function uploadSingle(field) {
   const mw = upload.single(field);
   const after = require('../services/upload-verify').verifyUploadedFile;
-  return (req, res, next) => mw(req, res, (err) => {
-    if (err) {
-      const msg = err.code === 'LIMIT_FILE_SIZE' ? '文件过大，最大支持 100MB' : (err.message || '文件上传失败');
-      logger.warn('photo', `上传失败: ${msg}`);
-      return res.json({ code: 1001, data: null, message: msg });
-    }
-    // 设备通道：落盘后复核 sha256（网页端直接放行，见 upload-verify.js）
-    after(req, res, next);
-  });
+  return (req, res, next) => {
+    // 分块上传的收尾（2026-12-13）：字节已经攒齐并验过 sha256，这里只把文件交给下面的
+    // 业务逻辑（去重 / HEIC 转码 / 缩略图 / 入库），不再走 multipart。
+    // 见 services/chunked-upload.js 的 attachStaged。
+    if (staged.attachStaged(req, res, next, {
+      maxBytes: 100 * 1024 * 1024,
+      check: (f) => (_isAllowedMedia(f)
+        ? { ok: true }
+        : { ok: false, message: `不支持的文件类型(${f.mimetype || '未知'})` }),
+    })) return;
+    mw(req, res, (err) => {
+      if (err) {
+        const msg = err.code === 'LIMIT_FILE_SIZE' ? '文件过大，最大支持 100MB' : (err.message || '文件上传失败');
+        logger.warn('photo', `上传失败: ${msg}`);
+        return res.json({ code: 1001, data: null, message: msg });
+      }
+      // 设备通道：落盘后复核 sha256（网页端直接放行，见 upload-verify.js）
+      after(req, res, next);
+    });
+  };
 }
 
 function _isVideo(filename, contentType) {

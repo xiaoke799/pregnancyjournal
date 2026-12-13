@@ -43,6 +43,10 @@ const _keepRawBody = (req, res, buf) => {
 };
 app.use(express.json({ limit: '50mb', verify: _keepRawBody }));
 app.use(express.urlencoded({ extended: true, limit: '50mb', verify: _keepRawBody }));
+// 分块上传的每一块是「原始字节」（见 services/chunked-upload.js）：解析成 Buffer 才能
+// ① 追加到临时文件，② 让 verify 钩子算 sha256 —— 签名覆盖的正是这一块的字节。
+// 上限 16MB（服务端单块硬上限 8MB，留一倍余量）；其它接口没有 octet-stream 请求体，不受影响。
+app.use(express.raw({ type: 'application/octet-stream', limit: '16mb', verify: _keepRawBody }));
 
 // 禁止 API 响应被浏览器/代理缓存（解决 304 导致数据不刷新问题）
 app.use('/api/', (req, res, next) => {
@@ -491,6 +495,15 @@ async function start() {
     log.warn('启动', `日记插图清理失败（不影响启动）: ${e.message}`);
   }
 
+  // 分块上传的残留：手机传一半断了 / 收完但用户没走完入库就退出。
+  // 会话 24 小时、暂存文件 6 小时，过期的清掉（数据目录里的孕期照片，不能无限留）。
+  try {
+    const n = require('./services/chunked-upload').prune();
+    if (n) log.startup(`分块上传残留清理：${n} 项`);
+  } catch (e) {
+    log.warn('启动', `分块上传残留清理失败（不影响启动）: ${e.message}`);
+  }
+
   // 老数据权限归一（0700/0600）：早期包留在设备上的照片、PDF、data/\*.json
   // 仍是 700（带执行位），而备份会把源文件 mode 原样搬走（copyFileSync 的行为），
   // 于是「备份里的配置文件是 775」也是同一个根因。这里按版本跑一次，见 services/data-perms.js。
@@ -539,6 +552,8 @@ async function start() {
     './routes/logs',
     './routes/devices',
     './routes/sync',
+    // 分块上传 / 断点续传（2026-12-13）：弱网下大图、报告、视频的重传成本
+    './routes/uploads',
   ];
 
   loadedRoutes = 0;

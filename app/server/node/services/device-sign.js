@@ -20,6 +20,7 @@
  *   `${ts}\n${nonce}\n${METHOD}\n${pathWithQuery}\n${bodyDigest}`
  *   · ts         Unix 秒，服务端容差 ±300s
  *   · nonce      客户端生成的随机串（≥16 字符），同一个 nonce 在 10 分钟内只能用一次
+ *                （占用记录落在 sign_nonce 表里 —— 进程重启后仍然挡得住重放）
  *   · METHOD     大写
  *   · pathWithQuery  含 `/api/v1` 前缀与查询串，例如 `/api/v1/sync/pull?since=...`
  *   · bodyDigest 普通请求 = sha256(请求体原始字节) 的小写 hex（无请求体时是空串的 sha256）
@@ -33,13 +34,16 @@
  */
 
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const config = require('../config');
 const log = require('../logger');
 
 const TS_SKEW_SEC = 300;
 const NONCE_TTL_MS = 10 * 60 * 1000;
 const NONCE_MAX = 5000; // 超出就按插入顺序清旧的，防止被刷爆内存
 
-/** nonce 去重表：key = `${deviceId}:${nonce}` → 过期时间戳 */
+/** nonce 去重表：key = `${deviceId}:${nonce}` → 过期时间戳（内存第一层，热路径） */
 const _nonces = new Map();
 
 function _pruneNonces(now) {
@@ -57,6 +61,83 @@ function _pruneNonces(now) {
     _nonces.delete(k);
     if (--drop <= 0) break;
   }
+}
+
+/**
+ * 占用一个 nonce：返回 false 表示"这个 nonce 已经用过"。
+ *
+ * 两层：内存 Map（零 IO，同进程内最快）+ **追加写的小文件**（重启后仍然记得）。
+ *
+ * 【为什么不能只有内存】进程重启（升级 / 崩溃 / NAS 重启）会清空内存表，
+ * 攻击者抓一个窗口内的包、等应用重启后重发，就能重放一次 —— 而重启是常态。
+ *
+ * 【为什么是文件，不是数据库表】
+ * 试过落 SQLite：sql.js 的落盘是「整库导出 + 合并写」，每请求刷一次盘要几十毫秒；
+ * 靠它隔几百毫秒合并保存，则进程被 kill 时这几百毫秒的 nonce 会一起丢
+ * （真跑过：重启后同一个包仍然 200）。而这里每次只**追加一行 100 字节**，
+ * O_APPEND 由内核保证不撕裂，进程崩溃也已在 page cache 里，代价可忽略。
+ * 代价上限：断电/硬关机可能丢最后几行 —— 那种情况下攻击者也要恰好抓到包并同时断电。
+ *
+ * 文件：`<DATA_DIR>/.sign-nonce`，每行 `device_id \t nonce \t 到期毫秒`。
+ * 启动时读回未过期的行；超过 COMPACT_AT 行就原子重写一遍（去过期 + 去重）。
+ */
+const NONCE_FILE = path.join(config.DATA_DIR, '.sign-nonce');
+const COMPACT_AT = 20000;
+let _storeLoaded = false;
+
+function _loadStore() {
+  if (_storeLoaded) return;
+  _storeLoaded = true;
+  const now = Date.now();
+  let text = '';
+  try {
+    text = fs.readFileSync(NONCE_FILE, 'utf8');
+  } catch (e) {
+    return; // 首次运行没有这个文件
+  }
+  for (const line of text.split('\n')) {
+    if (!line) continue;
+    const [dev, nonce, exp] = line.split('\t');
+    if (!dev || !nonce) continue;
+    const e = Number(exp);
+    if (Number.isFinite(e) && e > now) _nonces.set(`${dev}:${nonce}`, e);
+  }
+}
+
+/** 原子重写：只留未过期的行（同时去掉重复写过的同一 nonce） */
+function _compactStore(now) {
+  const lines = [];
+  for (const [k, exp] of _nonces) {
+    if (exp <= now) { _nonces.delete(k); continue; }
+    const idx = k.indexOf(':');
+    lines.push(`${k.slice(0, idx)}\t${k.slice(idx + 1)}\t${exp}`);
+  }
+  try {
+    const tmp = `${NONCE_FILE}.tmp`;
+    fs.writeFileSync(tmp, lines.join('\n') + (lines.length ? '\n' : ''), { mode: 0o600 });
+    fs.renameSync(tmp, NONCE_FILE);
+  } catch (e) {
+    log.warn('设备', `nonce 记录整理失败（继续用内存 + 追加）: ${e.message}`);
+  }
+}
+
+function _claimNonce(deviceId, nonce, now) {
+  _loadStore();
+  const nk = `${deviceId}:${nonce}`;
+  const exp = now + NONCE_TTL_MS;
+  _pruneNonces(now);
+  const hit = _nonces.get(nk);
+  if (hit && hit > now) return false;
+  try {
+    fs.appendFileSync(NONCE_FILE, `${deviceId}\t${nonce}\t${exp}\n`, { mode: 0o600 });
+  } catch (e) {
+    // 写不进去（盘满 / 只读）不能把请求一起拒掉：签名已经验过了，
+    // 内存层仍然挡得住同进程内的重放，只是丢了"重启后仍有效"这一层。
+    log.warn('设备', `nonce 落盘失败（本次仅内存去重）: ${e.message}`);
+  }
+  _nonces.set(nk, exp);
+  if (_nonces.size > COMPACT_AT) _compactStore(now);
+  return true;
 }
 
 function bodyDigest(req) {
@@ -139,14 +220,10 @@ function verifyRequest(req, dev) {
   }
 
   // 签名对了才登记 nonce：签名错的请求不该占用去重表（否则谁都能把它刷满）
-  const now = Date.now();
-  _pruneNonces(now);
-  const nk = `${dev.id}:${nonce}`;
-  if (_nonces.has(nk) && _nonces.get(nk) > now) {
+  if (!_claimNonce(dev.id, nonce, Date.now())) {
     log.warn('设备', '检测到重放请求，已拒绝', { device: dev.id });
     return { ok: false, message: '这个请求已经处理过（重放被拒绝）' };
   }
-  _nonces.set(nk, now + NONCE_TTL_MS);
   return { ok: true };
 }
 
@@ -158,4 +235,5 @@ module.exports = {
   TS_SKEW_SEC,
   NONCE_TTL_MS,
   _nonces, // 仅测试用：清表
+  _claimNonce, // 仅测试用：直接验"重启后仍拒绝同一个 nonce"
 };

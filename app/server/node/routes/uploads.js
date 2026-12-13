@@ -1,0 +1,114 @@
+/**
+ * 分块上传接口（2026-12-13，v0.0.39）—— 只对已配对的自建客户端开放。
+ *
+ * 四步形状与设计理由见 `services/chunked-upload.js` 文件头。这里只做 HTTP 层：
+ * 解析参数、把服务的错误翻译成 {code, message}、把"还差多少"如实回给客户端。
+ *
+ * ⚠️ 为什么每个入口都要 `deviceOnly`：网页端（网关）没有理由往这里传东西，
+ *    它是给弱网手机准备的；放开等于给网页多一条绕过 multer 体积限制的路。
+ */
+
+const express = require('express');
+const router = express.Router();
+const chunked = require('../services/chunked-upload');
+const logger = require('../logger');
+
+function deviceOnly(req, res, next) {
+  if (!req._deviceChannel) {
+    return res.status(403).json({
+      code: 403,
+      data: null,
+      message: '分块上传只对已配对的自建客户端开放',
+    });
+  }
+  const devId = req.state && req.state.device_id;
+  if (!devId) {
+    return res.status(403).json({ code: 403, data: null, message: '设备身份缺失，请重新配对' });
+  }
+  next();
+}
+
+function _fail(res, e) {
+  const status = e.status || 400;
+  const body = { code: status === 404 ? 1006 : 1001, data: null, message: e.message || '上传失败' };
+  // 409 一律附上"服务端已收到的字节数"：客户端据此续传，而不是从头再来
+  if (status === 409 && typeof e.offset === 'number') body.data = { offset: e.offset };
+  return res.status(status).json(body);
+}
+
+// 1) 建会话：声明整份文件的 size 与 sha256
+router.post('/uploads', deviceOnly, (req, res) => {
+  try {
+    const b = req.body || {};
+    const out = chunked.create({
+      deviceId: req.state.device_id,
+      filename: b.filename,
+      mime: b.mime,
+      size: b.size,
+      sha256: b.sha256,
+    });
+    res.json({ code: 0, data: out, message: 'success' });
+  } catch (e) {
+    logger.warn('上传', `建分块会话失败: ${e.message}`);
+    _fail(res, e);
+  }
+});
+
+// 2) 问一句收到哪了（断线重连 / 切后台回来先调这个）
+router.get('/uploads/:id', deviceOnly, (req, res) => {
+  try {
+    const out = chunked.stat(req.params.id, req.state.device_id);
+    if (!out) return res.status(404).json({ code: 1006, data: null, message: '上传会话不存在或已过期' });
+    res.json({ code: 0, data: out, message: 'success' });
+  } catch (e) {
+    _fail(res, e);
+  }
+});
+
+// 3) 追加一块：请求体是原始字节（application/octet-stream），offset 放在查询串里
+//    —— 进 pathWithQuery ⇒ 进签名，改 offset 签名就不过。
+router.put('/uploads/:id', deviceOnly, (req, res) => {
+  try {
+    const offset = Number(req.query.offset);
+    if (!Number.isFinite(offset) || offset < 0) {
+      return res.status(400).json({ code: 1001, data: null, message: 'offset 必须是非负整数（放在查询串里）' });
+    }
+    // express.raw 只对 application/octet-stream 生效；不是 Buffer 说明客户端没按约定发
+    const buf = Buffer.isBuffer(req.body) ? req.body : null;
+    if (!buf) {
+      return res.status(415).json({
+        code: 1001,
+        data: null,
+        message: '这一块要用 Content-Type: application/octet-stream 发送原始字节',
+      });
+    }
+    const out = chunked.append(req.params.id, req.state.device_id, offset, buf);
+    res.json({ code: 0, data: out, message: 'success' });
+  } catch (e) {
+    _fail(res, e);
+  }
+});
+
+// 4) 收尾：总字节数 + sha256 校验
+router.post('/uploads/:id/complete', deviceOnly, async (req, res) => {
+  try {
+    const out = await chunked.complete(req.params.id, req.state.device_id);
+    res.json({ code: 0, data: out, message: 'success' });
+  } catch (e) {
+    logger.warn('上传', `分块收尾失败: ${e.message}`);
+    _fail(res, e);
+  }
+});
+
+// 放弃（用户取消 / 换了一张图）：删掉服务端那半截，别占着盘
+router.delete('/uploads/:id', deviceOnly, (req, res) => {
+  try {
+    const ok = chunked.abort(req.params.id, req.state.device_id);
+    if (!ok) return res.status(404).json({ code: 1006, data: null, message: '上传会话不存在或已过期' });
+    res.json({ code: 0, data: null, message: 'success' });
+  } catch (e) {
+    _fail(res, e);
+  }
+});
+
+module.exports = router;
