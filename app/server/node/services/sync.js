@@ -482,10 +482,14 @@ function state(deviceId, sourceIp) {
     // 照片 / 检查单 / 日记插图不进增量（一条 5MB 的图放进 JSON 会打爆内存与回执），
     // 走这里列出的上传接口，传完再把「服务端返回的引用」写进业务行。
     // 客户端不要硬编码这些路径 —— 以后换落点只改这里。
+    // 各口子的体积上限必须与路由里的真实闸门一致（改一处要同步另一处，校验套件盯着）：
+    //   · 相册照片：routes/photo.js multer + staged 均 100MB；
+    //   · 日记插图：routes/daily-record.js multer + staged 均 5MB；
+    //   · 检查单报告：routes/checkup.js multer + staged 均 50MB。
     upload: {
       photos: { path: '/api/v1/photos', field: 'file', max_mb: 100, then: '直接用返回的 data 行（服务端已入库）' },
-      diary_image: { path: '/api/v1/daily-records/diary-image', field: 'file', max_mb: 100, then: '把返回的 data.url 放进 diary_entry.image_urls 或正文 <img src>' },
-      checkup_report: { path: '/api/v1/checkups/:checkup_id/reports', field: 'file', max_mb: 100, then: '表单字段 checkup_type / report_category / sub_item' },
+      diary_image: { path: '/api/v1/daily-records/diary-image', field: 'file', max_mb: 5, then: '把返回的 data.url 放进 diary_entry.image_urls 或正文 <img src>' },
+      checkup_report: { path: '/api/v1/checkups/:checkup_id/reports', field: 'file', max_mb: 50, then: '表单字段 checkup_type / report_category / sub_item' },
       // 路径列（pregnancy_photo.file_path / thumbnail_path）只接受相册/媒体目录内的已存在文件；
       // 客户端自造路径会被整条拒收 —— 那是为了防止「推一条指向数据库的记录再删照片」。
       rules: '引用的文件必须先上传；路径列不得自造',

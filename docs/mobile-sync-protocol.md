@@ -332,7 +332,7 @@ App 侧可以只做两件事：同步结束发现 `conflicts` 非空时提示"�
 | 日记插图 | `POST /api/v1/daily-records/diary-image` | `file` | 返回 `data.url`，把它放进 `image_urls` 数组或正文 `<img src>` |
 | 产检报告 / 检查单 | `POST /api/v1/checkups/:checkup_id/reports` | `file` + `checkup_type` / `report_category` / `sub_item` | 服务端入库并返回记录，不用再 push |
 
-上限：单文件 100MB（沿用服务端既有校验）。手机端建议先压到 2MB 内再传，出家门之后网络不稳。
+上限（以 `GET /sync/state` 的 `upload.*.max_mb` 为准，路由真实闸门为：相册照片 100MB、日记插图 5MB、检查单报告 50MB）。手机端建议先压到 2MB 内再传，出家门之后网络不稳。
 
 **路径闸门（2026-12-13 加固，必须遵守）**
 
@@ -429,3 +429,25 @@ Content-Type: application/json
 - **Windows 上测 UDP 有坑**（仅开发机）：先往一个没人监听的端口发过包，之后服务端再绑同一端口
   （或先用 `127.0.0.1` 试占再释放）会"绑上但收不到包"。回归里已改成"先开通道再探、探测包隔 250ms 重发"，
   并注明这不是真机行为（NAS 是 Linux）。
+
+## 十、安卓侧待办（对照当前工作区代码，2026-12-13 巡检）
+
+> 下列条目是服务端已就绪、但 `pregnancyjournal-apk` 工作区里还没接上的部分。契约以服务端为准；
+> 安卓目录按约定暂不进 git，这里只列差距，方便另一会话逐项落地。
+
+- **429 要单独处理，别和 401 混**。被来源限流时服务端回 **HTTP 429**，带 `Retry-After` 头与
+  `data.retry_after_s`；此时**不要**清令牌、不要跳回配对页（401 才是令牌失效）。客户端应按
+  `Retry-After`（或 `retry_after_s`）退避后再试，连续 429 就在界面提示"稍后再试"。
+  现状：`SyncEngine` 只在 `httpCode == 401` 时 `invalidateToken()`，429 被当成普通错误上报。
+- **分块上传 / 断点续传还没接**。服务端四步（`POST /uploads` → `PUT /uploads/:id?offset=N` →
+  `GET /uploads/:id` → `POST /uploads/:id/complete`），收尾带 `X-PJ-Staged-Upload: <upload_id>`
+  调原上传接口；大于 ~2MB 的文件应优先走这条。现状：`ApiClient.uploadFile` 仍是整文件 multipart。
+- **检查单报告上传还没接**。`POST /api/v1/checkups/:id/reports`，表单字段 `file`、
+  `checkup_type`、`report_category`、`sub_item`，上限 50MB；PDF 服务端会校验真实文件头。
+- **文件下载还没接**。`GET /photos/:id/file`、`GET /photos/:id/thumbnail`、
+  `GET /checkups/reports/:id/download`；相册/报告界面需要原图与缩略图时走这几条。
+- **UDP 自动发现按钮还没接**。配对页目前只能手填地址。服务端在 `PJ_DISCOVER_PORT`（默认 7802）
+  单播回 `{app, hostname, device_port, discover_port, lan[], tailnet[], preferred, pairing_required}`；
+  应答只用来省输入，**不当身份凭证**，拿到地址后仍要正常配对。
+- **体积上限不要硬编码**。各口子上限以 `GET /sync/state` 的 `upload.photos.max_mb`（100）、
+  `upload.diary_image.max_mb`（5）、`upload.checkup_report.max_mb`（50）为准。

@@ -475,6 +475,12 @@ async function waitUp(base) {
       && st.body.data.tombstone_keep_days > 0, st.body && st.body.data);
     ok('state 告诉客户端照片/日记走哪个上传口', !!(st.body && st.body.data.upload
       && st.body.data.upload.photos && st.body.data.upload.diary_image), st.body && st.body.data.upload);
+    // 各口子声明的体积上限必须与路由真实闸门一致（photo 100 / 日记 5 / 报告 50 MB），
+    // 否则客户端照着错的上限传，到收尾才被拒（弱网白传一张大图）。
+    const up = st.body && st.body.data.upload;
+    ok('上传口声明的体积上限与路由闸门一致',
+      !!up && up.photos.max_mb === 100 && up.diary_image.max_mb === 5 && up.checkup_report.max_mb === 50,
+      up && { photos: up.photos.max_mb, diary_image: up.diary_image.max_mb, checkup_report: up.checkup_report.max_mb });
     ok('state 广播了分块上传（客户端据此决定大文件怎么传）',
       !!(st.body && st.body.data.upload && st.body.data.upload.chunked
         && st.body.data.upload.chunked.chunk_size > 0
