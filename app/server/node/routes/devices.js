@@ -1,0 +1,149 @@
+/**
+ * 自建客户端配对与设备管理（2026-12-13）
+ *
+ * 端点（挂在 /api/v1/devices 下）：
+ *   GET    /              列出已配对设备（网页端，网关身份）
+ *   POST   /pair-code     生成 6 位配对码，5 分钟有效（网页端，网关身份）
+ *   POST   /pair          用配对码换设备令牌（**只能在设备端口**调用）
+ *   DELETE /:id           撤销某台设备（网页端；设备也可以撤销自己）
+ *
+ * 【为什么 /pair 必须在设备端口】它是唯一一个"没有身份也能调"的写接口。
+ * 如果它在网关路径上也放行，那么任何拿到 NAS 登录态的人（= 全家）都能在没有配对码的
+ * 情况下自助签发设备令牌 —— 那就等于把"设备凭据"退化成"NAS 账号"。
+ *
+ * 【为什么 /pair-code 必须是网关身份】能点"添加设备"的人必须先登录 NAS，
+ * 否则任何人都能在公网上刷配对码。
+ */
+
+const express = require('express');
+// ⚠️ 前缀必须自带 `/devices`：server.js 把所有路由文件统一挂在 `/api/v1` 下，
+//    这里若只写 `/` 和 `/pair`，实际路径会变成 `/api/v1/pair`，还会和别的路由撞车
+//    （`DELETE /api/v1/:id` 这类）。
+const router = express.Router();
+const config = require('../config');
+const deviceAuth = require('../services/device-auth');
+const log = require('../logger');
+
+/**
+ * 网页端身份闸门：必须是经统一网关登录的真实用户（dev 模式放行，便于本地调试）。
+ * ⚠️ 不接受设备令牌 —— 设备不能再给自己签发新设备。
+ */
+function requireBrowserUser(req, res, next) {
+  if (config.APP_MODE === 'dev') return next();
+  const st = req.state || {};
+  if (st.auth_source === 'gateway') return next();
+  return res.status(403).json({
+    code: 403,
+    data: null,
+    message: '需要先在网页端登录 NAS 账号才能管理设备',
+  });
+}
+
+// 配对接口的 IP 限流：6 位码的真正防线是"5 分钟 + 一次性 + 5 次"，这里再兜一层，
+// 防止有人用不同配对码把同一个 IP 的尝试次数刷成天文数字。
+const _pairHits = new Map(); // ip -> { count, resetAt }
+const PAIR_WINDOW_MS = 10 * 60 * 1000;
+const PAIR_WINDOW_MAX = 10;
+
+function pairRateLimit(req, res, next) {
+  const ip = req.ip || 'unknown';
+  const now = Date.now();
+  let rec = _pairHits.get(ip);
+  if (!rec || rec.resetAt <= now) {
+    rec = { count: 0, resetAt: now + PAIR_WINDOW_MS };
+    _pairHits.set(ip, rec);
+  }
+  rec.count += 1;
+  if (rec.count > PAIR_WINDOW_MAX) {
+    log.warn('设备', `配对请求过于频繁，已拒绝: ${ip}`, { count: rec.count });
+    return res.status(429).json({ code: 429, data: null, message: '尝试过于频繁，请 10 分钟后再试' });
+  }
+  next();
+}
+
+// 过期记录顺手清一下，避免 Map 无限长（每次调用最多清几百条，代价可忽略）
+function pruneRateLimit() {
+  const now = Date.now();
+  for (const [ip, rec] of _pairHits) {
+    if (rec.resetAt <= now) _pairHits.delete(ip);
+  }
+}
+
+/** GET / —— 已配对设备列表（永不下发 token_hash） */
+router.get('/devices', requireBrowserUser, (req, res) => {
+  try {
+    res.json({ code: 0, data: deviceAuth.listDevices(), message: 'success' });
+  } catch (e) {
+    res.json({ code: 1001, data: null, message: e.message });
+  }
+});
+
+/** POST /pair-code —— 生成配对码 */
+router.post('/devices/pair-code', requireBrowserUser, (req, res) => {
+  try {
+    const st = req.state || {};
+    const { code, expiresIn } = deviceAuth.issuePairCode(st.username || st.user_id || '');
+    res.json({ code: 0, data: { code, expires_in: expiresIn }, message: 'success' });
+  } catch (e) {
+    res.json({ code: 1001, data: null, message: e.message });
+  }
+});
+
+/**
+ * POST /pair —— 配对码换令牌。
+ * body: { code: "123456", name: "Redmi Note 12 Turbo" }
+ * 返回的 token **只此一次**，服务端不再持有明文。
+ */
+router.post('/devices/pair', pairRateLimit, (req, res) => {
+  pruneRateLimit();
+  // 只认设备端口：网关路径上出现这个请求一律拒绝（理由见文件头）
+  if (!req._deviceChannel && config.APP_MODE !== 'dev') {
+    return res.status(403).json({
+      code: 403,
+      data: null,
+      message: '配对请求必须走设备端口',
+    });
+  }
+  try {
+    const { code, name } = req.body || {};
+    if (!code) {
+      return res.json({ code: 1001, data: null, message: '缺少配对码' });
+    }
+    const r = deviceAuth.consumePairCode(code);
+    if (!r.ok) {
+      // 不区分「不存在」和「已过期」：少给攻击者一个可用来判断码是否有效的信号
+      return res.json({ code: 1002, data: null, message: '配对码无效或已过期，请在网页端重新生成' });
+    }
+    const dev = deviceAuth.createDevice({ name, ip: req.ip, createdBy: 'pair' });
+    res.json({
+      code: 0,
+      data: { device_id: dev.id, name: dev.name, token: dev.token },
+      message: 'success',
+    });
+  } catch (e) {
+    log.error('设备', '配对失败', { error: e.message });
+    res.json({ code: 1001, data: null, message: e.message });
+  }
+});
+
+/**
+ * DELETE /:id —— 撤销设备。
+ * 允许两种调用者：① 网页端登录用户（管理处任何设备）；② 设备撤销自己（token 被泄露时自救）。
+ */
+router.delete('/devices/:id', (req, res) => {
+  const st = req.state || {};
+  const isSelf = st.auth_source === 'device' && st.device_id === req.params.id;
+  const isBrowser = config.APP_MODE === 'dev' || st.auth_source === 'gateway';
+  if (!isSelf && !isBrowser) {
+    return res.status(403).json({ code: 403, data: null, message: '无权撤销该设备' });
+  }
+  try {
+    const ok = deviceAuth.revokeDevice(req.params.id);
+    if (!ok) return res.json({ code: 1001, data: null, message: '设备不存在' });
+    res.json({ code: 0, data: { revoked: true }, message: 'success' });
+  } catch (e) {
+    res.json({ code: 1001, data: null, message: e.message });
+  }
+});
+
+module.exports = router;

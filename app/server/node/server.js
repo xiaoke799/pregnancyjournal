@@ -531,6 +531,7 @@ async function start() {
     './routes/bark',
     './routes/push',
     './routes/logs',
+    './routes/devices',
   ];
 
   loadedRoutes = 0;
@@ -625,6 +626,57 @@ async function start() {
       pid: process.pid,
     });
   });
+
+  // ============ 自建客户端通道（独立 TCP 端口 + 设备令牌，2026-12-13） ============
+  // 与统一网关**并行**，不替代它：网关那条继续留给浏览器（NAS 登录态），
+  // 这条留给自建 App（设备令牌）。两者共用同一个 express 实例，所以路由/脱敏/错误处理
+  // 完全一致，差别只在入口与身份来源。
+  //
+  // 为什么必须独立端口：网关只认 NAS 登录态，而 App 维持不住网页会话（会过期、
+  // 要重新登录、还得先进飞牛 App 找入口）。官方 FAQ 的口径也是「确需独立端口时须自带鉴权」。
+  //
+  // ⚠️ 这个端口是**面朝公网**的（经 Tailscale / 未来任何组网），所以入口这三件事缺一不可：
+  //    ① 只放行 /api，静态页与 SPA 兜底在这个端口上根本不存在；
+  //    ② 删掉一切 X-Trim-*（见下面的注释）；
+  //    ③ 鉴权在 auth.js 的 req._deviceChannel 分支里，设备令牌无效即 401。
+  if (config.DEVICE_PORT > 0) {
+    try {
+      const http = require('http');
+      const deviceSrv = http.createServer((req, res) => {
+        // 标记来源：auth.js 据此**只认设备令牌、绝不认网关头**
+        req._deviceChannel = true;
+        // 🔴 必须在进入 express 之前删：这个端口前面没有任何可信代理，
+        //    客户端自带 `X-Trim-Userid` / `X-Trim-Isadmin` 就等于自封管理员
+        //    （7799 那条临时桥就是这么把管理员视图开给全网的）。
+        //    /api/health 里的 getGatewayUser 也读这两个头，不删还会泄露进程详情。
+        delete req.headers['x-trim-userid'];
+        delete req.headers['x-trim-isadmin'];
+        delete req.headers['x-trim-username'];
+        const url = req.url || '/';
+        if (url !== '/api' && !url.startsWith('/api/') && !url.startsWith('/api?')) {
+          res.statusCode = 404;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          return res.end(JSON.stringify({ code: 404, data: null, message: '该端口只提供 API' }));
+        }
+        return app(req, res);
+      });
+      // 上传/导出这类长请求不被默认 2 分钟超时切断（与网关侧 300s 的读超时留出余量）
+      deviceSrv.setTimeout(120000);
+      deviceSrv.on('error', (e) => {
+        // 端口被占时**不能拖垮主服务**：网关那条照常可用，只是 App 连不上。
+        // 反过来（这里 throw）会让整个应用起不来，家人连网页都打不开。
+        log.error('设备端口', `监听 ${config.DEVICE_PORT} 失败（网关访问不受影响）: ${e.message}`);
+      });
+      deviceSrv.listen(config.DEVICE_PORT, '0.0.0.0', () => {
+        log.startup('设备端口已监听（自建客户端，需设备令牌）', { port: config.DEVICE_PORT });
+      });
+    } catch (e) {
+      log.warn('设备端口', `启动失败（不影响网关访问）: ${e.message}`);
+    }
+  } else {
+    log.startup('设备端口未启用（PJ_DEVICE_PORT 未设置或为 0）');
+  }
 
   // WebSocket 服务（FnOS 统一网关模式）
   // 复用同一 HTTP Server + 同一 Unix Socket

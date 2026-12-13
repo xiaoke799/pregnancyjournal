@@ -464,6 +464,24 @@ CREATE TABLE IF NOT EXISTS postpartum_record (
   FOREIGN KEY (pregnancy_id) REFERENCES pregnancy(id) ON DELETE CASCADE
 );
 
+-- 自建客户端（Android / iOS）的设备凭据（2026-12-13）。
+-- 为什么单独一张表、而不是塞进 app_config：
+--   · 一台设备一条记录，要能**单独撤销**（手机丢了只废那一条，不牵连其它设备）；
+--   · 要能记录最后活跃时间与来源 IP，出事时知道"哪台、什么时候、从哪来"；
+--   · 要能区分只读/读写，将来加"给爸妈看的只读端"不必改表。
+-- 存的是 sha256(token)，与 restore-code 同一口径：库会随备份一起被导出，
+-- 明文凭据不能落在库里（备份文件比数据库更容易被拷走）。
+CREATE TABLE IF NOT EXISTS device (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  scope TEXT NOT NULL DEFAULT 'write',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  last_seen_at TEXT,
+  last_ip TEXT,
+  revoked_at TEXT
+);
+
 -- ============ 索引 ============
 -- 此前一条索引都没有：热查询全部走全表扫描，记录攒到几百上千行后明显变慢。
 -- 覆盖列表/详情/看板最常用的「按孕期 + 日期」「按父记录 id」两类过滤。

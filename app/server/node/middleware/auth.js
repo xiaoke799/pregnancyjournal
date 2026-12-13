@@ -15,6 +15,20 @@
 
 const config = require('../config');
 
+/**
+ * 从请求里取设备令牌。
+ * 只认 `Authorization: Bearer <token>` 与 `X-Device-Token`，
+ * **不认 URL 查询参数** —— query 会进访问日志、Referer、浏览器历史，
+ * 令牌一旦落到日志里就等于长期泄露（info.log 是明文追加写的）。
+ */
+function extractDeviceToken(req) {
+  const h = req.headers['authorization'] || '';
+  const m = /^Bearer\s+(\S+)\s*$/i.exec(String(h));
+  if (m) return m[1];
+  const t = req.headers['x-device-token'];
+  return typeof t === 'string' ? t.trim() : '';
+}
+
 function authMiddleware(req, res, next) {
   const uid = (req.headers['x-trim-userid'] || '').trim();
   const isAdmin = req.headers['x-trim-isadmin'] === 'true';
@@ -33,6 +47,65 @@ function authMiddleware(req, res, next) {
 
   // 非 API 路由（静态文件等）放行
   if (!req.path.startsWith('/api/')) return next();
+
+  // ============ 自建客户端通道（独立端口 + 设备令牌，2026-12-13） ============
+  // 为什么单独一支、而不是"有 token 就放行"：
+  //   1) 设备令牌**只在设备端口上有效**（req._deviceChannel）。网关路径上出现
+  //      `Authorization: Bearer pj_...` 一律忽略，继续走 NAS 登录态判定 ——
+  //      否则一条 App 令牌哪天被塞进网页请求里，就等于绕过了 NAS 登录。
+  //   2) 这端口上**绝不认** X-Trim-* 头。那些头只有在"统一网关已经把用户验过"的
+  //      前提下才有意义；独立端口没有任何可信上游，认了就等于谁都能自封管理员
+  //      （7799 那条临时桥正是这么被利用的）。server.js 的端口监听里已经先删了一遍，
+  //      这里再判一次是第二道锁。
+  //   3) 设备令牌**永不带管理员身份**（is_admin 固定 'false'）：
+  //      logs / 推送密钥 / 恢复码重置 这三个口子，手机端没有理由碰。
+  if (req._deviceChannel) {
+    // 唯一免令牌入口：配对本身（这时候客户端还没有令牌，天经地义）。
+    // 路径写死、方法限 POST —— 不要改成 `startsWith`，否则 `/pair-anything` 也会漏过去。
+    // 它自己的防线在 routes/devices.js：一次性 6 位码 + 5 分钟有效期 + 每 IP 限流。
+    if (req.method === 'POST' && req.path === '/api/v1/devices/pair') {
+      req.state = {
+        user_id: 'pairing',
+        is_admin: 'false',
+        username: '待配对设备',
+        auth_source: 'pair',
+      };
+      return next();
+    }
+    const token = extractDeviceToken(req);
+    if (!token) {
+      return res.status(401).json({
+        code: 401,
+        data: null,
+        message: '缺少设备令牌：请在 App 里完成配对，或在设置中重新填入配对码',
+      });
+    }
+    let dev = null;
+    try {
+      dev = require('../services/device-auth').verifyToken(token);
+    } catch (e) {
+      // 库还没就绪等情况：按未认证处理，不要把内部错误细节回给客户端
+      return res.status(503).json({ code: 503, data: null, message: '服务尚未就绪，请稍后重试' });
+    }
+    if (!dev) {
+      return res.status(401).json({
+        code: 401,
+        data: null,
+        message: '设备令牌无效或已被撤销：请在 App 里重新配对',
+      });
+    }
+    req.state = {
+      user_id: `device:${dev.id}`,
+      // 固定 false：设备端不参与任何管理员操作，见上面第 3 条
+      is_admin: 'false',
+      username: dev.name || '客户端',
+      auth_source: 'device',
+      device_id: dev.id,
+      device_scope: dev.scope || 'write',
+    };
+    try { require('../services/device-auth').touchDevice(dev.id, req.ip); } catch (e) { /* 活跃时间是观测数据，写失败不影响请求 */ }
+    return next();
+  }
 
   // 生产模式（fnOS 网关）：必须有网关鉴权 Header，否则拒绝
   if (config.APP_MODE === 'fnos') {

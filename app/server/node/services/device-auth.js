@@ -1,0 +1,164 @@
+/**
+ * 设备令牌（自建 Android / iOS 客户端的唯一凭据）—— 2026-12-13
+ *
+ * 【为什么需要这一层】
+ * 统一网关只认「NAS 登录态」：未登录一律 `invalid token`，而 App 不可能替用户维持一个
+ * NAS 网页会话（会过期、要重新登录、还得先进飞牛 App 找入口）。所以自建客户端必须走
+ * **独立端口 + 自带凭据**（官方 FAQ 的原话：「确需使用独立端口提供服务时，也应自带鉴权」）。
+ *
+ * 【凭据长什么样】
+ *   · token = `pj_` + 24 字节随机（48 hex）。192 bit，不可能被猜。
+ *   · 库里只存 sha256(token)，不存明文 —— 库会随备份/导出一起离开这台机器。
+ *   · 一条设备一条记录，可单独撤销；撤销后**下一次请求**就失效（每个请求都查库，不做本地缓存）。
+ *
+ * 【配对码】
+ *   · 用户在网页端点「添加设备」，服务端生成 6 位数字码，5 分钟有效、一次性、最多试 5 次；
+ *   · App 拿码换 token，token 只回这一次（服务端不留明文，丢了只能重新配对）；
+ *   · 配对码只存在内存里：重启即全部失效，不会因为忘了撤销而长期留一个可用入口。
+ *
+ * ⚠️ 6 位码只有 100 万种，真正的防线是「5 分钟 + 一次性 + 每 IP 限流」这三条同时生效。
+ *    不要为了"方便"把有效期拉长到 30 分钟、也不要放开试错次数 —— 那等于把 100 万种
+ *    变成可以离线穷举的空间。
+ */
+
+const crypto = require('crypto');
+const db = require('../db');
+const log = require('../logger');
+
+const TOKEN_PREFIX = 'pj_';
+const PAIR_TTL_MS = 5 * 60 * 1000;
+const PAIR_MAX_TRIES = 5;
+const PAIR_MAX_ACTIVE = 3; // 同时最多 3 个待用配对码，防止被刷爆内存
+
+/** token → 库里存的摘要。口径与 services/restore-code.js 一致（不加盐：token 本身 192 bit 随机）。 */
+function hashToken(token) {
+  return crypto.createHash('sha256').update(String(token)).digest('hex');
+}
+
+function newToken() {
+  return TOKEN_PREFIX + crypto.randomBytes(24).toString('hex');
+}
+
+// ============ 配对码（内存） ============
+const _codes = new Map(); // code -> { expiresAt, tries, createdBy }
+
+function _pruneCodes() {
+  const now = Date.now();
+  for (const [code, rec] of _codes) {
+    if (rec.expiresAt <= now) _codes.delete(code);
+  }
+}
+
+/**
+ * 生成一个配对码。过期/已用的会被顺手清掉，同时最多保留 PAIR_MAX_ACTIVE 个。
+ * @returns {{ code: string, expiresIn: number }}
+ */
+function issuePairCode(createdBy) {
+  _pruneCodes();
+  // 超过上限就淘汰最早生成的那个：不报错，避免用户点了没反应还以为坏了
+  while (_codes.size >= PAIR_MAX_ACTIVE) {
+    let oldest = null;
+    for (const [code, rec] of _codes) {
+      if (!oldest || rec.createdAt < oldest.rec.createdAt) oldest = { code, rec };
+    }
+    if (!oldest) break;
+    _codes.delete(oldest.code);
+  }
+  // randomInt 的上界是开区间；取 0..999999 再补零，保证永远 6 位
+  const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+  _codes.set(code, { expiresAt: Date.now() + PAIR_TTL_MS, createdAt: Date.now(), tries: 0, createdBy: createdBy || '' });
+  log.info('设备', '已生成配对码（5 分钟内有效，一次性）', { by: createdBy || '' });
+  return { code, expiresIn: Math.floor(PAIR_TTL_MS / 1000) };
+}
+
+/**
+ * 校验并作废一个配对码。
+ * @returns {{ ok: boolean, reason?: 'not_found'|'expired'|'too_many' }}
+ */
+function consumePairCode(code) {
+  _pruneCodes();
+  const key = String(code || '').trim();
+  const rec = _codes.get(key);
+  // 不存在 / 已过期 / 已被用掉，对外**统一一个原因**：不告诉攻击者"这个码存在但过期了"
+  if (!rec) return { ok: false, reason: 'not_found' };
+  rec.tries += 1;
+  if (rec.tries > PAIR_MAX_TRIES) {
+    _codes.delete(key);
+    log.warn('设备', '配对码尝试次数超限，已作废');
+    return { ok: false, reason: 'too_many' };
+  }
+  _codes.delete(key); // 一次性：校验通过即作废，同一码不能配第二台
+  return { ok: true };
+}
+
+// ============ 设备表 ============
+function createDevice({ name, ip, createdBy }) {
+  const token = newToken();
+  const id = db.generateId();
+  const safeName = String(name || '').trim().slice(0, 40) || '未命名设备';
+  db.run(
+    `INSERT INTO device (id, name, token_hash, scope, created_at) VALUES (?, ?, ?, 'write', datetime('now'))`,
+    [id, safeName, hashToken(token)]
+  );
+  log.info('设备', `新设备已配对: ${safeName}`, { id, ip: ip || '', by: createdBy || '' });
+  return { id, name: safeName, token };
+}
+
+/**
+ * 校验 token。命中返回设备行，否则 null。
+ * ⚠️ 每次请求都查库：撤销必须**立即**生效，不能在进程里缓存"这台设备已通过"。
+ */
+function verifyToken(token) {
+  if (!token || typeof token !== 'string') return null;
+  const row = db.queryOne(
+    'SELECT id, name, scope, revoked_at FROM device WHERE token_hash = ?',
+    [hashToken(token)]
+  );
+  if (!row || row.revoked_at) return null;
+  return row;
+}
+
+// 最后活跃时间的写入节流：每个请求都写库会让「30 秒一次整库落盘」变成无谓的持续写盘。
+const _lastTouch = new Map();
+const TOUCH_INTERVAL_MS = 60 * 1000;
+
+function touchDevice(id, ip) {
+  const now = Date.now();
+  if (now - (_lastTouch.get(id) || 0) < TOUCH_INTERVAL_MS) return;
+  _lastTouch.set(id, now);
+  try {
+    db.run(`UPDATE device SET last_seen_at = datetime('now'), last_ip = ? WHERE id = ?`, [ip || '', id]);
+  } catch (e) {
+    log.warn('设备', `更新最后活跃时间失败: ${e.message}`);
+  }
+}
+
+function listDevices() {
+  return db.queryAll(
+    `SELECT id, name, scope, created_at, last_seen_at, last_ip, revoked_at
+       FROM device ORDER BY created_at DESC`
+  );
+}
+
+/** @returns {boolean} 是否真的撤销了一条（false = 没有这个 id） */
+function revokeDevice(id) {
+  const row = db.queryOne('SELECT id, name FROM device WHERE id = ?', [id]);
+  if (!row) return false;
+  db.run(`UPDATE device SET revoked_at = datetime('now') WHERE id = ? AND revoked_at IS NULL`, [id]);
+  _lastTouch.delete(id);
+  log.info('设备', `已撤销设备: ${row.name}`, { id });
+  return true;
+}
+
+module.exports = {
+  hashToken,
+  newToken,
+  issuePairCode,
+  consumePairCode,
+  createDevice,
+  verifyToken,
+  touchDevice,
+  listDevices,
+  revokeDevice,
+  PAIR_TTL_MS,
+};

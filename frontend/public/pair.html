@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>手机客户端 · 孕程记</title>
+<style>
+  :root {
+    --bg: #fdf9f6; --card: #fff; --line: #efe4dc; --text: #3b3230;
+    --muted: #8b7f7a; --accent: #c9707a; --ok: #4c8a6f; --warn: #b8564a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px 16px 48px; background: var(--bg); color: var(--text);
+    font: 15px/1.7 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  .wrap { max-width: 560px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: var(--muted); font-size: 13px; margin-bottom: 20px; }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+    padding: 18px; margin-bottom: 16px;
+  }
+  h2 { font-size: 15px; margin: 0 0 10px; font-weight: 600; }
+  p { margin: 0 0 10px; }
+  .hint { color: var(--muted); font-size: 13px; }
+  button {
+    font: inherit; border-radius: 10px; border: 1px solid var(--line);
+    background: #fff; color: var(--text); padding: 9px 16px; cursor: pointer;
+  }
+  button:active { transform: translateY(1px); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger { color: var(--warn); border-color: #e6c9c4; }
+  button[disabled] { opacity: .55; cursor: not-allowed; }
+  .code {
+    font: 600 40px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+    letter-spacing: 8px; text-align: center; padding: 18px 0 10px; color: var(--accent);
+  }
+  .countdown { text-align: center; font-size: 13px; color: var(--muted); }
+  .dev { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+  .dev:first-of-type { border-top: 0; }
+  .dev .name { font-weight: 600; }
+  .dev .meta { font-size: 12px; color: var(--muted); }
+  .tag { font-size: 11px; padding: 1px 7px; border-radius: 99px; background: #f2ece8; color: var(--muted); margin-left: 6px; }
+  .tag.on { background: #e6f1eb; color: var(--ok); }
+  .empty { color: var(--muted); font-size: 13px; padding: 8px 0; }
+  .msg { font-size: 13px; margin-top: 10px; }
+  .msg.err { color: var(--warn); }
+  .msg.ok { color: var(--ok); }
+  ol { margin: 0; padding-left: 20px; }
+  ol li { margin-bottom: 6px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>手机客户端</h1>
+  <div class="sub">给 Android / iOS App 配对设备令牌。令牌只在配对成功时显示一次。</div>
+
+  <div class="card">
+    <h2>添加一台设备</h2>
+    <ol class="hint">
+      <li>点下面的按钮生成 6 位配对码（5 分钟内有效，且只能用一次）。</li>
+      <li>打开 App → 首次启动页 → 填入配对码和设备名。</li>
+      <li>配对成功后 App 会自己保存令牌，之后不必再填。</li>
+    </ol>
+    <div style="margin-top:12px">
+      <button id="gen" class="primary">生成配对码</button>
+    </div>
+    <div id="codeBox" style="display:none">
+      <div class="code" id="code">------</div>
+      <div class="countdown" id="countdown"></div>
+    </div>
+    <div class="msg" id="msg"></div>
+  </div>
+
+  <div class="card">
+    <h2>已配对设备</h2>
+    <div id="list"><div class="empty">加载中…</div></div>
+    <div class="hint" style="margin-top:12px">撤销后，那台设备的下一次请求就会失效（不用重启服务）。</div>
+  </div>
+</div>
+
+<script>
+(function () {
+  // 页面地址形如 /app/pregnancyjournal/pair.html，相对路径会自动带上网关前缀
+  var API = 'api/v1/devices';
+  var timer = null;
+
+  function $(id) { return document.getElementById(id); }
+
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+
+  function msg(text, kind) {
+    var m = $('msg');
+    m.textContent = text || '';
+    m.className = 'msg' + (kind ? ' ' + kind : '');
+  }
+
+  function fmt(ts) {
+    if (!ts) return '';
+    // SQLite datetime('now') 是 UTC，没有时区标记；补上 Z 再按本地时间显示
+    var d = new Date(ts.replace(' ', 'T') + 'Z');
+    if (isNaN(d.getTime())) return ts;
+    var p = function (n) { return n < 10 ? '0' + n : '' + n; };
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) +
+      ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+
+  function load() {
+    fetch(API, { credentials: 'same-origin' })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        var box = $('list');
+        box.innerHTML = '';
+        if (j.code !== 0) {
+          box.appendChild(el('div', 'empty', j.message || '加载失败'));
+          return;
+        }
+        var rows = j.data || [];
+        if (!rows.length) {
+          box.appendChild(el('div', 'empty', '还没有配对过设备'));
+          return;
+        }
+        rows.forEach(function (d) {
+          var row = el('div', 'dev');
+          var left = el('div');
+          var name = el('span', 'name', d.name);
+          left.appendChild(name);
+          var active = !d.revoked_at;
+          var tag = el('span', 'tag' + (active ? ' on' : ''), active ? '生效中' : '已撤销');
+          left.appendChild(tag);
+          var meta = el('div', 'meta',
+            '最近活跃：' + (d.last_seen_at ? fmt(d.last_seen_at) : '从未') +
+            (d.last_ip ? ' · ' + d.last_ip : ''));
+          left.appendChild(meta);
+          row.appendChild(left);
+          if (active) {
+            var btn = el('button', 'danger', '撤销');
+            btn.onclick = function () { revoke(d.id, d.name, btn); };
+            row.appendChild(btn);
+          }
+          box.appendChild(row);
+        });
+      })
+      .catch(function (e) {
+        $('list').innerHTML = '';
+        $('list').appendChild(el('div', 'empty', '加载失败：' + e.message));
+      });
+  }
+
+  function revoke(id, name, btn) {
+    if (!confirm('撤销「' + name + '」？这台设备之后将无法访问数据，需要重新配对。')) return;
+    btn.disabled = true;
+    fetch(API + '/' + encodeURIComponent(id), { method: 'DELETE', credentials: 'same-origin' })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (j.code === 0) { msg('已撤销「' + name + '」', 'ok'); load(); }
+        else { btn.disabled = false; msg(j.message || '撤销失败', 'err'); }
+      })
+      .catch(function (e) { btn.disabled = false; msg('撤销失败：' + e.message, 'err'); });
+  }
+
+  $('gen').onclick = function () {
+    var btn = $('gen');
+    btn.disabled = true;
+    msg('');
+    fetch(API + '/pair-code', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        btn.disabled = false;
+        if (j.code !== 0) {
+          msg(j.message || '生成失败：请确认已登录 NAS 账号', 'err');
+          return;
+        }
+        $('codeBox').style.display = '';
+        $('code').textContent = j.data.code;
+        startCountdown(j.data.expires_in || 300);
+      })
+      .catch(function (e) {
+        btn.disabled = false;
+        msg('生成失败：' + e.message, 'err');
+      });
+  };
+
+  function startCountdown(sec) {
+    if (timer) clearInterval(timer);
+    var left = sec;
+    var tick = function () {
+      var m = Math.floor(left / 60);
+      var s = left % 60;
+      $('countdown').textContent = '还剩 ' + m + ':' + (s < 10 ? '0' + s : s) + ' 有效';
+      if (left <= 0) {
+        clearInterval(timer);
+        $('countdown').textContent = '已过期，请重新生成';
+        $('code').textContent = '------';
+        return;
+      }
+      left--;
+    };
+    tick();
+    timer = setInterval(tick, 1000);
+  }
+
+  load();
+})();
+</script>
+</body>
+</html>
