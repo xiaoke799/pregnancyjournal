@@ -441,6 +441,15 @@ Content-Type: application/json
 预览 `GET /checkups/reports/:id/download?preview=1`、原件下载 `?download=1`、
 删除 `DELETE /checkups/reports/:id`，与服务端路由/字段/参数一致。
 
+另核对一致的业务端点：
+- `GET /dashboard?pregnancy_id=`：汇总提醒 / 最近产检 / 清单进度等；服务端同读 `pregnancy_id`。
+- `GET /files/browse?path=`：NAS 目录浏览选文件（给「从 NAS 导入报告」挑源文件用）；
+  服务端只列 `_nasRoots()` 内的卷根（`/vol1`~`/vol10`、`/home`、`/share` 及授权目录），
+  仅返回目录与图片/PDF，隐藏点开头项。
+- `POST /checkups/:id/reports/from-nas`：把 NAS 上已存在的源文件复制成一条报告；
+  JSON 体 `nas_path` / `checkup_type` / `report_category` / `sub_item?`，
+  与服务端解构字段一致；服务端仍走扩展名白名单 + PDF 文件头校验 + 路径白名单，不经过 multer。
+
 - **429 要单独处理，别和 401 混**。被来源限流时服务端回 **HTTP 429**，带 `Retry-After` 头与
   `data.retry_after_s`；此时**不要**清令牌、不要跳回配对页（401 才是令牌失效）。客户端应按
   `Retry-After`（或 `retry_after_s`）退避后再试，连续 429 就在界面提示"稍后再试"。
