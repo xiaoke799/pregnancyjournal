@@ -449,6 +449,9 @@ Content-Type: application/json
 - `POST /checkups/:id/reports/from-nas`：把 NAS 上已存在的源文件复制成一条报告；
   JSON 体 `nas_path` / `checkup_type` / `report_category` / `sub_item?`，
   与服务端解构字段一致；服务端仍走扩展名白名单 + PDF 文件头校验 + 路径白名单，不经过 multer。
+- `POST /push/daily-push`：看板「推送消息」，手动推到所有已启用渠道；JSON 体 `{ pregnancy_id }`。
+  返回 `code: 0`（全部成功，或部分失败 `data.partial_failed: true`）；没有任何已配渠道回 `1001`，
+  其他推送失败回 `1002`。1001/1002 属业务提示（没配渠道 / 部分失败），客户端不应当成网络错误。
 
 - **429 要单独处理，别和 401 混**。被来源限流时服务端回 **HTTP 429**，带 `Retry-After` 头与
   `data.retry_after_s`；此时**不要**清令牌、不要跳回配对页（401 才是令牌失效）。客户端应按
