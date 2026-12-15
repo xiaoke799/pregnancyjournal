@@ -430,7 +430,7 @@ Content-Type: application/json
   （或先用 `127.0.0.1` 试占再释放）会"绑上但收不到包"。回归里已改成"先开通道再探、探测包隔 250ms 重发"，
   并注明这不是真机行为（NAS 是 Linux）。
 
-## 十、安卓侧待办（对照当前工作区代码，2026-12-15 巡检）
+## 十、安卓侧待办（对照当前工作区代码，2026-12-16 巡检）
 
 > 下列条目是服务端已就绪、但 `pregnancyjournal-apk` 工作区里还没接上的部分。契约以服务端为准；
 > 安卓目录按约定暂不进 git，这里只列差距，方便另一会话逐项落地。
@@ -452,6 +452,30 @@ Content-Type: application/json
 - `POST /push/daily-push`：看板「推送消息」，手动推到所有已启用渠道；JSON 体 `{ pregnancy_id }`。
   返回 `code: 0`（全部成功，或部分失败 `data.partial_failed: true`）；没有任何已配渠道回 `1001`，
   其他推送失败回 `1002`。1001/1002 属业务提示（没配渠道 / 部分失败），客户端不应当成网络错误。
+
+**记录类业务直连接口（不走 outbox；多为 append 表或单点状态）**：
+- 宫缩：`POST /contractions/sessions`（body `pregnancy_id`；`session_date`/`start_time` 可选，服务端兜底当天）、
+  `GET /contractions/sessions?pregnancy_id=&date=`、`GET /contractions/sessions/:id`、
+  `PUT /contractions/sessions/:id`（结束会话，只补一次 `end_time`，重复调用不拉长时间）、
+  `POST /contractions/sessions/:id/contractions`（body `action` ∈ `start/end/manual`；`manual` 必带
+  `start_time`/`end_time`，`end` 不传时间服务端兜底 now）、
+  `GET /contractions/sessions/:id/contractions`、`GET /contractions/sessions/:id/analysis`。
+- 胎动：`POST /fetal-movements/sessions`（body `pregnancy_id`）、`GET /fetal-movements/sessions?pregnancy_id=&date=`、
+  `PUT /fetal-movements/sessions/:id`（结束）、`POST /fetal-movements/sessions/:id/kicks`、
+  `GET /fetal-movements/sessions/:id/kicks`。
+- 用药打卡：`GET /dose-today?pregnancy_id=&date=` → `{date, items[], total, taken}`，`items` 每项带 `taken`；
+  `POST /dose-checkins`（body `pregnancy_id`/`plan_id`/`date?`，按 `(plan_id, date)` 去重，重复回
+  `{id, duplicated:true}` 而不是报错）；`DELETE /dose-checkins?plan_id=&date=`（没打过也不报错）。
+  `dose_checkin` 是 append 表、不进增量拉取，打卡/撤销必须走这两个接口，别往 outbox 排 `delete` op。
+- 产检日程：`GET /checkup-schedule?pregnancy_id=`、`GET /checkup-schedule/dates?pregnancy_id=`、
+  `POST /checkup-schedule/schedule-date`（body `pregnancy_id`/`schedule_id`/`date`，upsert）、
+  `PUT /checkup-schedule/:item_id/complete?pregnancy_id=`（标记完成，重复点不写两条）、
+  `DELETE /checkup-schedule/:item_id/complete?pregnancy_id=`（撤销）。
+- 待产清单：`GET /checklists?pregnancy_id=`（含 `items[]`）、`POST /checklists/ensure-defaults`（body `pregnancy_id`，
+  重复调用无副作用）、`POST /checklists/:id/init-default`（按默认模板重建非自定义条目，body `{}`）。
+  清单本身不由客户端创建/删除。
+- 饮食：`GET /diet/recipes?all=true`、`GET /diet/food-safety`、`GET /diet/food-safety/search?keyword=`
+  （本地数据内存过滤，无 SQL）。
 
 **数据备份（整机级，不进 outbox、不回写 sync_row）**：
 - `POST /backup`：不传 `dir` 时服务端按「共享目录/backups > BACKUPS_DIR > data/backups」自动挑落点；
