@@ -453,6 +453,36 @@ Content-Type: application/json
   返回 `code: 0`（全部成功，或部分失败 `data.partial_failed: true`）；没有任何已配渠道回 `1001`，
   其他推送失败回 `1002`。1001/1002 属业务提示（没配渠道 / 部分失败），客户端不应当成网络错误。
 
+**数据备份（整机级，不进 outbox、不回写 sync_row）**：
+- `POST /backup`：不传 `dir` 时服务端按「共享目录/backups > BACKUPS_DIR > data/backups」自动挑落点；
+  成功返回 `dir` / `total_rows` / `files.total`。备份与恢复走同一把破坏性互斥闸，已有备份/恢复
+  进行中回 `1001`（提示不要重复点击）；盘空间不足回 `1001` 并带 `free_bytes`/`need_bytes`。
+- `GET /export/backups`：数组，按内容时间（data.json 的 `exported_at`）倒序；字段
+  `name`/`path`/`size`/`created_at`/`snapshot_at`/`rows`/`files`/`data_ok`（损坏备份 `rows`/`size` 可能为 null）。
+- `GET /storage-info`：`default_backup_dir` / `disk{free_bytes,total_bytes,used_pct}` / `authorized_dirs`；
+  `disk` 探不到时为 null，客户端按无水位处理。
+
+**数据导出（先 `?check=1` 预检，再 GET 流式下载）**：
+- `GET /export/csv`、`GET /export/diary-pdf`、`GET /export/album-pdf`、`GET /export/album-weekly-zip`
+  （均带 `pregnancy_id=`）。预检 `check=1` 返回 `data`：csv / diary-pdf 只有 `count`；
+  album-pdf 带 `count`/`over_limit`/`est_peak_mb`（超内存上限时客户端应拦，不继续下载）；
+  album-weekly-zip 带 `count`/`total_files`/`weeks[]`。`count<=0` 给空态提示，不要把 `1001` 的 JSON 存成假文件。
+  真下载走 `Content-Disposition` 里的 `filename*=UTF-8''…` 中文名；文件先落 `.part` 再 rename，半截不当成品。
+
+**推送渠道状态 + 记录（手机端只读）**：
+- `GET /push/channels`：数组，每条摘要 `channel`/`name`/`configured`/`webhook_url_masked`/`enabled`/
+  `push_daily`/`push_checkup`/`push_reminder`/`push_dose`/`push_time`，外加 `status{success,message}`。
+- `GET /push/logs?filter=today|week7|all&channel=&limit=`：记录 `id`/`status`/`channel`/`push_type`/
+  `push_content`/`pushed_at`；`channel` 空串 = 全部渠道；记录只保留最近 30 天，列表有 `limit` 上限兜底。
+- `POST /push/test/:channel`、`POST /push/retry/:id`：原样发/重试（渠道与正文由服务端从记录取），
+  返回服务端文案；失败回 `1002`，客户端把整句文案原样带回。
+- **配置写不在手机端做**：`POST /{channel}/config` 挂 `requireAdmin`，而设备令牌 `is_admin` 恒为
+  `false`，手机端改不了 Webhook 地址/开关/时间；App 这段只做只读状态 + 测试发送 + 重试，不画输入框。
+
+> 鉴权现状：备份 / 导出 / 目录浏览 / 推送记录这些面走 `verifyAuth`（有已认证身份即可，设备令牌可达），
+> 与已收口的恢复码面（`requireBrowserUser`）、推送配置写（`requireAdmin`）不同档。设备身份是否应挡在
+> 导出/备份面之外，属待产品决策项，不在本轮改动范围。
+
 - **429 要单独处理，别和 401 混**。被来源限流时服务端回 **HTTP 429**，带 `Retry-After` 头与
   `data.retry_after_s`；此时**不要**清令牌、不要跳回配对页（401 才是令牌失效）。客户端应按
   `Retry-After`（或 `retry_after_s`）退避后再试，连续 429 就在界面提示"稍后再试"。
