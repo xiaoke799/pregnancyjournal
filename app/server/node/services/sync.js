@@ -148,7 +148,8 @@ function _deleteReportFile(filePath) {
   }
 }
 
-/** 日记插图只认服务端上传接口返回的那种 URL（见文件头 DIARY_URL_PREFIX 的理由） */function _isDiaryUrl(u) {
+/** 日记插图只认服务端上传接口返回的那种 URL（见文件头 DIARY_URL_PREFIX 的理由） */
+function _isDiaryUrl(u) {
   if (typeof u !== 'string' || !u.startsWith(DIARY_URL_PREFIX)) return false;
   const name = u.slice(DIARY_URL_PREFIX.length);
   if (!name || /[/\\?#]/.test(name)) return false;
