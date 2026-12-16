@@ -44,8 +44,13 @@ function requireBrowserUser(req, res, next) {
  * 别的网站上一个表单/一段 fetch 就能替你"点开关""生成配对码"。
  * 这里只拦**跨站信号**，不拦命令行（curl 不带这些头，也就没有浏览器代发的风险）：
  *   · Sec-Fetch-Site: cross-site ⇒ 拒（现代浏览器一定带）
- *   · Origin 与 Host 不一致 ⇒ 拒（老浏览器没有 Sec-Fetch-Site，但有 Origin）
+ *   · Origin 与 Host 主机名不一致 ⇒ 拒（老浏览器没有 Sec-Fetch-Site，但有 Origin）
  * 设备端口不走这条：那边是 Bearer 令牌，浏览器不会自动代发，不存在 CSRF。
+ *
+ * 【端口为什么不比】fnOS 网关第一段反代用 `Host $host` 转发（$host 不含端口），
+ * 浏览器 Origin 却仍带访问端口（如控制台 :5666 内嵌应用 :80）。同主机不同端口
+ * 属于同站嵌套，端口差异是网关规整造成的，不是跨站；所以两端都剥端口、只比主机名。
+ * 真正跨主机（别的域名/IP）仍一律拒绝。
  */
 function guardSameSite(req, res, next) {
   if (req._deviceChannel) return next();
@@ -56,13 +61,22 @@ function guardSameSite(req, res, next) {
   }
   const origin = req.get('origin');
   if (origin) {
-    let host = '';
+    let originHostname = '';
     try {
-      host = new URL(origin).host;
+      originHostname = new URL(origin).hostname;
     } catch (e) {
       return res.status(403).json({ code: 403, data: null, message: '来源不合法' });
     }
-    if (host !== req.get('host')) {
+    const reqHost = req.get('host') || '';
+    let reqHostname = '';
+    if (reqHost) {
+      try {
+        reqHostname = new URL(`http://${reqHost}`).hostname;
+      } catch (e) {
+        reqHostname = reqHost;
+      }
+    }
+    if (!reqHostname || originHostname !== reqHostname) {
       log.warn('设备', '拒绝异源请求', { path: req.path, origin });
       return res.status(403).json({ code: 403, data: null, message: '拒绝异源请求' });
     }

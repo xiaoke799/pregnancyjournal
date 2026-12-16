@@ -56,15 +56,15 @@ function httpReq(opts, body) {
   });
 }
 
-/** 模拟飞牛统一网关（Unix socket + X-Trim-* 头） */
-const gw = (base, method, p, body) => httpReq({
+/** 模拟飞牛统一网关（Unix socket + X-Trim-* 头）；opts.headers 可追加 Origin/Host/Sec-Fetch-Site 等 */
+const gw = (base, method, p, body, opts) => httpReq({
   socketPath: PIPE,
   path: `${base}${p}`,
   method,
-  headers: {
+  headers: Object.assign({
     'content-type': 'application/json',
     'x-trim-userid': '1000', 'x-trim-isadmin': 'true', 'x-trim-username': 'admin',
-  },
+  }, (opts && opts.headers) || {}),
 }, body);
 
 /** 模拟自建 App（独立端口 + 设备令牌 + 请求签名） */
@@ -329,6 +329,27 @@ async function waitUp(base) {
 
     const chNoConsent = await gw(BASE, 'POST', '/api/v1/devices/channel', { enabled: true });
     ok('缺同意不能开通道（1003）', chNoConsent.body && chNoConsent.body.code === 1003, chNoConsent.body);
+
+    // ---------- 同源（CSRF）闸门：跨站/跨主机拦，同主机跨端口的网关嵌套放行 ----------
+    // fnOS 网关反代用 Host $host（剥端口）转发，浏览器 Origin 仍带访问端口（控制台 :5666 内嵌应用）。
+    // 这三条都不带同意，过了闸门会落到业务层 1003，落不到闸门才是 403。
+    const crossSite = await gw(BASE, 'POST', '/api/v1/devices/channel', { enabled: true }, {
+      headers: { origin: 'http://192.168.1.13:5666', host: '192.168.1.13', 'sec-fetch-site': 'cross-site' },
+    });
+    ok('Sec-Fetch-Site: cross-site → 403 拒绝跨站',
+      crossSite.status === 403 && crossSite.body && crossSite.body.code === 403, crossSite.body);
+
+    const crossHost = await gw(BASE, 'POST', '/api/v1/devices/channel', { enabled: true }, {
+      headers: { origin: 'http://evil.example.com:5666', host: '192.168.1.13' },
+    });
+    ok('跨主机 Origin → 403 拒绝异源',
+      crossHost.status === 403 && crossHost.body && crossHost.body.code === 403, crossHost.body);
+
+    const sameHostDiffPort = await gw(BASE, 'POST', '/api/v1/devices/channel', { enabled: true }, {
+      headers: { origin: 'http://192.168.1.13:5666', host: '192.168.1.13' },
+    });
+    ok('同主机不同端口（网关嵌套）放行，落到业务层 1003 而非 403',
+      sameHostDiffPort.body && sameHostDiffPort.body.code === 1003, sameHostDiffPort.body);
 
     // ---------- 局域网自动发现 ----------
     // 顺序讲究：先"开启 → 能发现"，再"关闭 → 一声不响"。
