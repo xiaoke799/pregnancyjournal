@@ -127,8 +127,28 @@ function _badPathColumn(table, data) {
   return null;
 }
 
-/** 日记插图只认服务端上传接口返回的那种 URL（见文件头 DIARY_URL_PREFIX 的理由） */
-function _isDiaryUrl(u) {
+/**
+ * 手机端删除一份检查报告时，把文件也一起删掉。
+ *
+ * 业务接口 `DELETE /checkups/reports/:id` 本来就是「删行 + 删文件」，同步的 delete op
+ * 如果只删行，NAS 磁盘上会留下没人引用的孤儿文件（备份还会照样打包它，越攒越多）。
+ * 判据与路由里那份一致：先过 path-guard（库里的路径可能被 import 投毒），再 unlink；
+ * 单个文件失败只告警 —— 磁盘清理是副业，不能把一条已经成功的同步 op 判成失败。
+ */
+function _deleteReportFile(filePath) {
+  if (!filePath || typeof filePath !== 'string') return;
+  if (!pathGuard.isAllowed(filePath)) {
+    log.warn('同步', `跳过删除越界的报告文件: ${filePath}`);
+    return;
+  }
+  try {
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  } catch (e) {
+    log.warn('同步', `删除报告文件失败（忽略）: ${e.message}`);
+  }
+}
+
+/** 日记插图只认服务端上传接口返回的那种 URL（见文件头 DIARY_URL_PREFIX 的理由） */function _isDiaryUrl(u) {
   if (typeof u !== 'string' || !u.startsWith(DIARY_URL_PREFIX)) return false;
   const name = u.slice(DIARY_URL_PREFIX.length);
   if (!name || /[/\\?#]/.test(name)) return false;
@@ -314,7 +334,13 @@ function push({ deviceId, ops }) {
             conflicts.push({ op_id: opId, table, id, conflict_id: cid, op: 'delete', server_updated_at: serverTs, base_updated_at: baseTs });
             continue;
           }
+          const rowBefore = table === 'checkup_report'
+            ? db.queryOne('SELECT file_path FROM checkup_report WHERE id = ?', [id])
+            : null;
           db.run(`DELETE FROM ${table} WHERE id = ?`, [id]);
+          // 手机端把一份报告删掉时，文件也要跟着走（业务接口 DELETE /checkups/reports/:id 是这么做的）。
+          // 只删库里那一行的话，NAS 磁盘会留一份没人引用的孤儿文件，备份还会照样打包它。
+          _deleteReportFile(rowBefore && rowBefore.file_path);
           _writeReceipt({ opId, deviceId, table, rowId: id, result: 'applied', detail: 'deleted' });
           applied.push(opId);
           continue;

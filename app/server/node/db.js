@@ -155,6 +155,7 @@ CREATE TABLE IF NOT EXISTS checkup_report (
   file_size INTEGER DEFAULT 0,
   report_category TEXT DEFAULT '其他',
   sub_item TEXT,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -790,6 +791,11 @@ function migrateDb() {
     checklist_item: {
       updated_at: null,
     },
+    // 检查报告（2026-12-16 纳入手机端同步）：老库补 updated_at，
+    // 供增量拉取（updated_at >= since）与「判冲突」使用；回填走 created_at。
+    checkup_report: {
+      updated_at: null,
+    },
     // 设备端口请求签名（0.0.39）：老库补 sign_key，补出来是 NULL ⇒
     // 那台设备在中间件里会被拒（要求重新配对），不会变成"没 key 就免签"的后门。
     device: {
@@ -841,6 +847,14 @@ function migrateDb() {
             WHERE updated_at IS NULL`);
   } catch (e) {
     // 表还不存在（全新库由 SCHEMA 建）等情况：不影响启动
+  }
+  // 同一口径给 checkup_report 回填：不回填的话老报告 updated_at 是 NULL，
+  // 增量拉取永远挑不到 —— 手机端只看得到「纳入同步之后」新传的那几份。
+  try {
+    db.run(`UPDATE checkup_report SET updated_at = COALESCE(NULLIF(created_at, ''), datetime('now'))
+            WHERE updated_at IS NULL`);
+  } catch (e) {
+    // 表不存在（全新库）或迁移失败：启动不受影响
   }
   if (migrated > 0) {
     log.migrate(`完成: 共迁移 ${migrated} 个字段${failed ? `，失败 ${failed} 项` : ''}`);

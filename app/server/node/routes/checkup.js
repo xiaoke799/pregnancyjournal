@@ -549,9 +549,11 @@ router.post('/checkups/:id/reports', uploadSingle('file'), async (req, res) => {
     }
     staged.push(reportPath);
     const id = db.generateId();
+    // updated_at 必须显式写：SCHEMA 里的 DEFAULT 只对**新建库**生效，老库是 ALTER 补的列、没有默认值。
+    // 少了它这条报告 updated_at 是 NULL，增量拉取（updated_at >= since）永远挑不到，手机端看不见。
     await db.run(
-      `INSERT INTO checkup_report (id, checkup_id, file_path, filename, file_type, mime_type, file_size, checkup_type, report_category, sub_item, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
+      `INSERT INTO checkup_report (id, checkup_id, file_path, filename, file_type, mime_type, file_size, checkup_type, report_category, sub_item, updated_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`,
       [id, req.params.id, reportPath, reportName, reportType, reportMime, reportSize, checkup_type, report_category, sub_item || null]
     );
     const row = await db.queryOne('SELECT * FROM checkup_report WHERE id = ?', [id]);
@@ -733,9 +735,11 @@ router.post('/checkups/:id/reports/from-nas', async (req, res) => {
     }
     staged.push(reportPath);
     const id = db.generateId();
+    // updated_at 必须显式写：SCHEMA 里的 DEFAULT 只对**新建库**生效，老库是 ALTER 补的列、没有默认值。
+    // 少了它这条报告 updated_at 是 NULL，增量拉取（updated_at >= since）永远挑不到，手机端看不见。
     await db.run(
-      `INSERT INTO checkup_report (id, checkup_id, file_path, filename, file_type, mime_type, file_size, checkup_type, report_category, sub_item, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
+      `INSERT INTO checkup_report (id, checkup_id, file_path, filename, file_type, mime_type, file_size, checkup_type, report_category, sub_item, updated_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`,
       [id, req.params.id, reportPath, reportName, reportType, reportMime, reportSize, checkup_type, report_category, sub_item || null]
     );
     const row = await db.queryOne('SELECT * FROM checkup_report WHERE id = ?', [id]);

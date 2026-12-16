@@ -259,9 +259,9 @@ Content-Type: application/json
 
 | 表类型 | 表 | 规则 |
 |---|---|---|
-| `upsert` | `daily_record`、`diary_entry`、`pregnancy`、`prenatal_checkup`、`custom_checkup`、`lab_result`、`reminder`、`habit_checkin`、`supplement_checkin`、`dose_plan`、`postpartum_record`、`pregnancy_photo` | 有 `updated_at` 才敢覆盖，且必须与服务器当前版本一致；不一致 → 冲突，不覆盖 |
+| `upsert` | `daily_record`、`diary_entry`、`pregnancy`、`prenatal_checkup`、`custom_checkup`、`lab_result`、`reminder`、`habit_checkin`、`supplement_checkin`、`dose_plan`、`postpartum_record`、`pregnancy_photo`、`checkup_report` | 有 `updated_at` 才敢覆盖，且必须与服务器当前版本一致；不一致 → 冲突，不覆盖 |
 | `append` | `contraction`、`contraction_session`、`fetal_movement`、`fetal_movement_session`、`dose_checkin` | 只追加，不改历史；同 id 视为重复；`dose_checkin` 另有 `plan_id + date` 唯一约束兜底 |
-| 拒收 | `device`、`app_config`、`push_log`、`checkup_photo`、`checkup_report`、`checklist*` … | 越权或文件类，客户端请走各自业务接口 |
+| 拒收 | `device`、`app_config`、`push_log`、`checkup_photo`、`checklist*` … | 越权或文件类，客户端请走各自业务接口 |
 | 删除 | 上面所有表 | 走 `op: "delete"`；有 `updated_at` 的表要带 `base_updated_at`，不一致转冲突不删 |
 
 **为什么不用"最后写入者赢"（LWW）**：孕期数据里"体重 60.5 → 61"和"备注改了一句话"往往
@@ -418,8 +418,8 @@ Content-Type: application/json
   App 侧规避：同一条记录改完至少隔 1 秒再改下一笔（或攒成一个 op）。
 - **冲突的多方合并**：只做"二选一"（手机 / 服务器），没有字段级手工合并界面。
   真遇到"两个人都改了不同字段"，会选择整份覆盖 —— 这是有意的简化，避免做出一个没人会用的合并器。
-- **可同步表**：`checklist_item`（待产清单勾选）从 0.0.39 起已支持；`checklist` 本身仍由网页端
-  `ensure-defaults` 维护，客户端只改条目、不建清单。
+- **可同步表**：`checklist_item`（待产清单勾选）、`checkup_report`（检查报告元数据，文件仍走上传接口）
+  从 0.0.39 起已支持；`checklist` 本身仍由网页端 `ensure-defaults` 维护，客户端只改条目、不建清单。
 - **局域网发现的可信边界**：UDP 应答是**明文、无签名**的。同网段的人可以伪造一个"我就是这台 NAS"的
   应答，把 App 引到他自己的服务器上。挡得住的是数据：没有配对码换不到令牌，令牌换了地址也签不出有效
   `X-PJ-Sign`（`sign_key` 只在配对的 HTTPS/内网那一跳下发过一次）。所以发现结果只用来**省输入**，
@@ -485,6 +485,20 @@ Content-Type: application/json
   `name`/`path`/`size`/`created_at`/`snapshot_at`/`rows`/`files`/`data_ok`（损坏备份 `rows`/`size` 可能为 null）。
 - `GET /storage-info`：`default_backup_dir` / `disk{free_bytes,total_bytes,used_pct}` / `authorized_dirs`；
   `disk` 探不到时为 null，客户端按无水位处理。
+
+**导出位置目录选择（选备份/导出落点，与上面 `/files/browse` 挑报告源文件不是同一组）**：
+- `GET /browse-dir?path=`：返回 `data.{current, items[{name,path,isDir,canRW}],
+  roots[{name,path,isRoot,canRW,type,desc}], canRW}`。`path` 空 = 根查询，只回 `roots`
+  （授权目录 / 共享目录 / 存储卷 / 自选目录 / dev 工作目录），不列 `/` 下系统目录；`.` 开头
+  隐藏目录被过滤。路径锚定到允许根目录内，越界回 `1001`。
+- `POST /trust-dir`：body `{dir}`。服务端做真实写入测试（写 `.pj_write_test_<ts>` 再删掉），
+  写得进去才记入 `trusted_dirs`；空 / 不存在 / 非目录回 `1001`，无写权限回 `1002`，文案原样
+  显示；成功回 `data.{dir, trusted_dirs}`。
+- `GET /permission-status?refresh=0|1&lang=zh-CN`：`data.{uid, is_admin,
+  items[{path,name,semantic,source,exists,app_can_write,user_can_read,user_can_write}],
+  env_count, live_count, share_dir, share_semantic, open_api, hint}`。开放 API 不可用时
+  `user_can_read`/`user_can_write` 为 null（不据此画只读），`open_api.available=false`；
+  整段服务端限 8s 预算，客户端超时应容错降级，不要当"无权限"。
 
 **数据导出（先 `?check=1` 预检，再 GET 流式下载）**：
 - `GET /export/csv`、`GET /export/diary-pdf`、`GET /export/album-pdf`、`GET /export/album-weekly-zip`
