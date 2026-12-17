@@ -67,8 +67,13 @@ check('没有「导出表清单里有、数据库里已不存在」的表', extr
 
 // ── ③ 解析 TABLE_COLUMNS 并与建表列对比 ─────────────────────────────────────
 // 形如：  daily_record: ['id','pregnancy_id',...],
+// 必须先切出 TABLE_COLUMNS 对象块再匹配：文件里另有 DERIVABLE_PATH_COLUMNS 等对象，
+// 其中同名表只登记派生列（thumbnail_path）。若用全文件两空格正则，后一个对象的窄数组
+// 会覆盖这里的全列，误报「整表漏列」。
+const tcBlock = expSrc.match(/const TABLE_COLUMNS = \{([\s\S]*?)\n\};/);
+const tcSrc = tcBlock ? tcBlock[1] : '';
 const tableColumns = {};
-for (const m of expSrc.matchAll(/^\s{2}([a-z_]+):\s*\[([\s\S]*?)\],/gm)) {
+for (const m of tcSrc.matchAll(/^\s{2}([a-z_]+):\s*\[([\s\S]*?)\],/gm)) {
   const cols = [...m[2].matchAll(/'([a-z_0-9]+)'/g)].map((x) => x[1]);
   if (cols.length) tableColumns[m[1]] = cols;
 }

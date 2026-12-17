@@ -433,7 +433,7 @@ Content-Type: application/json
 ## 十、安卓侧待办（对照当前工作区代码，2026-12-16 巡检）
 
 > 下列条目是服务端已就绪、但 `pregnancyjournal-apk` 工作区里还没接上的部分。契约以服务端为准；
-> 安卓目录按约定暂不进 git，这里只列差距，方便另一会话逐项落地。
+> 这里只列差距，方便逐项落地。安卓源码已入库，提交时仍须按项目纪律只点名自己的文件。
 
 **已接（本轮核对一致）**：照片原图/缩略图、日记插图读取；检查单报告链路 —— 上传
 `POST /api/v1/checkups/:id/reports`（表单 `file` + `checkup_type` / `report_category` / `sub_item`，
@@ -521,18 +521,19 @@ Content-Type: application/json
 > 与已收口的恢复码面（`requireBrowserUser`）、推送配置写（`requireAdmin`）不同档。设备身份是否应挡在
 > 导出/备份面之外，属待产品决策项，不在本轮改动范围。
 
-- **429 要单独处理，别和 401 混**。被来源限流时服务端回 **HTTP 429**，带 `Retry-After` 头与
-  `data.retry_after_s`；此时**不要**清令牌、不要跳回配对页（401 才是令牌失效）。客户端应按
-  `Retry-After`（或 `retry_after_s`）退避后再试，连续 429 就在界面提示"稍后再试"。
-  现状：`SyncEngine` 只在 `httpCode == 401` 时 `invalidateToken()`，429 被当成普通错误上报；
-  且 `ApiClient.callRaw` 的 `catch(Exception)` 会把带状态码的 `ApiException` 重包成
-  `ApiException(e.message)`，**httpCode 丢失**，401/429 状态码到不了引擎 —— 需先把状态码透传出来。
-- **分块上传 / 断点续传还没接**。服务端四步（`POST /uploads` → `PUT /uploads/:id?offset=N` →
+- **429 单独处理（2026-12-17 巡检：安卓侧已落地）**。被来源限流时服务端回 **HTTP 429**，带 `Retry-After` 头与
+  `data.retry_after_s`；此时**不要**清令牌、不要跳回配对页（401 才是令牌失效）。安卓现状：
+  `ApiException` 带 `retryAfterSec`；`callOnce` 解析 `Retry-After` 头与 `data.retry_after_s`（取较大者）；
+  `isRetryableTransport()` 把 429 纳入可重试（字节留在手机补传队列，不当「服务端明确拒收」丢掉）；
+  `SyncEngine` 对 429 走独立退避分支 —— 不清令牌、按退避时长（封顶 15 分钟）排一次重试、标记为 NAS 侧临时限制。
+  其余两条状态码口径不变：401 才 `invalidateToken()` 回配对；5xx 按可重试处理。
+- **分块上传 / 断点续传还没接（高价值，下一轮）**。服务端四步（`POST /uploads` → `PUT /uploads/:id?offset=N` →
   `GET /uploads/:id` → `POST /uploads/:id/complete`），收尾带 `X-PJ-Staged-Upload: <upload_id>`
   调原上传接口；大于 ~2MB 的文件应优先走这条。现状：`ApiClient.uploadFile` 仍是整文件 multipart。
-- **UDP 自动发现按钮还没接**。配对页目前只能手填地址。服务端在 `PJ_DISCOVER_PORT`（默认 7802）
+- **UDP 自动发现按钮还没接（低优先，体验项）**。配对页目前只能手填地址。服务端在 `PJ_DISCOVER_PORT`（默认 7802）
   单播回 `{app, hostname, device_port, discover_port, lan[], tailnet[], preferred, pairing_required}`；
   应答只用来省输入，**不当身份凭证**，拿到地址后仍要正常配对。
-- **体积上限不要硬编码**。各口子上限以 `GET /sync/state` 的 `upload.photos.max_mb`（100）、
+- **体积上限不要硬编码（中优先）**。各口子上限以 `GET /sync/state` 的 `upload.photos.max_mb`（100）、
   `upload.diary_image.max_mb`（5）、`upload.checkup_report.max_mb`（50）为准。现状：相册 100MB、
-  日记 5MB 仍在客户端写死，与当前服务端口径一致，但服务端改上限后这里不会跟着变。
+  日记 5MB 仍在客户端写死，检查单报告无客户端校验（靠服务端 50MB 闸门兜底）；与当前服务端口径一致，
+  但服务端改上限后这里不会跟着变。
