@@ -2029,3 +2029,103 @@
 - **根因**: PowerShell 双引号串里 `$` 会被先展开，`\$` 不是 PowerShell 的转义字符（反引号才是），多层引号（PowerShell → SSH → sh）叠加后无法预测远端收到什么。
 - **判据**: ①远端多行脚本一律先写本地文件再 `pj_put`，不在命令行里层层拼引号；②重装类命令必须「先 mkdir 字面路径、再 mv」，每步单独一条，失败能停在该停的地方；③中止后先复核安装目录 `cmd/config/server/ui` 与 mtime 是否还在，再决定继续还是回滚。
 - **证据**: 2026-12-12 16:54 中止现场：远端 `mkdir -p` 建出名为 `;`、`cd` 的目录后 `set -e` 退出，`cmd/config/server/ui` 仍在、mtime 仍为 15:11（未触及安装目录）；改用「本地 `pj_put` 传 `.sh` + 两段式 mkdir/mv」后同一流程一次通过，装后 22/22 路由、`[16:54:36] 路由加载完成: 22/22 成功`。
+
+## L-115 服务端是 sql.js 内存库：直接改 `pregnancyjournal.db` 造不出「网页端写入」
+
+- **Seen**: 2×（2026-12-17 第 74 轮造双端冲突：python `sqlite3` 直接 `UPDATE checklist_item SET updated_at=…`，回读确认新时间戳，结果 App push 仍判 `applied`、`conflicts:0`，把手机版本盖回服务端）
+- **状态**: ACTIVE → 以后模拟「家里人在网页端改了同一行」一律走网关业务 API（`http://127.0.0.1:38471/api/v1/...` + `X-Trim-Userid/Username/Isadmin: true`），不碰库文件
+- **症状**: 库文件里明明是新时间戳，服务端 push 时比对的却是旧值；`sync_receipt` 记 `applied`，`sync_conflict` 空，手机上也没出现冲突页 —— 看起来像「冲突检测坏了」，实际是造假方式无效。
+- **根因**: `app/server/node/db.js` 用 `sql.js`，整库常驻进程内存，靠脏标记 + 30 秒兜底落盘写回文件。外部进程的写入它看不到（下次落盘还会把自己的快照盖回去）。
+- **判据**: ①造网页端写入只走网关 API（`PUT /checklists/items/:id` 之类真实路由）；②确实要动文件时，先停服务端；③验证冲突必须同时看到三样：push 回执 `conflicts:1`、本地 `outbox.state='conflict'`、`GET /sync/conflicts` 有未解决条目。
+- **证据**: 2026-12-17 00:47 直接改库 → `[同步] applied:1, conflicts:0`；改走网关 `PUT`（`updated_at` 推到 16:48:19、手机 base 16:47:03）→ `[00:48:28] applied:0, conflicts:1`，冲突页显示「冲突字段：is_checked，手机 0 / NAS 1」，选「用手机版本」后 `GET /checklists/90b7438d…` 回读 `is_checked=0`、未解决冲突 0。
+
+## L-116 判「同步丢数据」前先怀疑读取脚本：快照脚本写死路径会打印旧库
+
+- **Seen**: 1×（2026-12-17 第 75 轮查产后分娩日期：`.verify\r75-inspect.py` 每次都在打印 null，于是差点定性成「push 只写了服务端、本地 pregnancy 行没回写」的同步 bug）
+- **状态**: ACTIVE → 查设备本地库一律「argv 传路径 + `row_id` 精确 `select`」，且下结论前用第二条独立查询（或 `md5sum` 比对设备库与本机拷贝）交叉验证
+- **症状**: 新拷的 `.db` 明明时间戳更新，脚本输出的 `delivery_date` 还是 null、`server_updated_at` 还是两小时前的值；但 App 冷启动后首页照常显示「产后第 3 天」，UI 与「库」互相打脸。
+- **根因**: 脚本第 2 行 `sqlite3.connect(r"D:\…\.verify\r75-5556.db")` 把库路径写死，`sys.argv[1]` 完全没被使用 —— 传 `r75-5556h.db` 进去，读的还是第一份老快照，于是每次都复现同一份「旧数据」。
+- **判据**: ①读库脚本必须 `connect(sys.argv[1])`，输出里带上文件名；②同一结论至少两个来源对齐（例：`run-as md5sum` 与 `Get-FileHash` 同哈希 `379d6a99…`，再用 `select … where row_id like '698ba9f4%'` 精确查）；③设备日期与宿主机不一致时，天数差（App 第 3 天 vs 服务端 `day_index 4`）先归因到「设备本地日期」，不是同步 bug。
+- **证据**: 2026-12-17 17:5x：`r75-inspect.py r75-5556h.db` 打印 `delivery_date null`；改成 `where table_name='pregnancy'` 逐行 print 后同文件得 `698ba9f4… active=1 dd=2026-12-14 dt=顺产 server_updated_at=2026-12-16 17:49:02`，md5 与设备一致，`outbox 0 / conflict 0`。
+
+## L-117 数「删干净没有」别按字段名猜结构：`/postpartum/records` 不带 date 只回单条
+
+- **Seen**: 1×（2026-12-17 第 76 轮验证月子删除：`$r.data.records.Count` 打出 `record_count=0`，差点写成「12-14 那条也被删了」）
+- **状态**: ACTIVE → 回读业务接口先整体 `ConvertTo-Json` 看结构（单对象 / 数组 / 包裹在哪个 key），再取值；统计「还剩几条」用 `GET /postpartum/summary` 的 `record_count` 这类服务端权威字段，别自己数数组
+- **症状**: 删掉 12-15 后本地与服务端都正常（只剩 12-14），但用一段「`$r.data.records | Select-Object …`」的 PowerShell 打出来是 `null`、`Count=0`，与 `summary.record_count 1` 自相矛盾，看上去像「删除把两条一起干掉了」。
+- **根因**: `routes/postpartum.js` 的 `GET /postpartum/records` 在不带 `date` 时返回**单条最新记录**（对象），不是数组，更不叫 `records`；按想象中的 `data.records` 取值必然拿到 `$null`，`.Count` 于是为 0。同类坑：`/dose-plans` 是数组、`/postpartum/summary` 是对象里挂 `recent` 数组。
+- **判据**: ①每个新接口第一次回读先打印完整 JSON（`ConvertTo-Json -Depth 4`），确认是对象还是数组；②「还剩几条 / 总量」优先读服务端算好的字段（`record_count`、`total`），不靠前端自己数；③删除类验证要三处对齐：业务接口单条查（按 `:date` 或 `:id`）+ summary 计数 + `GET /sync/pull` 的 `deletions` 段；④本地库再补一刀（行是否还在、`outbox/conflict` 是否归 0）。
+- **证据**: 2026-12-17 18:45：删除后 `GET /postpartum/records/2026-12-15` → 404/空、`GET /postpartum/summary` → `record_count 1`、`GET /sync/pull?since=2026-12-16 18:40:00` → `deletions [{table: postpartum_record, id: pp-c2a26638-788e-4613-bfa7-c6a504065a29, deleted_at: 2026-12-16 18:45:09}]`；设备库快照 `r76-5556b.db` 只剩 `pp-7e85d501…`（12-14），`outbox 0 / conflict 0`。
+
+## L-118 断网上传要「先分类再决定入不入队」，队列里显示用户挑的原名
+
+- **Seen**: 1×（2026-12-17 第 77 轮相册断网队列：第一版把 `photo.png` 展示给用户；失败分支若不分网络/4xx 会让一个必然失败的请求永远重试）
+- **状态**: ACTIVE → 文件类上传失败先判 `IOException` / `httpCode == 0`（网络类，可入队等联网补传）还是 4xx（服务端明确拒绝，直接报原因、绝不入队）
+- **症状**: 断网时一次挑多张照片，App 逐张报「连接超时」，用户得知网后回系统相册重挑一遍——等于把「手机随时记录、联网后合并」的定位丢掉；改成入队后又发现页顶卡片显示的文件名是 `photo.png`（上 NAS 时归一化的名字），用户认不出自己挑的是哪张。
+- **根因**: ①上传只有一个 `catch (Exception)`，把「没连上」和「服务端拒收」混成一类，重试策略没法区分；②队列复用了上传用的归一化文件名 `photo.<扩展名>`（与服务端扩展名口径一致），而这个名字在展示层没有意义。
+- **判据**: ①入队条件必须含 `e is IOException || (e is ApiException && httpCode == 0)`，4xx 只记原因；②一次网络类失败就 `return` 收工，别让后面 10 个文件各撞 8 秒超时；③队列项存两份名字：`file_name`（上传用、带扩展名口径）与 `display_name`（用户挑的原名，只给 UI）；④轮询/重装后队列要还在（落 `filesDir`，不落数据库；四表结构不动）；⑤补传成功必须 `applyServerPhoto(服务端整行)` 再删队列目录，否则下一次 pull 会把自己的行判成冲突。
+- **证据**: 2026-12-17 19:46 断网挑 `r77-album-test.png`（201,074 B，标签 `r77off`、描述 `r77-offline-queue`）→ 19:48:25 恢复网络后**未点任何按钮**自动补传；服务端 `GET /photos` 回读 `note/tags/gestational_week 25 / day 4 / updated_at 19:48:25` 全一致，源文件与 NAS 落盘 `682f2b19-….png` 的 sha256 同为 `3104874d627eb743…a7d7f4`；断网点「立即上传」→ 卡片保留并显示「上次失败：连不上服务器…」；「丢弃」→ 队列目录空、时间线不变。
+## L-119 正文里内嵌的文件占位，别把占位串写进服务端有白名单校验的字段
+
+- **Seen**: 1×（2026-12-17 第 78 轮日记插图断网队列：第一版把 `pj-pending://<id>` 写进 `image_urls`，`POST /sync/push` 回 error、同步卡长期「失败 1 条」）
+- **状态**: ACTIVE → 带占位的内容进同步前，先查服务端对每个字段有没有格式/白名单校验；只把占位留在「不校验」的字段（如富文本 `content`），其余字段保存时只放合法值，补传成功后再回填
+- **症状**: 断网保存日记（正文 `<img src="pj-pending://490f3766-…">`、`image_urls=["pj-pending://490f3766-…"]`）后界面一切正常，但设置页同步卡一直挂「失败 1 条」；设备库快照 `.verify\r78-5556.db` 里 `outbox: ('diary_entry','dy-f255993e-…','upsert','error')`，`error='第 1 条 image_urls 里有非本应用上传的地址（请先上传再用返回值）：pj-pending://…'`。点「立即同步」也不消。
+- **根因**: 两个叠加。①`routes/sync.js` 的 push 对 `image_urls` 做白名单校验（必须是本应用上传返回的 `/api/v1/daily-records/diary/<uuid>.<ext>`），`content` 不做校验——占位串只该留在 content；②`SyncStore.dropPendingOps` 只删 `state='pending'`，那条 `state='error'` 的 op 于是一直计入「失败」。
+- **判据**: ①占位/临时串只放「服务端不校验」的字段，有校验的字段（URL、时间、枚举、外键）保存时必须只放合法值，补传成功后再由 repo 回填；②`dropPendingOps` 要清 `state IN ('pending','error')`（`conflict` 必须留——那是要用户做决定）；③判「同步健康」不能只看界面，要读设备库 `outbox.state`；④补传改写正文后必须重新 `enqueueUpsert`（带 `base_updated_at`），否则网页端永远看不到回填。
+- **证据**: 2026-12-17 20:47 修好后重跑 clean 路径：断网写「r78diary-clean」+ 插图 → 恢复网络 35 秒自动补传 → 服务端 `GET /diaries` 回读 `content` 带真 img、`image_urls` 一条真地址、`updated_at 20:53:27`，设备库该行 `server_updated_at` 同值且**无 error op**；`dropPendingOps` 修好后连旧 error op 也随删除被清掉（收尾 `outbox 0 / conflict 0`）。
+
+## L-120 取用户挑的文件名别用 `uri.lastPathSegment`
+
+- **Seen**: 2×（2026-12-17 第 77 轮相册队列、第 78 轮日记插图队列：卡片上显示 `image:28`）
+- **状态**: ACTIVE → `ActivityResultContracts.GetContent()` 回来的 uri 用 `contentResolver.query(..., OpenableColumns.DISPLAY_NAME, ...)` 取展示名；`lastPathSegment` 只当兜底
+- **症状**: 「待补传插图 1 张」卡上写着 `image:28`，用户完全不知道是哪张图；同一份代码在相册（第 77 轮）已经踩过，改成 `display_name` 后正常，日记这边第一版又照抄了 `lastPathSegment`。
+- **根因**: `GetContent` / `OpenDocument` 返回的是 `content://media/.../image:28` 这类 provider 内部 id，`lastPathSegment` 是内部 id 而不是文件名；真名要通过 `OpenableColumns.DISPLAY_NAME` 查询（不保证有，需兜底）。
+- **判据**: ①展示名一律走 `DISPLAY_NAME`，查询失败再退 `lastPathSegment` 再退 `image`；②上传名与展示名分开存（上传名要符合服务端扩展名口径，展示名给用户看）；③同一套文件选择逻辑写第二遍时，先看第一遍的教训条目，别照抄旧代码。
+- **证据**: 2026-12-17 第 78 轮修复后队列卡显示 `r78-diary.png · 290 KB`（`.verify\r78-11-card-origname.png`），第 77 轮相册为 `r77-album-test.png · 196 KB`（`r77-12-banner-origname.png`）。
+
+## L-121 4xx 拒收的文件没落盘，失败文案不能说「已留在待传列表」
+
+- **Seen**: 1×（2026-12-17 第 79 轮相册队列 4xx 分支：旧文案让用户反复点一个不存在的重试）
+- **状态**: ACTIVE → 上传失败文案必须区分「字节已入队（网络类失败，可重试）」与「字节没落盘（服务端明确拒收，只能换文件/移除）」，判据是本次 `queued` 计数，不是「有没有失败项」
+- **症状**: 上传 `.tiff` 被服务端按 mime 拒收，toast 写「有 1 个没传上去：r79-test.tiff（暂不支持 TIFF 格式…）。这几个已留在待传列表，再点一次「上传」只重试它们」，而 `files/pending-photos` 是空目录（`.verify\r79-07-reject-toast.png` 与空目录自相矛盾）。用户照做会一直点一个永远为空的队列。
+- **根因**: 文案写在一个统一分支里，无论 `queued`（真正入队的条数）是 0 还是 >0 都用同一句「已留在待传列表」；4xx 分支的字节既不落盘也不入队，把它和「断网入队」混为一谈，等于承诺了一个不存在的功能。
+- **判据**: ①失败文案按 `queued > 0` 分叉：有入队才说「已留在待传列表，再点一次只重试它们」，纯 4xx 要说「这些文件没有被存到手机上（服务端明确拒收），换成 JPEG / PNG 或从列表里去掉」；②测试 4xx 分支时，必须同时看**服务端日志**（有没有拒绝记录）与**队列目录**（是不是空的），两边对不上就说明文案或逻辑在说谎；③文案改动也算缺陷修复，改完要重装复跑同一输入、把旧文案截图和新文案截图都留档。
+- **证据**: 修复前 `.verify\r79-07-reject-toast.png`（旧文案 + 空队列）、修复后 `.verify\r79-13-toast-fixed.png`（新文案）；服务端 `r74-srv.err.log` 两次 `[photo] 拒绝上传: photo.jpg (image/tiff)`。
+
+## L-122 Android 8 媒体库不索引 `.tiff`，要造「选图器能选到但服务端会拒」的文件得手工插媒体行
+
+- **Seen**: 1×（2026-12-17 第 79 轮造 4xx 测试素材）
+- **状态**: ACTIVE → 在 Android 8 上要让系统选图器看见一个特殊格式文件，先 `adb root`，用 `content insert` 手插 `content://media/external/images/media` 行（`_data/_display_name/mime_type/_size/date_added`），别指望 `MEDIA_SCANNER_SCAN_FILE` 广播
+- **症状**: `adb push` 一个 556 B 的 `.tiff` 到 `/sdcard/Pictures/`，`am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE` 之后 `content query content://media/external/images/media` 里查不到它，DocumentsUI 的 `image/*` 列表也看不到，没法在 App 里选中。
+- **根因**: Android 8 的 MediaScanner 只索引它认识的图片扩展名，`.tiff` 被直接跳过；media provider 的查询只认库里已有的行，文件在磁盘上不等于出现在选择器里。
+- **判据**: ①`content insert --uri content://media/external/images/media --bind _data:s:<path> --bind _display_name:s:<name> --bind mime_type:s:<mime> --bind _size:i:<bytes> --bind date_added:i:<epoch>` 插完立刻在选择器可见（显示体积）；②用完要 `content delete --uri .../<id>` 清行 + `rm` 清文件，否则媒体库留一堆指向不存在文件的死行；③服务端按 **mime** 判拒时，App 侧上传名会被 `uploadExt` 归一化成 `.jpg`，看服务端日志别误判成「扩展名判定」。
+- **证据**: 2026-12-17 第 79 轮：插行后选图器显示 `r79-test.tiff 556 B`，上传后服务端记 `[photo] 拒绝上传: photo.jpg (image/tiff)`；清理由 `content delete` id 27/28/32/33 完成，媒体库现为空。
+
+## L-123 文件先入本地队列、后台再补传时，队列字节的「所有权」必须跟正文/整条记录一起释放
+
+- **Seen**: 1×（2026-12-17 第 80 轮日记插图孤儿队列）
+- **状态**: ACTIVE → 凡「先把文件字节落到 `filesDir/xxx-queue/` 再异步补传」的设计，写完入队逻辑就要立刻把**所有会让这条数据消失的路径**列出来，逐条设释放点；`flush()` 里「正文没有这张图」不能当成删除依据
+- **症状**: 断网给日记插图后不保存 / 删掉占位块 / 放弃整篇草稿 / 删整篇日记，`files/pending-diary-images/<id>` 都不清；日记页顶部一直挂「待补传插图 N 张」，`flush()` 每轮都在写「正文里还没保存这张图」，磁盘只增不减。
+- **根因**: 队列只知道「这张图对应哪篇日记/哪个占位 id」，不知道「它是本次会话才入队的，还是从已保存正文里带过来的」；`flush()` 把「正文里找不到」当永久状态，没有区分「还没保存」和「用户已经不要了」，于是两种意图被同一个 if 处理。
+- **判据**: ①入队成功时把 id 记进 `sessionPending`；②块删除时按来源分叉——本次会话入的立即 `discard` 字节，正文带来的旧占位只记进 `savedPlaceholderDrops`、**等一次成功保存**再丢（没保存就丢会丢用户数据）；③`requestBack()` 无改动分支与「放弃」确认都调 `discardSessionPending()`；④删除整篇记录时用 `placeholderIdsIn(正文)` 扫占位 id 逐个 `discard`；⑤验证要覆盖四态：删新插的块、放弃草稿、删旧占位但不保存（字节必须留）、联网自动补传。
+- **证据**: 2026-12-17 第 80 轮：删块 → `83065249-…` 立即消失（`r80-06`）；放弃草稿 → `4f431ab1-…` 消失且无待补传卡（`r80-08`）；旧占位删块不保存 → 队列仍留 1 条；恢复网络 30–40s 内队列清空、服务端回读真图地址（`dy-77970829-…` / `dy-8d8a8e4a-…`）。
+
+## L-124 底色是「编译期/首帧算出的固定色」时，卡内文字别用 `MaterialTheme.colorScheme.*`，要用同源的固定墨
+
+- **Seen**: 1×（2026-12-17 第 81 轮深色待补传卡文件名）
+- **状态**: ACTIVE → 判据：文字色必须和底色的**来源**一致。底色来自 `Pj.c(0xFF…)` 这类自换算的固定常量，文字就也用同一支固定常量（如 `CkAttnInk`）；只有底色本身来自 `colorScheme.surface*` 时才允许用 `onSurface*`
+- **症状**: 深色主题下「待补传插图 / 待上传照片」卡的米黄卡里，`r81-diag.png · 290 KB` 几乎看不见；同一个 App 如果以深色冷启动反而是好的（卡底被折成深橄榄 + 浅字），因此很容易被「重启后看着正常」骗过去。
+- **根因**: 卡底 `CkAttnBg = Pj.c(0xFFFFF9EC)` 是 `Pj.c()` 按**当时**的主题口径折算出来的静态值（首帧/首次访问定住），而文件名用的 `MaterialTheme.colorScheme.onSurface.copy(alpha = .86f)` 是**跟随重组**的；进程先浅色启动再切深色时，浅字压在没重算的米黄上。
+- **判据**: ①凡「固定语义底色卡」（提醒/警告/待办这类浅米黄、浅粉、浅蓝）里的所有文字、图标、描边，一律取同组固定常量，不混 `colorScheme`；②验证必须覆盖**两个方向**：以深色冷启动、以及浅色启动后再切深色（后者才是暴露路径）；③改完要重装而不是靠重组观察，因为静态常量在旧进程里已经算好了。
+- **证据**: 2026-12-17 第 81 轮：缺陷实拍 `r81-19-dark-card.png`（文件名淡到读不出）→ 两处改成 `CkAttnInk`（`DiaryScreen.kt` 待补传卡、`AlbumScreen.kt` `PendingPhotosCard`）→ 重装后 `r81-23-dark-card-fixed.png` 文件名清晰。
+
+## L-125 抓 toast / 按下态这类「瞬时 UI」不要「点完再截图」，要在 tap 后立刻连拍（`adb exec-out` 约 0.27s/帧）
+
+- **Seen**: 1×（2026-12-17 第 82 轮补深色「立即上传」按下态 + 失败 toast）
+- **状态**: ACTIVE → 判据：凡是要证明「toast 文案」「按钮按下态」「进度条 0% 首帧」这类一闪而过的状态，一律用「tap 与第一帧之间不插 sleep、随后 5–6 帧连续采」的方式取证，单帧截图命中率接近 0
+- **症状**: 前几轮反复出现「只截到行内失败文案，没截到 toast」「按下态没抓到」，于是把 Not run 一直往后挂；其实 UI 出现过，只是截图时机太晚。
+- **根因**: `adb shell input tap` 返回时 UI 已开始变化，但人（或脚本）习惯 `Start-Sleep 2` 再 `screencap`，而 toast 只停 ~2s、按下态只存在不到 0.3s，两秒后必然错过。PowerShell 里一次 `adb exec-out screencap -p` 实测约 0.24–0.27s，足够在 1.5s 内采 6 帧。
+- **判据**: ①脚本形如 `input tap X Y; for i in 1..6 { exec-out screencap > frame-$i.png }`，**不要在 tap 后加 sleep**；②文件名带帧序号，便于说明「第几帧命中」并用耗时（`Stopwatch`）写进 README；③toast 属于系统层浮层，`uiautomator dump` 里查不到文案，只能靠像素；④按下态要看**同屏对照**（如相册「上传」在弹窗内变实心胶囊、背景「上传」仍是描边），否则单帧很难自证。
+- **证据**: 2026-12-17 第 82 轮：`r82-b2-frame.png`（0.55s）同时含实心胶囊按下态 + toast「还是连不上 NAS，已继续留在手机上」；`r82-13-frame.png`（1.02s）含深色待上传卡（`r82-album.png · 290 KB`）+ toast「1 个已先存在手机上，联网后自动补传」；第 81 轮同类诉求两次只拿到静态行内文案。
+
+
