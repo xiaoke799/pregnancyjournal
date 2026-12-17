@@ -107,6 +107,8 @@ vite.config.ts.timestamp-*
 /飞牛开发文档及脚手架/
 /fnnas-docs-main/
 /已上架项目/
+# Tailscale 上游源码副本（约 32MB，仅本地查阅；安卓端组网库由 pregnancyjournal-apk/tailscale-embed 走 Go module 构建，不依赖这份副本）
+/tailscale-main/
 
 # ---- 历史备份 / 旧版本解包（体积大，仅本地留档）----
 /package/
