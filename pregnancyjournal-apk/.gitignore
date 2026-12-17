@@ -1,0 +1,15 @@
+.gradle/
+build/
+app/build/
+local.properties
+.kotlin/
+.idea/
+*.iml
+captures/
+.DS_Store
+
+# 真机验证脚手架与截图（约 1.8GB，不属于 App 代码；README「目录」一节已说明可整目录删）
+.verify/
+
+# gomobile 产物（62MB 二进制，由 tailscale-embed/ 重新编译，不入库）
+app/libs/pjts.aar

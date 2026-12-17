@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.PregnancyJournal" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <!-- 系统自带控件（如仍走平台弹窗的场景）用网页端主色，别再是默认的青绿 -->
+        <item name="android:colorAccent">@color/pj_primary</item>
+        <item name="android:colorPrimary">@color/pj_primary</item>
+        <item name="android:colorPrimaryDark">@color/pj_primary_dark</item>
+    </style>
+
+    <!-- 第 49 轮起日期 / 时间选择器改用 Compose 的 DatePickerDialog / TimePicker（见 ui/Components.kt
+         的 PjDatePopup / PjTimePopup），配色直接跟 colorScheme 走，深色下不需要另一套 XML 主题。
+         原来这里的 PjDatePickerDark（第 48 轮为 android.app.DatePickerDialog 补的深色主题）已删除。 -->
+</resources>

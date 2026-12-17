@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#F7D9DD</color>
+    <!-- 网页端主色（与 ui/theme/Theme.kt 的 primary 一致），系统自带控件（如仍走平台的弹窗）也跟着走 -->
+    <color name="pj_primary">#E06A78</color>
+    <color name="pj_primary_dark">#C8525F</color>
+</resources>
