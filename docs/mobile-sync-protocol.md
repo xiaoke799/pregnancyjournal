@@ -527,13 +527,15 @@ Content-Type: application/json
   `isRetryableTransport()` 把 429 纳入可重试（字节留在手机补传队列，不当「服务端明确拒收」丢掉）；
   `SyncEngine` 对 429 走独立退避分支 —— 不清令牌、按退避时长（封顶 15 分钟）排一次重试、标记为 NAS 侧临时限制。
   其余两条状态码口径不变：401 才 `invalidateToken()` 回配对；5xx 按可重试处理。
-- **分块上传 / 断点续传还没接（高价值，下一轮）**。服务端四步（`POST /uploads` → `PUT /uploads/:id?offset=N` →
+- **UDP 自动发现（2026-12-17 巡检：安卓侧已接线，真机 Not run）**。`net/Disco.kt` 向 `255.255.255.255:7802`
+  发 `PJ?1`（3 次、隔 250ms、单次超时 1.5s），解析应答 `{app, hostname, device_port, discover_port, lan[], tailnet[], preferred, pairing_required}`，
+  按 `preferred` 优先取局域网或组网首条回填；扫不到退回手输。应答只用来省输入，**不当身份凭证**，拿到地址后仍要正常配对。
+  待补验：真机在线、同 Wi-Fi 下点「自动发现 NAS」能回填地址（广播被路由/AP 隔离拦掉时属预期，手输兜底）。
+- **体积上限已从 `/sync/state` 读取（2026-12-17 巡检：安卓侧已落地）**。`Prefs.applyUploadLimits(state)` 解析
+  `upload.photos.max_mb`（100）、`upload.diary_image.max_mb`（5）、`upload.checkup_report.max_mb`（50），字段缺失/非法时保留兜底默认、不覆盖成 0；
+  相册上传对话框、日记插图校验、检查单报告校验均改读缓存上限，不再写死。
+- **分块上传 / 断点续传还没接（高价值，下一轮，需真机回归）**。服务端四步（`POST /uploads` → `PUT /uploads/:id?offset=N` →
   `GET /uploads/:id` → `POST /uploads/:id/complete`），收尾带 `X-PJ-Staged-Upload: <upload_id>`
   调原上传接口；大于 ~2MB 的文件应优先走这条。现状：`ApiClient.uploadFile` 仍是整文件 multipart。
-- **UDP 自动发现按钮还没接（低优先，体验项）**。配对页目前只能手填地址。服务端在 `PJ_DISCOVER_PORT`（默认 7802）
-  单播回 `{app, hostname, device_port, discover_port, lan[], tailnet[], preferred, pairing_required}`；
-  应答只用来省输入，**不当身份凭证**，拿到地址后仍要正常配对。
-- **体积上限不要硬编码（中优先）**。各口子上限以 `GET /sync/state` 的 `upload.photos.max_mb`（100）、
-  `upload.diary_image.max_mb`（5）、`upload.checkup_report.max_mb`（50）为准。现状：相册 100MB、
-  日记 5MB 仍在客户端写死，检查单报告无客户端校验（靠服务端 50MB 闸门兜底）；与当前服务端口径一致，
-  但服务端改上限后这里不会跟着变。
+  落地时需同时覆盖三处调用点（相册 `uploadPhoto`、日记插图 `uploadDiaryImage`、检查单报告）与 PendingPhotos/PendingReports/PendingDiaryImages 补传队列；
+  409 按 `data.offset` 续传，块字节摘要单独算。弱网续传与收尾入库必须真机回归，不能以编译通过代替证据。
