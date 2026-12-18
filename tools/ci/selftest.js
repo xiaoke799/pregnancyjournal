@@ -258,8 +258,10 @@ const AI_BLOCK = JSON.stringify({
   //    定性：mock 监听 127.0.0.1，child 的 fetch 偶尔传输层失败（fetch failed / ECONNRESET），
   //    机器人照样降级成「未运行」+ exit 0 —— 行为是对的，但报文不是「模型接口 500」，
   //    断言就红了。这不是产品缺陷，是**测试脚手架不确定**。
-  //    修法：① 只对传输失败重试（最多 3 次），报文级判据不放松；
+  //    修法：① 只对传输失败 / 模型超时重试（最多 3 次），报文级判据不放松；
   //          ② detail 里带输出尾部 —— 再红必须能看见那句原因，别再只留 exit code。
+  //    2026-12-18 巡检补：AbortError（reason「模型调用超时（90s）」，见 pr-review.js:522）
+  //    原先不在重试正则里，全量并行模型请求超时会被当成「报文不是 500」直接判红 —— 一并纳入。
   {
     const mock = await startMock({ status: 500 });
     const d = writeFile('ai5.diff', diffOf(['app/server/node/services/x.js'], 2));
@@ -269,7 +271,7 @@ const AI_BLOCK = JSON.stringify({
     for (; attempts < 3; attempts++) {
       r = await runReview(['--diff=' + d, '--title=fix: x', '--commits=fix: x'], env5);
       if (/模型接口 500/.test(r.out)) break;
-      if (!/fetch failed|ECONNRESET|ECONNREFUSED|socket hang up|EPIPE/i.test(r.out)) break;
+      if (!/fetch failed|ECONNRESET|ECONNREFUSED|socket hang up|EPIPE|AbortError|模型调用超时|超时|timeout/i.test(r.out)) break;
     }
     await mock.close();
     const tail = (r.out || '').split('\n').filter(l => /未运行|模型接口|失败/.test(l)).join(' | ').slice(-240);
