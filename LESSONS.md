@@ -2952,3 +2952,326 @@ estart 的实现只在实例处于 stopped 时才真正拉起新进程；对运�
      删它不可能影响 NAS；回执要明说「这条从没上过云，NAS 不受影响」，否则用户不敢点。
   3. 计算放在「点开」之后（`loadDuplicates` 懒算），不塞进巡检主流程 —— 巡检已经要逐表比 400 多行。
 
+
+## L-188 造不出来的状态，多半是「没断网」；造出来才看得见漏掉的字段名
+
+- **Seen**: 1×（2026-12-19 第 126 轮真机/接口验证）
+- **状态**: OPEN
+- **判据**: ① Not run 造不出来先问一句是不是没断网、没停服务、没抢在后台同步之前，这类状态几乎都能用飞行模式 + 直连 API 造出来，比改代码加开关便宜得多；② 凡是把字段名暴露给用户的地方（冲突摘要、diff 表、导出表头）都要真拍一张图看，不要相信「映射表看起来挺全」。
+- **症状**: 冲突页两种删除态（手机端删了/服务器上改过、手机改了/服务器上删了）从第 92 轮写进代码起就一直挂在 Not run 里，原因是「没法让手机在删除之后、推送之前被别人改一行」。
+- **根因**: Not run 里「造不出来」的状态，大多是没造断网、没停服务、没抢在后台同步之前；字段名漏键这类洞看代码不觉得缺（`else -> k` 看着合理），只有真把卡片渲染出来才会疼。
+- **证据**: 第 126 轮 `r126-cf1.png` / `r126-cf2.png`（两种删除态）、`r126-fix1.png`（补 label 后 `孕周=25`）、`r126-final2.png`（250/250/0）。
+- **做法**: `adb shell cmd connectivity airplane-mode enable` 对这台模拟器是真断网（`ping 10.0.2.2` 立刻
+  `Network is unreachable`）。断网下在 App 里删/改，op 停在 `outbox.pending`；这期间用签名 API 在 NAS 侧改同一行
+  或删同一行；联网重启 App，协议自然落成冲突。全程不动服务端代码，也不改 base_updated_at。
+- **顺带抓到**: 「服务器已删」那张卡要靠 `summary()` 拼一行「中文名=值」，第一次实拍就露出
+  `gestational_week=25` —— `fieldLabel()` 的映射表漏了这一个键，用户会直接看到列名。
+  这种洞看代码不会觉得缺（`else -> k` 看着很合理），只有真把卡片渲染出来才会疼。
+
+## L-189 「深色没问题」要一屏一屏点过去；「功能缺失」要先回真源确认它到底存不存在
+
+- **Seen**: 1×（2026-12-19 第 127 轮真机/接口验证）
+- **状态**: OPEN
+- **判据**: ① 主题、分段按钮、列表项这类控件一律先 `uiautomator dump` 取真实 bounds 再按中心点，按图估的比例坐标只用来缩小范围；② Not run 写着「App 没有 X」的条目，先去 `frontend/src/views` 搜一遍 X 存不存在，再决定补功能还是划掉；③ 点按失败先别改代码，相当比例是点错了地方。
+- **症状**: 前几轮深色验证是抽查——挑几张卡看颜色；历轮 README 一直挂着「清单改名 / 删整张清单深色弹窗 Not run」。
+- **根因**: 深色切换按渲染图比例估坐标会点到「跟随系统」，页面看起来一点没变，容易误判深色已生效；长期挂着的 Not run 可能本来就不该做，没回真源搜过 X 到底存不存在。
+- **证据**: 第 127 轮 `r127-d-*.png`（深色 8 tab + 统计/孕周/用药/运动/月子）、`r127-c8.png`（深色两种删除态同屏）、`r127-a6.png`（深色对账 250/250/0 + 逐表相等）、`ChecklistView.vue` 全文仅 `deleteItem`。
+- **做法**: ① 主题、分段按钮、列表项这类控件一律先 `uiautomator dump` 取真实 bounds，再按中心点；
+  按图估的比例坐标只用来缩小范围，不用来落点。② 凡是 Not run 里写着「App 没有 X」的条目，先去
+  `frontend/src/views` 搜一遍 X 到底存不存在，再决定是补功能还是划掉条目。
+
+## L-190 「拿不到预期效果」先查数据，不一定是 UI；造数据本身要照协议造
+
+- **Seen**: 1×（2026-12-19 第 128 轮真机/接口验证）
+- **状态**: OPEN
+- **判据**: ① 「UI 显示不出来」有三层可能——数据没有、数据有但坏了、UI 画错了，先看磁盘/接口字节再看截图，跳过第一步会白改样式；② 造测试数据别绕协议，走签名 multipart 真路径，服务端文件校验、缩略图、去重都是真路径；③ 顺带核对文案别统一成同一个词，App 要对齐各自那一处。
+- **症状**: 相册「有图」这条 Not run 挂了好几轮，理由一直是「深色下相册/查看器里的图显示不出来，只看到占位块」。
+- **根因**: NAS 上那张图只有 70 字节，是占位/坏文件，查看器提示「文件在这台手机上预览不了 / 可能已丢失」是正确行为，不是深色缺陷；造测试数据时绕了协议。
+- **证据**: 第 128 轮 `r128-album-light.png` / `r128-album-dark.png` / `r128-viewer-light.png` / `r128-viewer-dark.png`（真图渲染）、`r128-del2.png`（删后 1 张）、`r128-record-light.png`（孕期血糖）。
+- **做法**: 不靠等用户补图，自己按协议造一张真图 —— 读 `services/device-sign.js` 得知 multipart 的
+  `bodyDigest` 是 `multipart:<content-length>:<文件 sha256>`，而不是整包 sha256；按这个口径手写
+  `r128a.py`（Pillow 画图 + 手工拼 multipart + 签名）上传，`code:0` 且服务端自动生成了 `_thumb.jpg`。
+  重启 App 同步后，浅色 / 深色 / 查看器全部真出图；再在 App 里删掉，NAS 列表和磁盘文件同时消失。
+
+## L-191 「服务端做了互斥」不等于「屏幕上只有一份」——写操作要同步兄弟行的本地状态
+
+- **Seen**: 1×（2026-12-19 第 129 轮真机/接口验证）
+- **状态**: OPEN
+- **判据**: ① 涉及唯一性约束的写操作（只能一个封面 / 一条今日打卡 / 一张主图），必须问「被顶掉的那一行，本地谁来改」；② 单条往返通过不算验证完，要造出第二份让约束真的触发；③ 修这类问题不要用拉一次全量糊过去，离线时照样错。
+- **症状**: 给第二张也点「设为封面」后，App 屏幕上两张都挂着「封面」角标、两张按钮都是「取消封面」，重启 App（触发 pull）后才恢复成一张。
+- **根因**: 服务端互斥只回写当前行，App 只把被点那一行的返回值落本地，兄弟行的 `is_cover` 要等下一次 pull 才降下来；网页端没这个中间态，因为 update 之后 `loadPhotos()` 整表重拉。
+- **证据**: 第 129 轮 `r129-cover-excl.png`（修复前同屏两张封面）、`r129-cover-fixed.png`（修复后只有一张 + 按钮正确翻转）、NAS 回读 `is_cover 1 / 0`、本地库 `is_cover 1 / 0`。
+- **修法**: `Repository.clearOtherCovers(pregnancyId, keepId)` —— 按服务端同一条规则把同孕期其它行的
+  `is_cover` 就地归零，`server_updated_at` 保持原值（这是「跟服务端走的结果」，不是本地待提交改动，
+  不进 outbox，否则下次 pull 会被判成冲突）。实测点完 1.5 秒内角标就只在一张上。
+
+## L-192 「刷新默认清单」是重建式接口 —— 主键会全换，客户端 pull 必须按父作用域收敛
+
+- **Seen**: 1×（2026-12-19 第 130 轮真机/接口验证）
+- **状态**: OPEN
+- **判据**: ① 见到服务端「删除 + 重插」的接口（刷新模板 / 重建排期 / 重新生成默认项）就别指望 id 稳定，客户端必须按父作用域（checklist_id / pregnancy_id / plan_id）收敛，而不是按 id 增量合并；② 收敛时必须跳过 `hasPending` 的行，否则会把用户正改着的条目删掉；③ 这类接口天然重置子记录状态属服务端口径，两端一致即可，不要当 bug 单方面修成保留勾选。
+- **症状**: 「刷新默认清单（含必备标签）」调 `POST /checklists/:id/init-default`，是先删后插：`DELETE FROM checklist_item WHERE checklist_id = ? AND is_custom = 0`，再按模板逐条 INSERT，每条新 `generateId()`、`is_checked` 固定 0，一次刷新全部默认条目换 id、勾选清零。
+- **根因**: 本地 `sync_row` 按 id 索引，若 pull 只做按 id upsert，旧 id 的行谁也不会删——屏幕上出现两份同名条目（旧 id 带勾选、新 id 未勾选），一直挂在当地幽灵行上。
+- **证据**: 第 130 轮 `r130-s9.png`（删除自定义条目后组头回 0/3）、`r130-audit-dark.png`（251/251/只在手机 0、服务端时间 15:48:06）、`r130-audit-dark-tables.png`（14 张表逐表相等、待产清单 178/178）、刷新前后 NAS 与本地 `checklist_item` 逐 id 集合比对脚本输出（0 差异）。
+
+## L-193 断网写库要靠「飞行模式 + 重启」两端验证 —— 同时记两条操作坑
+
+- **Seen**: 1×（2026-12-19 第 131 轮真机/接口验证）
+- **状态**: OPEN
+- **判据**: ① 验证离线队列必须先看 NAS 没变再联网，否则区分不出「离线根本没发出去」和「离线也发出去了」；② 断网后 App 里的写入只有本地库能证明进了 outbox，每轮导一次 `.db` 看 `outbox / state / base_updated_at`，比看界面可靠；③ 联网后要重启 App 或点「立即同步」才立即补传，别把「等了几秒还没上传」当成 bug。
+- **症状**: 一直没跑过「断网改清单 → 联网补传 → 网页端回读」；断网时勾选一行，`outbox` 出现 `upsert`，新增行 `base_updated_at` 为空，NAS 一个字段都没动。
+- **根因**: 离线写入看似成功（toast + 列表已更新），只有本地库能证明它进了 outbox；`base_updated_at` 取的是本地 `sync_row.server_updated_at`（该行最后一次服务端版本），不是本机时间。
+- **证据**: 第 131 轮 `r131-s1.png`（断网横幅）、`r131-s2.png`（断网勾选 1/64、1/89）、`r131-s4.png`（断网新增自定义行）、`r131-s17.png`（断网保存的日记卡）、`r131-audit3.png`（251/251/0）；本地库快照 `r131-l1.db`（`sync_row 252 / outbox 2`，两条 op base 分别 `2026-12-18 15:46:33` / 空）、`r131-l2.db`（补传后 `outbox 0`）。
+- **协议行为（实测，与设计一致）**: 断网时勾选一行 → `outbox` 出现 `upsert`，`base_updated_at` 取的是本地
+  `sync_row.server_updated_at`（该行最后一次服务端版本），**不是本机时间**；新增行 `base_updated_at` 为空；
+  此时 NAS 一个字段都没动。恢复网络并重启 App 后自动补传，`outbox` 清零、`server_updated_at` 落到服务端时间，
+  新行的 id 原样被服务端接收（`ci-…` 不换）。
+- **操作坑（模拟器无软键盘时）**:   ① `input tap` 打在输入框的**标签**上不聚焦，要点标签下方真正的输入框（日记编辑器里「标题（可选）」
+  标签 y=615-687，输入框在 690-810，点 651 一直无效，点 756 才进字）。
+  ② `keyevent 4`（BACK）在日记编辑器会**直接关掉整页对话框**，草稿丢失 —— 别用它收键盘；
+  需要收键盘就点空白处，或干脆别收（保存按钮在顶部，键盘挡不住）。
+  ③ `input text` 里带空格会被截断（`R131 offline diary body` 只落了 `R131`），空格要写 `%s`。
+
+## L-194 断网边界三件事：删除只排一条 op、文件队列靠 `sync.onSynced` 自动发、字节要拿 sha 比
+
+- **Seen**: 1×（2026-12-19 第 132 轮真机/接口验证）
+- **状态**: OPEN
+- **判据**: ① 断网测试别拿真实数据开刀，先在线建一条测试行同步成功、记下 `server_updated_at`，再断网改或删；② 验证「队列里的文件没被改坏」不能只看大小，要看 sha256，在线直传与离线补传落盘 sha 相同、缩略图逐字节相同才算证明 payload 没被重新编码；③ 文件队列传完后目录应整个被删，还留着说明 flush 没成功，先看目录再信界面。
+- **症状**: 第 131 轮只验了「断网新建 / 改已有行」，编辑已有日记、删除条目、传照片三块一直挂 Not run；三条路径都不需要改代码，但各有容易误判的地方。
+- **根因**: 三条路径各有易误判点——断网删已同步条目只排一条 `op=delete`（payload NULL、base=原 server_updated_at），不会先补一条 upsert；改已有日记一条 upsert；照片落 `pending-photos/<uuid>/{meta.json,payload.bin}` 不进 outbox，联网由 `sync.onSynced` 自动发。
+- **证据**: 第 132 轮 `r132-s6.png`（断网改完的日记卡）、`r132-s10.png`（断网待删的 `R132del`）、`r132-s14.png`（待上传卡 +「69 KB」）、`r132-s15.png`（补传后共 3 张）、`r132-audit.png`（251/251/0）；本地库快照 `r132-l2.db`（改日记后 outbox 1 条 upsert，base `2026-12-18 17:40:49`）、`r132-l5.db`（删条目后 outbox 1 条 delete，base `2026-12-18 17:43:00`、payload NULL）、`r132-l7.db`（照片补传后 253/0/0）、`r132-l9.db`（清理后 251/0/0）。
+- **协议行为（实测）**:   ① 断网删一条**已同步**的条目 → `outbox` **只有一条** `op=delete`、`payload` 为 `NULL`、
+  `base_updated_at` = 该行原 `server_updated_at`；本地行当场删掉，不等 pull 回收。**不会**先补一条 `upsert`。
+  ② 断网改已有日记 → 一条 `upsert`，`base_updated_at` 同样是服务端版本；联网补传后 NAS `updated_at` 推进，
+  `content` 与本地一致。
+  ③ 断网上传照片 → 字节落 `files/pending-photos/<uuid>/{meta.json,payload.bin}`，**不进 outbox**（文件流不走同步协议）；
+  联网后由 `AppContainer.init` 的 `sync.onSynced` 调 `flushPendingPhotos()` 自动发，**不必回相册点「立即上传」**。
+
+## L-195 本地表存的是「所有档案」的行：跨档案混入只能靠 Repository 收口
+
+- **Seen**: 1×（2026-12-19 第 133 轮真机/接口验证）
+- **状态**: OPEN
+- **判据**: ① 凡是网页端按 pregnancy 过滤的列表，App 从 `sync_row` 取时必须自己加 `pregnancy_id` 过滤；② 判断混进来的行是不是 bug 要先看 `pregnancy_id` 与网页端接口参数，不要因为「日期看着像历史数据」就放过；③ 带删除按钮的列表一旦混入别的档案的行，就是数据破坏风险，优先级高于纯 UI 差异。
+- **症状**: 产检列表顶部混进两条 `06/01`「自费加做检查」，`pregnancy_id` 是另外两个档案，不是当前档案；卡片还挂着垃圾桶，能直接删掉别人的数据。
+- **根因**: `sync_row` 是全量本地镜像——`custom_checkup` 表躺着所有档案的行。网页端靠接口带参数隔离（`GET /checkups/custom?pregnancy_id=…`），App 直接 `store.rows("custom_checkup")` 全表返回，少了这一层隔离。
+- **证据**: 第 133 轮 `r133-s1.png`（修复前 2/18 + 两条幽灵卡）、`r133-s25.png` / `r133-s26.png`（修复后 2/16，`r29customo` 保留）、`r133-s27-record.png`（记录页回归）、`r133-audit.png`（251/251/0）。
+- **修法**: 在 Repository 收口，不在 UI 逐个过滤 ——
+  `val pid = pregnancy()?.id ?: return emptyList()` 再 `filter { it.json.str("pregnancy_id") == pid }`。
+  产检页（`CheckupPlan.kt:274`）和记录页日历（`RecordCalendar.kt:158`）都调这一个函数，一处改两处生效。
+- **顺带结掉的两条旧疑点**:   ① 产检「取消完成」是 `UPDATE is_completed=0`，**不删行**；返回 `changed / date_cleared / still_completed` 三字段，
+  `changed=0` 表示这条完成记录不是本页标记的（网页同一句 warning）。
+  ② 删除自定义产检后，`push applied` 与 `pull 收敛` 之间约 5 秒本地仍是旧行数（252 → 251），中间态不是漏删。
+
+## L-196 「看起来是列表里的字段」可能根本不在列表接口里；测试脚手架别放进真数据根目录
+
+- **Seen**: 1×（2026-12-19 第 134 轮真机/接口验证）
+- **状态**: OPEN
+- **判据**: ① 改前先确认字段在哪张表、哪个接口，不要因为 UI 上它在同一张卡里就假设列表接口会返回；② 写路径验证优先用测试专用自定义项，别拿真实标准项当靶子（`schedule_dates` 设了不可逆残留）；③ 测试脚手架尽量放 `.verify` 下，确实要伪装 NAS 根目录时优先改 env 指一个可丢弃目录，别造 `D:ol1` 这种「看起来像系统卷」的路径；④ 两端一致的错只能靠回读内容（zip 条目清单、PDF 页数）发现，逐屏比对看不出来，要修得 join 或给表补列、会同时改网页端导出结果，属需拍板的项。
+- **症状**: 第 134 轮补产检页最后三条写路径（计划日 / NAS 选择导入 / 三条导出），全程没改 Kotlin，但踩到四个「以为是这样、其实不是」的点。
+- **根因**: 计划日不在列表接口（`GET /checkup-schedule` 15 项不带 `scheduled_date`，另存 `schedule_dates` 要另调 `GET /checkup-schedule/dates` 拿 map 再 merge）；`schedule_dates` 只有 upsert 没有清空接口；`/files/browse` 的 `/` 是虚拟根；导出 `SELECT *` 全表不分档案。
+- **证据**: 第 134 轮 `r134-s2-planset.png`（计划日 2026-12-29）、`r134-s5-nasvol.png`（`/vol1` 里的 `r134-nas.jpg`）、`r134-s6-nasimport.png`（导入成报告 + 缩略图）、`r134-s8~s10`（三条导出）、`r134-audit.png`（251/251/0）；导出产物 `.verify134-keepsake.pdf`（11 页）、`r134-reports.zip`（7 条目，含跨档案 `005-c.png` / `006-c.png`）。
+
+## L-197 「补一个进度条」先看父容器给没给宽度：Row 拼文本会被裁，AnnotatedString 才会折行
+
+- **Seen**: 1×（2026-12-19 第 135 轮真机/接口验证）
+- **状态**: OPEN
+- **判据**: ① 对齐网页的「同一行多段不同字号」优先用一个 AnnotatedString，不要用 `Row` 串 `Text`；② 靠「编译通过 + 功能正常」发现不了这类问题，进度类 UI 必须实拍；③ 本地 loopback 太快拍不到中间态时，办法不是改代码，而是把批量做大（2 条 ~200ms，10 条就能在 180ms 截到 `4/8`）。
+- **症状**: 给相册批量删补网页端的 `· 正在删除 x/y`，编译通过、真机也能删，但截图里进度文案根本不出现——只有前两段。
+- **根因**: 这一段外层是 `Column(Modifier.weight(1f))`，宽度是所有按钮分完剩下的那点；`Row` 子项不换行，宽度不够就把后面的 `Text` 直接裁掉；网页里三段是 inline `span`，浏览器自动折行，CSS 宽度再窄也看得见。
+- **证据**: `r135-s15-prog-a.png`（裁掉进度）、`r135-s18-progress-fixed.png`（修好 `…（3 项不在当前筛选）· 正在删除 4/8`）、`r135-s8-offline-failed.png`（断网全失败 + 选中保留）、`r135-s19-after-fixed.png`（筛选保留）。
+- **修法**: 用单个 `Text(buildAnnotatedString { withStyle(...) })` 把三段拼成一段富文本 ——
+  既有各自的字号/颜色，又获得整段折行能力。修完 `r135-s18` 才拍到 `…（3 项不在当前筛选）· 正在删除 4/8`。
+- **顺带核清的两条口径**:   ① 服务端相册删除是**按引用计数删文件**：本轮 10 条记录共用同一个去重文件，逐条 DELETE 到最后一条时
+     文件才从磁盘消失（`nas-data\photos\album\2026\12\60828269-….jpg` 由 True 变 False）。
+  ② 批量删完若相册还有照片，**搜索词/筛选不重置**（网页 `if (!allPhotos.value.length) resetFilters()`）；
+     所以删完看到「没有匹配 batch 的内容 0 项」是正常表现，不是删漏了。
+
+## L-198 造「部分成功」不是靠运气：让服务端先少几条，再让客户端照旧全选
+
+- **Seen**: 1×（2026-12-19 第 136 轮真机/接口验证）
+- **状态**: OPEN
+- **判据**: ① 这类「制造不一致」的测试造完必须一路停在同一屏、只做后续操作；② 进度只按成功计数（5 条里 3 条成功，进度 1/5→2/5→3/5 结束，不会走到 5/5）；③ 两条提示网页 `ElMessage` 并行堆叠同屏可见，App 原生 Toast 队列串行，文案与顺序都对只是不同时出现，属固有差异不修；④ 验深色走 App 内「设置 → 外观 → 深色」，`cmd uimode night yes` 对本机 prefs 主题无效；⑤ 进度帧靠批量做大截到（16 条稳定截到 `8/16`），`adb emu network delay gprs` 对 10.0.2.2 无效。
+- **症状**: 第 135 轮留了「混合批次（10 条里成功 7 失败 3）造不出来」，只有全成功 / 全失败两头；相册批量删走服务端直删（不进 outbox），本地有的行、服务端没有就是天然 404 失败源。
+- **根因**: 制造不一致的测试，任何一次 pull 都会把不一致吃掉——第一版在删完服务端几条后又 force-stop 重启，pull 按全量清单把幽灵行抹平，批次当场退化成全成功（10 条变 7 条）。
+- **证据**: `r136-s8-toast-ok.png`（成功条）、`r136-s9-toast-queue.png`（2 秒后的失败条 + 已选 2 项）、`r136-k2.png`（深色 `已选 16 项（7 项不在当前筛选）· 正在删除 8/16`）、`r136-audit.png`（251/251/0）。
+- **可行做法（三轮才对）**:   ① 用签名 multipart 传 N 张（同一张图即可，服务端按 sha256 去重成一个文件，不影响计数）；
+  ② force-stop 重启 App，让 pull 把 N 行拉进本地；
+  ③ **不要重启**，直接用 `DELETE /api/v1/photos/:id` 删掉其中 2-3 条；
+  ④ 停在这一屏，关键词过滤 → 选择 → 全选当前 → 删除 → 确认。
+- **顺带核清的两条口径**:   ① 进度只按成功计数（网页 `try { await delete; bulkDone += 1 }`）：5 条里 3 条成功，进度是 1/5→2/5→3/5 然后结束，
+     不会走到 5/5。看起来「跳过去了」，其实是对的。
+  ② 两条提示的**呈现方式两端不同**：网页 `ElMessage` 两条并行堆叠同屏可见；App 是原生 `Toast`，**队列串行** ——
+     `已删除 N 项`(2s) 播完才轮到 `有 N 项没删掉…`(3.5s)。文案与顺序都对，只是不同时出现，属固有差异不修。
+- **深色怎么切**: App 主题存本机 prefs（`pj-theme-mode`，三档 light/dark/system），`adb shell cmd uimode night yes`
+  对它**无效** —— 第一版切完截图还是浅色。正确路径是「设置 → 外观 → 深色」，坐标从 `uiautomator dump` 取。
+- **进度帧必须靠批量做大**: 8 条走本地环回 ~400ms，`screencap` 一帧 ~350ms 常常错过；16 条时稳定截到 `8/16`。
+  `adb emu network delay gprs` 对 `10.0.2.2` 无效（同 L-197）。
+
+## L-199 断网记录的验收点不是「有没有报错」，而是「outbox 里是一条还是三条」
+
+- **Seen**: 1×（2026-12-19 第 137 轮真机/接口验证）
+- **状态**: OPEN
+- **判据**: ① 字段名要照服务端真值（`blood_pressure_systolic / blood_pressure_diastolic / body_temperature`），别用自然语言猜键名；② 断网打卡有离线兜底（`TAKEN_OFFLINE` 分支 + 固定 toast），取消打卡是另一条分支（`UNDO_NEEDS_NETWORK`），断网撤销不可用，别把「断网能打卡」误当成「断网能撤销」；③ 验收闭环要绕回来：联网 push → `/dose-today` 回读 `taken:true` → 再取消 → 回读 `taken 0/3` → 本地行消失、`sync_row` 回落、`outbox 0`，只做前半段会留假打卡污染数据；④ 预览卡字段清单真源是 `RecordView.vue` 的 `previewItems`，体温不在里面。
+- **症状**: 记录页同日连写体重 / 血压 / 体温，UI 三条都弹「已保存，正在同步」，看起来都对；真正验收点在库里——三次写会不会排成三条 op 到服务端互相覆盖。第 137 轮真跑（飞行模式）结果是一条：`daily_record` upsert、`base_updated_at=null`、payload 三字段齐全。
+- **根因**: `saveDaily()` 先读本地行再逐键 merge 不丢字段；`enqueueUpsert()` 里 `dropPendingOps(table,row_id)` 在入队前把同行的 `pending/error` op 删掉（保留 `conflict`），同一天改 N 次只留最新一条。
+- **证据**: `r137-s13-three-offline.png`、`r137-s20-record-1229.png`、`r137-d3.png`、`r137-e3.png`。
+- **打卡的离线兜底**: `DoseToggle.kt` 的 `TAKEN_OFFLINE` 分支 + 一句固定 toast「连不上 NAS，已记在本机，
+  联网后自动同步」；断网打卡会即时改 UI + 入 outbox。**取消打卡是另一条分支**（`UNDO_NEEDS_NETWORK`），
+  断网下撤销不可用，别把「断网能打卡」误当成「断网能撤销」。
+- **验证闭环要绕回来**: 打完卡要联网 push → `/dose-today` 回读 `taken:true` → 再取消 → 回读 `taken 0/3`
+  → 本地行消失、`sync_row` 回落、`outbox 0`。只做前半段会留下一条假打卡污染数据。
+- **别把「预览卡少一枚」当缺陷**: 记录页预览卡的字段清单真源是 `RecordView.vue` 的 `previewItems`
+  （体重 / 血压 / 血糖 / 胎心 / 三围 / 水肿 / 分泌物 / 皮肤 / 排尿 / 心情），**体温不在里面**。
+
+## L-200 宫缩 / 胎动这两个页面，离线能力是「缺服务端配合」而不是「客户端偷懒」
+
+- **Seen**: 1×（2026-12-19 第 138 轮真机/接口验证）
+- **状态**: OPEN
+- **判据**: 解法二选一——要么在 `services/sync.js` 应用 append 行后按 `(pregnancy_id, session_date)` 补调 rollup，要么在客户端做「离线意图队列 + 联网重放 API」。这是跨端改动，先问再做，别自己拍。
+- **症状**: `Repository.saveContractionSession()/saveFetalSession()` 是死代码（只有定义、无调用点），宫缩 / 胎动两个页面全部 `app.api.*` 直连，断网只能弹「开始计时失败，请重试」。
+- **根因**: `sync-tables.js` 白名单确实含 `contraction / contraction_session / fetal_movement / fetal_movement_session` 四张 append 表，协议层收；但 `daily-rollup.js` 的 `syncContraction / syncFetalMovement` 只被两条业务路由调用，sync 应用 append 行后不触发汇总，改走 push 会让 `daily_record` 的三项计数不再更新。
+- **证据**: 第 138 轮前后：Repository 两个 save 方法仅定义无调用点；sync-tables 白名单含 4 张 append 表；daily-rollup 的两个汇总函数未被 sync 应用链路调用。本轮未附截图编号。
+
+## L-201 设备走 sync 推 append 表时，服务端必须在 commit 之后补调 rollup（L-200 的解法一已落地）
+
+- **Seen**: 1×（2026-12-19 第 138 轮真机/接口验证）
+- **状态**: OPEN
+- **判据**: ① `ROLLUP_TABLES` 只放 4 张 append 表；② 明细表要 `JOIN <session> ON s.id = x.session_id` 才能拿到 `pregnancy_id` 与 `session_date`；③ 按 `kind|pid|date` 去重，一次 push 只汇总一次；④ 单条失败 `log.warn`，不能让汇总失败回滚已经入库的明细。
+- **症状**: L-200 记下「宫缩 / 胎动改走 push 会让 `daily_record` 三项计数不再更新」，当时结论是「先问再做」；第 138 轮按定时任务节奏直接选了解法一（服务端 `sync.js` 在 append 落库后补调 `daily-rollup`）。
+- **根因**: rollup 必须放在 `db.commitTransaction()` 之后。第一次写在事务里，`daily_record` 三列回读全是 null——因为汇总函数自己开查询，事务内看不见刚插的行。
+- **证据**: 接口级 `r138a.py` push/after → `count 3 / duration 55 / interval 4`；UI 级飞行模式记 3 条 → push → `count 3 / duration 8 / interval 0.1`（与 `round(8.2*3/3)`、`round(3.1/6)/10` 逐值吻合）。副作用：append 表无删除接口，合成会话 `cs_r138_de99366f` 永久留库，会一直计入那天的宫缩三列。
+- **实现要点**: `ROLLUP_TABLES` 只放 4 张 append 表（contraction / contraction_session /
+  fetal_movement / fetal_movement_session）；明细表要 `JOIN <session> ON s.id = x.session_id` 才能拿到
+  `pregnancy_id` 与 `session_date`；按 `kind|pid|date` 去重，一次 push 只汇总一次；单条失败 `log.warn`，
+  不能让汇总失败回滚已经入库的明细。
+- **副作用要认**: append 表没有删除接口，测试造的合成会话永久留在库里（`cs_r138_de99366f`），
+  会一直计入那天的宫缩三列。造 append 测试数据前先想好落哪天。
+
+## L-202 「只在手机」的假红字：append 表永远不在 pull 快照里
+
+- **Seen**: 1×（2026-12-19 第 138 轮真机/接口验证）
+- **状态**: OPEN
+- **判据**: 凡是「只能 append、不能 pull」的表，都不能进 id 对账；以后再加 append 表要同步维护这份集合。
+- **症状**: 第 138 轮离线宫缩补传成功（服务端 `daily_record` 已更新）后跑巡检，得到手机 257 / NAS 253 / 只在手机 4，而那 4 条正是刚 applied 的宫缩行。
+- **根因**: `Auditor.snapshot()` 用 `GET /sync/pull?since=1970` 取全量 id，而服务端 `pull()` 只下发 `mode === 'upsert'` 的表（append 表没有 `updated_at` 增量语义，`routes/sync.js:574` 直接 `skipped`）；本地 append 行在快照里永远查不到 → 必被判成「只在手机」。
+- **证据**: `sync/Audit.kt` 加 `appendOnly`（contraction / contraction_session / fetal_movement / fetal_movement_session / dose_checkin），`names` 先滤掉这些表；append 行的同步正确性只认 outbox op 的 applied 回执，不参与 id 对账。修后 253/253/0。
+
+## L-203 会话型记录「在线记到一半断网」：别用界面计数当保存条数
+
+- **Seen**: 1×（2026-12-19 第 139 轮真机/接口验证）
+- **状态**: OPEN
+- **判据**: ① 切离线那一刻只把之后的点击收进 `localKicks`，结束时另落一条本地会话；服务端当天汇总 = 在线会话 `total_count` + 本地会话 `total_count`，合计仍然对、不重不漏；② 界面上仍显示总次数（用户看到的是一次连续计数），只有落库拆成两段；③ 离线态点「关闭」= 用户以为放弃了，其实数据只在内存里，退出前必须落库，否则「数了 10 次随手关掉」就白数了。
+- **症状**: 胎动页在线数到第 5 次时断网，如果直接把 `kickCount`（5）当成要落库的条数，会重复计——前 4 次服务端那条会话里已经有了。
+- **根因**: 服务端已经有前半段的离线兜底，都要先把前半段的归属想清楚，再决定本地这一段落几条；拿界面数字直接落库是最容易犯的错。
+- **证据**: 第 139 轮：胎动页离线计数拆两段落库，服务端汇总在线 + 本地合计不重不漏。本轮未附截图编号。
+- **做法**: 切离线那一刻只把**之后**的点击收进 `localKicks`，结束时另落一条本地会话；
+  服务端当天的汇总 = 在线会话 `total_count` + 本地会话 `total_count`，合计仍然对，且不重不漏。
+  界面上仍显示总次数（用户看到的是一次连续计数，这没错），只有落库拆成两段。
+- **同一轮的另一条**: 离线态点「关闭」= 用户以为放弃了，其实数据只在内存里 ⇒ 退出前必须落库，
+  否则「数了 10 次随手关掉」就白数了。
+
+## L-204 会话已建好、却断在「结束」这一步：本地要落完整记录，远端那条要记 id 等等收尾
+
+- **Seen**: 1×（2026-12-19 第 140 轮真机/接口验证）
+- **状态**: OPEN
+- **判据**: ① `onFailure` 命中可重试传输错时，按本地时钟把这条已经在线开始的宫缩补成一条完整记录，起点用 `baseAtMs - elapsedBase * 1000`（= 用户按下开始那一刻），不是断网那一刻；② 把服务端那条会话 id 写进 `meta`（`pj_contraction_stale_session`），下次进页面第一件事是收尾它，收尾成功才允许 resume——顺序反了就会把旧会话当进行中接回来；③ 不用 `action='end'` 收尾（那个接口用服务端 `now`，断网 3 分钟就等于记 180 秒污染当天加权平均），宁可留 `~ --`（已知残留）也不能造假数据；④ 本地和远端各有一半就必须两边都记账：本地落完整记录，远端留 id 待收尾，只做一半不是丢数据就是脏数据。
+- **症状**: 宫缩页在线点「开始」成功（服务端已建会话 + 一条 `end_time IS NULL` 的明细），记到第 8 秒断网再点「停止」——`POST /end` 失败。原来的处理只弹一句「停止计时失败」，用户阵痛的这 20 秒既没进服务端、也没进本地；下次进页面，服务端那条没结束的会话会被「接回未结束会话」逻辑捡回来，从 `created_at` 一路走字。
+- **根因**: 原处理没把已在线开始的宫缩补本地；服务端悬挂会话没有收尾凭据，被接回未结束逻辑捡回来。
+- **证据**: 第 140 轮：在线开始、断网停在结束步的宫缩补本地完整记录；远端悬挂会话 id 入 meta 待收尾。本轮未附截图编号。
+- **做法**: ①`onFailure` 命中可重试传输错时，按本地时钟把这条**已经在线开始的**宫缩补成一条完整记录，
+  起点用 `baseAtMs - elapsedBase * 1000`（= 用户按下开始那一刻），不是断网那一刻；
+  ②把服务端那条会话 id 写进 `meta`（`pj_contraction_stale_session`），下次进页面**第一件事**是收尾它，
+  收尾成功才允许 resume —— 顺序反了就会把旧会话当进行中接回来。
+- **为什么不用 `action='end'` 收尾**: 那个接口用服务端 `now`，断网 3 分钟就等于给这条宫缩记 180 秒，
+  直接污染当天的加权平均。宁可留 `~ --`（已知残留）也不能造假数据。
+- **工具坑**: `adb shell input tap` 的 y 坐标**不能**按截图比例换算（截图 840 宽但纵向被压缩）
+  —— 必须 `uiautomator dump` 拿真实 `bounds` 再算 center。本轮照截图估 2424 直接点空，
+  真实值是 2307。首页工具卡位置随滚动变化，每次都要现 dump。
+
+## L-205 「接口不支持」往往只是客户端没传参数：先去读那一条分支，再决定改不改服务端
+
+- **Seen**: 1×（2026-12-19 第 141 轮真机/接口验证）
+- **状态**: OPEN
+- **判据**: ① 判定「服务端不支持」之前，必须把那条分支的入参解析和 fallback 表达式读全；② append 表按 id 去重 push（`already-exists` 直接 applied 不更新），远端那条只做收尾改字段，本地绝不再写，本地只留 `{id, 秒数}` 的收尾凭据；③ 收尾只改服务端字段不够——当日 `daily_record` 由 `refreshSessionAggregate` + `rollup.syncContraction` 重算，本地不拉就还是旧数字，凡是「补写历史」的修复路径收尾成功后都必须 `requestSync()`。
+- **症状**: 为给「断网前那条悬挂明细」收尾，一度断定设备端口没有「按指定时间结束」的能力，据此接受了 `~ --` 残留，把方案写成「要不要加 `PUT /contractions/:id`」等拍板。第 141 轮真去读 `routes/contraction.js` 才发现：服务端一直支持显式 `end_time`，只是客户端 `recordContraction` 只在 `action='manual'` 时塞。
+- **根因**: 没读全那条分支的入参解析和 fallback 表达式（`toHmsLocal(end_time) || now`、`parseInt(...) || null` 这类最容易被扫读漏掉），凭一句话下结论，前后两轮都围着这个假前提打转。代价：一条 0 秒明细永久挂在两天，`contraction_count` 多算、`contraction_duration` 被 0 秒拉低。
+- **证据**: 第 140/141 轮：客户端 `action=='end' && endTime != null` 也带 `end_time`；`closeStale()` 拿服务端 `start_time` + 本地秒数算 HMS，基准必须用服务端起点（用手机墙钟会因设备 GMT / NAS UTC+8 差 8 小时把 `end_time` 写到隔壁）；收尾成功后 `requestSync()`。本轮未附截图编号。
+- **做法**: ①客户端 `action=='end' && endTime != null` 也带 `end_time`；②`closeStale()` 拿
+  「服务端那条明细的 `start_time` + 本地秒数」算出的 HMS 发回去。**基准必须用服务端起点**，
+  用手机墙钟会因为设备 GMT / NAS UTC+8 差 8 小时把 `end_time` 写到隔壁去。
+
+## L-206 审计类工具别只比版本号：只比 `updated_at` 既会假阳也会假阴，必须先比内容
+
+- **Seen**: 1×（2026-12-19 第 142 轮真机/接口验证）
+- **状态**: OPEN
+- **判据**: ① 判定顺序改成先比内容、再看版本号：内容不同 → `stale`（红色，重新排队上传）；内容相同但版本号不同 → `drift`（灰色，「对齐版本号」只改本机那一列、不产生 op、不推送）；② 比内容要归一：跳过 `updated_at` / `created_at`，`null` / 缺失 / `""` 等价，数字按数值比（`62.40 ≡ 62.4`），嵌套对象按键排序后比；③ 「修数据」和「修判定」分开做，先实测现行写路径（在线 + 断网各一次）确认 outbox 该有条就有、联网 applied、服务端逐字段一致，才敢下结论；④ 新动作「对齐版本号」写本地库跟「巡检只读」设计冲突，属必须写进 UI 说明与 README 的例外，文案只能写纯文本（Compose `Text` 不解析 Markdown）。
+- **症状**: 数据对账（`sync/Audit.kt`）原本只拿本地 `server_updated_at` 跟服务端 `updated_at` 对等，不等就报「本地改过、却没进上传队列」；第 121 轮按这个口径报出 `dr-efaf99…`，点「重新排队」制造出一条左右两份内容完全一样的冲突。
+- **根因**: 假阳：推送 applied 后本地没拿到新版本号、或对方写了一次又改回原值 → 版本号不同、内容相同，点重新排队服务端因 base 旧判冲突，两边一模一样没法选。假阴（更危险）：本地改了、没入队，而服务端此后也没动过 → 两边版本号相同，永远不会出现在巡检结果里，正是这个检查最该抓到的情形。
+- **证据**: 第 121/142 轮：`pull` 本来就下发整行，NAS 整行留成 `bodies[table][id]`，零额外请求；先内容后版本判定，stale 重新排队、drift 对齐版本号；归一跳过时间戳、null/空等价、数值比、嵌套排序。本轮未附截图编号。
+- **做法**: `pull` 本来就下发整行，顺手把 NAS 整行留成 `bodies[table][id]`，零额外请求。
+  判定顺序改成「**先比内容，再看版本号**」：内容不同 → `stale`（红色，重新排队上传）；
+  内容相同但版本号不同 → `drift`（灰色，「对齐版本号」只改本机那一列、不产生 op、不推送）。
+
+## L-207 同一份响应里可能藏着两个钟：一个是游标用的 UTC，一个是给人看的墙钟
+
+- **Seen**: 1×（2026-12-19 第 143 轮真机/接口验证）
+- **状态**: OPEN
+- **判据**: ① 判断「服务端给的是哪个钟」不能只看字段名，去库里对 `created_at`（UTC）与 `start_time`（本地）就能验证；② 时间校准的兜底必须存在但不显眼——没校准过（新装机、从没联网）只能按设备钟写，不要报错也不要假装正确，校准一次后落库长期有效；③ 「网络恢复了」和「这次会话改用在线路径」是两件事，探活只换横幅、中途不换路，否则一次会话被拆成服务端一条 + 本地一条，时长次数都得重算；想回在线态只允许在「下一次开始」且本地无待落库数据时切换；④ 给人看的时间都用墙钟那个，给同步游标用的时间不能被显示逻辑改写。
+- **症状**: 排查「同一天的宫缩在网页端一个显示上午、一个显示凌晨」：`/sync/state` 的 `server_time` 来自 SQLite `datetime('now')`（UTC），而各路由写 `start_time` / `end_time` 用 Node `new Date().toTimeString()`（NAS 本机时区）；手机离线建的明细差 8 小时，跨零点时 `session_date` 还会落到前一天。
+- **根因**: 客户端拿 `server_time`（UTC）去当「NAS 现在几点」用；同一个响应里 `server_time` 与业务时间戳可能分别来自 SQLite 与 Node，两个时区。
+- **证据**: 第 143 轮：`state()` 与 `pull()` additive 加 `local_time = nowLocalTs()`（本地墙钟）；客户端新增 `ServerClock`，偏移存 `meta.clock_offset_ms`，`hms()` / `dateStr()` 输出 NAS 口径；校准来源三处（`state.local_time`、建会话响应 `start_time`、巡检/pull），偏移超 ±24h 一律拒绝；巡检卡「服务端时间」改用 `local_time`。本轮未附截图编号。
+- **做法**: 服务端在 `state()` 与 `pull()` 里 additive 加 `local_time = nowLocalTs()`（本地墙钟），
+  并在注释里写清「`server_time` 是游标用的 UTC，`local_time` 才是 `start_time` 那种墙钟」。
+  客户端新增 `ServerClock`：偏移存 `meta.clock_offset_ms`，`hms()` / `dateStr()` 输出 NAS 口径；
+  校准来源有三处 —— `/sync/state` 的 `local_time`、建会话响应里的 `start_time`（零额外请求）、
+  巡检/`pull`。偏移超 ±24h 一律拒绝，宁可不校准也不写歪。
+
+## L-208 「深色下能不能看清」不能靠眼睛判断：固定淡底 + `primary` 文字会被暗两次
+
+- **Seen**: 1×（2026-12-19 第 144 轮真机/接口验证）
+- **状态**: OPEN
+- **判据**: ① 凡是要压在 `Pj.c(<固定淡色>)` 上的字，都该像 `CkAttnInk` / `bannerInk` 这样给一个专用色，不要复用 `primary`；② 深色验收要落到数字：截图裁到元素区域 → 取众数当底色 → 取「与底色差异最大」那一簇当字色 → 算比值；③ 想验证「服务端时钟导致的跨零点」这类场景，改设备时钟是无效的（偏移量由同一台设备钟校准出来，改完一起漂），加上 append 表无删除接口，只能做代码级双向核验并明确记 Not run；④ 为测「老服务端没有某字段」而临时改服务端，必须用环境变量开关（`PJ_LEGACY_NO_LOCAL_TIME`）+ 验完立刻还原并重启，还原后对一遍源码与返回体；⑤ `.ps1` 里不要写中文参数默认值（PowerShell 5.1 按 ANSI 读 UTF-8 会把中文读成乱码，`Select-String -Pattern $pattern` 永远匹配不到）。
+- **症状**: 补拍深色主题下的「网络已恢复」横幅：肉眼看截图觉得「粉字压在暗粉底上还行」，按 WCAG 取样一算——底色 `#FFF5F7` 被 `Pj.c()` 折成 `#2A1E2D`（L≈0.017），文字用 `MaterialTheme.colorScheme.primary`（深色档 `#C9567E`），对比度只有 4.03:1；浅色那侧同样不达标（4.32:1），12sp 小字要求 4.5:1。这条横幅恰恰是「网断了、数据只在手机上」的提示，全页最该被看见。
+- **根因**: 「固定浅底 + 主题色文字」最容易掉对比度：底被换算层压暗一次、文字色本身又是深色档的暗色，两头一起变暗。
+- **证据**: 第 144 轮：`Palette.kt` 加 `Pj.bannerInk`——亮 `#B23C72`（实测 5.20:1）、深 `#F0A6C8`（实测 8.23:1），两处离线横幅（胎动 / 宫缩）改用它；脚本 `.verify/r144contrast2.py`（先 `Counter` 找底色，再按距离筛前景）。本轮未附截图编号。
+- **做法**: `Palette.kt` 加 `Pj.bannerInk` —— 亮 `#B23C72`（实测 5.20:1）、深 `#F0A6C8`（实测 8.23:1），
+  两处离线横幅（胎动 / 宫缩）改用它。给「固定底色块里的文字」单独一档 ink，不要去复用 `primary`。
+
+## L-209 跨零点的「时:分:秒」不能按字符串排序：一处字典序，三处结果全错
+
+- **Seen**: 1×（2026-12-19 第 145 轮真机/接口验证）
+- **状态**: OPEN
+- **判据**: ① 修排序只修「显示」不够，凡是用「排序后的第一位 / 最后一位」做业务判断的地方（第一条不算间隔、最后一条当间隔基准），改排序后要顺着这个模式把调用点全找一遍；② 假时钟 preload 能把服务端推到 23:5x 造现场，但设备签名会被挡住——`X-PJ-Ts` 取 `System.currentTimeMillis()`，服务端容差 ±300s，服务端钟一挪就全 401，脚本要自己用同一 shift 平移 ts；真机 `ro.build.type=user` 改不了 `date`，跨零点只能靠手动补记显式时间造；③ 手动补记的时间选择器里，输入框真实 bounds 是字段框而不是标签文字，`uiautomator dump` 后要取「数字值」那一行的 center；④ 跨天数据落在哪一天，要拿加权反算去验，不能只看单条明细对不对。
+- **症状**: 跨零点宫缩会话明细里同时有 `23:57:00` 和 `00:00:30`，服务端 `routes/contraction.js` 一直用 `String(toHmsLocal(x)).localeCompare(...)` 排序——字典序 `'0' < '2'`，午夜后那段被排到最前面。连带三处结果全错：明细接口返回顺序乱；`start`/`manual` 取 `doneRows[last]` 当间隔基准取到 23:5x 那条，间隔算成 380 秒（真值 175）；`refreshSessionAggregate` 用 `i===0` 判断「第一条没有间隔」，排在第一的其实是午夜后那条，少累加一次间隔，`avg_interval` 从 173 变 380。
+- **根因**: 「时间」在这套库里存成 `HH:MM:SS` 字符串，任何 `ORDER BY` / `localeCompare` / `sortedBy { it }` 都是错的；排序前必须知道这一天从哪儿开始（会话锚点），否则 00:0x 永远排在最前。
+- **证据**: 第 145 轮：`hms-time.js` 加 `hmsToSeconds` / `hmsOrderKey(value, anchor)`，以会话自己的 `start_time` 为 0 点、早于锚点 +86400；`contraction.js` 抽 `sortBySessionClock(rows, anchor)`，四处替换（`refreshSessionAggregate` 先查会话 `start_time` 当锚点、`start` 的 `doneRows`、`manual` 的 `allRows`、`GET .../contractions`）；跨零点会话归起始日 `count 11 / duration 41 / interval 0.7`，与 7 个会话按次数加权反算 41.35 一致。本轮未附截图编号。
+- **做法**: `services/hms-time.js` 增加 `hmsToSeconds` / `hmsOrderKey(value, anchor)`：以**会话自己的
+  `start_time`** 为 0 点，早于锚点的时间 +86400 —— 这与既有 `analysis` 接口里
+  `ts < sessionStartTs => +24h` 是同一个口径。`routes/contraction.js` 抽 `sortBySessionClock(rows, anchor)`，
+  四处替换：`refreshSessionAggregate`（先查会话 `start_time` 当锚点）、`start` 的 `doneRows`、
+  `manual` 的 `allRows`、`GET .../contractions`。
+
+## L-210 同一个「跨零点」前提，换个表就换一种坏法：宫缩错在排序，胎动错在「算不出就不算」
+
+- **Seen**: 1×（2026-12-19 第 146 轮真机/接口验证）
+- **状态**: OPEN
+- **判据**: ① 「跨零点」不是一个 bug，是一类 bug：排序型（宫缩明细/间隔）、区间判定型（胎动时长）、归属型（`session_date` 落在起始日），修完一处要顺着时间段再扫一遍所有用 `start_time`/`end_time` 的地方，包括「算不出来就跳过」的分支；② 凡是有 `>= / <` 门槛的时间差计算，都要问一句「跨零点时会怎样」；③ 不能靠改副本库文件造现场——SQLite 在服务端开着 WAL 时外部 `sqlite3` 写入会被服务端页覆盖，要走真实存在的写入路径；④ 有上限的业务规则要用两条数据验：跨零点（应算 5 分钟）与超长（15 小时，应判 null），只验第一条把上限写成无穷大也照样通过；⑤ A/B 要「同 payload、同库、只换代码」，两个日期必须都是干净日期。
+- **症状**: 胎动跨零点会话（23:58 开始、00:03 结束）整列没有：`daily_record.fetal_movement_duration` 缺失，记录页「胎动 N 次」后面没有「· Xmin」、统计页该段空白、CSV 该列为空、记录页明细写「未计时」；一天里只要有一次跨零点会话，求和就少这一次。三处都静默返回 null，日志、类型检查、构建全都发现不了。
+- **根因**: `services/daily-rollup.js` 有三处写 `b >= a` 才认这段时长——`summarizeFetalMovement`、统计曲线 `getDailyRepresentative`、记录页明细 `getSessionDetail`；`b < a` 三处一律 `null`。`if (b < a) return null` 这种「防御式跳过」最危险，它让错误变成空白而不是错误值。
+- **证据**: 第 146 轮：抽 `sessionSpanSeconds(startHms, endHms)`：`b >= a ? b - a : b + 86400 - a`，再按业务上限挡掉「忘了点结束」的会话（胎动取 12 小时）；三处调用点统一换成它，不再各写一遍 `b >= a`；跨零点 5 分钟与超长 15h 两条数据验。本轮未附截图编号。
+- **做法**: 抽 `sessionSpanSeconds(startHms, endHms)`：`b >= a ? b - a : b + 86400 - a`，
+  再按业务上限挡掉「忘了点结束」的会话（胎动取 12 小时：标准是一天三次各 1 小时，真人不会连续数半天）。
+  三处调用点统一换成它，不再各写一遍 `b >= a`。
+
+## L-211 「客户端传什么就信什么」的兜底顺序，会在客户端自己判错时把错误固定进数据
+
+- **Seen**: 1×（2026-12-19 第 147 轮真机/接口验证）
+- **状态**: OPEN
+- **判据**: ① 服务端凡是「既能自己判、又接受客户端声明」的字段（媒体类型、时间、编码、单位），默认顺序必须是自己判 > 客户端声明 > 默认值，把客户端放第一位等于把校验删掉；② Android `ContentResolver.getType()` 对系统 picker / 下载目录的文件经常返回 octet-stream 或空，App 侧 `mime.startsWith("video/")` 天生不可靠，判断依据优先文件名后缀，MIME 只当补充；③ 类型判错的表现是「降级」而不是「报错」，图片分支对所有文件都能跑（缩略图退回原文件），没有任何异常日志，凡是「多分支按类型走」的地方分支走错往往全程静默，要么落库后回读比对一次，要么在分支入口打一行「按 X 类型处理」；④ A/B 同文件、同表单、只换代码，用 MIME 正确的文件永远测不出这个 bug；⑤ 修完别只看库里的字段，要看落盘目录，`media_type` 与 `photos/album` vs `media` 是同一份判断的两个投影。
+- **症状**: App 端 `PendingFile.isVideo = mime.startsWith("video/")`，系统 photo picker 从「下载」目录取 `.mp4` 时常常只给 `application/octet-stream` ⇒ 视频被当图片上传 ⇒ `media_type=image` ⇒ 文件落进 `photos/album/` 而不是 `media/`、库里记成图片、走图片缩略图分支（mp4 解不出帧）⇒ 网页端 `<img>` 裂图、App 显示占位块。文件本身完好、能播，两边都看不出「哪里错了」，只看到「图坏了」。
+- **根因**: `routes/photo.js` 收单写 `const finalMediaType = reqMedia || detectedType`，客户端表单里的 `media_type` 优先于服务端按扩展名 / MIME 自己判出来的类型；服务端明明有 `_detectMediaType()` 和 `_isAllowedMedia()`，却在最后一步把裁决权让给了客户端。
+- **证据**: 第 147 轮：新增 `_resolveMediaType(filename, contentType, clientValue)`，顺序 `_detectMediaType(扩展名)` → `video/* | image/*` 的 MIME → 最后 `clientValue`，只有扩展名和 MIME 都判不出（分块收尾那种无扩展名 + octet-stream）才听客户端。2.8MB mp4 + 表单 `media_type=image`：旧代码得 `image` 落 `photos/album`（bug 复现），修复版得 `video` 落 `media`。本轮未附截图编号。
+- **做法**: 新增 `_resolveMediaType(filename, contentType, clientValue)`：
+  `_detectMediaType(扩展名)` → `video/* | image/* 的 MIME` → 最后才 `clientValue`。
+  只有「扩展名和 MIME 都判不出来」（分块上传收尾那种无扩展名 + octet-stream）才听客户端的。
+
