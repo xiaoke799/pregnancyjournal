@@ -150,6 +150,8 @@ vite.config.ts.timestamp-*
 /.shots-*/
 # fkprobe.js 跑的时候现场生成的测试沙箱（t.db/logs/photos/uploads），每次运行都会重建
 /tools/verify/fkprobe/
+# 服务端 e2e/探针套件起的临时沙箱（sqlite db / 备份 / 上传暂存 / 截图），每次运行重建
+/app/server/node/.verify/
 
 # ---- 本地留档的踩坑文档（暂不入库）----
 # DEPLOY_NOTES.md 已于 2026-10-16 改写成正式部署文档并入版本库（见该文件头）
