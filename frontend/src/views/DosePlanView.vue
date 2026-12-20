@@ -81,9 +81,13 @@
         <div class="dp-field">
           <label class="dp-label">提醒时间点（最多 6 个）</label>
           <div class="dp-times">
-            <div class="dp-time-row" v-for="(t, i) in form.reminder_times" :key="i">
+            <!-- ⚠️ key 必须用稳定 id，不能用下标 i：
+                 这个列表**会在中间删除**（removeTime(i)），用下标当 key 时 Vue 会
+                 复用被删项的 DOM，导致删一行后光标/焦点跳到别的时间框。
+                 addTime/removeTime 里与 timeKeys 成对增删。 -->
+            <div class="dp-time-row" v-for="(t, i) in form.reminder_times" :key="timeKeys.keyList[i]">
               <input v-model="form.reminder_times[i]" type="time" class="dp-input dp-time" />
-              <button type="button" class="dp-time-del" @click="removeTime(i)" v-if="form.reminder_times.length > 1">×</button>
+              <button type="button" class="dp-time-del" @click="removeTime(i)" v-if="form.reminder_times.length > 1" :aria-label="`删除第 ${i + 1} 个提醒时间点`">×</button>
             </div>
             <button type="button" class="dp-time-add" @click="addTime" v-if="form.reminder_times.length < 6">+ 加一个时间点</button>
           </div>
@@ -166,6 +170,7 @@ import { dosePlanApi } from '@/api/dose-plan'
 import { usePregnancyStore } from '@/stores/pregnancy'
 import DoseTodayCard from '@/components/dose/DoseTodayCard.vue'
 import * as doseText from '@/utils/dose'
+import { useStableKeys } from '@/composables/useStableKeys'
 
 const WEEKDAYS = [
   { value: 1, label: '一' },
@@ -214,11 +219,15 @@ const form = reactive<any>({
   is_enabled: true,
 })
 
+/** 提醒时间点的稳定 key（列表会在中间删除，下标当 key 会导致 DOM 复用错位） */
+const timeKeys = useStableKeys(1)
+
 function resetForm() {
   form.kind = 'medication'
   form.name = ''
   form.dosage = ''
   form.reminder_times = ['08:00']
+  timeKeys.reset(1)
   form.frequency = 'daily'
   form.weekdays = []
   form.start_date = ''
@@ -261,9 +270,11 @@ function addTime() {
   if (form.reminder_times.length >= 6) return
   const last = form.reminder_times[form.reminder_times.length - 1] || '08:00'
   form.reminder_times.push(last)
+  timeKeys.push()
 }
 function removeTime(i: number) {
   form.reminder_times.splice(i, 1)
+  timeKeys.removeAt(i)
 }
 function toggleWeekday(v: number) {
   const idx = form.weekdays.indexOf(v)
@@ -275,6 +286,7 @@ function applyPreset(t: any) {
   form.name = t.name
   form.dosage = t.dosage
   form.reminder_times = t.reminder_times.slice()
+  timeKeys.reset(form.reminder_times.length)
   form.note = t.note
 }
 
@@ -310,6 +322,7 @@ function openEdit(p: any) {
   form.name = p.name
   form.dosage = p.dosage || ''
   form.reminder_times = (p.reminder_times || []).length ? p.reminder_times.slice() : ['08:00']
+  timeKeys.reset(form.reminder_times.length)
   form.frequency = p.frequency || 'daily'
   form.weekdays = (p.weekdays || []).slice()
   form.start_date = p.start_date || ''

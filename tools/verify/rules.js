@@ -282,10 +282,12 @@ const RULES = [
   {
     // 2026-12-08：统计面板改成异步组件后，「记录页首屏不该拉 echarts」这件事
     // 只有真浏览器能证（静态扫描与 verify_render 都证不了 —— 后者只渲染默认子标签）。
+    // 2026-12-20 扩到「首页」：DashboardView 之前静态 import echarts，
+    // 成长曲线整块被 v-if 挡住时也照样下载 170 KB(gzip)。现在统一走 ChartContainer。
     id: 'chart-lazy',
-    match: /(RecordView|StatsPanel|MetricCard|DashboardView|chart-theme)/i,
-    suites: ['shot_record_stats_async', 'verify_record_entrypoints'],
-    why: '图表库按需加载：记录页首屏不得下载 echarts(488KB)，点「统计」后必须真能画出来',
+    match: /(RecordView|StatsPanel|MetricCard|DashboardView|chart-theme|ChartContainer)/i,
+    suites: ['shot_record_stats_async', 'verify_record_entrypoints', 'verify_chart_lazy_loading'],
+    why: '图表库按需加载：记录页首屏不得下载 echarts(488KB)，点「统计」后必须真能画出来；静态依赖链体检（首页/统计页同样不许白下）',
   },
   {
     // 2026-12-09 真机：首页「宝宝成长曲线」整段消失，接口仍是 code:0 ——
@@ -307,14 +309,14 @@ const RULES = [
     // 2026-12-10：改模板必跑 verify_render 之外，还要跑 weekText 纯函数套件 ——
     // F7 那轮「闸门全绿、装完才发现首页丢单位」，说明模板级渲染检查管不到单位这类文案口径。
     match: /^(frontend\/src\/(views|components|layouts)\/.*\.vue|tools\/verify\/verify_week_text\.js)$/i,
-    suites: ['verify_render', 'verify_week_text'],
-    why: '15 页渲染 + week_range 单位口径：改模板必跑',
+    suites: ['verify_render', 'verify_week_text', 'verify_stable_list_keys'],
+    why: '15 页渲染 + week_range 单位口径 + 可增删列表的 key 稳定性（下标当 key 会让 DOM 复用串行）：改模板必跑',
   },
   {
     id: 'theme',
     match: /(variables\.css|global\.css|App\.vue|theme|token)/i,
-    suites: ['probe_theme_tokens', 'verify_dark_mode'],
-    why: '幽灵令牌 / 硬写亮色 / 深色接线（退化后构建不报错、测试不红）',
+    suites: ['probe_theme_tokens', 'verify_dark_mode', 'verify_naive_theme'],
+    why: '幽灵令牌 / 硬写亮色 / 深色接线 / naive-ui 按需主题不漏组件不漏 peer（退化后构建不报错、测试不红）',
   },
   {
     id: 'version',
@@ -461,9 +463,9 @@ const RULES = [
     match: /^tools\/verify\//i,
     // 改护栏自己，最容易写出「检查恒绿」的脚本 —— 让护栏自己被查一遍。
     // R4 的增量部分由 pre-commit 带 --staged 跑（全量模式下它显式跳过并计数）。
-    suites: ['verify_harness_discipline'],
+    suites: ['verify_harness_discipline', 'verify_inflight_baseline'],
     manual: ['node tools/verify/gate.js --self'],
-    why: '验证脚本自身改动：护栏纪律 + 语法检查 + 两套快检（改了套件逻辑另跑全量）',
+    why: '验证脚本自身改动：护栏纪律 + 语法检查 + 两套快检 + 在途基线纪律（改了套件逻辑另跑全量）',
   },
 ];
 

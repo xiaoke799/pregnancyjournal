@@ -208,11 +208,16 @@
         <!-- 饮食（三餐+加餐列表） -->
         <template v-if="selectedType === 'diet'">
           <div class="diet-meals-list">
-            <div v-for="(meal, idx) in formData.dietMeals" :key="idx" class="diet-meal-item">
+            <!-- ⚠️ key 用稳定 id，不能用下标 idx：
+                 这个列表**会在中间删除**（removeDietMeal），用下标当 key 时 Vue 会
+                 复用被删项的 DOM，n-input / n-select 的内部状态（焦点、光标、
+                 下拉是否展开）会串到隔壁那一餐 —— 表现是"删了一餐，另一餐的内容跳过来"。
+                 addDietMeal/removeDietMeal 里与 mealKeys 成对增删。 -->
+            <div v-for="(meal, idx) in formData.dietMeals" :key="mealKeys.keyList[idx]" class="diet-meal-item">
               <div class="diet-meal-row">
                 <n-select v-model:value="meal.type" :options="dietMealOptions" size="small" style="width: 90px" />
                 <n-input v-model:value="meal.content" type="textarea" placeholder="记录吃了什么..." :rows="2" style="flex: 1" />
-                <n-button v-if="formData.dietMeals.length > 1" quaternary circle type="error" size="small" @click="removeDietMeal(idx)" style="margin-left: 4px; flex-shrink: 0">×</n-button>
+                <n-button v-if="formData.dietMeals.length > 1" quaternary circle type="error" size="small" @click="removeDietMeal(idx)" :aria-label="`删除${meal.type || '这一餐'}`" style="margin-left: 4px; flex-shrink: 0">×</n-button>
               </div>
             </div>
             <n-button dashed block @click="addDietMeal" style="margin-top: 8px">+ 添加一餐</n-button>
@@ -518,6 +523,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, onBeforeUnmount, nextTick } from 'vue'
+import { useStableKeys } from '@/composables/useStableKeys'
 import {
   NModal, NButton, NButtonGroup, NInput, NInputNumber, NDatePicker, NTimePicker,
   NRadioGroup, NRadioButton, NSelect, useMessage,
@@ -629,10 +635,12 @@ function addDietMeal() {
     if (!used.includes(opt.value)) { next = opt.value; break }
   }
   formData.value.dietMeals.push({ type: next, content: '' })
+  mealKeys.push()
 }
 
 function removeDietMeal(idx: number) {
   formData.value.dietMeals.splice(idx, 1)
+  mealKeys.removeAt(idx)
 }
 
 function toggleSupplement(s: string) {
@@ -640,6 +648,13 @@ function toggleSupplement(s: string) {
   if (idx >= 0) formData.value.supplementItems.splice(idx, 1)
   else formData.value.supplementItems.push(s)
 }
+
+/**
+ * 三餐列表的稳定 key。
+ * 这个列表会在**中间删除**（removeDietMeal），用下标当 :key 时 Vue 会复用
+ * 被删项的 DOM，n-input / n-select 的内部状态（焦点、光标、下拉展开态）会串行。
+ */
+const mealKeys = useStableKeys(0)
 
 const formData = ref({
   // 同为 n-date-picker 的 formatted-value，无值必须 null（打开时 watch 一定会赋上有效日期）
@@ -839,10 +854,16 @@ watch(() => props.show, (val) => {
           if (r.diet_note) {
             try {
               const parsed = JSON.parse(r.diet_note)
-              if (Array.isArray(parsed)) { formData.value.dietMeals = parsed }
-              else { formData.value.dietMeals = [{ type: '早餐', content: String(r.diet_note) }] }
+              if (Array.isArray(parsed)) {
+                formData.value.dietMeals = parsed
+                mealKeys.reset(parsed.length)
+              } else {
+                formData.value.dietMeals = [{ type: '早餐', content: String(r.diet_note) }]
+                mealKeys.reset(1)
+              }
             } catch {
               formData.value.dietMeals = [{ type: '早餐', content: r.diet_note }]
+              mealKeys.reset(1)
             }
           } else if (!formData.value.dietMeals.length) {
             addDietMeal()

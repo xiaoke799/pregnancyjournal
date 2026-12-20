@@ -34,7 +34,11 @@
 
     <!-- 折线图 -->
     <div class="chart-wrap" ref="chartWrapRef" :class="{ 'has-zoom': showZoom }">
-      <v-chart v-if="chartOption" :option="chartOption" autoresize class="echart" />
+      <!-- ⚠️ 走 ChartContainer 而不是 <v-chart>：
+           静态 import 会让 ECharts（505 KB raw / 170 KB gzip）进统计页的**首屏依赖链**，
+           而统计页有十几张 MetricCard —— 用户滚到第 3 张时，第 10 张的图也已经建好了（纯浪费）。
+           ChartContainer 让每张图各自「进入视口才下载 + 才建图」。 -->
+      <ChartContainer v-if="chartOption" :option="chartOption" :dark="appStore.effectiveDark" class="echart" />
       <div v-else class="no-data">数据不足，无法绘制图表</div>
     </div>
 
@@ -74,23 +78,12 @@ import { ref, computed } from 'vue'
 import { useAppStore } from '@/stores/app'
 import { chartPalette } from '@/utils/chart-theme'
 import { judgeValue, type RefRange } from '@/utils/metric-ranges'
-import VChart from 'vue-echarts'
-import { use } from 'echarts/core'
-import { CanvasRenderer } from 'echarts/renderers'
-import { LineChart } from 'echarts/charts'
-import {
-  TitleComponent, TooltipComponent, GridComponent,
-  LegendComponent, DataZoomComponent,
-  // ⚠️ markLine / markArea / markPoint 是**独立组件**，不注册就静默不画
-  //    （不报错、控制台也没提示，只会看着"代码写了但图上是空的"）。
-  MarkLineComponent, MarkAreaComponent, MarkPointComponent,
-} from 'echarts/components'
-
-use([
-  CanvasRenderer, LineChart, TitleComponent, TooltipComponent, GridComponent,
-  LegendComponent, DataZoomComponent,
-  MarkLineComponent, MarkAreaComponent, MarkPointComponent,
-])
+// ⚠️ 这里**不许**再 import 'vue-echarts' / 'echarts/*'：
+//    静态 import 会把 ECharts + zrender（505 KB raw / 170 KB gzip）拉进统计页首屏，
+//    而且会让每一张 MetricCard 一挂载就立刻建图（用户没滚到的图也建）。
+//    统一走 ChartContainer：动态 import + 进入视口才渲染。
+//    `use([...])` 注册也在 ChartContainer 内部做（注册语句本身要 import echarts/core）。
+import ChartContainer from '@/components/common/ChartContainer.vue'
 
 // 图表是 canvas 渲染，**不吃 CSS 变量**：轴/刻度/提示框的颜色必须显式按主题取，
 // 否则深色模式下是「深字压深底」直接看不见。改成 computed，主题一变图表自动重算重绘。

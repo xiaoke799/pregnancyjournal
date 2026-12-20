@@ -76,7 +76,7 @@
             class="add-cat-input"
             @keyup.enter="addCustomItem(cl)"
           />
-          <button class="add-btn" @click="addCustomItem(cl)" :disabled="!newItemNames[cl.id]?.trim()">+</button>
+          <button class="add-btn" aria-label="添加条目" @click="addCustomItem(cl)" :disabled="!newItemNames[cl.id]?.trim()">+</button>
         </div>
 
         <template v-if="Object.keys(groupedItems(cl.id)).length > 0">
@@ -106,6 +106,7 @@
                 <button
                   v-if="item.is_custom === 1"
                   class="delete-custom-btn"
+                  :aria-label="`删除条目 ${item.name}`"
                   @click.prevent="deleteItem(item)"
                 ><AppIcon name="close" :size="12" /></button>
               </label>
@@ -145,7 +146,7 @@
             placeholder="搜索物品..."
             class="search-input"
           />
-          <button v-if="getChecklistFilter(cl.id).search" class="clear-search" @click="getChecklistFilter(cl.id).search = ''"><AppIcon name="close" :size="12" /></button>
+          <button v-if="getChecklistFilter(cl.id).search" class="clear-search" aria-label="清除搜索" @click="getChecklistFilter(cl.id).search = ''"><AppIcon name="close" :size="12" /></button>
         </div>
 
       </div>

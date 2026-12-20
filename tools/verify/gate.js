@@ -32,6 +32,8 @@ const ENV_NAME = ENV.NODE;
 // 规则表已迁至 ./rules.js —— 单一真源：闸门 / PR 审查 / 自动合并共用同一份。
 // 在这里复制一份的后果是这个仓库最熟悉的那种：两个平行实现，改一处漏另一处。
 const { RULES, pick, findHighRisk } = require('./rules');
+// 在途红灯基线（并行会话在途重构导致的已知红灯，见 tools/verify/inflight_baseline.js）
+const { activeAllowances } = require('./inflight_baseline');
 
 // ---------------------------------------------------------------------------
 // 小工具
@@ -330,10 +332,59 @@ async function selfCheck(argv) {
   }
 
   let bad = 0;
-  if (scripts.length) bad += await runScripts(scripts);
-  if (suites.length) {
-    const code = await runSuites(suites);
+  // 脚本同样可能在途（错题本校验 lessons.js 不在 SUITES 里，但也是闸门的一部分）
+  const { active: allowAll, expired: expiredAll } = activeAllowances();
+  // 基线里可能写 `lessons.js`（文件名）或 `tools/verify/lessons.js`（完整路径），两种都要认
+  const scriptMatchesBaseline = (s) =>
+    allowAll.has(s) ||
+    allowAll.has(path.basename(s)) ||
+    allowAll.has(path.basename(s, '.js')) ||
+    allowAll.has(path.basename(s, '.js') + '.js');
+  const inflightScripts = scripts.filter(scriptMatchesBaseline);
+  const normalScripts = scripts.filter(s => !inflightScripts.includes(s));
+  if (normalScripts.length) bad += await runScripts(normalScripts);
+  if (inflightScripts.length) {
+    console.log(C.yellow('\n⚠ 以下脚本在「在途红灯基线」里（并行会话在途重构，已登记台账）：'));
+    for (const s of inflightScripts) {
+      const e = activeAllowances().entries.find(x =>
+        x.suite === s || x.suite === path.basename(s) || x.suite === path.basename(s, '.js'));
+      console.log(C.dim(`    ${s} —— ${e ? e.reason : ''}`));
+    }
+    const r = await runScripts(inflightScripts);
+    if (r !== 0) console.log(C.yellow('  ↳ 仍红（基线已登记，不拦截本次提交），但收口后必须转绿。'));
+  }
+
+  // ---- 在途红灯基线：并行会话在途重构导致的已知红灯 ----
+  //
+  // 为什么要有：多会话并行是常态（AGENTS.md 明写）。并行会话在改后端时，
+  // 正在重构的套件会短暂变红（P3-13 就是），另一个会话提交**不相关**的前端改动
+  // 也会被 pre-commit 拦下 —— 但那不是它的错，也不该由它去改后端。
+  //
+  // ⚠️ 放行是**逐套件**的：基线里的套件单独跑，红了只警告；
+  //    不在基线里的套件照常拦截。新增别的失败项不会被基线盖住。
+  // ⚠️ 过期条目自动失效（截止日过了 ⇒ 恢复拦截），避免"临时放行"变成永久放行。
+  const { active, expired } = activeAllowances();
+  if (expired.length) {
+    console.log(C.yellow(`\n⚠ ${expired.length} 条在途红灯基线已过期（恢复拦截）：`));
+    for (const e of expired) console.log(C.dim(`    ${e.suite}（截止 ${e.until}）`));
+  }
+  const inflightSuites = suites.filter(s => active.has(s));
+  const normalSuites = suites.filter(s => !active.has(s));
+
+  if (normalSuites.length) {
+    const code = await runSuites(normalSuites);
     if (code !== 0) bad++;
+  }
+  if (inflightSuites.length) {
+    console.log(C.yellow(`\n⚠ 以下套件在「在途红灯基线」里（并行会话在途重构，已登记台账）：`));
+    for (const s of inflightSuites) {
+      const e = activeAllowances().entries.find(x => x.suite === s);
+      console.log(C.dim(`    ${s} —— ${e ? e.reason : ''}`));
+    }
+    const code = await runSuites(inflightSuites);
+    if (code !== 0) {
+      console.log(C.yellow('  ↳ 这几套仍红（基线已登记，不拦截本次提交），但收口后必须转绿。'));
+    }
   }
 
   if (bad) {

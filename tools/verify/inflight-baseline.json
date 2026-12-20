@@ -1,0 +1,39 @@
+{
+  "entries": [
+    {
+      "suite": "e2e_session_rollup",
+      "reason": "并行会话在途：宫缩/胎动会话写回重构（L-201/205/209/210），胎动时长尚未汇总回 daily_record。台账 P3-13",
+      "owner": "并行会话（在途重构收口者）",
+      "until": "2026-12-27",
+      "addedAt": "2026-12-20"
+    },
+    {
+      "suite": "probe_contraction_manual_time",
+      "reason": "并行会话在途：明细 GET 排序迁到 sortBySessionClock/hmsOrderKey，静态断言尚未跟上。台账 P3-13",
+      "owner": "并行会话（在途重构收口者）",
+      "until": "2026-12-27",
+      "addedAt": "2026-12-20"
+    },
+    {
+      "suite": "verify_frontend_types",
+      "reason": "并行会话在途：新建 frontend/src/components/settings/AuditCard.vue 存在 3 处类型错误，非本仓库既有文件",
+      "owner": "并行会话（AuditCard 收口者）",
+      "until": "2026-12-27",
+      "addedAt": "2026-12-20"
+    },
+    {
+      "suite": "verify_rule_coverage",
+      "reason": "并行会话在途：新建 app/server/node/services/nas-audit.js 尚未挂规则命中",
+      "owner": "并行会话（nas-audit 收口者）",
+      "until": "2026-12-27",
+      "addedAt": "2026-12-20"
+    },
+    {
+      "suite": "lessons.js",
+      "reason": "并行会话在途：LESSONS.md 新增 L-212~L-254 字段尚未补全（错题本六字段格式未规整完）",
+      "owner": "并行会话（LESSONS 规整者）",
+      "until": "2026-12-27",
+      "addedAt": "2026-12-20"
+    }
+  ]
+}

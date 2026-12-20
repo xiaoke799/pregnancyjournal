@@ -111,6 +111,7 @@
               size="tiny"
               quaternary
               type="error"
+              :aria-label="`删除产检 ${item.name || ''}`"
               @click="deleteCustom(item.id)"
             ><AppIcon name="trash" :size="16" /></n-button>
           </div>
@@ -280,16 +281,20 @@
           <div class="custom-items-editor">
             <!-- 已选子项列表 -->
             <div v-if="customForm.items.length" class="custom-items-list">
-              <div v-for="(item, idx) in customForm.items" :key="idx" class="custom-item-row">
+              <!-- ⚠️ key 用稳定 id，不能用下标 idx：
+                   子项列表**会在中间删除**，用下标当 key 时 Vue 会复用被删项的 DOM，
+                   n-input 的焦点/光标会串到隔壁那行（"删了一行，另一行的字跳过来"）。
+                   删除走 removeCustomItem()，与 customItemKeys 成对删 key。 -->
+              <div v-for="(item, idx) in customForm.items" :key="customItemKeys.keyList[idx]" class="custom-item-row">
                 <n-input v-model:value="customForm.items[idx]" placeholder="如：B超、血常规" size="small" style="flex:1" />
-                <span class="custom-item-del" @click="customForm.items.splice(idx, 1)"><AppIcon name="close" :size="14" /></span>
+                <span class="custom-item-del" role="button" tabindex="0" :aria-label="`删除子项 ${item || idx + 1}`" @click="removeCustomItem(idx)" @keyup.enter="removeCustomItem(idx)"><AppIcon name="close" :size="14" /></span>
               </div>
             </div>
             <div v-else class="no-items-hint">暂未添加子项</div>
             <n-button size="small" dashed type="primary" block style="margin-top:8px" @click="showPresetPicker = true">
               + 从常用项目中选择
             </n-button>
-            <n-button size="tiny" quaternary type="primary" style="margin-top:6px" @click="customForm.items.push('')">+ 手动输入子项</n-button>
+            <n-button size="tiny" quaternary type="primary" style="margin-top:6px" @click="addCustomItem()">+ 手动输入子项</n-button>
             <div class="custom-items-hint">添加后每个子项可独立上传分类报告</div>
           </div>
         </n-form-item>
@@ -405,6 +410,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
+import { useStableKeys } from '@/composables/useStableKeys'
 import { NTag, NButton, NModal, NForm, NFormItem, NInput, useMessage, useDialog } from 'naive-ui'
 import { usePregnancyStore } from '@/stores/pregnancy'
 import { markCheckupCompleted, unmarkCheckupCompleted, getCheckupSchedule } from '@/api/checkup-schedule'
@@ -469,6 +475,22 @@ let dataSeq = 0
 const currentEl = ref<HTMLElement | null>(null)
 const showAddDialog = ref(false)
 const customForm = ref({ name: '', items: [] as string[], checkup_date: '', notes: '' })
+
+/**
+ * 子项列表的稳定 key。
+ * 列表会在中间删除，用下标当 :key 会让 Vue 复用被删项的 DOM（n-input 焦点串行）。
+ */
+const customItemKeys = useStableKeys(0)
+
+function addCustomItem() {
+  customForm.value.items.push('')
+  customItemKeys.push()
+}
+
+function removeCustomItem(idx: number) {
+  customForm.value.items.splice(idx, 1)
+  customItemKeys.removeAt(idx)
+}
 const savingCustom = ref(false)
 const exportingKeepsake = ref(false)
 const exportingOriginals = ref(false)
@@ -1058,8 +1080,10 @@ function togglePresetItem(item: string) {
   const idx = customForm.value.items.indexOf(item)
   if (idx >= 0) {
     customForm.value.items.splice(idx, 1)
+    customItemKeys.removeAt(idx)
   } else {
     customForm.value.items.push(item)
+    customItemKeys.push()
   }
 }
 
@@ -1079,6 +1103,7 @@ async function handleAddCustom() {
     })
     message.success('添加成功'); showAddDialog.value = false
     customForm.value = { name: '', items: [], checkup_date: '', notes: '' }
+    customItemKeys.reset(0)
     await loadAll()
   } catch (e: any) {
     console.error('[handleAddCustom] error:', e)

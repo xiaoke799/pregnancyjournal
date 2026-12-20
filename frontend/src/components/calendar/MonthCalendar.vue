@@ -1,9 +1,10 @@
 <template>
   <div class="month-calendar">
     <div class="calendar-header">
-      <button class="nav-btn" @click="$emit('prev')">◀</button>
+      <!-- 纯符号按钮：读屏软件读不出「◀」是什么意思，必须给 aria-label -->
+      <button class="nav-btn" aria-label="上个月" @click="$emit('prev')">◀</button>
       <span class="month-title">{{ monthTitle }}</span>
-      <button class="nav-btn" @click="$emit('next')">▶</button>
+      <button class="nav-btn" aria-label="下个月" @click="$emit('next')">▶</button>
     </div>
     <div class="weekday-row">
       <span v-for="d in weekdays" :key="d" class="weekday">{{ d }}</span>

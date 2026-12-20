@@ -50,10 +50,17 @@ import {
   NButton,
   zhCN,
   dateZhCN,
-  darkTheme,
-  lightTheme,
   type GlobalThemeOverrides,
 } from 'naive-ui'
+// ⚠️ 这里**不能**再从 'naive-ui' 引入 darkTheme / lightTheme：
+//    官方主题是一个含**全部 89 个组件**的单一对象，tree-shaking 拆不开，
+//    于是 Calendar / Carousel / Tree / Mention / Upload …… 这些本项目一个都没用的
+//    组件主题也全被下载（实测入口 chunk 里 naive-ui 主题占 239 KB 源码）。
+//    改成按需组装：清单由 `tools/build/gen_naive_theme.js` 从「项目真实用到的组件
+//    + peers 闭包」推导，漏一个组件会让它在深色模式下**静默回退成亮色**
+//    （naive-ui 找不到 theme 就用组件自带默认主题，不报错、控制台无提示）。
+import { lightTheme } from '@/styles/naive-theme-light'
+import { darkTheme } from '@/styles/naive-theme-dark'
 
 // ============ 数据安全横幅 ============
 // 为什么必须有：后端在落盘失败时仍会回「保存成功」（数据在内存里、接口没失败），

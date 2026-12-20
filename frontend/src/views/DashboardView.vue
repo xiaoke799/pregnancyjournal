@@ -260,7 +260,13 @@
         <span class="dev-chip" v-if="development.length_cm">{{ development.length_cm }}cm（{{ development.length_label }}）</span>
       </div>
       <div class="chart-wrap">
-        <v-chart :option="growthChartOption" :autoresize="true" style="height: 260px" />
+        <!-- ⚠️ 必须走 ChartContainer，不能直接用 <v-chart>：
+             ECharts + zrender 实测 505 KB raw / 170 KB gzip，是本项目最大的单个依赖。
+             直接 import 会让它进**首屏静态依赖链** —— 用户打开应用得先下完 170 KB 才看到第一屏，
+             而成长曲线在很多孕期阶段根本不存在（产后直接隐藏），等于白下。
+             ChartContainer 用动态 import + IntersectionObserver 把它挡在首屏之外：
+             图没滚到 / 数据为空 ⇒ 永远不下载、不建图。 -->
+        <ChartContainer :option="growthChartOption" height="260px" :dark="appStore.effectiveDark" />
       </div>
     </div>
 
@@ -387,14 +393,16 @@ import { judgeFetalMovement, judgeContraction, LEVEL_TOKEN } from '@/utils/clini
 import dayjs from 'dayjs'
 import DoseTodayCard from '@/components/dose/DoseTodayCard.vue'
 import QuickLogDialog from '@/components/record/QuickLogDialog.vue'
-import VChart from 'vue-echarts'
-import { use } from 'echarts/core'
-import { LineChart } from 'echarts/charts'
-import { GridComponent, TooltipComponent, LegendComponent, MarkLineComponent } from 'echarts/components'
-import { CanvasRenderer } from 'echarts/renderers'
+// ⚠️ 这里**不许**再 import 'vue-echarts' / 'echarts/*'：
+//    任何静态 import 都会把 ECharts + zrender（505 KB raw / 170 KB gzip）拉进
+//    **首屏静态依赖链** —— 用户打开应用必须先下完这 170 KB 才看到第一屏，
+//    而成长曲线在产后根本不存在（整块被 v-if 隐藏），等于每台设备白下一份。
+//    图表统一走 `@/components/common/ChartContainer.vue`：动态 import + 进入视口才渲染。
+import ChartContainer from '@/components/common/ChartContainer.vue'
 import AppIcon from '@/components/common/AppIcon.vue'
 
-use([LineChart, GridComponent, TooltipComponent, LegendComponent, MarkLineComponent, CanvasRenderer])
+// ECharts 的 `use([...])` 注册也一并搬进了 ChartContainer ——
+// 这里再调一次等于把 echarts 又静态引进来（注册语句本身就要 import echarts/core）。
 const pregnancyStore = usePregnancyStore()
 const appStore = useAppStore()
 const message = useMessage()
