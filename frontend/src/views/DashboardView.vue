@@ -1254,6 +1254,16 @@ watch(() => pregnancyStore.currentPregnancy?.id, (pid) => { if (pid) loadDashboa
   background: linear-gradient(135deg, #97e3a8 0%, #5bbe70 100%);
   box-shadow: 0 12px 32px rgba(91, 190, 112, 0.3);
 }
+/* 🔴 unknown 必须有配色（2026-12-20 修）：
+   `stageKey` 的取值里有 'unknown'（没有孕期档案 / 预产期无效），
+   但此前**没有 .stage-unknown 规则** ⇒ 卡片拿不到背景渐变，
+   只剩 `.countdown-card { color: white }` 的白字落在页面浅色底上
+   ⇒ 「孕周孕产 / 0 天 / ~周~」整块几乎看不见（真机截图确认）。
+   这里给一个中性偏冷、但**对白字对比度足够**的渐变（与"待设置"的中性语义相符）。 */
+.countdown-card.stage-unknown {
+  background: linear-gradient(135deg, #b8a7d4 0%, #8b7cb0 100%);
+  box-shadow: 0 12px 32px rgba(139, 124, 176, 0.3);
+}
 .countdown-top { margin-bottom: 10px; }
 .countdown-label {
   font-size: 12.5px;

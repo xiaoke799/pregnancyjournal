@@ -390,8 +390,17 @@ function killTree(pid) {
   check('失败时把原因写进状态（不是只 catch 不管）',
     /recordsError\.value = /.test(recordViewSrc));
   check('[反例] 取数不再静默吞异常', !/catch \{ \/\* ignore errors silently \*\/ \}/.test(recordViewSrc));
+  // ⚠️ 判据从 `v-if="recordsError"` 放宽成 `v-(else-)?if="recordsError"`：
+  //   2026-12-20 记录页的失败态改用共享组件 StateBlock，
+  //   模板结构从 `v-if` 变成了 `v-else-if`（与「加载中」态互斥）。
+  //   ⚠️ **判据强度不许降低**：这里仍然要求
+  //     ① 模板里有以 recordsError 为条件的分支；
+  //     ② 该分支里有绑定 fetchRecords 的「重试」按钮。
+  //   只放宽的是「条件指令是 v-if 还是 v-else-if」这个**形式**，
+  //   语义（失败时必须有可见提示 + 能重试）一点没松。
   check('失败在页面上有一条可见提示 + 重试按钮',
-    /v-if="recordsError"/.test(recordViewSrc) && /@click="fetchRecords">重试</.test(recordViewSrc));
+    /v-(?:else-)?if="recordsError"/.test(recordViewSrc) &&
+    /@click="fetchRecords"[^>]*>\s*重试/.test(recordViewSrc));
   check('后端拒绝（code!==0）也算失败，不装作空列表',
     /else \{\s*\n\s*\/\/[^\n]*\n\s*recordsError\.value = res\.message/.test(recordViewSrc));
 

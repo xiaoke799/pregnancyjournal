@@ -62,35 +62,53 @@
          要等照片全部回来才突然冒出来。 -->
     <!-- 加载失败 ≠ 空相册（L-058：接口挂了却显示「上传第一张照片」，会被当成数据丢了）。
          单独一态 + 重试按钮，别让用户以为照片没了。 -->
-    <div v-if="loading && allPhotos.length === 0" class="empty-state">
-      <div class="empty-icon"><AppIcon name="camera" :size="48" /></div>
-      <div class="empty-text">正在加载照片…</div>
-    </div>
+    <!-- 四态统一走 StateBlock（加载 / 加载失败 / 真的一张都没有 / 被筛掉了）。
+         ⚠️ 四者**互斥且都必要**：把「没加载出来」显示成「没数据」，
+         用户会以为照片丢了（L-058 就是这么踩的）；把「被筛掉了」显示成
+         「相册是空的」同理（真机反馈过）。 -->
+    <StateBlock
+      v-if="loading && allPhotos.length === 0"
+      state="loading"
+      text="正在加载照片…"
+    />
 
-    <div v-else-if="loadFailed && allPhotos.length === 0" class="empty-state">
-      <div class="empty-icon"><AppIcon name="image" :size="48" /></div>
-      <div class="empty-text">照片没能加载出来</div>
-      <div class="empty-hint">网络或服务暂时不可用 —— 这不代表相册是空的</div>
-      <n-button style="margin-top: 16px;" @click="loadPhotos">重新加载</n-button>
-    </div>
+    <StateBlock
+      v-else-if="loadFailed && allPhotos.length === 0"
+      state="error"
+      icon="image"
+      text="照片没能加载出来"
+      hint="网络或服务暂时不可用 —— 这不代表相册是空的"
+    >
+      <template #action>
+        <n-button @click="loadPhotos">重新加载</n-button>
+      </template>
+    </StateBlock>
 
     <!-- 空相册 -->
-    <div v-else-if="allPhotos.length === 0 && !loading" class="empty-state">
-      <div class="empty-icon"><AppIcon name="camera" :size="48" /></div>
-      <div class="empty-text">记录你珍贵的孕期时光</div>
-      <n-button type="primary" @click="showUploadDialog = true">上传第一张照片</n-button>
-      <div class="empty-hint">支持 JPG、PNG、WebP、GIF、BMP、HEIC/HEIF 与常见视频格式</div>
-    </div>
+    <StateBlock
+      v-else-if="allPhotos.length === 0 && !loading"
+      state="empty"
+      icon="camera"
+      text="记录你珍贵的孕期时光"
+      hint="支持 JPG、PNG、WebP、GIF、BMP、HEIC/HEIF 与常见视频格式"
+    >
+      <template #action>
+        <n-button type="primary" @click="showUploadDialog = true">上传第一张照片</n-button>
+      </template>
+    </StateBlock>
 
-    <!-- 「筛掉了」不等于「一张都没有」。
-         以前这两件事共用一个空态：相册里明明有 20 张，点「视频」分类却被告知
-         「记录你珍贵的孕期时光 / 上传第一张照片」，像是数据没了（真机反馈过）。 -->
-    <div v-else-if="filteredPhotos.length === 0" class="empty-state">
-      <div class="empty-icon"><AppIcon name="camera" :size="48" /></div>
-      <div class="empty-text">{{ filterEmptyText }}</div>
-      <n-button @click="resetFilters">查看全部</n-button>
-      <div class="empty-hint">{{ filterEmptyHint }}</div>
-    </div>
+    <!-- 「筛掉了」不等于「一张都没有」。 -->
+    <StateBlock
+      v-else-if="filteredPhotos.length === 0"
+      state="empty"
+      icon="camera"
+      :text="filterEmptyText"
+      :hint="filterEmptyHint"
+    >
+      <template #action>
+        <n-button @click="resetFilters">查看全部</n-button>
+      </template>
+    </StateBlock>
 
     <!-- 时间线视图 -->
     <div v-else class="timeline-container">
@@ -453,6 +471,7 @@ import { NButton, NModal, NForm, NFormItem, NInput, NProgress, useMessage, useDi
 import { usePregnancyStore } from '@/stores/pregnancy'
 import { photoApi } from '@/api/photo'
 import AppIcon from '@/components/common/AppIcon.vue'
+import StateBlock from '@/components/common/StateBlock.vue'
 import { usePhotoUpload } from '@/composables/usePhotoUpload'
 import dayjs from 'dayjs'
 import { parseServerTime } from '@/utils/format'
@@ -1406,33 +1425,8 @@ onUnmounted(() => {
   color: white;
 }
 
-/* 空状态 */
-.empty-state {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 60px 20px;
-  text-align: center;
-}
-
-.empty-hint {
-  margin-top: 12px;
-  font-size: 12px;
-  color: #94a3b8;
-}
-
-.empty-icon {
-  font-size: 64px;
-  margin-bottom: 16px;
-  opacity: 0.5;
-}
-
-.empty-text {
-  font-size: 16px;
-  color: var(--text-secondary, #64748b);
-  margin-bottom: 24px;
-}
+/* 空状态已统一到 components/common/StateBlock.vue（原先此处一份，
+   ChecklistView / CheckupScheduleView 又各有一份 ⇒ 三处样式与文案风格不一致）。 */
 
 /* 时间线容器 */
 .timeline-container {
@@ -1961,8 +1955,7 @@ onUnmounted(() => {
   .card-date { font-size: 12px; }
   .card-actions { margin-top: 6px; }
   .card-action-btn { padding: 4px 10px; }
-  /* 空状态与提示：长英文词组（HEIC/HEIF 等）不允许撑破窄屏 */
-  .empty-hint { padding: 0 12px; overflow-wrap: anywhere; }
+  /* 空状态与提示的窄屏保护已随 StateBlock 一起搬走（长英文词组 HEIC/HEIF 不撑破窄屏）。 */
   /* 预览：手机上把图放矮一点，留出可点区域又不挡画面 */
   .preview-media { max-height: 58vh; }
   .preview-info { padding: 10px; }

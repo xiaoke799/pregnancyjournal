@@ -152,16 +152,21 @@
       </div>
     </div>
 
-    <!-- 三态：加载中 / 真的没有 / 有清单。加载期间原本落到空分支，页面下方一片空白 -->
-    <div v-if="loading && checklists.length === 0" class="empty-state">
-      <div class="empty-icon">📋</div>
-      <div class="empty-text">正在加载…</div>
-    </div>
+    <!-- 三态：加载中 / 真的没有 / 有清单。加载期间原本落到空分支，页面下方一片空白。
+         统一走 StateBlock（原先此处用 emoji 📋 做图标 ——
+         安卓 WebView 强制反色时彩色 emoji 会变形，改成线性 SVG 图标）。 -->
+    <StateBlock
+      v-if="loading && checklists.length === 0"
+      state="loading"
+      text="正在加载…"
+    />
     <!-- 空状态 -->
-    <div v-else-if="checklists.length === 0" class="empty-state">
-      <div class="empty-icon">📋</div>
-      <div class="empty-text">暂无清单数据</div>
-    </div>
+    <StateBlock
+      v-else-if="checklists.length === 0"
+      state="empty"
+      icon="inbox"
+      text="暂无清单数据"
+    />
   </div>
 </template>
 
@@ -171,6 +176,7 @@ import { NButton, NTag, useMessage } from 'naive-ui'
 import { usePregnancyStore } from '@/stores/pregnancy'
 import { checklistApi } from '@/api/checklist'
 import AppIcon from '@/components/common/AppIcon.vue'
+import StateBlock from '@/components/common/StateBlock.vue'
 
 const pregnancyStore = usePregnancyStore()
 const message = useMessage()
@@ -605,9 +611,7 @@ watch(() => pregnancyStore.currentPregnancy?.id, (pid) => {
 .card-header:hover .quick-add-btn { opacity: 1; }
 
 /* 空状态 */
-.empty-state { text-align: center; padding: 60px 20px; }
-.empty-icon { font-size: 56px; opacity: .4; margin-bottom: 12px; }
-.empty-text { font-size: 16px; color: #94a3b8; }
+/* 空状态已统一到 components/common/StateBlock.vue */
 
 /* 刷新按钮 */
 .refresh-section { margin-bottom: 16px; }

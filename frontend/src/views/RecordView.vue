@@ -53,15 +53,38 @@
 
     <!-- ====== 4. 记录分类列表（独立滚动区域）====== -->
     <div class="list-section">
+      <!-- 三态严格分开（加载中 / 加载失败 / 真实内容）：
+           ⚠️ 加载期间原先**什么都不显示** ⇒ 页面一片空白，
+           用户分不清"还在加载"还是"这天没记录"；
+           而取数失败时下方二十多个分类照常渲染、每个都显示「+」，
+           看上去**像是这天什么都没记** —— 数据明明好好地在那儿。
+           这是 P2-12 那类"静默失败伪装成空数据"的组件级版本，必须堵住。 -->
+      <StateBlock
+        v-if="recordsLoading && !recordsError"
+        state="loading"
+        text="正在加载记录…"
+      />
       <!-- 加载失败不能显示成"这天没记录"：给出原因 + 就地重试 -->
-      <div v-if="recordsError" class="records-error">
-        <span class="records-error-text">{{ recordsError }}</span>
-        <n-button size="tiny" @click="fetchRecords">重试</n-button>
-      </div>
+      <StateBlock
+        v-else-if="recordsError"
+        state="error"
+        icon="file"
+        :text="recordsError"
+        hint="这不代表这天没有记录 —— 数据可能还在，只是这次没取到"
+      >
+        <template #action>
+          <n-button size="small" @click="fetchRecords">重试</n-button>
+        </template>
+      </StateBlock>
       <!-- 每次会话的明细（计数器 / 计时器产生的原始记录）**不在这里铺开**——
            用户反馈「上面放多了、显示不好操作」。改为点下方「胎动」「宫缩」条目
            弹出明细框（SessionDetailDialog），页面只留主要数据 -->
+      <!-- ⚠️ 加载中/失败时**不渲染**分类列表：
+           列表里每个分类在没数据时都显示「+」，加载期间渲染出来就是
+           "这天二十多项全都没记" —— 看起来像数据没了。
+           上面的 StateBlock 已经把真实状态说清楚了。 -->
       <RecordList
+        v-if="!recordsLoading && !recordsError"
         :date="selectedDate"
         :records="currentRecords"
         :plans="todayPlans"
@@ -743,6 +766,7 @@ import { scrollPageToTop } from '@/utils/scroll'
 //   「统计」页（StatsView.vue）本身是懒加载路由，静态 import 没问题 —— 别照着它改。
 const StatsPanelAsync = defineAsyncComponent(() => import('./StatsView/StatsPanel.vue'))
 import AppIcon from '@/components/common/AppIcon.vue'
+import StateBlock from '@/components/common/StateBlock.vue'
 
 const pregnancyStore = usePregnancyStore()
 const { isMobile } = useResize()
@@ -1057,10 +1081,13 @@ const previewItems = computed<PreviewItem[]>(() => {
 //    用户看到的不是"加载失败"，是"我的数据没了" —— 这正是本项目反复修的那类静默失败，
 //    只不过这次在**记录主页面**上。现在失败要说出来，并给一个就地重试。
 const recordsError = ref('')
+/** 取数中（此前没有 ⇒ 加载期间页面空白） */
+const recordsLoading = ref(false)
 
 async function fetchRecords() {
   if (!pregnancyStore.currentPregnancy?.id) return
   recordsError.value = ''
+  recordsLoading.value = true
   try {
     const res: any = await dailyRecordApi.getByDate(
       pregnancyStore.currentPregnancy.id,
@@ -1077,6 +1104,8 @@ async function fetchRecords() {
     recordsError.value = e?.response?.status
       ? `记录加载失败（HTTP ${e.response.status}）`
       : '记录没能加载出来，可能是网络或服务暂时不可用'
+  } finally {
+    recordsLoading.value = false
   }
 }
 
@@ -1659,25 +1688,9 @@ function toggleSuppItem(s: string) {
   flex-shrink: 0;
 }
 
-/* ====== 4. 列表区域：独立滚动 ====== */
-.records-error {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 4px 2px 8px;
-  padding: 8px 10px;
-  border-radius: 10px;
-  background: var(--bg-tint-danger);
-  color: var(--error-ink);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.records-error-text {
-  flex: 1;
-  min-width: 0;
-}
-
+/* ====== 4. 列表区域：独立滚动 ======
+   加载中 / 加载失败的状态块已统一到 components/common/StateBlock.vue
+   （原先此处是一条自定义的 .records-error 条，样式与其它页面不一致）。 */
 .list-section {
   flex: 1;
   min-height: 0;

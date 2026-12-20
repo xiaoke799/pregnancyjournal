@@ -265,11 +265,22 @@
       </div>
     </div>
 
-    <!-- 空状态 -->
-    <div v-if="mergedList.length === 0 && !loading" class="empty-state">
-      <div class="empty-icon">📋</div>
-      <div class="empty-text">暂无产检时间表数据</div>
-    </div>
+    <!-- 两态：加载中 / 真的没有。
+         ⚠️ 加载期间原本**什么都不渲染**（条件是 `!loading`）⇒ 页面一片空白，
+         用户分不清是「还在加载」还是「没有产检计划」。
+         图标原先是 emoji 📋 —— 安卓 WebView 强制反色时彩色 emoji 会变形，
+         统一改成线性 SVG 图标。 -->
+    <StateBlock
+      v-if="loading && mergedList.length === 0"
+      state="loading"
+      text="正在加载产检安排…"
+    />
+    <StateBlock
+      v-else-if="mergedList.length === 0"
+      state="empty"
+      icon="inbox"
+      text="暂无产检时间表数据"
+    />
 
     <!-- 添加自定义产检对话框 -->
     <n-modal v-model:show="showAddDialog" preset="card" title="添加自定义产检" style="max-width: 480px">
@@ -415,6 +426,7 @@ import { NTag, NButton, NModal, NForm, NFormItem, NInput, useMessage, useDialog 
 import { usePregnancyStore } from '@/stores/pregnancy'
 import { markCheckupCompleted, unmarkCheckupCompleted, getCheckupSchedule } from '@/api/checkup-schedule'
 import AppIcon from '@/components/common/AppIcon.vue'
+import StateBlock from '@/components/common/StateBlock.vue'
 import { checkupApi } from '@/api/checkup'
 import { exportApi } from '@/api/export'
 import { getApiBase } from '@/utils/api-base'
@@ -1787,9 +1799,7 @@ watch(() => pregnancyStore.currentPregnancy?.id, (pid) => { if (pid) loadAll() }
 /* 「取消完成」做成次要按钮：能点到，但不抢「标记完成」的视觉重量 */
 .card-footer .n-button { flex-shrink: 0; }
 
-.empty-state { display: flex; flex-direction: column; align-items: center; padding: 60px 20px; }
-.empty-icon { font-size: 64px; opacity: .5; margin-bottom: 16px; }
-.empty-text { font-size: 16px; color: var(--ck-ink-3); }
+/* 空状态已统一到 components/common/StateBlock.vue */
 
 /* NAS browser */
 .nas-browser { display: flex; flex-direction: column; height: 100%; }

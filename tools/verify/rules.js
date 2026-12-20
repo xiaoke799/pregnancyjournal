@@ -309,8 +309,8 @@ const RULES = [
     // 2026-12-10：改模板必跑 verify_render 之外，还要跑 weekText 纯函数套件 ——
     // F7 那轮「闸门全绿、装完才发现首页丢单位」，说明模板级渲染检查管不到单位这类文案口径。
     match: /^(frontend\/src\/(views|components|layouts)\/.*\.vue|tools\/verify\/verify_week_text\.js)$/i,
-    suites: ['verify_render', 'verify_week_text', 'verify_stable_list_keys'],
-    why: '15 页渲染 + week_range 单位口径 + 可增删列表的 key 稳定性（下标当 key 会让 DOM 复用串行）：改模板必跑',
+    suites: ['verify_render', 'verify_week_text', 'verify_stable_list_keys', 'verify_state_block'],
+    why: '15 页渲染 + week_range 单位口径 + 可增删列表的 key 稳定性 + 状态块接线与三态互斥（加载≠空≠失败）：改模板必跑',
   },
   {
     id: 'theme',
