@@ -28,10 +28,16 @@
  *      必须给出产前诊断（羊水穿刺）建议，且提 NIPT 的文案要点明「属筛查、不能替代诊断」
  *      （《高龄妇女妊娠前、妊娠期及分娩期管理专家共识（2019）》：高龄孕妇首选侵入性产前诊断，
  *      拒绝或禁忌者知情后可考虑 NIPT；中华医学会围产医学分会高龄孕产妇管理共识：推荐所有
- *      高龄孕妇行产前诊断，<40 岁且仅年龄为高危因素者知情同意下可考虑 NIPT）
+ *      高龄孕妇行产前诊断，<40 岁且仅年龄为高危因素者知情同意下可考虑 NIPT）；
+ *      另核孕中晚期增重速率口径：preparation 提体重且有「每周增重」的条目必须按孕前 BMI 分 4 档
+ *      给参考范围并注明「单胎」、不得用「每周增重不超过 0.5kg」一把尺子
+ *      （WS/T 801—2022《妊娠期妇女体重增长推荐值标准》，单胎自然妊娠，孕中晚期每周增重：
+ *      低体重 BMI<18.5 为 0.37~0.56kg、正常 18.5≤BMI<24.0 为 0.26~0.48kg、
+ *      超重 24.0≤BMI<28.0 为 0.22~0.37kg、肥胖 BMI≥28.0 为 0.15~0.30kg）
  *   R  反例：把 22-26周 塞回 cs_004、把 cs_009 周窗退回 34-36、把 OGTT 写回「可少量活动」、
  *      把 cs_011 写回「40+1周…催产方案」、把 cs_003 写回「无创DNA-PLUS(≥35岁首选)」/
- *      「高龄孕妇(≥35岁)建议直接选择无创DNA-PLUS或羊水穿刺」、删一条、
+ *      「高龄孕妇(≥35岁)建议直接选择无创DNA-PLUS或羊水穿刺」、把 cs_006 写回
+ *      「每周增重不超过0.5kg为宜」/删掉「单胎」/删掉肥胖档/删掉增重参考整行、删一条、
  *      week_range 与 week_start 错位、items 为空、周窗倒序 —— 坏数据都必须判红；
  *      另有「规则表 / 运行器确实挂了本套件」「cs_003 子项改名已登记别名」的接线断言
  */
@@ -209,6 +215,46 @@ function audit(data) {
       const clarifies = amaLines.some(p => NIPT_RX.test(p[1]) && /筛查/.test(p[1]) && /诊断/.test(p[1]));
       if (!clarifies) errors.push(tag + ' 提及高龄与无创的文案缺少「NIPT 属筛查、不能替代诊断」说明');
     }
+    // 孕中晚期增重速率口径：WS/T 801—2022《妊娠期妇女体重增长推荐值标准》（2022-07-28 发布、
+    // 2022-10-01 实施；适用于我国妇女单胎自然妊娠）按孕前 BMI 分层给出孕中晚期每周体重增长
+    // 推荐值（范围）：
+    //   低体重 BMI<18.5          → 0.46（0.37~0.56）kg/周
+    //   正常 18.5≤BMI<24.0       → 0.37（0.26~0.48）kg/周
+    //   超重 24.0≤BMI<28.0       → 0.30（0.22~0.37）kg/周
+    //   肥胖 BMI≥28.0            → 0.22（0.15~0.30）kg/周
+    // 2026-12-21：cs_006 preparation[2] 原写「记录近期体重变化（每周增重不超过0.5kg为宜）」——
+    // 一把尺子套所有孕妇：超重上限 0.37 / 肥胖上限 0.30 被放水，低体重上限 0.56 被压紧，
+    // 且没说明该标准只适用于单胎（双胎另有推荐，不套此表）。
+    if (Array.isArray(e.preparation)) {
+      const prepPairs = [];
+      e.preparation.forEach((t, k) => { if (typeof t === 'string') prepPairs.push([k, t]); });
+      const weightPreps = prepPairs.filter(p => /体重/.test(p[1]));
+      const gainPreps = prepPairs.filter(p => /每周(?:体重)?(?:增重|增长)|增重速率|增重速度/.test(p[1]));
+      if (weightPreps.length && !gainPreps.length) {
+        errors.push(tag + ' preparation 提到体重却缺少按孕前 BMI 分层的孕中晚期每周增重参考（WS/T 801—2022）');
+      }
+      if (gainPreps.length) {
+        for (const [k, t] of gainPreps) {
+          if (/不超过\s*0?\.5\s*(?:kg|公斤|千克)/.test(t) && !/BMI|体质指数/.test(t)) {
+            errors.push(tag + ' preparation[' + k + '] 用「每周增重不超过0.5kg」一把尺子套所有孕妇（WS/T 801—2022 按孕前 BMI 分层：低体重上限 0.56、正常 0.48、超重 0.37、肥胖 0.30 kg/周）');
+          }
+        }
+        const joined = weightPreps.concat(gainPreps).map(p => p[1]).join(' ');
+        const strata = [
+          ['低体重(BMI<18.5) 0.37~0.56kg', /低体重/, /0\.37\s*[~～\-—至到]\s*0\.56/],
+          ['正常(18.5≤BMI<24.0) 0.26~0.48kg', /正常/, /0\.26\s*[~～\-—至到]\s*0\.48/],
+          ['超重(24.0≤BMI<28.0) 0.22~0.37kg', /超重/, /0\.22\s*[~～\-—至到]\s*0\.37/],
+          ['肥胖(BMI≥28.0) 0.15~0.30kg', /肥胖/, /0\.15\s*[~～\-—至到]\s*0\.30/],
+        ];
+        const missing = strata.filter(s => !(s[1].test(joined) && s[2].test(joined))).map(s => s[0]);
+        if (missing.length) errors.push(tag + ' 孕中晚期每周增重参考缺少 WS/T 801—2022 分档：' + missing.join('、'));
+        if (!/BMI|体质指数/.test(joined)) errors.push(tag + ' 孕中晚期每周增重参考未按孕前 BMI 分层（WS/T 801—2022 按孕前体质指数分 4 档）');
+        if (!/单胎/.test(joined)) errors.push(tag + ' 孕中晚期每周增重参考未注明「单胎」（WS/T 801—2022 只适用于单胎自然妊娠）');
+        if (!/18\.5/.test(joined) || !/24(?:\.0)?/.test(joined) || !/28(?:\.0)?/.test(joined)) {
+          errors.push(tag + ' 孕中晚期每周增重参考缺少 BMI 切点（18.5 / 24.0 / 28.0）');
+        }
+      }
+    }
   });
   return errors;
 }
@@ -273,6 +319,13 @@ ok('cs_011 / cs_012 / cs_013 引产时点统一为「满 41 周」（cs_011 不�
   && !c13.preparation.some(t => /超过\s*41\s*周/.test(t)),
   [c11, c12, c13].map(x => x ? (x.id + '=' + (x.preparation || []).join('|')) : '缺条目').join(' ; '));
 ok('cs_015 过期妊娠处理：42 周单点', !!c15 && c15.week_start === 42 && c15.week_end === 42, c15 && c15.week_range);
+const c6 = byId('cs_006');
+ok('cs_006 孕期增重口径：按孕前 BMI 分 4 档（单胎，WS/T 801—2022），不再写「每周增重不超过0.5kg」一把尺子',
+  !!c6 && Array.isArray(c6.preparation)
+  && c6.preparation.some(t => typeof t === 'string' && /单胎/.test(t) && /18\.5/.test(t) && /24\.0/.test(t) && /28\.0/.test(t)
+    && /0\.37\s*~\s*0\.56/.test(t) && /0\.26\s*~\s*0\.48/.test(t) && /0\.22\s*~\s*0\.37/.test(t) && /0\.15\s*~\s*0\.30/.test(t))
+  && !c6.preparation.some(t => typeof t === 'string' && /不超过\s*0?\.5\s*kg|每周增重不超过/.test(t)),
+  c6 ? c6.preparation.join(' | ') : '缺 cs_006');
 
 console.log('=== C. 接线（规则表 / 运行器）===');
 let picked = null;
@@ -407,6 +460,40 @@ badCase('cs_003 提到高龄但删掉产前诊断建议', (d) => {
   ok('反例·cs_003 子项名写回「无创DNA-PLUS(≥35岁首选)」⇒ audit 点名「把无创筛查写成首选」',
     audit(copy).some(s => /cs_003 items\[\d+\] 写「无创DNA-PLUS\(≥35岁首选\)」把无创筛查写成首选/.test(s)),
     '未点名 cs_003 子项名');
+}
+badCase('cs_006 写回「每周增重不超过0.5kg为宜」一把尺子', (d) => {
+  const x = d.find(v => v.id === 'cs_006');
+  if (x) x.preparation = x.preparation.map(t => /每周(?:体重)?(?:增重|增长)|增重速率/.test(t) ? '记录近期体重变化（每周增重不超过0.5kg为宜）' : t);
+});
+badCase('cs_006 增重参考删掉「单胎」限定', (d) => {
+  const x = d.find(v => v.id === 'cs_006');
+  if (x) x.preparation = x.preparation.map(t => /单胎/.test(t) ? t.replace(/单胎[，,]?/g, '') : t);
+});
+badCase('cs_006 增重参考删掉肥胖档（BMI≥28.0）', (d) => {
+  const x = d.find(v => v.id === 'cs_006');
+  if (x) x.preparation = x.preparation.map(t => /肥胖/.test(t) ? t.replace(/、?肥胖\(BMI≥28\.0\)\s*0\.15\s*[~～]\s*0\.30\s*kg/, '') : t);
+});
+badCase('cs_006 把增重参考删成只剩「记录近期体重变化」', (d) => {
+  const x = d.find(v => v.id === 'cs_006');
+  if (x) x.preparation = x.preparation.map(t => /每周(?:体重)?(?:增重|增长)|增重速率/.test(t) ? '记录近期体重变化' : t);
+});
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_006');
+  if (x) x.preparation = x.preparation.map(t => /每周(?:体重)?(?:增重|增长)|增重速率/.test(t) ? '记录近期体重变化（每周增重不超过0.5kg为宜）' : t);
+  const errs = audit(copy);
+  ok('反例·cs_006 写回「每周增重不超过0.5kg」⇒ audit 点名「一把尺子套所有孕妇」+ 缺 WS/T 801—2022 分档',
+    errs.some(s => /cs_006 preparation\[\d+\] 用「每周增重不超过0\.5kg」一把尺子套所有孕妇/.test(s))
+    && errs.some(s => /cs_006 孕中晚期每周增重参考缺少 WS\/T 801—2022 分档/.test(s)),
+    '未点名 cs_006 一把尺子');
+}
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_006');
+  if (x) x.preparation = x.preparation.map(t => /单胎/.test(t) ? t.replace(/单胎[，,]?/g, '') : t);
+  ok('反例·cs_006 删掉「单胎」⇒ audit 点名「只适用于单胎自然妊娠」',
+    audit(copy).some(s => /cs_006 孕中晚期每周增重参考未注明「单胎」/.test(s)),
+    '未点名单胎限定');
 }
 badCase('删掉 cs_010', (d) => {
   const i = d.findIndex(v => v.id === 'cs_010');
