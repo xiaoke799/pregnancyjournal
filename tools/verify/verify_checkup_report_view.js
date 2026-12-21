@@ -67,7 +67,9 @@ function audit(ck, ex, fe, api) {
   const codes = [];
   if (!/reportMeta\.normalizeReportRow\(r\)/.test(ck)) codes.push('no-list-normalize');
   if (count(ck, /reportMeta\.isRealPdf\(/g) < 2) codes.push('no-pdf-head-check');
-  if (count(ck, /_cleanupStaged\(staged\)/g) < 2) codes.push('no-rollback');
+  // 三处落盘路由（/photos、/reports、/reports/from-nas）的 catch 都要 _cleanupStaged(staged)：
+  // 写库失败时少一处回滚，就多一类「盘上有文件、库里没记录」的永久孤儿（/photos 原先就缺这一处）。
+  if (count(ck, /_cleanupStaged\(staged\)/g) < 3) codes.push('no-rollback');
   if (!/_cleanupStaged\(paths\)/.test(ck)) codes.push('no-rollback-helper');
   if (!/req\.query\.preview === '1'/.test(ck)) codes.push('no-preview-param');
   if (!/req\.query\.download === '1'/.test(ck)) codes.push('no-download-param');
@@ -107,6 +109,9 @@ function testContracts() {
       s => s.replace(/reportMeta\.isRealPdf\(/g, 'isRealPdfStub('), 'no-pdf-head-check'],
     ['摘掉写库失败回滚 ⇒ no-rollback',
       s => s.replace(/_cleanupStaged\(staged\)/g, ''), 'no-rollback'],
+    // 只摘第一处（/photos 路线的 catch）：旧阈值 <2 时这里会静默放过 —— 现在必须红
+    ['只留报告两处回滚、摘掉产检照片路线 ⇒ no-rollback',
+      s => s.replace(/_cleanupStaged\(staged\)/, ''), 'no-rollback'],
     ['inline 不设白名单闸门 ⇒ no-inline-guard',
       s => s.replace(/reportMeta\.canInline\(meta\)/g, 'true'), 'no-inline-guard'],
     ['去掉 nosniff ⇒ no-nosniff',

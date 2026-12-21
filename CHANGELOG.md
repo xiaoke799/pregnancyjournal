@@ -360,6 +360,17 @@
   R 新增 7 条反例 + 3 条点名断言（54 → 66 项）。红检：换回修前 `checkup_schedule.json` 跑同套 → 63 通过 / 3 失败 exit 1（audit 点名
   cs_001 尿常规标成推荐、甲功标成必检、「乙肝五项+丙肝抗体」标成必检、缺地中海贫血筛查；S4 哨兵与别名断言红），还原核 sha256 `E84A491D…` 一致后复跑 66/0。
 
+- **产检附件上传在非法 :id 早退分支不删 `.upload-tmp` 临时文件，产检照片写库失败也不回滚已落盘文件**（`app/server/node/routes/checkup.js`、`tools/verify/e2e_checkup_upload.js`、`tools/verify/verify_checkup_report_view.js`）：
+  multer 先把上传文件写进 `.upload-tmp/<随机名>`，路由才校验 `:id`（`POST /checkups/:id/photos`、`POST /checkups/:id/reports`）—— 非法 id（含
+  `..%2F..%2Fevil` 路径穿越尝试）直接 `return 无效的ID格式` 不删临时文件；而 `.upload-tmp` 只在进程启动时清一次（`db.js` initDb），
+  NAS 一跑几个月不重启 ⇒ 每次被拒上传都把孕期照片长期留在盘上（实测：原样跑一遍现有 e2e，`.upload-tmp` 里躺着 70B 残留文件）。
+  同一类缺口还有产检照片落盘后写库失败不回滚：`/reports` 与 `/reports/from-nas` 早已是 `staged.push` + catch 里 `_cleanupStaged(staged)`，
+  `/photos` 唯独缺这一处，`INSERT INTO checkup_photo` 失败时已 `moveFileSync` 到 `photos/checkups/<id>/photos/` 的文件成永久孤儿。
+  改动：新增 `_dropUploaded(req)`，两条路由非法 `:id` 早退与其余早退分支（类型不符 / 缺字段 / 伪 PDF）及 catch 统一调用（原先 3 处裸 `unlinkSync`）；
+  `/photos` 补 `staged` 跟踪（`moveFileSync` 后 push `destPath`、HEIC 转码后 push `photoPath`、catch 里 `_cleanupStaged(staged)` + `_dropUploaded(req)`）。
+  `e2e_checkup_upload.js` 新增 `countTmp()` 与 6 项断言（7 → 13 项：报告 / 照片两条穿越被拒后 `.upload-tmp` 计数不变、正常产检照片上传成功并落盘、
+  成功后 `.upload-tmp` 仍为 0）；`verify_checkup_report_view.js` audit 的 `_cleanupStaged(staged)` 阈值 2 → 3，新增反例「只摘第一处（/photos）回滚 ⇒ no-rollback」（57 → 58 项）。
+  红检：HEAD 版 `routes/checkup.js` 下 e2e 3 项 FAIL exit 1（残留 1 / 2 / 2 个文件）、report_view 57/1 exit 1；还原修复版核 sha256 `3ACD27ED…` 一致后复跑 13/13 与 58/0。
 ---
 ## [Unreleased]
 

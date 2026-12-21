@@ -174,6 +174,16 @@ function _cleanupStaged(paths) {
   for (const p of new Set(paths.filter(Boolean))) _deleteReportFile(p);
 }
 
+// 还没 moveFileSync 走就提前 return 的分支：删掉 multer 刚写进 .upload-tmp 的临时文件。
+// 不删的话那个目录只在进程启动时清一次（db.js initDb），NAS 一跑几个月不重启 ——
+// 一个被拒的上传（如非法 :id，multer 先落盘、路由才判）就会把孕期照片长期留在临时目录里。
+// 分块上传收尾时 req.file.path 指向 .upload-staging（有 6h TTL 定时清理），同样尽早删。
+function _dropUploaded(req) {
+  const p = req && req.file && req.file.path;
+  if (!p) return;
+  try { if (fs.existsSync(p)) fs.unlinkSync(p); } catch (e) { /* 删不掉就留给 TTL / 启动清理 */ }
+}
+
 function _ensureDir(dir) {
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
@@ -293,14 +303,18 @@ router.delete('/checkups/:id', (req, res) => serialize(async () => {
 }));
 
 router.post('/checkups/:id/photos', uploadSingle('file'), async (req, res) => {
+  // 已落盘、还没写进数据库的文件：写库失败要回滚（与 /reports、from-nas 同一口径）。
+  // 原先这条路线没有它 —— INSERT 失败时照片留在 photos/checkups/<id>/photos/ 成永久孤儿。
+  const staged = [];
   try {
     if (!_isSafeOwnerId(req.params.id)) {
+      _dropUploaded(req);
       return res.json({ code: 1001, data: null, message: '无效的ID格式' });
     }
     logger.info('checkup', `POST /checkups/${req.params.id}/photos - file=${req.file?.originalname}, mime=${req.file?.mimetype}, size=${req.file?.size}`);
     if (!req.file) return res.json({ code: 1001, data: null, message: '请上传文件' });
     if (!_isAllowedUpload(req.file, ALLOWED_PHOTO_MIMES, PHOTO_EXTS)) {
-      try { fs.unlinkSync(req.file.path); } catch (e) {}
+      _dropUploaded(req);
       return res.json({ code: 1001, data: null, message: '不支持的文件类型，仅允许 JPG/PNG/WebP/GIF/HEIC/PDF' });
     }
     const ext = path.extname(req.file.originalname);
@@ -313,6 +327,7 @@ router.post('/checkups/:id/photos', uploadSingle('file'), async (req, res) => {
     moveFileSync(req.file.path, destPath);
     // 产检报告/照片是孕期隐私：落盘后收紧权限（Linux 生效，Windows 静默）
     try { fs.chmodSync(destPath, 0o600); } catch (e) { /* ignore */ }
+    staged.push(destPath);
     // HEIC/HEIF：浏览器解不开，转成同名 .jpg 供显示（原图保留不删；失败不阻断上传）
     let photoPath = destPath;
     if (heic.isHeicFile(destPath)) {
@@ -324,6 +339,7 @@ router.post('/checkups/:id/photos', uploadSingle('file'), async (req, res) => {
         logger.warn('checkup', `HEIC 转码失败（保留原图，浏览器可能无法预览）: ${conv.error}`);
       }
     }
+    staged.push(photoPath);
     const id = db.generateId();
     // 产检照片暂不生成独立缩略图，thumbnail_path 指向原图（前端可直接使用）
     await db.run(
@@ -335,6 +351,8 @@ router.post('/checkups/:id/photos', uploadSingle('file'), async (req, res) => {
     logger.info('checkup', `POST /checkups/${req.params.id}/photos - photo saved (id=${id})`);
     res.json({ code: 0, data: row, message: 'success' });
   } catch (e) {
+    _cleanupStaged(staged);
+    _dropUploaded(req);
     logger.error('checkup', `POST /checkups/:id/photos error: ${e.message}`);
     res.json({ code: 1001, data: null, message: e.message });
   }
@@ -492,17 +510,18 @@ router.post('/checkups/:id/reports', uploadSingle('file'), async (req, res) => {
   const staged = [];
   try {
     if (!_isSafeOwnerId(req.params.id)) {
+      _dropUploaded(req);
       return res.json({ code: 1001, data: null, message: '无效的ID格式' });
     }
     if (!req.file) return res.json({ code: 1001, data: null, message: '请上传文件' });
     logger.info('checkup', `POST /checkups/${req.params.id}/reports - file=${req.file.originalname}, mime=${req.file.mimetype}, size=${req.file.size}`);
     if (!_isAllowedUpload(req.file, ALLOWED_REPORT_MIMES, REPORT_EXTS)) {
-      try { fs.unlinkSync(req.file.path); } catch (e) {}
+      _dropUploaded(req);
       return res.json({ code: 1001, data: null, message: `不支持的文件类型(${req.file.mimetype || '未知'})，仅支持图片(JPEG/PNG/WebP/HEIC)和PDF` });
     }
     const { checkup_type, report_category, sub_item } = req.body;
     if (!checkup_type || !report_category) {
-      try { fs.unlinkSync(req.file.path); } catch (e) {}
+      _dropUploaded(req);
       return res.json({ code: 1001, data: null, message: '缺少checkup_type或report_category字段' });
     }
     const ext = path.extname(req.file.originalname);
@@ -511,7 +530,7 @@ router.post('/checkups/:id/reports', uploadSingle('file'), async (req, res) => {
     const looksPdf = ext.toLowerCase() === '.pdf'
       || String(req.file.mimetype || '').toLowerCase() === 'application/pdf';
     if (looksPdf && !reportMeta.isRealPdf(req.file.path)) {
-      try { fs.unlinkSync(req.file.path); } catch (e) {}
+      _dropUploaded(req);
       return res.json({ code: 1001, data: null, message: 'PDF 文件内容无效，请确认是完整的 PDF 文档' });
     }
     // 🔴 2026-12-11：落盘名改为可读（项目/分类 + 日期 + 原文件名 + 随机后缀）。
@@ -560,6 +579,7 @@ router.post('/checkups/:id/reports', uploadSingle('file'), async (req, res) => {
     res.json({ code: 0, data: row, message: 'success' });
   } catch (e) {
     _cleanupStaged(staged);
+    _dropUploaded(req);
     res.json({ code: 1001, data: null, message: e.message });
   }
 });

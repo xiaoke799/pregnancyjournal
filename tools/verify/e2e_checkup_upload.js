@@ -77,6 +77,13 @@ function multipart(fields, fileField, filename, contentType, fileBuf) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// .upload-tmp 里的临时文件数：被拒/早退的上传不许在这里留东西。
+// 该目录只在进程启动时清一次（db.js initDb），NAS 一跑几个月不重启 ⇒ 残留就是长期留在盘上的孕期照片。
+function countTmp() {
+  const d = path.join(T, '.upload-tmp');
+  try { return fs.readdirSync(d).length; } catch (e) { return 0; }
+}
+
 (async () => {
   const SHIM = path.join(require('./_env').VERIFY_DIR, 'tcp_shim.js');
   const child = spawn(process.execPath, ['-r', SHIM, path.join(NODE_DIR, 'server.js')], {
@@ -159,6 +166,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('文件已落盘到 photos/checkups/cs_003/reports', onDisk === 1, `目录内文件数=${onDisk}`);
 
   // 路径穿越必须仍被拒绝
+  const tmpBeforeTrav = countTmp();
   const trav = await req('POST', '/api/v1/checkups/..%2F..%2Fevil/reports', {
     headers: { 'Content-Type': mp.ct, 'Content-Length': mp.body.length },
     body: mp.body,
@@ -166,6 +174,36 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const travMsg = trav.json && trav.json.message;
   console.log(`[穿越尝试 ..%2F..%2Fevil] message=${travMsg}`);
   check('路径穿越仍被拒绝', !(trav.json && trav.json.code === 0), `message=${travMsg}`);
+  check('被拒的报告上传不残留 .upload-tmp 临时文件（非法 :id 早退分支）',
+    countTmp() === tmpBeforeTrav, `.upload-tmp 文件数 ${countTmp()}，之前 ${tmpBeforeTrav}`);
+
+  // 同一处早退分支的另一条路线：产检照片（/photos）
+  const mpPhotoBad = multipart({}, 'file', 'p.png', 'image/png', PNG);
+  const travP = await req('POST', '/api/v1/checkups/..%2F..%2Fevil/photos', {
+    headers: { 'Content-Type': mpPhotoBad.ct, 'Content-Length': mpPhotoBad.body.length },
+    body: mpPhotoBad.body,
+  });
+  const travPMsg = travP.json && travP.json.message;
+  console.log(`[穿越尝试 ..%2F..%2Fevil /photos] message=${travPMsg}`);
+  check('产检照片路径穿越仍被拒绝（无效的ID格式）',
+    !(travP.json && travP.json.code === 0) && travPMsg === '无效的ID格式', `message=${travPMsg}`);
+  check('被拒的产检照片上传不残留 .upload-tmp 临时文件',
+    countTmp() === tmpBeforeTrav, `.upload-tmp 文件数 ${countTmp()}，之前 ${tmpBeforeTrav}`);
+
+  // 正路：正常产检照片上传必须照常成功，且临时目录也不留东西
+  const mpPhoto = multipart({ note: 'ultrasound' }, 'file', 'p.png', 'image/png', PNG);
+  const upPhoto = await req('POST', '/api/v1/checkups/cs_003/photos', {
+    headers: { 'Content-Type': mpPhoto.ct, 'Content-Length': mpPhoto.body.length },
+    body: mpPhoto.body,
+  });
+  console.log(`[上传 cs_003 产检照片] HTTP ${upPhoto.status} message=${upPhoto.json && upPhoto.json.message}`);
+  check('产检照片上传成功（正常路径不受影响）', !!(upPhoto.json && upPhoto.json.code === 0),
+    `message=${upPhoto.json && upPhoto.json.message}`);
+  const photoDir = path.join(T, 'photos', 'checkups', 'cs_003', 'photos');
+  const onDiskPhoto = fs.existsSync(photoDir) ? fs.readdirSync(photoDir).length : 0;
+  check('产检照片落到 photos/checkups/cs_003/photos', onDiskPhoto === 1, `目录内文件数=${onDiskPhoto}`);
+  check('成功上传后 .upload-tmp 不残留临时文件', countTmp() === tmpBeforeTrav,
+    `.upload-tmp 文件数 ${countTmp()}，之前 ${tmpBeforeTrav}`);
 
   // 子项上传（前端另一条路径）
   const mp2 = multipart(

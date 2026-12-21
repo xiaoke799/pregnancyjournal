@@ -34,6 +34,13 @@
       "owner": "并行会话（LESSONS 规整者）",
       "until": "2026-12-27",
       "addedAt": "2026-12-20"
+    },
+    {
+      "suite": "probe_boundary_conditions",
+      "reason": "并行会话在途：P3-13 宫缩会话写回重构改了 routes/contraction.js（未提交，mtime 12-20 21:44），HEAD 里的 end_time = COALESCE(end_time, ?) 在途写法被改掉 => probe_boundary_conditions B 段静态断言红（226 通过 / 1 失败，红在「routes/contraction.js 的 end_time 用 COALESCE 只写一次」）；与本轮 checkup 附件清理无关",
+      "owner": "并行会话（在途重构收口者）",
+      "until": "2026-12-27",
+      "addedAt": "2026-12-21"
     }
   ]
 }
