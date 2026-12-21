@@ -41,12 +41,19 @@ function authMiddleware(req, res, next) {
     auth_source: uid ? 'gateway' : 'none',
   };
 
+  // ⚠️ 路径判定**必须不区分大小写**：Express 默认路由大小写不敏感
+  //    （`app.use('/api/v1', router)` 同样命中 `/API/V1/pregnancies`，而 req.path 保留原始大小写）。
+  //    原先直接用 `req.path.startsWith('/api/')` 判"是不是 API 路径"，`/API/V1/...`
+  //    就被当成静态资源 next() 放行 —— fnos 模式下不带任何网关 Header 也拿到 200
+  //    （2026-12-21 实测，P3-36）。apiPath 只用于这里的路径闸门，req.state / req.path 不改写。
+  const apiPath = String(req.path || '').toLowerCase();
+
   // 公开白名单路由（无需鉴权）
   const whitelist = ['/api/health', '/docs', '/openapi.json', '/redoc'];
-  if (whitelist.some(p => req.path.startsWith(p))) return next();
+  if (whitelist.some(p => apiPath.startsWith(p))) return next();
 
   // 非 API 路由（静态文件等）放行
-  if (!req.path.startsWith('/api/')) return next();
+  if (!apiPath.startsWith('/api/')) return next();
 
   // ============ 自建客户端通道（独立端口 + 设备令牌，2026-12-13） ============
   // 为什么单独一支、而不是"有 token 就放行"：

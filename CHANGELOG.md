@@ -336,6 +336,16 @@
   通常需住院评估胎儿状况与宫颈条件，讨论引产方式」、`preparation[2]`「做好心理准备，延期妊娠继续待产风险会逐渐增加」（cs_015 42 周不动）。
   套件 `audit()` 新增妊娠时限术语判据（week_range 写「过期妊娠」而 week_end<42 判红；≤41 周条目的 description/preparation 自称「过期妊娠」
   且同句无「≥42 / 42周」定义说明判红；文案写「延期妊娠」而本条 week_start<41 判红），S4 新增 cs_014 哨兵，R 新增 4 条反例 + 3 条点名断言（46 → 54 项）。
+- **网关鉴权闸门的 API 路径判定区分大小写，与 Express 大小写不敏感路由不一致：无网关头的大写路径请求被当静态资源放行**（`app/server/node/middleware/auth.js`、`tools/verify/verify_sync_merge.js`）：
+  Express 默认大小写不敏感地匹配路由（`app.use('/api/v1', router)` 同样命中 `/API/V1/pregnancies`），而
+  `authMiddleware` 原先用 `req.path.startsWith('/api/')` 判「这不是 API」、白名单也用原始 req.path ⇒ fnos 模式下
+  不带任何 X-Trim-* 网关头、路径写成 `/API/V1/...` 或 `/Api/V1/...` 就被当静态资源放行，`auth_source='none'`
+  直接进业务路由（真服务探针实测 `/API/V1/pregnancies`、`/Api/V1/sync/state`、`/API/V1/daily-records` 均 200）。
+  改为先算 `apiPath = String(req.path || '').toLowerCase()`，白名单与「非 API 放行」闸门都按 apiPath 判；
+  设备端口配对免令牌仍用精确 `req.path === '/api/v1/devices/pair'`（不放宽大小写变体；设备端口大写前缀
+  在 `services/device-channel.js` 已 404）。设备端口不受影响（大写 `/API/` → 404、`/api/v1/SYNC/state` → 401）。
+  `verify_sync_merge.js` 137 → 145 项：网关缺头 6 项（大写/混合大小写一律 401、`/API/health` 200、带网关头大写路径 200）
+  + 设备端口 2 项（大写前缀 404、大小写变体 401）；红检 HEAD 版 142/3 exit 1。
 
 ---
 ## [Unreleased]

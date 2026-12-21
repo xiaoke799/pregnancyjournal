@@ -439,6 +439,30 @@ async function waitUp(base) {
     const chNoConsent = await gw(BASE, 'POST', '/api/v1/devices/channel', { enabled: true });
     ok('缺同意不能开通道（1003）', chNoConsent.body && chNoConsent.body.code === 1003, chNoConsent.body);
 
+    // ---------- 网关鉴权闸门：API 路径判定不区分大小写（P3-36） ----------
+    // Express 默认大小写不敏感地匹配路由：`app.use('/api/v1', router)` 同样命中 `/API/V1/pregnancies`，
+    // 而 req.path 保留原始大小写。authMiddleware 若用区分大小写的 startsWith('/api/') 判"这不是 API"，
+    // 大写路径就被当静态资源放行 —— fnos 模式下不带任何网关 Header 也能 200 拿到妊娠数据。
+    // 这里直接往网关管道发（不带 X-Trim-*）：API 路径必须一律 401。
+    const gwNoHdr = (p) => httpReq({ socketPath: PIPE, path: `${BASE}${p}`, method: 'GET', headers: {} });
+    const nhLower = await gwNoHdr('/api/v1/pregnancies');
+    ok('网关缺头：小写 /api/v1/pregnancies → 401（对照）', nhLower.status === 401, nhLower.status);
+    const nhUpper = await gwNoHdr('/API/V1/pregnancies');
+    ok('网关缺头：大写 /API/V1/pregnancies → 401（不再放行到业务路由）',
+      nhUpper.status === 401 && nhUpper.body && nhUpper.body.code === 401,
+      { status: nhUpper.status, code: nhUpper.body && nhUpper.body.code });
+    const nhMixed = await gwNoHdr('/Api/V1/sync/state');
+    ok('网关缺头：混合大小写 /Api/V1/sync/state → 401', nhMixed.status === 401, nhMixed.status);
+    const nhChannel = await gwNoHdr('/API/V1/devices/channel');
+    ok('网关缺头：/API/V1/devices/channel → 401（认证之前不落到路由的 403）',
+      nhChannel.status === 401, { status: nhChannel.status, message: nhChannel.body && nhChannel.body.message });
+    const nhHealth = await gwNoHdr('/API/health');
+    ok('白名单 /API/health 大小写变体仍放行（200）',
+      nhHealth.status === 200 && nhHealth.body && nhHealth.body.status === 'ok', nhHealth.status);
+    const hdrUpper = await gw(BASE, 'GET', '/API/V1/devices/channel');
+    ok('带网关头的大写路径照常路由（大小写不敏感路由行为不变）',
+      hdrUpper.status === 200 && hdrUpper.body && hdrUpper.body.code === 0, hdrUpper.body && hdrUpper.body.code);
+
     // ---------- 同源（CSRF）闸门：跨站/跨主机拦，同主机跨端口的网关嵌套放行 ----------
     // fnOS 网关反代用 Host $host（剥端口）转发，浏览器 Origin 仍带访问端口（控制台 :5666 内嵌应用）。
     // 这三条都不带同意，过了闸门会落到业务层 1003，落不到闸门才是 403。
@@ -558,6 +582,13 @@ async function waitUp(base) {
       stEndpoints.body && stEndpoints.body.data.endpoints
         && stEndpoints.body.data.endpoints.preferred === 'lan',
       stEndpoints.body && stEndpoints.body.data && stEndpoints.body.data.endpoints);
+
+    // 设备端口（services/device-channel.js）自己的闸门只服务小写 /api/ 前缀（fail-closed → 404），
+    // 进了 express 的路径大小写变体照常要令牌（→ 401）；两条都不给无令牌请求任何落脚点。
+    const devUpper = await httpReq({ host: '127.0.0.1', port, path: '/API/V1/sync/state', method: 'GET', headers: {} });
+    ok('设备端口：大写 /API/ 前缀不进 express → 404', devUpper.status === 404, devUpper.status);
+    const devMixed = await httpReq({ host: '127.0.0.1', port, path: '/api/v1/SYNC/state', method: 'GET', headers: {} });
+    ok('设备端口：路径大小写变体同样要令牌 → 401', devMixed.status === 401, devMixed.status);
 
     const badToken = await dev(port, 'GET', '/sync/state', null, 'pj_ffffffffffffffffffffffffffffffffffffffffffffffff');
     ok('伪造令牌 401', badToken.status === 401, badToken.status);
