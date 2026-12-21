@@ -17,7 +17,7 @@
  */
 'use strict';
 
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const http = require('http');
 const net = require('net');
 const dgram = require('dgram');
@@ -347,6 +347,68 @@ async function waitUp(base) {
       os.networkInterfaces = realIfaces;
       delete require.cache[lanInfoPath];
     }
+  }
+
+  // ---------- 分块上传清理：按「最后活动」算 TTL + 每小时定时清（P3-21） ----------
+  // 2026-12-21：prune() 原来只看会话目录 mtime（= 建会话 / 写 meta 的时刻）：传了 23 小时、
+  // 刚续上一块也会被当成过期删掉；而且 server.js 只在启动时调一次 prune()，NAS 长跑几个月
+  // 不重启 ⇒ 断在 80% 的会话（最大 100MB）和没入库的暂存照片会一直留在 DATA_DIR。
+  // 子进程 + 独立 STORAGE_DIR：不在本进程 require config/db，不碰仓库 data 目录。
+  {
+    const PRUNE_DIR = path.join(os.tmpdir(), `pj-chunk-prune-${process.pid}`);
+    fs.rmSync(PRUNE_DIR, { recursive: true, force: true });
+    const cuPath = path.join(SERVER_DIR, 'services', 'chunked-upload.js');
+    const stub = [
+      "const fs = require('fs');",
+      "const path = require('path');",
+      "const crypto = require('crypto');",
+      `const cu = require(${JSON.stringify(cuPath)});`,
+      "const DEV = 'dev-prune-test';",
+      "const now = Date.now();",
+      "const H = 3600 * 1000;",
+      "const sha = crypto.createHash('sha256').update(Buffer.from('0123456789')).digest('hex');",
+      "function setT(p, ms) { const t = new Date(now - ms); fs.utimesSync(p, t, t); }",
+      "const a = cu.create({ deviceId: DEV, filename: 'a.png', mime: 'image/png', size: 10, sha256: sha });",
+      "cu.append(a.upload_id, DEV, 0, Buffer.from('0123456789'));",
+      "const dirA = path.join(cu._roots.SESSION_ROOT, a.upload_id);",
+      "setT(path.join(dirA, 'part'), 2 * H);",
+      "setT(dirA, 25 * H);",
+      "const b = cu.create({ deviceId: DEV, filename: 'b.png', mime: 'image/png', size: 10, sha256: sha });",
+      "const dirB = path.join(cu._roots.SESSION_ROOT, b.upload_id);",
+      "setT(path.join(dirB, 'part'), 25 * H);",
+      "setT(dirB, 25 * H);",
+      "const oldStage = path.join(cu._roots.STAGING_ROOT, 'old.bin');",
+      "const newStage = path.join(cu._roots.STAGING_ROOT, 'new.bin');",
+      "fs.writeFileSync(oldStage, 'x'); fs.writeFileSync(newStage, 'x');",
+      "setT(oldStage, 7 * H); setT(newStage, 1 * H);",
+      "const removed = cu.prune(now);",
+      "const c = cu.create({ deviceId: DEV, filename: 'c.png', mime: 'image/png', size: 10, sha256: sha });",
+      "const dirC = path.join(cu._roots.SESSION_ROOT, c.upload_id);",
+      "setT(path.join(dirC, 'part'), 25 * H); setT(dirC, 25 * H);",
+      "cu.stopPruneTimer();",
+      "cu.startPruneTimer(25);",
+      "setTimeout(() => {",
+      "  const out = { removed, activeKept: fs.existsSync(dirA), idleGone: !fs.existsSync(dirB),",
+      "    oldStageGone: !fs.existsSync(oldStage), newStageKept: fs.existsSync(newStage),",
+      "    timerCleaned: !fs.existsSync(dirC) };",
+      "  cu.stopPruneTimer();",
+      "  console.log(JSON.stringify(out));",
+      "  process.exit(0);",
+      "}, 250);",
+    ].join('\n');
+    const rr = spawnSync(process.execPath, ['-e', stub], {
+      env: Object.assign({}, process.env, { STORAGE_DIR: PRUNE_DIR }),
+      encoding: 'utf8', timeout: 15000,
+    });
+    let pr = null;
+    try { pr = JSON.parse(String(rr.stdout || '').trim().split('\n').pop()); } catch (e) { /* 断言里报 */ }
+    ok('清理子进程跑通', rr.status === 0 && !!pr,
+      { status: rr.status, out: String(rr.stdout || '').slice(-300), err: String(rr.stderr || '').slice(-300) });
+    ok('活跃会话不算过期（目录 25h 但 part 2h 前刚追加）', !!pr && pr.activeKept === true, pr);
+    ok('闲置会话（part 与目录都 25h）被清掉', !!pr && pr.idleGone === true, pr);
+    ok('暂存文件：7h 前清掉，1h 前保留', !!pr && pr.oldStageGone === true && pr.newStageKept === true, pr);
+    ok('每小时定时清理真的会跑（25ms 短间隔实测清掉过期会话）', !!pr && pr.timerCleaned === true, pr);
+    fs.rmSync(PRUNE_DIR, { recursive: true, force: true });
   }
 
   fs.rmSync(DATA_DIR, { recursive: true, force: true });

@@ -28,9 +28,12 @@
  *   · 因此"消费"这一跳即使不带文件体（请求体为空）也不影响完整性 —— 字节早就验过了。
  *
  * 【失败与清理】
- *   · 会话 24 小时不用就删；已完成但没被消费的暂存文件 6 小时删；
+ *   · 会话 24 小时不用就删（看「最后活动时间」= 目录与 part 文件的较新 mtime，不是建会话时间）；
+ *     已完成但没被消费的暂存文件 6 小时删；
+ *   · 清理由本模块的每小时定时器负责（unref，不拖住进程退出）：server.js 只在启动时清一次，
+ *     NAS 一跑几个月不重启，光靠启动清理等于没清（2026-12-21 P3-21）；
  *   · 会话绑 device_id：别的设备拿到 upload_id 也用不了（还要令牌 + 签名）；
- *   · 目录在 DATA_DIR 下（持久化、升级不丢），启动时清一遍过期的。
+ *   · 目录在 DATA_DIR 下（持久化、升级不丢），启动时也会清一遍过期的。
  */
 
 const fs = require('fs');
@@ -64,6 +67,7 @@ function capForTarget(target) {
 }
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const STAGING_TTL_MS = 6 * 60 * 60 * 1000;
+const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 const ID_RE = /^[a-f0-9-]{36}$/;
 
 const SESSION_ROOT = path.join(config.DATA_DIR, '.upload-sessions');
@@ -283,15 +287,32 @@ function abort(id, deviceId) {
   return true;
 }
 
+/**
+ * 会话目录的「最后活动时间」。
+ * 目录 mtime 只在建目录 / rename meta.json 时变；每追加一块是 appendFileSync(part)，
+ * 只更新 part 文件自己的 mtime。只拿目录 mtime 算 TTL 会把「传了一天、刚又续上一块」
+ * 的会话当成 24 小时没用过删掉（口径是「24 小时不用就删」，不是「建了 24 小时就删」）。
+ */
+function _lastActiveMs(dir) {
+  let dirStat;
+  try { dirStat = fs.statSync(dir); } catch (e) { return 0; }
+  let last = dirStat.mtimeMs;
+  try {
+    const partStat = fs.statSync(path.join(dir, 'part'));
+    if (partStat.mtimeMs > last) last = partStat.mtimeMs;
+  } catch (e) { /* part 不在就按目录时间 */ }
+  return last;
+}
+
 /** 启动/定时清理：过期会话、没被消费的暂存文件 */
 function prune(now = Date.now()) {
   let removed = 0;
   try {
     for (const name of fs.readdirSync(SESSION_ROOT)) {
       const dir = path.join(SESSION_ROOT, name);
-      let st;
-      try { st = fs.statSync(dir); } catch (e) { continue; }
-      if (now - st.mtimeMs > SESSION_TTL_MS) { _rmDir(dir); removed += 1; }
+      const last = _lastActiveMs(dir);
+      if (!last) continue;
+      if (now - last > SESSION_TTL_MS) { _rmDir(dir); removed += 1; }
     }
     for (const name of fs.readdirSync(STAGING_ROOT)) {
       const p = path.join(STAGING_ROOT, name);
@@ -306,6 +327,28 @@ function prune(now = Date.now()) {
   }
   if (removed) logger.info('上传', `清理过期上传会话 ${removed} 项`);
   return removed;
+}
+
+let _pruneTimer = null;
+
+/**
+ * 每小时清一次过期会话 / 暂存文件。**模块加载即启动**，幂等。
+ * 为什么不放在 server.js：server.js 只在启动时调一次 prune()，而 NAS 进程可能几个月不重启；
+ * 断在 80% 的会话（最大 100MB）和收尾后没入库的暂存照片会一直躺在 DATA_DIR 里。
+ * unref()：定时器不拖住进程退出（CLI / 测试里 require 本模块也不会挂住）。
+ */
+function startPruneTimer(intervalMs = PRUNE_INTERVAL_MS) {
+  if (_pruneTimer) return _pruneTimer;
+  const ms = Math.max(10, Number(intervalMs) || PRUNE_INTERVAL_MS);
+  _pruneTimer = setInterval(() => {
+    try { prune(); } catch (e) { /* prune 内部已记日志 */ }
+  }, ms);
+  if (typeof _pruneTimer.unref === 'function') _pruneTimer.unref();
+  return _pruneTimer;
+}
+
+function stopPruneTimer() {
+  if (_pruneTimer) { clearInterval(_pruneTimer); _pruneTimer = null; }
 }
 
 /**
@@ -350,12 +393,16 @@ function attachStaged(req, res, next, opts = {}) {
   return true;
 }
 
+startPruneTimer();
+
 module.exports = {
   MAX_BYTES,
   CHUNK_SIZE,
   MAX_CHUNK_BYTES,
   TARGET_MAX_BYTES,
   SESSION_TTL_MS,
+  STAGING_TTL_MS,
+  PRUNE_INTERVAL_MS,
   capForTarget,
   create,
   stat,
@@ -364,6 +411,8 @@ module.exports = {
   consume,
   abort,
   prune,
+  startPruneTimer,
+  stopPruneTimer,
   attachStaged,
   sha256File,
   _roots: { SESSION_ROOT, STAGING_ROOT },
