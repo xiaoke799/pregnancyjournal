@@ -17,10 +17,12 @@
  *   S2 周窗自洽：week_range 前缀与 week_start/week_end 一致；相邻条目周窗不倒序
  *   S3 文案口径：description 里写到的「X-Y周」必须落在本条 [week_start, week_end] 周窗内
  *      （子集；cs_004「最佳时间22-26周」就是这么被判红的 —— 它与 20-24 有交集但不是子集）；
- *      preparation / items 里写到的「X-Y周」必须与本条周窗有交集（如 cs_009 GBS 35-37 周贴边允许）
- *   S4 关键哨兵：NT 11-13 / 大排畸 20-24 / OGTT 24-28 / 足月 37 / 过期 42
- *   R  反例：把 22-26周 塞回 cs_004、删一条、week_range 与 week_start 错位、items 为空、
- *      周窗倒序 —— 五种坏数据都必须判红；另有「规则表 / 运行器确实挂了本套件」的接线断言
+ *      preparation / items 里写到的「X-Y周」是子项自带的临床窗口（如 GBS 35-37 周），
+ *      本条周窗必须落在该窗口内（既不能与它无交集，也不能早于窗口起点开检 / 晚于终点）
+ *   S4 关键哨兵：NT 11-13 / 大排畸 20-24 / OGTT 24-28 / GBS 35-36（含 35-37 窗口）/ 足月 37 / 过期 42
+ *   R  反例：把 22-26周 塞回 cs_004、把 cs_009 周窗退回 34-36、删一条、
+ *      week_range 与 week_start 错位、items 为空、周窗倒序 —— 坏数据都必须判红；
+ *      另有「规则表 / 运行器确实挂了本套件」的接线断言
  */
 const fs = require('fs');
 const path = require('path');
@@ -87,8 +89,10 @@ function audit(data) {
     // 文案口径（两条）：
     //   ① description 是条目自述，里面写的时间窗必须【落在】本条周窗内（子集）；
     //      cs_004 的「最佳时间22-26周」与 20-24 周有交集但不是子集（22 周才开始就晚了），所以用子集判据。
-    //   ② preparation / items 里提到的「X-Y周」多是通用临床窗口（如 GBS 35-37 周），
-    //      允许贴边，但与本条周窗完全无交集的必须判红。
+    //   ② preparation / items 里提到的「X-Y周」是子项自带的临床窗口（如 GBS 35-37 周）：
+    //      本条周窗必须【落在】该临床窗口内 —— 无交集要红（时间窗完全对不上），
+    //      起点早于窗口起点 / 终点晚于窗口终点也要红（cs_009 原来 34-36 周把
+    //      「GBS筛查(35-37周)」排进了 34 周产检，就是这条判出来的）。
     function scanWindows(text) {
       const out = [];
       RANGE_RX.lastIndex = 0;
@@ -112,6 +116,10 @@ function audit(data) {
         if (w.a > w.b) { errors.push(tag + ' ' + where + ' 时间窗写反了: ' + w.raw); continue; }
         if (w.b < ws || w.a > we) {
           errors.push(tag + ' ' + where + ' 写「' + w.raw + '」与本条周窗 ' + ws + '-' + we + ' 周无交集');
+        } else if (ws < w.a) {
+          errors.push(tag + ' ' + where + ' 写「' + w.raw + '」但本条周窗起点 ' + ws + ' 周早于该窗口起点 ' + w.a + ' 周（排期不能早于检查窗口开检）');
+        } else if (we > w.b) {
+          errors.push(tag + ' ' + where + ' 写「' + w.raw + '」但本条周窗终点 ' + we + ' 周晚于该窗口终点 ' + w.b + ' 周');
         }
       }
     }
@@ -138,6 +146,7 @@ const byId = (id) => (real || []).find(x => x && x.id === id) || null;
 const c2 = byId('cs_002');
 const c4 = byId('cs_004');
 const c5 = byId('cs_005');
+const c9 = byId('cs_009');
 const c10 = byId('cs_010');
 const c15 = byId('cs_015');
 ok('cs_002 NT：11-13 周', !!c2 && c2.week_start === 11 && c2.week_end === 13 && /NT/.test(c2.name), c2 && c2.week_range);
@@ -146,6 +155,10 @@ ok('cs_004 大排畸：20-24 周，description 写 20-24 周（不再写 22-26 �
   && /20\s*-\s*24\s*周/.test(c4.description) && !/22\s*[-~～至到]\s*26\s*周/.test(c4.description),
   c4 ? c4.description : '缺 cs_004');
 ok('cs_005 OGTT：24-28 周', !!c5 && c5.week_start === 24 && c5.week_end === 28 && /OGTT/.test(c5.name), c5 && c5.week_range);
+ok('cs_009 分娩前准备检查：35-36 周（不早于 GBS 35-37 周筛查窗口），items 仍含 GBS 35-37 周',
+  !!c9 && c9.week_start === 35 && c9.week_end === 36 && /^35-36周/.test(c9.week_range || '')
+  && (c9.items || []).some(it => it && /GBS筛查\(35-37周\)/.test(it.name) && it.required === true),
+  c9 ? (c9.week_range + ' items=' + (c9.items || []).map(it => it.name).join('|')) : '缺 cs_009');
 ok('cs_010 足月初检：37 周单点', !!c10 && c10.week_start === 37 && c10.week_end === 37, c10 && c10.week_range);
 ok('cs_015 过期妊娠处理：42 周单点', !!c15 && c15.week_start === 42 && c15.week_end === 42, c15 && c15.week_range);
 
@@ -168,7 +181,7 @@ const routeSrc = fs.existsSync(schedRoute) ? fs.readFileSync(schedRoute, 'utf8')
 ok('routes/checkup-schedule.js 仍从 ASSETS_DIR 读 checkup_schedule.json',
   /path\.join\(config\.ASSETS_DIR,\s*'checkup_schedule\.json'\)/.test(routeSrc));
 
-console.log('=== R. 反例（五种坏数据都必须判红）===');
+console.log('=== R. 反例（坏数据都必须判红）===');
 function badCase(name, mutate) {
   const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
   mutate(copy);
@@ -179,6 +192,22 @@ badCase('cs_004 写回「最佳时间22-26周」', (d) => {
   const x = d.find(v => v.id === 'cs_004');
   if (x) x.description = '详细检查胎儿各器官结构发育，排查重大畸形。最佳时间22-26周';
 });
+badCase('cs_009 周窗退回 34-36 周（早于 GBS 35-37 窗口开检）', (d) => {
+  const x = d.find(v => v.id === 'cs_009');
+  if (x) { x.week_range = '34-36周(孕9月)'; x.week_start = 34; x.week_end = 36; }
+});
+badCase('cs_009 周窗终点拖到 38 周（晚于 GBS 窗口收口）', (d) => {
+  const x = d.find(v => v.id === 'cs_009');
+  if (x) { x.week_range = '35-38周(孕9月)'; x.week_start = 35; x.week_end = 38; }
+});
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_009');
+  if (x) { x.week_range = '35-38周(孕9月)'; x.week_start = 35; x.week_end = 38; }
+  ok('反例·cs_009 终点 38 周 ⇒ audit 点名「晚于该窗口终点 37 周」',
+    audit(copy).some(s => /cs_009 items\[0\] 写「35-37周」但本条周窗终点 38 周晚于该窗口终点 37 周/.test(s)),
+    '未报终点越界');
+}
 badCase('删掉 cs_010', (d) => {
   const i = d.findIndex(v => v.id === 'cs_010');
   if (i >= 0) d.splice(i, 1);
@@ -187,13 +216,20 @@ badCase('week_range 与 week_start 错位', (d) => { if (d[3]) d[3].week_start =
 badCase('items 为空', (d) => { if (d[0]) d[0].items = []; });
 badCase('周窗从 15-20 改成 25-20（start>end 且倒序）', (d) => { if (d[2]) d[2].week_start = 25; });
 
-// 走真实文件的红检（不改仓库文件：把坏数据写到 .tmp 再喂同一个 audit）
+// 走真实文件的红检（不改仓库文件：把坏数据写到内存副本再喂同一个 audit）
 {
   const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
   const x = copy.find(v => v.id === 'cs_004');
   if (x) x.description = '详细检查胎儿各器官结构发育，排查重大畸形。最佳时间22-26周';
   ok('反例·真实文件形态回到修复前 ⇒ audit 必须点名 cs_004（证明修的是真问题）',
     audit(copy).some(s => /cs_004 description 写「22-26周」/.test(s)), '未点名 cs_004');
+}
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_009');
+  if (x) { x.week_range = '34-36周(孕9月)'; x.week_start = 34; x.week_end = 36; }
+  ok('反例·真实文件形态回到修复前 ⇒ audit 必须点名 cs_009 早于 GBS 窗口（证明修的是真问题）',
+    audit(copy).some(s => /cs_009 items\[0\] 写「35-37周」但本条周窗起点 34 周早于该窗口起点 35 周/.test(s)), '未点名 cs_009 GBS 窗口');
 }
 
 console.log('\n==== 结果：' + pass + ' 通过 / ' + fail + ' 失败 ====');
