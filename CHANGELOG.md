@@ -216,6 +216,13 @@
   `run_all_suites.js`，并挂到 `rules.js` 的 `checkup` 规则）：守 15 条结构 / `week_range` 前缀与
   `week_start/week_end` 对齐 / 相邻周窗不倒序 / description 里的「X-Y周」必须落在本条周窗内
   （preparation、items 里的周窗至少要有交集）/ 关键周窗哨兵 / 五种坏数据反例。
+- **胎儿逐周发育文案校对**（`data/fetal_development.json`）：① w30 `development`「大脑快速发育， wrinkly皮肤变光滑」
+  是翻译残留（半角空格 + 英文），改为「大脑快速发育，皮下脂肪增多，皮肤变光滑」；② w27 `tips`「孕晚期开始，
+  注意休息」提前一周宣布孕晚期（孕晚期从 28 周起算，排期 cs_006 与本周页都写 28 周），改为「即将进入孕晚期，
+  注意休息」；③ w35 `tips`「每周产检，准备待产包」与排期打架（28 周起每两周一次，37 周 cs_010 才「从本周起
+  每周产检」），改为「每两周产检，准备待产包」。`verify_fetal_dev_data.js` 新增 D3 段 8 条：中文文案不夹带
+  未登记英文词（白名单仅 NT / OGTT / B）、无半角空白、28 周前不写已进入孕晚期、37 周前不写「每周产检」，
+  并跨文件核对 `checkup_schedule.json` 的 cs_006 / cs_010 频率真源，外加三条反例。
 
 ---
 ## [Unreleased]

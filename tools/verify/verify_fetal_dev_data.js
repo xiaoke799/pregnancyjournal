@@ -187,6 +187,55 @@ ok('本周变化文案不用 ASCII 直引号（中文引号统一为“”）', 
 ok('反例·文案里塞回 ASCII 直引号应判红', /"/.test(weeklySrc.replace('“两个人”', '"两个人"')));
 ok('宫缩提示在闸内（不是无条件 message.info）', /if \(!resumed && !localStorage\.getItem\('pj\.contractionHintSeen'\)\)/.test(ctSrc));
 
+// D3 文案口径（2026-12-21）：逐周发育/提示是直接显示给孕妈看的，三条口径要有套件守着：
+//   ① 中文文案不夹带未登记的英文词（w30 曾写「 wrinkly皮肤变光滑」——翻译残留，半角空格+英文）；
+//      医学缩写只放行 NT / OGTT / B（B超、B族链球菌）。
+//   ② 孕晚期从 28 周起算（教材口径，排期 cs_006「28-30周…进入孕晚期」同口径），
+//      27 周及以前不许写「孕晚期开始」。
+//   ③ 37 周前每两周一次产检（排期 cs_006「开始每两周一次产检」、cs_010 37 周「从本周起每周产检」），
+//      37 周前的 tips 不许写「每周产检」。
+console.log('=== D3. 文案口径（英文混排 / 孕晚期起点 / 产检频率）===');
+function auditCopy(d) {
+  const ALLOW = new Set(['NT', 'OGTT', 'B']);
+  const errors = [];
+  for (const e of (d || [])) {
+    const wk = e.week;
+    for (const k of ['size_metaphor', 'development', 'tips']) {
+      const s = String(e[k] || '');
+      for (const w of s.match(/[A-Za-z]+/g) || []) {
+        if (!ALLOW.has(w)) errors.push('w' + wk + '.' + k + ' 夹带英文词「' + w + '」');
+      }
+      if (/\s/.test(s)) errors.push('w' + wk + '.' + k + ' 含半角空白');
+    }
+    // 「即将进入孕晚期」是 27 周该说的话，只拦把 27 周说成已进入/已开始孕晚期的写法
+    if (wk <= 27 && /(?<!即将|马上|快要)进入孕晚期|孕晚期开始/.test(String(e.tips || ''))) errors.push('w' + wk + ' tips 提前写「孕晚期」（28 周起）');
+    if (wk <= 36 && /每周.{0,2}产检/.test(String(e.tips || ''))) errors.push('w' + wk + ' tips 写「每周产检」早于 37 周');
+  }
+  return errors;
+}
+const copyErrors = auditCopy(real.data || []);
+ok('真实数据文案口径干净（无未登记英文词 / 无半角空白 / 孕晚期起点 / 37 周前不写每周产检）', copyErrors.length === 0, copyErrors.join(' | '));
+(function () {
+  const w30 = (real.data || []).find((x) => x.week === 30) || {};
+  ok('w30 development 无英文残留（wrinkly 已改中文）', !/[A-Za-z]/.test(String(w30.development || '')), w30.development);
+  const w35 = (real.data || []).find((x) => x.week === 35) || {};
+  ok('w35 tips 写「每两周产检」', /每两周产检/.test(String(w35.tips || '')), w35.tips);
+  // 跨文件口径：产检排期是频率的真源，两边必须说同一件事
+  const sch = JSON.parse(fs.readFileSync(path.join(APP, 'data', 'checkup_schedule.json'), 'utf8'));
+  const cs6 = sch.find((x) => x.id === 'cs_006') || {};
+  const cs10 = sch.find((x) => x.id === 'cs_010') || {};
+  ok('排期 cs_006 写「每两周一次产检」', /每两周一次产检/.test(String(cs6.description || '')), cs6.description);
+  ok('排期 cs_010（37 周）写「从本周起每周产检」', /从本周起每周产检/.test(String(cs10.description || '')), cs10.description);
+  // 反例：三条口径各自塞回旧文案都必须判红
+  const clone = () => JSON.parse(JSON.stringify(real.data || []));
+  const a = clone(); a.find((x) => x.week === 30).development = '大脑快速发育， wrinkly皮肤变光滑';
+  ok('反例·w30 写回「 wrinkly皮肤变光滑」应判红', auditCopy(a).length > 0);
+  const b = clone(); b.find((x) => x.week === 35).tips = '每周产检，准备待产包';
+  ok('反例·w35 写回「每周产检」应判红', auditCopy(b).length > 0);
+  const c = clone(); c.find((x) => x.week === 27).tips = '孕晚期开始，注意休息';
+  ok('反例·w27 写回「孕晚期开始」应判红', auditCopy(c).length > 0);
+})();
+
 fs.rmSync(TMP, { recursive: true, force: true });
 console.log('\n==== 结果：' + PASS + ' 通过 / ' + FAIL + ' 失败' + (SKIP ? ' / ' + SKIP + ' 跳过' : '') + ' ====');
 process.exit(FAIL ? 1 : 0);

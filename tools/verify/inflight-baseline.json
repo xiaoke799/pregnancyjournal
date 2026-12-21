@@ -15,6 +15,13 @@
       "addedAt": "2026-12-20"
     },
     {
+      "suite": "probe_session_resume",
+      "reason": "并行会话在途：frontend/src/utils/session-resume.ts 跨天会话携带改造（carriedFrom）使 A2/A6/D1 红（当前 20/3；换回 HEAD 版该文件 23/0 绿）。台账 P3-13",
+      "owner": "并行会话（在途重构收口者）",
+      "until": "2026-12-27",
+      "addedAt": "2026-12-21"
+    },
+    {
       "suite": "verify_frontend_types",
       "reason": "并行会话在途：新建 frontend/src/components/settings/AuditCard.vue 存在 3 处类型错误，非本仓库既有文件",
       "owner": "并行会话（AuditCard 收口者）",
