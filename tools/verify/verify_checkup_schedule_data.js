@@ -19,7 +19,12 @@
  *      （子集；cs_004「最佳时间22-26周」就是这么被判红的 —— 它与 20-24 有交集但不是子集）；
  *      preparation / items 里写到的「X-Y周」是子项自带的临床窗口（如 GBS 35-37 周），
  *      本条周窗必须落在该窗口内（既不能与它无交集，也不能早于窗口起点开检 / 晚于终点）
- *   S4 关键哨兵：NT 11-13 / 大排畸 20-24 / 高龄产前诊断（cs_003）/ OGTT 24-28 / GBS 35-36（含 35-37 窗口）/ 足月 37 / 延期 41 / 过期 42；
+ *   S4 关键哨兵：首次产检分级（cs_001）/ NT 11-13 / 大排畸 20-24 / 高龄产前诊断（cs_003）/ OGTT 24-28 / GBS 35-36（含 35-37 窗口）/ 足月 37 / 延期 41 / 过期 42；
+ *      另核首次产检必查 / 备查分级口径（《孕前和孕期保健指南（2018）》，中华医学会妇产科学分会产科学组，
+ *      首次产前检查 妊娠 6~13 周+6：尿常规、HBsAg 筛查、早孕期超声（6~8 周）属必查；甲状腺功能检测、
+ *      丙型肝炎（HCV）筛查、心电图检查属备查（且指南「不推荐常规检查」明确尚无足够证据支持对所有孕妇
+ *      常规筛查甲功）；地中海贫血筛查（广东、广西、海南、湖南、湖北、四川、重庆等地区）属必查，不得缺项。
+ *      2026-12-21：cs_001 原把尿常规标成推荐、甲功标成必检、「乙肝五项+丙肝抗体」合成一条必检、缺地贫筛查）
  *      另核 OGTT 检查期间口径：preparation 必须写「静坐 / 别走动」，不得建议「可少量活动」
  *      （《妊娠期高血糖诊治指南（2022）》：检查期间静坐、禁烟；前端 w24 tip 也写「别走动」）；
  *      另核引产时点口径：38-40 周条目里提到「引产 / 催产」的句子不得把时点写成早于 41 周
@@ -41,9 +46,11 @@
  *      把 cs_011 写回「40+1周…催产方案」、把 cs_003 写回「无创DNA-PLUS(≥35岁首选)」/
  *      「高龄孕妇(≥35岁)建议直接选择无创DNA-PLUS或羊水穿刺」、把 cs_006 写回
  *      「每周增重不超过0.5kg为宜」/删掉「单胎」/删掉肥胖档/删掉增重参考整行、
- *      把 cs_014 写回「41周(过期妊娠)」/「过期妊娠风险略增」、删一条、
+ *      把 cs_014 写回「41周(过期妊娠)」/「过期妊娠风险略增」、
+ *      把 cs_001 尿常规标回推荐 / 甲功标回必检 / 丙肝抗体标回必检 / 乙肝丙肝合回一条必检 /
+ *      删掉地中海贫血筛查 / 心电图标成必检 / 删掉早孕 B 超、删一条、
  *      week_range 与 week_start 错位、items 为空、周窗倒序 —— 坏数据都必须判红；
- *      另有「规则表 / 运行器确实挂了本套件」「cs_003 子项改名已登记别名」的接线断言
+ *      另有「规则表 / 运行器确实挂了本套件」「cs_003 / cs_001 子项改名（拆行）已登记别名」的接线断言
  */
 const fs = require('fs');
 const path = require('path');
@@ -284,6 +291,33 @@ function audit(data) {
         }
       }
     }
+    // 首次产检必查 / 备查分级口径（《孕前和孕期保健指南（2018）》，中华医学会妇产科学分会产科学组）：
+    //   首次产前检查（妊娠 6~13 周+6）必查项目：①血常规 ②尿常规 ③血型(ABO 和 Rh) ④肝功能 ⑤肾功能
+    //     ⑥空腹血糖 ⑦HBsAg 筛查 ⑧梅毒血清抗体筛查 ⑨HIV 筛查 ⑩地中海贫血筛查（广东、广西、海南、湖南、
+    //     湖北、四川、重庆等地区）⑪超声检查（孕早期 6~8 周，确定宫内妊娠、孕周、胎儿存活、胎儿数目、子宫附件）；
+    //   备查项目：①丙型肝炎（HCV）筛查 ②抗 D 滴度（Rh 阴性）③75g OGTT（高危）④甲状腺功能检测
+    //     ⑤血清铁蛋白（Hb<110 g/L）⑥PPD 试验（高危）⑦子宫颈细胞学 ⑧宫颈分泌物淋球菌/衣原体 ⑨BV
+    //     ⑩孕早期母体血清学筛查 ⑪NT 超声 ⑫绒毛穿刺 ⑬心电图检查；
+    //   孕期不推荐常规检查：甲状腺功能筛查（尚无足够证据支持对所有孕妇常规筛查甲功）。
+    // 2026-12-21：cs_001 原把「尿常规」标成推荐、把「甲状腺功能」标成必检、把「乙肝五项+丙肝抗体」
+    //   合成一条必检（指南：HBsAg 筛查必查、HCV 筛查备查），且缺指南必查 ⑩ 地中海贫血筛查。
+    if (ws <= 8 && /建档|首次产检/.test(e.name || '')) {
+      const its = Array.isArray(e.items) ? e.items.filter(it => it && typeof it.name === 'string') : [];
+      const findItem = (rx) => its.find(it => rx.test(it.name));
+      const urine = findItem(/尿常规/);
+      if (urine && urine.required !== true) errors.push(tag + ' 首次产检的「尿常规」标成推荐（指南首次产检必查项目 ②「尿常规」，应为必检）');
+      const thy = findItem(/甲状腺功能|甲功/);
+      if (thy && thy.required !== false) errors.push(tag + ' 首次产检的「' + thy.name + '」标成必检（指南列备查项目 ④，且明确不推荐对所有孕妇常规筛查甲功，应为推荐）');
+      const hcv = findItem(/丙肝|HCV/i);
+      if (hcv && hcv.required !== false) errors.push(tag + ' 首次产检的「' + hcv.name + '」标成必检（指南首次产检丙型肝炎 HCV 筛查属备查项目 ①，应为推荐）');
+      const hbv = findItem(/乙肝|HBsAg/i);
+      if (!hbv || hbv.required !== true) errors.push(tag + ' 首次产检缺少必检的乙肝 HBsAg 筛查（指南首次产检必查项目 ⑦「HBsAg 筛查」）');
+      const ecg = findItem(/心电图|ECG/i);
+      if (ecg && ecg.required !== false) errors.push(tag + ' 首次产检的「' + ecg.name + '」标成必检（指南首次产检心电图属备查项目 ⑬，应为推荐）');
+      const us = findItem(/B超|超声/);
+      if (!us || us.required !== true) errors.push(tag + ' 首次产检缺少必检的早孕期超声检查（指南首次产检必查项目 ⑪：妊娠 6~8 周超声确定宫内妊娠及孕周）');
+      if (!findItem(/地中海贫血/)) errors.push(tag + ' 首次产检缺少「地中海贫血筛查」（指南首次产检必查项目 ⑩，广东、广西、海南、湖南、湖北、四川、重庆等地区）');
+    }
   });
   return errors;
 }
@@ -313,6 +347,27 @@ const c11 = byId('cs_011');
 const c12 = byId('cs_012');
 const c13 = byId('cs_013');
 const c15 = byId('cs_015');
+const c1 = byId('cs_001');
+{
+  const it1 = (c1 && Array.isArray(c1.items)) ? c1.items.filter(it => it && typeof it.name === 'string') : [];
+  const pick1 = (rx) => it1.find(it => rx.test(it.name));
+  const u1 = pick1(/尿常规/);
+  const t1 = pick1(/甲状腺功能|甲功/);
+  const hcv1 = pick1(/丙肝|HCV/i);
+  const hbv1 = pick1(/乙肝|HBsAg/i);
+  const e1 = pick1(/心电图|ECG/i);
+  const us1 = pick1(/B超|超声/);
+  const th1 = pick1(/地中海贫血/);
+  ok('cs_001 首次产检分级对齐《孕前和孕期保健指南（2018）》：尿常规必检；甲功 / 丙肝 / 心电图推荐（备查）；乙肝必检与丙肝拆行；含地中海贫血筛查（高发地区）',
+    !!c1 && !!u1 && u1.required === true
+    && !!t1 && t1.required === false
+    && !!hcv1 && hcv1.required === false && !/乙肝/.test(hcv1.name)
+    && !!hbv1 && hbv1.required === true && !/丙肝/.test(hbv1.name)
+    && !!e1 && e1.required === false
+    && !!us1 && us1.required === true
+    && !!th1 && th1.required === false && /广东/.test(th1.name) && /重庆/.test(th1.name),
+    c1 ? it1.map(it => it.name + ':' + it.required).join(' | ') : '缺 cs_001');
+}
 ok('cs_002 NT：11-13 周', !!c2 && c2.week_start === 11 && c2.week_end === 13 && /NT/.test(c2.name), c2 && c2.week_range);
 ok('cs_004 大排畸：20-24 周，description 写 20-24 周（不再写 22-26 周）',
   !!c4 && c4.week_start === 20 && c4.week_end === 24 && /大排畸/.test(c4.name)
@@ -391,6 +446,13 @@ ok('cs_003 子项改名已登记别名（旧名「无创DNA-PLUS(≥35岁首选)
   !!c3 && !!c3Alias && typeof c3Alias['无创DNA-PLUS(≥35岁首选)'] === 'string'
   && c3.items.some(it => it && it.name === c3Alias['无创DNA-PLUS(≥35岁首选)']),
   c3Alias ? JSON.stringify(c3Alias) : '别名表缺 cs_003');
+const c1Alias = aliasDoc && aliasDoc.aliases && aliasDoc.aliases.cs_001;
+ok('cs_001「乙肝五项+丙肝抗体」拆行已登记别名（旧名 →「乙肝五项」必检，丙肝抗体另起推荐行）',
+  !!c1 && !!c1Alias && c1Alias['乙肝五项+丙肝抗体'] === '乙肝五项'
+  && c1.items.some(it => it && it.name === '乙肝五项' && it.required === true)
+  && c1.items.some(it => it && it.name === '丙肝抗体(HCV筛查)' && it.required === false)
+  && !c1.items.some(it => it && it.name === '乙肝五项+丙肝抗体'),
+  c1Alias ? JSON.stringify(c1Alias) : '别名表缺 cs_001');
 
 console.log('=== R. 反例（坏数据都必须判红）===');
 function badCase(name, mutate) {
@@ -571,6 +633,61 @@ badCase('cs_011（38 周）提前写「延期妊娠」', (d) => {
   ok('反例·cs_011 提前写「延期妊娠」⇒ audit 点名「周窗起点 38 周早于 41 周」',
     audit(copy).some(s => /cs_011 description 写「延期妊娠」但本条周窗起点 38 周早于 41 周/.test(s)),
     '未点名 cs_011 延期妊娠起点');
+}
+badCase('cs_001 尿常规标回「推荐」', (d) => {
+  const x = d.find(v => v.id === 'cs_001');
+  if (x) x.items = x.items.map(it => it.name === '尿常规' ? Object.assign({}, it, { required: false }) : it);
+});
+badCase('cs_001 甲状腺功能标回「必检」', (d) => {
+  const x = d.find(v => v.id === 'cs_001');
+  if (x) x.items = x.items.map(it => /甲状腺功能/.test(it.name) ? Object.assign({}, it, { required: true }) : it);
+});
+badCase('cs_001 丙肝抗体标回「必检」', (d) => {
+  const x = d.find(v => v.id === 'cs_001');
+  if (x) x.items = x.items.map(it => /丙肝/.test(it.name) ? Object.assign({}, it, { required: true }) : it);
+});
+badCase('cs_001 乙肝 / 丙肝合回一条「乙肝五项+丙肝抗体」必检', (d) => {
+  const x = d.find(v => v.id === 'cs_001');
+  if (x) x.items = x.items.filter(it => !/乙肝五项|丙肝/.test(it.name)).concat([{ name: '乙肝五项+丙肝抗体', required: true }]);
+});
+badCase('cs_001 删掉「地中海贫血筛查」', (d) => {
+  const x = d.find(v => v.id === 'cs_001');
+  if (x) x.items = x.items.filter(it => !/地中海贫血/.test(it.name));
+});
+badCase('cs_001 心电图标成「必检」', (d) => {
+  const x = d.find(v => v.id === 'cs_001');
+  if (x) x.items = x.items.map(it => /心电图/.test(it.name) ? Object.assign({}, it, { required: true }) : it);
+});
+badCase('cs_001 删掉「经阴道B超确认宫内妊娠」', (d) => {
+  const x = d.find(v => v.id === 'cs_001');
+  if (x) x.items = x.items.filter(it => !/B超/.test(it.name));
+});
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_001');
+  if (x) x.items = x.items.map(it => it.name === '尿常规' ? Object.assign({}, it, { required: false })
+    : (/甲状腺功能/.test(it.name) ? Object.assign({}, it, { required: true }) : it));
+  const errs = audit(copy);
+  ok('反例·cs_001 尿常规标回推荐 + 甲功标回必检 ⇒ audit 点名两条',
+    errs.some(s => /cs_001 首次产检的「尿常规」标成推荐/.test(s))
+    && errs.some(s => /cs_001 首次产检的「甲状腺功能\(TSH\/FT3\/FT4\/TPOAb\)」标成必检/.test(s)),
+    '未点名 cs_001 尿常规 / 甲功分级');
+}
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_001');
+  if (x) x.items = x.items.filter(it => !/乙肝五项|丙肝/.test(it.name)).concat([{ name: '乙肝五项+丙肝抗体', required: true }]);
+  ok('反例·cs_001 乙肝丙肝合回一条必检 ⇒ audit 点名「丙型肝炎 HCV 筛查属备查项目」',
+    audit(copy).some(s => /cs_001 首次产检的「乙肝五项\+丙肝抗体」标成必检（指南首次产检丙型肝炎 HCV 筛查属备查项目/.test(s)),
+    '未点名 cs_001 丙肝备查');
+}
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_001');
+  if (x) x.items = x.items.filter(it => !/地中海贫血/.test(it.name));
+  ok('反例·cs_001 删掉地中海贫血筛查 ⇒ audit 点名「缺少「地中海贫血筛查」」',
+    audit(copy).some(s => /cs_001 首次产检缺少「地中海贫血筛查」/.test(s)),
+    '未点名 cs_001 缺地贫筛查');
 }
 badCase('删掉 cs_010', (d) => {
   const i = d.findIndex(v => v.id === 'cs_010');
