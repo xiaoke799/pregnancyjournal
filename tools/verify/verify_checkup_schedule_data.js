@@ -19,7 +19,7 @@
  *      （子集；cs_004「最佳时间22-26周」就是这么被判红的 —— 它与 20-24 有交集但不是子集）；
  *      preparation / items 里写到的「X-Y周」是子项自带的临床窗口（如 GBS 35-37 周），
  *      本条周窗必须落在该窗口内（既不能与它无交集，也不能早于窗口起点开检 / 晚于终点）
- *   S4 关键哨兵：首次产检分级（cs_001）/ 第 3 次产检分级（cs_004）/ 第 5 次产检分级（cs_007）/ 第 6 次产检备查分级（cs_008）/ NT 11-13 / 大排畸 20-24 / 高龄产前诊断（cs_003）/ OGTT 24-28 / GBS 35-36（含 35-37 窗口）/ 足月 37 / 延期 41 / 过期 42；
+ *   S4 关键哨兵：首次产检分级（cs_001）/ 第 3 次产检分级（cs_004）/ 第 5 次产检分级（cs_007）/ 第 6 次产检备查分级（cs_008）/ 第 6 次产检晚段分级（cs_009）/ NT 11-13 / 大排畸 20-24 / 高龄产前诊断（cs_003）/ OGTT 24-28 / GBS 35-36（含 35-37 窗口）/ 足月 37 / 延期 41 / 过期 42；
  *      另核首次产检必查 / 备查分级口径（《孕前和孕期保健指南（2018）》，中华医学会妇产科学分会产科学组，
  *      首次产前检查 妊娠 6~13 周+6：尿常规、HBsAg 筛查、早孕期超声（6~8 周）属必查；甲状腺功能检测、
  *      丙型肝炎（HCV）筛查、心电图检查属备查（且指南「不推荐常规检查」明确尚无足够证据支持对所有孕妇
@@ -60,6 +60,13 @@
  *      （《孕前和孕期保健指南（2018）》；2026-12-22：cs_008（32-34 周「晚孕复查」）preparation 写
  *      「胎心监护前适当进食活动」但 items 里没有 NST 子项，也缺 32~34 周窗口的备查项
  *      （肝功能+血清胆汁酸、心电图复查）、常规保健的胎位检查与「皮肤瘙痒」提示）
+ *      另核第 6 次产检（33~36 周窗口）晚段 35-36 周条目（cs_009「分娩前准备检查」）分级口径：
+ *      同属指南「妊娠 33~36 周产前检查」窗口 —— 必查项目：尿常规；备查项目 ③ 电子胎心监护（NST，高危孕妇）
+ *      ④ 心电图复查（高危孕妇）；常规保健：询问胎动、阴道出血、宫缩、皮肤瘙痒等，体格检查同妊娠 30~32 周
+ *      产前检查（含胎位检查）；GBS 筛查按《预防围产期B族链球菌病（中国）专家共识》（2021，推荐等级 1B）
+ *      「对所有孕 35~37 周的孕妇进行 GBS 筛查」保持必检。
+ *      （2026-12-22：cs_009 原 8 项 items 全标必检 —— 胎心监护(NST) 与 心电图(ECG) 标成必检、缺常规保健的
+ *      胎位检查，preparation 也没有指南要询问的「皮肤瘙痒」提示；与同窗口 cs_008 的备查分级矛盾）
  *   R  反例：把 22-26周 塞回 cs_004、把 cs_009 周窗退回 34-36、把 OGTT 写回「可少量活动」、
  *      把 cs_011 写回「40+1周…催产方案」、把 cs_003 写回「无创DNA-PLUS(≥35岁首选)」/
  *      「高龄孕妇(≥35岁)建议直接选择无创DNA-PLUS或羊水穿刺」、把 cs_006 写回
@@ -71,6 +78,8 @@
  *      把 cs_007 删掉超声 / 超声标回推荐 / 超声名删掉羊水量 / 血常规·尿常规标回推荐 / 删掉胎位检查 / preparation 写回胎心监护、
  *      把 cs_008 删掉胎心监护(NST) / NST 标成必检 / 删掉肝功能+血清胆汁酸 / 胆汁酸标成必检 /
  *      删掉心电图复查 / 心电图标成必检 / 删掉胎位检查 / 尿常规标回推荐 / preparation 删掉皮肤瘙痒提示、
+ *      把 cs_009 胎心监护(NST)(高危孕妇) 标成必检 / 删掉胎心监护(NST) / 心电图复查(高危孕妇) 标成必检 /
+ *      删掉心电图复查 / 删掉胎位检查 / 尿常规标回推荐 / GBS 标回推荐 / preparation 删掉皮肤瘙痒提示、
  *      week_range 与 week_start 错位、items 为空、周窗倒序 —— 坏数据都必须判红；
  *      另有「规则表 / 运行器确实挂了本套件」「cs_003 / cs_001 子项改名（拆行）已登记别名」的接线断言
  */
@@ -420,6 +429,40 @@ function audit(data) {
         errors.push(tag + ' preparation 缺少「皮肤瘙痒」提示（指南妊娠 33~36 周常规保健：询问胎动、阴道出血、宫缩、皮肤瘙痒等；瘙痒是妊娠期肝内胆汁淤积症的重要信号）');
       }
     }
+    // 第 6 次产检（33~36 周窗口）晚段 35-36 周条目的备查 / 常规保健口径（《孕前和孕期保健指南（2018）》，
+    // 中华医学会妇产科学分会产科学组）：与 32-34 周的 cs_008 同属「妊娠 33~36 周产前检查」窗口 ——
+    //   必查项目：尿常规；
+    //   备查项目：①妊娠 35~37 周 B 族链球菌（GBS）筛查（具有高危因素的孕妇…；中华医学会围产医学分会
+    //     《预防围产期B族链球菌病（中国）专家共识》2021 推荐对所有孕 35~37 周孕妇行 GBS 筛查，推荐等级 1B
+    //     ⇒ 本条目 GBS 标必检）②妊娠 32~34 周肝功能、血清胆汁酸（ICP 高发地区，已在 cs_008）
+    //     ③妊娠 32~34 周后可开始电子胎心监护（NST，高危孕妇）④心电图复查（高危孕妇）；
+    //   常规保健：询问胎动、阴道出血、宫缩、皮肤瘙痒、饮食、运动、分娩前准备情况；体格检查同妊娠 30~32 周
+    //     产前检查（血压、体质量、宫底高度、胎心率测定 + 胎位检查）。
+    // 2026-12-22：cs_009（35-36 周「分娩前准备检查」）items 8 项全标必检 —— 胎心监护(NST) 与 心电图(ECG)
+    //   被标成必检（指南 33~36 周两者均为备查项目，仅高危孕妇），缺常规保健的胎位检查，preparation 也没有
+    //   指南要询问的「皮肤瘙痒」提示；与同窗口 cs_008 的备查分级前后矛盾。
+    if (ws >= 35 && we <= 36) {
+      const its9 = Array.isArray(e.items) ? e.items.filter(it => it && typeof it.name === 'string') : [];
+      const pick9 = (rx) => its9.find(it => rx.test(it.name));
+      const ur9 = pick9(/尿常规/);
+      if (!ur9 || ur9.required !== true) errors.push(tag + ' 的「' + (ur9 ? ur9.name : '尿常规') + '」标成推荐或缺失（指南妊娠 33~36 周必查项目「尿常规」，应为必检）');
+      const gbs9 = pick9(/GBS/);
+      if (!gbs9 || gbs9.required !== true) errors.push(tag + ' 缺少必检的 GBS 筛查（指南妊娠 33~36 周备查 ① 妊娠 35~37 周 GBS 筛查；《预防围产期B族链球菌病（中国）专家共识》2021 推荐对所有孕 35~37 周孕妇行 GBS 筛查，推荐等级 1B）');
+      const pos9 = pick9(/胎位检查/);
+      if (!pos9 || pos9.required !== true) errors.push(tag + ' 缺少必检的「胎位检查」（指南妊娠 33~36 周常规保健：体格检查同妊娠 30~32 周产前检查，含胎位检查）');
+      const nst9 = pick9(/胎心监护|NST/);
+      if (!nst9) errors.push(tag + ' 缺少备查项「胎心监护(NST)」（指南妊娠 33~36 周备查项目 ③：妊娠 32~34 周后可开始电子胎心监护，高危孕妇）');
+      else if (nst9.required !== false) errors.push(tag + ' 的「' + nst9.name + '」标成必检（指南妊娠 33~36 周电子胎心监护属备查项目 ③，仅高危孕妇，应为推荐）');
+      const ecg9 = pick9(/心电图/);
+      if (!ecg9) errors.push(tag + ' 缺少备查项「心电图复查」（指南妊娠 33~36 周备查项目 ④：心电图复查，高危孕妇）');
+      else if (ecg9.required !== false) errors.push(tag + ' 的「' + ecg9.name + '」标成必检（指南妊娠 33~36 周心电图复查属备查项目 ④，高危孕妇，应为推荐）');
+      if (Array.isArray(e.preparation) && e.preparation.some(t => typeof t === 'string' && /胎心监护/.test(t)) && !nst9) {
+        errors.push(tag + ' preparation 提到「胎心监护」但 items 没有胎心监护 / NST 子项（指南妊娠 33~36 周电子胎心监护属备查项目 ③，应列为推荐子项）');
+      }
+      if (Array.isArray(e.preparation) && !e.preparation.some(t => typeof t === 'string' && /瘙痒/.test(t))) {
+        errors.push(tag + ' preparation 缺少「皮肤瘙痒」提示（指南妊娠 33~36 周常规保健：询问胎动、阴道出血、宫缩、皮肤瘙痒等；瘙痒是妊娠期肝内胆汁淤积症的重要信号）');
+      }
+    }
   });
   return errors;
 }
@@ -525,6 +568,24 @@ ok('cs_004 大排畸：20-24 周，description 写 20-24 周（不再写 22-26 �
     && Array.isArray(c8.preparation) && c8.preparation.some(t => typeof t === 'string' && /瘙痒/.test(t)),
     c8 ? (it8.map(it => it.name + ':' + it.required).join(' | ') + ' || ' + (c8.preparation || []).join(' | ')) : '缺 cs_008');
 }
+{
+  const it9 = (c9 && Array.isArray(c9.items)) ? c9.items.filter(it => it && typeof it.name === 'string') : [];
+  const pick9 = (rx) => it9.find(it => rx.test(it.name));
+  const ur9 = pick9(/尿常规/);
+  const gbs9 = pick9(/GBS/);
+  const pos9 = pick9(/胎位检查/);
+  const nst9 = pick9(/胎心监护|NST/);
+  const ecg9 = pick9(/心电图/);
+  ok('cs_009 分娩前准备检查（35-36 周，同属指南 33~36 周窗口）：尿常规 / GBS / 胎位检查必检；胎心监护(NST) / 心电图复查为备查（推荐，高危孕妇）；preparation 含皮肤瘙痒提示',
+    !!c9 && c9.week_start === 35 && c9.week_end === 36
+    && !!ur9 && ur9.required === true
+    && !!gbs9 && gbs9.required === true
+    && !!pos9 && pos9.required === true
+    && !!nst9 && nst9.required === false && /高危/.test(nst9.name)
+    && !!ecg9 && ecg9.required === false && /高危/.test(ecg9.name)
+    && Array.isArray(c9.preparation) && c9.preparation.some(t => typeof t === 'string' && /瘙痒/.test(t)),
+    c9 ? (it9.map(it => it.name + ':' + it.required).join(' | ') + ' || ' + (c9.preparation || []).join(' | ')) : '缺 cs_009');
+}
 const c3 = byId('cs_003');
 ok('cs_003 高龄产前诊断口径：子项名不写「≥35岁首选」，desc/prep 写「产前诊断（羊水穿刺）」并点明 NIPT 属筛查',
   !!c3 && Array.isArray(c3.items) && Array.isArray(c3.preparation) && typeof c3.description === 'string'
@@ -605,6 +666,17 @@ ok('cs_001「乙肝五项+丙肝抗体」拆行已登记别名（旧名 →「�
   && c1.items.some(it => it && it.name === '丙肝抗体(HCV筛查)' && it.required === false)
   && !c1.items.some(it => it && it.name === '乙肝五项+丙肝抗体'),
   c1Alias ? JSON.stringify(c1Alias) : '别名表缺 cs_001');
+const c9Alias = aliasDoc && aliasDoc.aliases && aliasDoc.aliases.cs_009;
+ok('cs_009 子项改名已登记别名（「胎心监护(NST)」→「胎心监护(NST)(高危孕妇)」、「心电图(ECG)」→「心电图复查(高危孕妇)」，旧名 GBS 别名仍在）',
+  !!c9 && !!c9Alias
+  && c9Alias['胎心监护(NST)'] === '胎心监护(NST)(高危孕妇)'
+  && c9Alias['心电图(ECG)'] === '心电图复查(高危孕妇)'
+  && c9Alias['GBS筛查(如24-28周未做则补做)(阴道拭子)'] === 'GBS筛查(35-37周)(阴道拭子)'
+  && c9.items.some(it => it && it.name === '胎心监护(NST)(高危孕妇)')
+  && c9.items.some(it => it && it.name === '心电图复查(高危孕妇)')
+  && !c9.items.some(it => it && it.name === '胎心监护(NST)')
+  && !c9.items.some(it => it && it.name === '心电图(ECG)'),
+  c9Alias ? JSON.stringify(c9Alias) : '别名表缺 cs_009');
 
 console.log('=== R. 反例（坏数据都必须判红）===');
 function badCase(name, mutate) {
@@ -1017,6 +1089,104 @@ badCase('cs_008 preparation 删掉「皮肤瘙痒」提示', (d) => {
     audit(copy).some(s => /cs_008 preparation 缺少「皮肤瘙痒」提示/.test(s)),
     '未点名 cs_008 缺皮肤瘙痒提示');
 }
+badCase('cs_009 把「胎心监护(NST)」标成必检', (d) => {
+  const x = d.find(v => v.id === 'cs_009');
+  if (x) x.items = x.items.map(it => /胎心监护|NST/.test(it.name) ? Object.assign({}, it, { required: true }) : it);
+});
+badCase('cs_009 删掉备查项「胎心监护(NST)」', (d) => {
+  const x = d.find(v => v.id === 'cs_009');
+  if (x) x.items = x.items.filter(it => !/胎心监护|NST/.test(it.name));
+});
+badCase('cs_009 把「心电图复查」标成必检', (d) => {
+  const x = d.find(v => v.id === 'cs_009');
+  if (x) x.items = x.items.map(it => /心电图/.test(it.name) ? Object.assign({}, it, { required: true }) : it);
+});
+badCase('cs_009 删掉备查项「心电图复查」', (d) => {
+  const x = d.find(v => v.id === 'cs_009');
+  if (x) x.items = x.items.filter(it => !/心电图/.test(it.name));
+});
+badCase('cs_009 删掉常规保健的「胎位检查」', (d) => {
+  const x = d.find(v => v.id === 'cs_009');
+  if (x) x.items = x.items.filter(it => !/胎位检查/.test(it.name));
+});
+badCase('cs_009 尿常规标回「推荐」', (d) => {
+  const x = d.find(v => v.id === 'cs_009');
+  if (x) x.items = x.items.map(it => it.name === '尿常规' ? Object.assign({}, it, { required: false }) : it);
+});
+badCase('cs_009 GBS 筛查标回「推荐」', (d) => {
+  const x = d.find(v => v.id === 'cs_009');
+  if (x) x.items = x.items.map(it => /GBS/.test(it.name) ? Object.assign({}, it, { required: false }) : it);
+});
+badCase('cs_009 preparation 删掉「皮肤瘙痒」提示', (d) => {
+  const x = d.find(v => v.id === 'cs_009');
+  if (x) x.preparation = x.preparation.filter(t => !/瘙痒/.test(t));
+});
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_009');
+  if (x) x.items = x.items.filter(it => !/胎心监护|NST/.test(it.name));
+  const e9 = audit(copy);
+  ok('反例·cs_009 删掉 NST ⇒ audit 点名「缺少备查项「胎心监护(NST)」」+「提到「胎心监护」但 items 没有胎心监护 / NST 子项」',
+    e9.some(s => /cs_009 缺少备查项「胎心监护\(NST\)」/.test(s))
+    && e9.some(s => /cs_009 preparation 提到「胎心监护」但 items 没有胎心监护 \/ NST 子项/.test(s)),
+    '未点名 cs_009 缺 NST');
+}
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_009');
+  if (x) x.items = x.items.map(it => /胎心监护|NST/.test(it.name) ? Object.assign({}, it, { required: true }) : it);
+  ok('反例·cs_009 NST 标成必检 ⇒ audit 点名「胎心监护(NST)(高危孕妇)」标成必检',
+    audit(copy).some(s => /cs_009 的「胎心监护\(NST\)\(高危孕妇\)」标成必检/.test(s)),
+    '未点名 cs_009 NST 分级');
+}
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_009');
+  if (x) x.items = x.items.filter(it => !/心电图/.test(it.name));
+  ok('反例·cs_009 删掉心电图复查 ⇒ audit 点名「缺少备查项「心电图复查」」',
+    audit(copy).some(s => /cs_009 缺少备查项「心电图复查」/.test(s)),
+    '未点名 cs_009 缺心电图复查');
+}
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_009');
+  if (x) x.items = x.items.map(it => /心电图/.test(it.name) ? Object.assign({}, it, { required: true }) : it);
+  ok('反例·cs_009 心电图复查标成必检 ⇒ audit 点名「心电图复查(高危孕妇)」标成必检',
+    audit(copy).some(s => /cs_009 的「心电图复查\(高危孕妇\)」标成必检/.test(s)),
+    '未点名 cs_009 心电图分级');
+}
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_009');
+  if (x) x.items = x.items.filter(it => !/胎位检查/.test(it.name));
+  ok('反例·cs_009 删掉胎位检查 ⇒ audit 点名「缺少必检的「胎位检查」」',
+    audit(copy).some(s => /cs_009 缺少必检的「胎位检查」/.test(s)),
+    '未点名 cs_009 缺胎位检查');
+}
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_009');
+  if (x) x.items = x.items.map(it => it.name === '尿常规' ? Object.assign({}, it, { required: false }) : it);
+  ok('反例·cs_009 尿常规标回推荐 ⇒ audit 点名「「尿常规」标成推荐或缺失」',
+    audit(copy).some(s => /cs_009 的「尿常规」标成推荐或缺失/.test(s)),
+    '未点名 cs_009 尿常规分级');
+}
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_009');
+  if (x) x.items = x.items.map(it => /GBS/.test(it.name) ? Object.assign({}, it, { required: false }) : it);
+  ok('反例·cs_009 GBS 标回推荐 ⇒ audit 点名「缺少必检的 GBS 筛查」',
+    audit(copy).some(s => /cs_009 缺少必检的 GBS 筛查/.test(s)),
+    '未点名 cs_009 GBS 分级');
+}
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_009');
+  if (x) x.preparation = x.preparation.filter(t => !/瘙痒/.test(t));
+  ok('反例·cs_009 删掉皮肤瘙痒提示 ⇒ audit 点名「preparation 缺少「皮肤瘙痒」提示」',
+    audit(copy).some(s => /cs_009 preparation 缺少「皮肤瘙痒」提示/.test(s)),
+    '未点名 cs_009 缺皮肤瘙痒提示');
+}
 badCase('删掉 cs_010', (d) => {
   const i = d.findIndex(v => v.id === 'cs_010');
   if (i >= 0) d.splice(i, 1);
@@ -1073,6 +1243,29 @@ badCase('周窗从 15-20 改成 25-20（start>end 且倒序）', (d) => { if (d[
     && e8.some(s => /cs_008 缺少备查项「肝功能\+血清胆汁酸」/.test(s))
     && e8.some(s => /cs_008 缺少备查项「心电图复查」/.test(s))
     && e8.some(s => /cs_008 preparation 缺少「皮肤瘙痒」提示/.test(s)), '未点名 cs_008 修复前形态');
+}
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_009');
+  if (x) {
+    x.items = [
+      { name: 'GBS筛查(35-37周)(阴道拭子)', required: true },
+      { name: '血常规+凝血功能', required: true },
+      { name: '尿常规', required: true },
+      { name: '血压体重宫高腹围', required: true },
+      { name: '胎心监护(NST)', required: true },
+      { name: 'B超评估胎儿体重及入盆情况', required: true },
+      { name: '骨盆测量(内/外测量)', required: true },
+      { name: '心电图(ECG)', required: true }
+    ];
+    x.preparation = ['心电图穿宽松衣物勿佩戴金属饰品', 'GBS采样前避免阴道冲洗或用药', '与医生讨论分娩方式意向（顺产/剖宫产/无痛分娩）', '确认待产包清单是否齐全'];
+  }
+  const e9 = audit(copy);
+  ok('反例·真实文件形态回到修复前 ⇒ audit 必须点名 cs_009（胎心监护(NST) 标成必检 / 心电图(ECG) 标成必检 / 缺胎位检查 / 缺皮肤瘙痒提示，证明修的是真问题）',
+    e9.some(s => /cs_009 的「胎心监护\(NST\)」标成必检/.test(s))
+    && e9.some(s => /cs_009 的「心电图\(ECG\)」标成必检/.test(s))
+    && e9.some(s => /cs_009 缺少必检的「胎位检查」/.test(s))
+    && e9.some(s => /cs_009 preparation 缺少「皮肤瘙痒」提示/.test(s)), '未点名 cs_009 修复前形态');
 }
 
 console.log('\n==== 结果：' + pass + ' 通过 / ' + fail + ' 失败 ====');

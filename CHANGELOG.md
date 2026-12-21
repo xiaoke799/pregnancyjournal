@@ -418,6 +418,12 @@
   `enable()` 与 `POST /devices/channel` 处理器改 `async`，`await` 之后 `!r.ok` 按 `reason` 回 1004（`listen-failed` → 「开启失败：端口可能已被占用，请查看应用日志」，`no-port` 照旧，其余 → 「开启失败：请查看应用日志」）。`attach()` 仍不 await（该 Promise 只 resolve 不 reject）。
   `verify_sync_merge.js` 176 → 179 项：端口被占时开启回 1004 且 `data.listening === false`、文案含「端口可能已被占用」且带 `last_error`、此时 UDP 发现也没开；另把「勾同意后开启」「能重新开启通道」收紧为响应里 `listening === true`。
   红检 177 通过 / 2 失败 exit 1（实得 `{"code":0,"enabled":true,"listening":true}`、`{"message":"success","last_error":null}`）；改后 179/0；Break Check A（失败也报成功）177/2、B（不摘 `_srv`）42/2，还原核 sha256 `8915E4DD…` 一致后复跑 179/0；选区 11 套 568 项全绿 exit 0。
+- **产检排期 35-36 周「分娩前准备检查」（cs_009）8 项 items 全标必检：胎心监护(NST) 与 心电图(ECG) 被标成必检，缺常规保健的胎位检查与「皮肤瘙痒」提示**（`app/server/node/data/checkup_schedule.json`、`app/server/node/data/checkup_subitem_aliases.json`）：
+  《孕前和孕期保健指南（2018）》妊娠 33~36 周产前检查（cs_008 与 cs_009 同属该窗口）：必查项目 尿常规；备查项目 ③ 妊娠 32~34 周后可开始电子胎心监护（NST，高危孕妇）④ 心电图复查（高危孕妇）；常规保健要询问胎动、阴道出血、宫缩、皮肤瘙痒等，体格检查同妊娠 30~32 周产前检查（含胎位检查）。
+  改动：cs_009 新增必检「胎位检查」；「胎心监护(NST)」→「胎心监护(NST)(高危孕妇)」required:false、「心电图(ECG)」→「心电图复查(高危孕妇)」required:false；GBS 保持必检（《预防围产期B族链球菌病（中国）专家共识》2021：对所有孕 35~37 周孕妇进行 GBS 筛查，推荐等级 1B）；preparation 改为 6 条（NST / 心电图复查按「如医生建议加做」提示，新增皮肤瘙痒提示）；两个旧子项名登记进 `checkup_subitem_aliases.json` 的 cs_009 别名。
+  `tools/verify/verify_checkup_schedule_data.js` 的 `audit()` 新增 35-36 周条目备查 / 常规保健口径判据（尿常规 / GBS / 胎位检查必检；NST / 心电图复查必须为推荐；preparation 提胎心监护但无 NST 子项判红；缺皮肤瘙痒提示判红），
+  S4 新增 cs_009 哨兵，C 新增 cs_009 改名别名断言，R 新增 8 条反例 + 8 条点名断言 + 1 条真实文件形态断言（103 → 122 项）。红检：换回修前 json 跑同套 → 116 通过 / 6 失败 exit 1，还原核 sha256 `EBE0DC8E…` 一致（CRLF 286 行 / LF-only 0）后复跑 122/0。Break Check：禁用该判据分支 → 105 通过 / 17 失败 exit 1，还原核 sha256 `BE661AF4…` 一致。
+  相关 7 套（verify_checkup_schedule_data 122 / verify_checkup_identity 25 / verify_checkup_sorting 12 / e2e_checkup_migration 38 / probe_push_schedule_impact / verify_checkup_frontend_patch 12 / verify_fetal_dev_data 77）7/7 全绿 286 项 exit 0。
 ---
 ## [Unreleased]
 

@@ -164,14 +164,15 @@
       { "name": "血常规+凝血功能", "required": true },
       { "name": "尿常规", "required": true },
       { "name": "血压体重宫高腹围", "required": true },
-      { "name": "胎心监护(NST)", "required": true },
+      { "name": "胎位检查", "required": true },
+      { "name": "胎心监护(NST)(高危孕妇)", "required": false },
       { "name": "B超评估胎儿体重及入盆情况", "required": true },
       { "name": "骨盆测量(内/外测量)", "required": true },
-      { "name": "心电图(ECG)", "required": true }
+      { "name": "心电图复查(高危孕妇)", "required": false }
     ],
     "is_mandatory": true,
     "description": "全面评估分娩条件，确定分娩方式意向，做好待产准备",
-    "preparation": ["心电图穿宽松衣物勿佩戴金属饰品", "GBS采样前避免阴道冲洗或用药", "与医生讨论分娩方式意向（顺产/剖宫产/无痛分娩）", "确认待产包清单是否齐全"]
+    "preparation": ["GBS采样前避免阴道冲洗或用药", "如医生建议加做胎心监护(NST)，检查前适当进食，避免空腹导致胎动减少", "如医生建议加做心电图复查，穿宽松衣物、勿佩戴金属饰品", "与医生讨论分娩方式意向（顺产/剖宫产/无痛分娩）", "确认待产包清单是否齐全", "关注胎动、阴道出血、宫缩及皮肤瘙痒（尤其手心脚心）等变化，有异常及时告知医生"]
   },
   {
     "id": "cs_010",
