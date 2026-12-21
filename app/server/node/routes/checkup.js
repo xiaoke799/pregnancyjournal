@@ -134,11 +134,16 @@ function _isSafeOwnerId(id) {
 }
 
 // NAS 可浏览根目录：应用共享目录 + 用户授权目录 + 常见存储卷
+// 分隔符用 path.delimiter（Linux 是 ':'，Windows 是 ';'）：写死 ':' 会把 Windows 盘符
+// （C:\...）从冒号处切成两段，本机回归里 /files/browse 连授权目录自己都进不去。
+// 统一转成 / 并去掉末尾斜杠：后面与 path.normalize(...).replace(/\\/g,'/') 做前缀比较，两边同一形态。
 function _nasRoots() {
   const set = new Set();
   const addAll = (val) => {
-    for (const p of String(val || '').split(':').map(s => s.trim()).filter(Boolean)) {
-      set.add(p.replace(/\/+$/, '') || '/');
+    for (const raw of String(val || '').split(path.delimiter)) {
+      const p = raw.trim();
+      if (!p) continue;
+      set.add(p.replace(/\\/g, '/').replace(/\/+$/, '') || '/');
     }
   };
   addAll(process.env.TRIM_DATA_SHARE_PATHS);
@@ -190,10 +195,38 @@ function _ensureDir(dir) {
   }
 }
 
+// NAS 路径白名单（P3-54）：先字面前缀、再 realpath 复判。
+// 为什么必须解析软链：软链只要放在白名单目录里，字面路径就完全「合法」——
+//   `/home/u/share/link -> /etc` 或 `.../link/secret.jpg -> 应用私有目录里的文件`，
+//   /files/browse 会跟着它把目录外的东西列出来，from-nas 会顺着它把目录外的 jpg/pdf
+//   拷进产检报告（随后可经下载接口取走）。口径与 services/path-guard.js 一致：按真实路径判。
+// 两侧都取 realpath：fnOS 的 /home、/share 本身就可能是指向 /vol1/... 的软链，只解析请求侧会误伤。
+// 大小写只在 Windows 上折（Linux 路径大小写敏感，折了会把 /vol1/Data 误判成 /vol1/data 之内）。
+function _inRoots(x, roots) {
+  for (const a of roots) {
+    if (a === '/') return true;
+    if (x === a || x.startsWith(a + '/')) return true;
+  }
+  return false;
+}
 function _isNasPathSafe(p) {
   const normalized = path.normalize(p).replace(/\\/g, '/');
   if (normalized === '/') return true; // 虚拟根：允许从根开始浏览
-  return _nasRoots().some(allowed => normalized === allowed || normalized.startsWith(allowed + '/'));
+  const win = process.platform === 'win32';
+  const fold = (s) => (win ? s.toLowerCase() : s);
+  const roots = _nasRoots();
+  // ① 字面判断：明显越界的不必付 realpath 的代价
+  if (!_inRoots(fold(normalized), roots.map(fold))) return false;
+  // ② 软链复判：解析后的真实路径必须仍落在某个根的真实路径之内
+  try {
+    const real = fold(fs.realpathSync(normalized).replace(/\\/g, '/'));
+    const realRoots = roots.map((a) => {
+      try { return fold(fs.realpathSync(a).replace(/\\/g, '/')); } catch (e) { return fold(a); }
+    });
+    return _inRoots(real, realRoots);
+  } catch (e) {
+    return false; // 不存在 / 解析失败：调用方随后会回「目录/文件不存在」
+  }
 }
 
 router.post('/checkups', async (req, res) => {

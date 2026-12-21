@@ -105,6 +105,8 @@ function why(r) {
     fs.rmSync(outsideDir, { recursive: true, force: true });
     fs.mkdirSync(outsideDir, { recursive: true });
     fs.writeFileSync(path.join(outsideDir, 'secret.txt'), 'TOP_SECRET_OUTSIDE');
+    // 一张「目录外」的 .jpg：给 from-nas 顺软链越界的用例当靶子（扩展名在白名单里）
+    fs.writeFileSync(path.join(outsideDir, 'secret.jpg'), 'TOP_SECRET_JPG_OUTSIDE');
     const outsideFile = path.join(outsideDir, 'secret.txt');
 
     console.log('\n########## 1. /browse-dir（导出目录浏览）##########');
@@ -138,6 +140,47 @@ function why(r) {
       const leaked = r.json && r.json.code === 0 && Array.isArray(r.json.data && r.json.data.entries)
         && r.json.data.entries.some((it) => it.name === 'secret.txt' || it.name === 'passwd');
       check(`拒绝: ${p}`, rejected(r) && !leaked, leaked ? '⚠️ 泄露了目录内容！' : why(r));
+    }
+
+    // —— 软链越界（P3-54）：字面路径在授权目录内，实际指到授权目录外 ——
+    // 修前只做字符串前缀（normalized.startsWith(根)），软链照样放行：
+    // /files/browse 会列出目录外内容，from-nas 会把目录外的 jpg 拷进产检报告。
+    // junction 在 Windows 上不需要管理员权限（Linux 上 'dir' 同理）。
+    const linkDir = path.join(AUTH_DIR, 'link-out');
+    try { fs.rmSync(linkDir, { recursive: true, force: true }); } catch (e) { /* ignore */ }
+    let linkOk = false;
+    try {
+      fs.symlinkSync(outsideDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+      linkOk = true;
+    } catch (e) { console.log('  [跳过] 建不了软链: ' + e.message); }
+    if (linkOk) {
+      const rLink = await req('GET', '/api/v1/files/browse?path=' + encodeURIComponent(linkDir));
+      const leakedLink = rLink.json && rLink.json.code === 0 && Array.isArray(rLink.json.data && rLink.json.data.entries)
+        && rLink.json.data.entries.some((it) => it.name === 'secret.txt' || it.name === 'secret.jpg');
+      check('拒绝: 授权目录内的软链指向目录外（/files/browse 不得跟过去）', rejected(rLink) && !leakedLink,
+        leakedLink ? '⚠️ 顺软链列出了目录外内容！' : why(rLink));
+      const rNasLink = await req('POST', '/api/v1/checkups/cs_001/reports/from-nas', {
+        nas_path: path.join(linkDir, 'secret.jpg'), checkup_type: 'standard', report_category: 'B超',
+      });
+      const nasLeaked = rNasLink.json && rNasLink.json.code === 0;
+      check('拒绝: from-nas 源路径顺软链越界', rejected(rNasLink), nasLeaked ? '⚠️ 把目录外文件拷进报告了！' : why(rNasLink));
+    }
+
+    // —— 正向对照：授权目录本身仍要能浏览、能导入（防止「一刀切全拒」的假通过）——
+    // 这两条在本机（Windows）同时守着 path.delimiter 那条：写死 ':' 会把盘符 C:\ 切成两段。
+    const rOk = await req('GET', '/api/v1/files/browse?path=' + encodeURIComponent(AUTH_DIR));
+    check('授权目录内部仍可正常浏览（不是简单全拒）',
+      !!(rOk.json && rOk.json.code === 0 && Array.isArray(rOk.json.data && rOk.json.data.entries)), why(rOk));
+    const realJpg = path.join(AUTH_DIR, 'real.jpg');
+    fs.copyFileSync(path.join(require('./_env').VERIFY_DIR, 'fixtures/heic-test/rot.jpg'), realJpg);
+    const rNasOk = await req('POST', '/api/v1/checkups/cs_001/reports/from-nas', {
+      nas_path: realJpg, checkup_type: 'standard', report_category: 'B超',
+    });
+    const okRow = rNasOk.json && rNasOk.json.data;
+    check('授权目录内的文件仍可 from-nas 导入（正向对照）', !!(rNasOk.json && rNasOk.json.code === 0 && okRow && okRow.id), why(rNasOk));
+    if (okRow && okRow.id) {
+      const rDel = await req('DELETE', '/api/v1/checkups/reports/' + okRow.id);
+      check('导入的测试报告可清理', !!(rDel.json && rDel.json.code === 0), why(rDel));
     }
 
     console.log('\n########## 3. /export/download-dir（导出产物下载）##########');

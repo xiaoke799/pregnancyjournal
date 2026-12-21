@@ -468,6 +468,7 @@
   `checkup_subitem_aliases.json` 的 cs_013 登记 2 条旧名别名（「B超(羊水量/胎盘钙化程度)」→「B超(胎儿大小/羊水量/胎盘成熟度/胎位)」、「宫颈评分(Bishop)」→「宫颈检查(Bishop评分)」），读时归一、不改库。
   `tools/verify/verify_checkup_schedule_data.js` 的 `audit()` 新增 40 周（cs_013）分级判据（超声必检且子项名写明胎儿大小 / 羊水量 / 胎盘成熟度 / 胎位；NST、胎位检查必检；宫颈检查(Bishop评分)必须存在且为推荐），S4 新增 cs_013 单点与分级哨兵，C 段新增 cs_013 别名断言，R 新增 7 条反例 + 6 条点名断言 + 1 条真实文件形态断言（171 → 188 项）。红检：换回修前 json（sha256 `2EA9CF59…`）与修前别名表（sha256 `1BC6BCAE…`）跑同套 → 184 通过 / 4 失败 exit 1，还原核 sha256 `3283B0F0…`（CRLF 291 行 / LF-only 0）与 `E840760A…`（LF 28 行）一致后复跑 188/0。Break Check：禁用该判据分支 → 174 通过 / 14 失败 exit 1，还原核 sha256 `16C72B28…` 一致。
   相关 7 套（verify_checkup_schedule_data 188 / verify_checkup_identity 25 / verify_checkup_sorting 12 / e2e_checkup_migration 38 / probe_push_schedule_impact / verify_checkup_frontend_patch 12 / verify_fetal_dev_data 77）7/7 全绿 352 项 exit 0。
+- **产检 NAS 路径白名单解析软链 + 修 Windows 盘符分隔（P3-54）**：`routes/checkup.js` 的 `_nasRoots()` 改用 `path.delimiter` 拆分 `TRIM_DATA_*` 并把根统一成 `/` 形态，`_isNasPathSafe()` 在字面前缀判断之后追加 `fs.realpathSync` 复判（请求路径与各根都取 realpath，大小写只在 win32 折叠）——授权目录内软链指向目录外时 `/files/browse` 不再跟过去列目录、`POST /checkups/:id/reports/from-nas` 不再顺软链把目录外 jpg/pdf 拷进产检报告。`tools/verify/verify_path_traversal.js` 35 → 40 项（软链越界拒绝 2 条 + 授权目录 `/files/browse`、from-nas 导入、测试报告清理正向对照 3 条）。红检换回修前 `checkup.js`（sha256 `3ACD27ED…`）→ 37 通过 / 2 失败 exit 1；Break Check 去掉 realpath 复判 → 38 通过 / 2 失败 exit 1（顺软链列出目录外内容 / 把目录外文件拷进报告）；修复版复跑 40/0 exit 0。
 ---
 ## [Unreleased]
 
