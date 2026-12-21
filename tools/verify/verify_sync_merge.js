@@ -1443,6 +1443,46 @@ async function waitUp(base) {
     } else {
       lines.push('  - 跳过「配对接口 IP 限流 429 形态」：无独立来源 IP 可用，ATTACKER 退化为 127.0.0.1 已封禁（Not run）');
     }
+
+    // ---------- 错码配对的来源封禁（P3-48） ----------
+    // 收口 P3-26 行里留的「错码封禁的行为级断言未加」：错码与坏令牌同走 device-guard
+    // （routes/devices.js 错码分支 fail(req.ip, 'pair-code')），8 次 / 5 分钟 → 封 15 分钟；
+    // 第 9 次在设备端口入口就被 429 拦下（device-channel._handler 进 express 之前判，
+    // 形态与坏令牌封禁同一个：Retry-After 头 + data.retry_after_s）。
+    // P3-46 把 pairRateLimit 的 429 形态修齐后两处阈值可分开观测：pairRateLimit 10 次/10 分钟 >
+    // 封禁阈值 8 次 ⇒ 第 9 次错码命中的是 device-guard 而不是限流。前面已把 127.0.0.1 的配对配额
+    // 用完、ATTACKER 也还在封禁期，这里再重启一次进程（内存里的 _pairHits 与 guard 状态都清零），
+    // 从 127.0.0.1 重新数。
+    if (VICTIM) {
+      child.kill();
+      await new Promise((r) => setTimeout(r, 800));
+      child = spawnServer();
+      const upForWrongCode = await waitUp(BASE);
+      const wrong = [];
+      for (let i = 0; i < 8; i++) {
+        const r = await dev(port, 'POST', '/devices/pair', { code: '000000', name: `错码-${i + 1}` });
+        wrong.push({ status: r.status, code: r.body && r.body.code });
+      }
+      ok('错码配对前 8 次：HTTP 200 + 业务码 1002（逐次计入 device-guard，不提前封）',
+        upForWrongCode && wrong.length === 8 && wrong.every((x) => x.status === 200 && x.code === 1002), wrong);
+      const wrongBlocked = await dev(port, 'POST', '/devices/pair', { code: '000000', name: '错码-9' });
+      ok('同一来源第 9 次错码配对 → HTTP 429（device-guard 封禁先于 pairRateLimit 10 次）',
+        wrongBlocked.status === 429, { status: wrongBlocked.status, body: wrongBlocked.body });
+      const wbHeader = Number((wrongBlocked.hdr || {})['retry-after']);
+      const wbBody = wrongBlocked.body && wrongBlocked.body.data ? wrongBlocked.body.data.retry_after_s : 0;
+      ok('错码封禁 429 带 Retry-After 头与 data.retry_after_s（封 15 分钟：840 < s <= 900）',
+        wbHeader > 840 && wbHeader <= 900 && wbBody === wbHeader, { retryAfter: wbHeader, retryAfterBody: wbBody });
+      ok('错码封禁 429 文案按剩余时间算分钟数（来源认证失败次数过多…15 分钟后再试）',
+        !!wrongBlocked.body && wrongBlocked.body.message === `来源认证失败次数过多，已临时限制；${Math.ceil(wbHeader / 60)} 分钟后再试`,
+        wrongBlocked.body && wrongBlocked.body.message);
+      let auditAfter = '';
+      try { auditAfter = fs.readFileSync(path.join(DATA_DIR, 'audit-device.log'), 'utf8'); } catch (e) { /* ignore */ }
+      const gbKinds = auditAfter.split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch (e) { return null; } })
+        .filter((x) => x && x.action === 'guard_block').map((x) => x.kind);
+      ok('审计 guard_block 记下 kind=pair-code（错码配对触发封禁，不是只靠坏令牌）', gbKinds.includes('pair-code'), gbKinds);
+    } else {
+      lines.push('  - 跳过「错码配对 8 次触发 device-guard 封禁」：无独立来源 IP 可用（Not run）');
+    }
   } catch (e) {
     fail++;
     lines.push('  ✘ 异常: ' + e.message);

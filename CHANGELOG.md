@@ -435,6 +435,12 @@
   改动：cs_010 items 6 → 8 项 —— 首位新增必检「B超(胎儿大小/羊水量/胎盘成熟度/胎位)」，新增必检「胎位检查」；「宫颈检查(Bishop评分)」required → false（备查，推荐）；「胎心监护(NST)」保持必检（37 周起由备查转为必查）；血常规、尿常规、血压体重宫高腹围、分娩征兆评估 保留必检（指南未列，国内临床常查，待医学顾问确认）；description 与 preparation 未动。
   `tools/verify/verify_checkup_schedule_data.js` 的 `audit()` 新增第 7 次产检（37~41 周窗口）分级判据（超声必检且子项名写明胎儿大小 / 羊水量 / 胎盘成熟度 / 胎位；NST、胎位检查必检；宫颈检查(Bishop评分)必须存在且为推荐），S4 新增 cs_010 哨兵，R 新增 7 条反例 + 6 条点名断言 + 1 条真实文件形态断言（122 → 137 项）。红检：换回修前 json（sha256 `EBE0DC8E…`）跑同套 → 134 通过 / 3 失败 exit 1，还原核 sha256 `E6E85AA2…` 一致（CRLF 288 行 / LF-only 0）后复跑 137/0。Break Check：禁用该判据分支 → 123 通过 / 14 失败 exit 1，还原核 sha256 `41F9098C…` 一致。
   相关 7 套（verify_checkup_schedule_data 137 / verify_checkup_identity 25 / verify_checkup_sorting 12 / e2e_checkup_migration 38 / probe_push_schedule_impact / verify_checkup_frontend_patch 12 / verify_fetal_dev_data 77）7/7 全绿 301 项 exit 0。
+- **配对错码 8 次封 15 分钟只有静态接线断言、没有行为级护栏（P3-26「未覆盖」遗留）**（`tools/verify/verify_sync_merge.js`）：
+  `routes/devices.js` 错码分支的 `device-guard.fail(req.ip, 'pair-code')` 此前只被源码正则盯着 —— 8 次错码是否真的把来源封掉、第 9 次是否真的在设备端口入口被 429 拦下，一条断言都没有。
+  P3-46 把 `pairRateLimit` 的 429 形态修齐后两处阈值可分开观测（`pairRateLimit` 每 IP 10 次/10 分钟 > 封禁阈值 8 次）：套件末尾再重启一次进程清空内存态，
+  从 127.0.0.1 连发 8 次错码（`code:'000000'`）→ 全部 HTTP 200 + 1002，第 9 次必须 HTTP 429 且带 `Retry-After` 头 + `data.retry_after_s`（840 < s ≤ 900，
+  文案「来源认证失败次数过多，已临时限制；{ceil(s/60)} 分钟后再试」），审计 `guard_block` 记下 `kind: 'pair-code'`（182 → 187 项）。
+  Break Check：摘掉那行 `guard.fail` 跑同套 → 182 通过 / 5 失败 exit 1（原静态 `guardHook` + 新 4 条打红），还原核 sha256 一致；改后 187/0 exit 0。
 ---
 ## [Unreleased]
 
