@@ -463,6 +463,11 @@
   改动：`lan-discovery.start()` 改返回 Promise，等 `listening` / `error` 回来才 resolve（成功 `{ok:true, port}`，失败 `{ok:false, reason:'bind-failed'}`），`status()` 增 `last_error`、`listening` 只在 bind 成功（`_bound`）后为 true，`stop()` 结算在飞的 bind 并清 `last_error`；`device-channel.startListener()` 在 TCP listening 回调里等发现 bind 结果再 `finish`（发现起不来不影响设备端口、仍 `code:0`），已在监听时再点「开启」顺带重试一次发现（端口腾出来后自愈，不用先关通道）。
   `verify_sync_merge.js` 192 → 209 项：子进程直测模块（端口被占：`ok:false + bind-failed`、同步读到 `listening:false`、`last_error` 非空、`stop()` 清错；空闲端口同口径）+ 开启响应 `discover.listening:true` + 端到端（占住 UDP 端口 → 通道照常开启、`discover.last_error` 带原因、顶层 `last_error` 仍 null、设备端口 401 照常；释放后再点开启 → 自愈 + 探询恢复应答）。
   改后 209/0 exit 0；Red Check 换回修前两文件 → 199 通过 / 10 失败 exit 1，还原核 sha256 `3C215EF2…` / `A0FDE356…` 一致后复跑 209/0；Break Check A（`listening: !!_sock`）→ 207/2、Break Check B（去掉已在监听时的发现重试）→ 207/2，各还原复核一致。
+- **产检排期 40 周「预产期检查」（cs_013）的超声缺指南必查的胎儿大小 / 胎盘成熟度 / 胎位要素、把备查的宫颈评分(Bishop)标成必检、缺常规保健的胎位检查**（`app/server/node/data/checkup_schedule.json`、`app/server/node/data/checkup_subitem_aliases.json`、`tools/verify/verify_checkup_schedule_data.js`）：
+  同属《孕前和孕期保健指南（2018）》妊娠 37~41 周产前检查窗口（与 37 周 cs_010、38 周 cs_011、39 周 cs_012 同口径）：必查 ① 超声检查（评估胎儿大小、羊水量、胎盘成熟度、胎位）② NST 每周 1 次；备查：子宫颈检查及 Bishop 评分；常规保健体格检查同 30~32 周（含胎位检查）。cs_013 items 6 → 7 项（按 cs_010 / cs_011 / cs_012 同序）：「B超(羊水量/胎盘钙化程度)」→「B超(胎儿大小/羊水量/胎盘成熟度/胎位)」且保持必检；新增必检「胎位检查」；「宫颈评分(Bishop)」→「宫颈检查(Bishop评分)」且改为备查（推荐）；「胎心监护(NST)」保持必检；血常规、尿常规、血压体重宫高腹围 保留必检（指南未列，国内临床常查，待医学顾问确认）；description 与 preparation 未动。
+  `checkup_subitem_aliases.json` 的 cs_013 登记 2 条旧名别名（「B超(羊水量/胎盘钙化程度)」→「B超(胎儿大小/羊水量/胎盘成熟度/胎位)」、「宫颈评分(Bishop)」→「宫颈检查(Bishop评分)」），读时归一、不改库。
+  `tools/verify/verify_checkup_schedule_data.js` 的 `audit()` 新增 40 周（cs_013）分级判据（超声必检且子项名写明胎儿大小 / 羊水量 / 胎盘成熟度 / 胎位；NST、胎位检查必检；宫颈检查(Bishop评分)必须存在且为推荐），S4 新增 cs_013 单点与分级哨兵，C 段新增 cs_013 别名断言，R 新增 7 条反例 + 6 条点名断言 + 1 条真实文件形态断言（171 → 188 项）。红检：换回修前 json（sha256 `2EA9CF59…`）与修前别名表（sha256 `1BC6BCAE…`）跑同套 → 184 通过 / 4 失败 exit 1，还原核 sha256 `3283B0F0…`（CRLF 291 行 / LF-only 0）与 `E840760A…`（LF 28 行）一致后复跑 188/0。Break Check：禁用该判据分支 → 174 通过 / 14 失败 exit 1，还原核 sha256 `16C72B28…` 一致。
+  相关 7 套（verify_checkup_schedule_data 188 / verify_checkup_identity 25 / verify_checkup_sorting 12 / e2e_checkup_migration 38 / probe_push_schedule_impact / verify_checkup_frontend_patch 12 / verify_fetal_dev_data 77）7/7 全绿 352 项 exit 0。
 ---
 ## [Unreleased]
 

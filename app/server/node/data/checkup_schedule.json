@@ -239,12 +239,13 @@
     "week_end": 40,
     "name": "预产期检查",
     "items": [
+      { "name": "B超(胎儿大小/羊水量/胎盘成熟度/胎位)", "required": true },
       { "name": "血常规", "required": true },
       { "name": "尿常规", "required": true },
       { "name": "血压体重宫高腹围", "required": true },
+      { "name": "胎位检查", "required": true },
       { "name": "胎心监护(NST)", "required": true },
-      { "name": "宫颈评分(Bishop)", "required": true },
-      { "name": "B超(羊水量/胎盘钙化程度)", "required": true }
+      { "name": "宫颈检查(Bishop评分)", "required": false }
     ],
     "is_mandatory": true,
     "description": "预产期当天！如未发动需评估是否需要催产",
