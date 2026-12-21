@@ -21,8 +21,11 @@
  *      本条周窗必须落在该窗口内（既不能与它无交集，也不能早于窗口起点开检 / 晚于终点）
  *   S4 关键哨兵：NT 11-13 / 大排畸 20-24 / OGTT 24-28 / GBS 35-36（含 35-37 窗口）/ 足月 37 / 过期 42；
  *      另核 OGTT 检查期间口径：preparation 必须写「静坐 / 别走动」，不得建议「可少量活动」
- *      （《妊娠期高血糖诊治指南（2022）》：检查期间静坐、禁烟；前端 w24 tip 也写「别走动」）
- *   R  反例：把 22-26周 塞回 cs_004、把 cs_009 周窗退回 34-36、把 OGTT 写回「可少量活动」、删一条、
+ *      （《妊娠期高血糖诊治指南（2022）》：检查期间静坐、禁烟；前端 w24 tip 也写「别走动」）；
+ *      另核引产时点口径：38-40 周条目里提到「引产 / 催产」的句子不得把时点写成早于 41 周
+ *      （《妊娠晚期促子宫颈成熟与引产指南》：延期妊娠 = 妊娠已达 41 周仍未临产者，应予引产）
+ *   R  反例：把 22-26周 塞回 cs_004、把 cs_009 周窗退回 34-36、把 OGTT 写回「可少量活动」、
+ *      把 cs_011 写回「40+1周…催产方案」、删一条、
  *      week_range 与 week_start 错位、items 为空、周窗倒序 —— 坏数据都必须判红；
  *      另有「规则表 / 运行器确实挂了本套件」的接线断言
  */
@@ -136,6 +139,35 @@ function audit(data) {
       if (badAct) errors.push(tag + ' preparation 写「' + badAct + '」与 OGTT「检查期间静坐」口径冲突（活动会影响血糖读数）');
       if (!prep.some(t => /静坐|别走动|不要走动|避免剧烈运动/.test(t))) errors.push(tag + ' preparation 缺少 OGTT 检查期间「静坐 / 别走动」提示');
     }
+    // 引产时点口径：指南把「延期妊娠（妊娠已达 41 周仍未临产者）」列为引产适应证
+    // （《妊娠晚期促子宫颈成熟与引产指南》：延期妊娠 41 周应予引产；过期妊娠 ≥42 周）。
+    // 2026-12-21：cs_011（38 周）prep 原写「超过预产期(40+1周)未发动需讨论催产方案」，
+    // 比同文件 cs_012「41周未分娩通常需住院引产」、cs_013、前端 w40「超过 41 周医生会评估引产」早一周。
+    // 38-40 周条目里，提到「引产 / 催产」的句子不得把时点写成早于 41 周。
+    if (ws >= 38 && we <= 40) {
+      const lines = [];
+      if (typeof e.description === 'string') lines.push(['description', e.description]);
+      if (Array.isArray(e.preparation)) e.preparation.forEach((t, k) => { if (typeof t === 'string') lines.push(['preparation[' + k + ']', t]); });
+      for (const pair of lines) {
+        const where = pair[0];
+        const text = pair[1];
+        // 「超过 41 周」把时点推到 41 周之后；指南口径是「妊娠已达 41 周」即应评估引产（统一写「满 41 周」）
+        // （2026-12-21：cs_013 prep 原写「超过41周需住院处理」，改成「满41周仍未分娩需住院引产」）
+        if (/超过\s*41\s*周/.test(text)) {
+          errors.push(tag + ' ' + where + ' 写「超过41周」把时点推到 41 周之后（指南口径为妊娠已达 41 周应予引产，统一写「满 41 周」）');
+          continue;
+        }
+        if (!/引产|催产/.test(text)) continue;
+        const WK_RX = /(\d{1,2})(?:\s*\+\s*(\d+))?\s*周/g;
+        let h;
+        while ((h = WK_RX.exec(text))) {
+          if (+h[1] < 41) {
+            errors.push(tag + ' ' + where + ' 写「' + h[0] + '」的引产/催产时点早于 41 周（延期妊娠自 41 周起评估引产）');
+            break;
+          }
+        }
+      }
+    }
   });
   return errors;
 }
@@ -161,6 +193,9 @@ const c4 = byId('cs_004');
 const c5 = byId('cs_005');
 const c9 = byId('cs_009');
 const c10 = byId('cs_010');
+const c11 = byId('cs_011');
+const c12 = byId('cs_012');
+const c13 = byId('cs_013');
 const c15 = byId('cs_015');
 ok('cs_002 NT：11-13 周', !!c2 && c2.week_start === 11 && c2.week_end === 13 && /NT/.test(c2.name), c2 && c2.week_range);
 ok('cs_004 大排畸：20-24 周，description 写 20-24 周（不再写 22-26 周）',
@@ -178,6 +213,15 @@ ok('cs_009 分娩前准备检查：35-36 周（不早于 GBS 35-37 周筛查窗�
   && (c9.items || []).some(it => it && /GBS筛查\(35-37周\)/.test(it.name) && it.required === true),
   c9 ? (c9.week_range + ' items=' + (c9.items || []).map(it => it.name).join('|')) : '缺 cs_009');
 ok('cs_010 足月初检：37 周单点', !!c10 && c10.week_start === 37 && c10.week_end === 37, c10 && c10.week_range);
+ok('cs_011 / cs_012 / cs_013 引产时点统一为「满 41 周」（cs_011 不再写 40+1 周催产）',
+  !!c11 && !!c12 && !!c13
+  && Array.isArray(c11.preparation) && Array.isArray(c12.preparation) && Array.isArray(c13.preparation)
+  && !c11.preparation.some(t => /40\s*\+\s*1|超过预产期/.test(t))
+  && c11.preparation.some(t => /41\s*周/.test(t) && /引产/.test(t))
+  && c12.preparation.some(t => /41\s*周/.test(t) && /引产/.test(t))
+  && c13.preparation.some(t => /满\s*41\s*周/.test(t) && /引产/.test(t))
+  && !c13.preparation.some(t => /超过\s*41\s*周/.test(t)),
+  [c11, c12, c13].map(x => x ? (x.id + '=' + (x.preparation || []).join('|')) : '缺条目').join(' ; '));
 ok('cs_015 过期妊娠处理：42 周单点', !!c15 && c15.week_start === 42 && c15.week_end === 42, c15 && c15.week_range);
 
 console.log('=== C. 接线（规则表 / 运行器）===');
@@ -241,6 +285,30 @@ badCase('cs_005 删掉 OGTT 检查期间的「静坐 / 别走动」提示', (d) 
   ok('反例·cs_005 写回「可少量活动」⇒ audit 点名「与 OGTT「检查期间静坐」口径冲突」',
     audit(copy).some(s => /cs_005 preparation 写「期间不能进食饮水，可少量活动」与 OGTT「检查期间静坐」口径冲突/.test(s)),
     '未点名 OGTT 检查期间口径');
+}
+badCase('cs_011 写回「超过预产期(40+1周)未发动需讨论催产方案」', (d) => {
+  const x = d.find(v => v.id === 'cs_011');
+  if (x) x.preparation = x.preparation.map(t => /41\s*周/.test(t) ? '超过预产期(40+1周)未发动需讨论催产方案' : t);
+});
+badCase('cs_013 写回「超过41周需住院处理」', (d) => {
+  const x = d.find(v => v.id === 'cs_013');
+  if (x) x.preparation = x.preparation.map(t => /满\s*41\s*周/.test(t) ? '超过41周需住院处理' : t);
+});
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_013');
+  if (x) x.preparation = x.preparation.map(t => /满\s*41\s*周/.test(t) ? '超过41周需住院处理' : t);
+  ok('反例·cs_013 写回「超过41周」⇒ audit 点名「把时点推到 41 周之后」',
+    audit(copy).some(s => /cs_013 preparation\[\d+\] 写「超过41周」把时点推到 41 周之后/.test(s)),
+    '未点名 cs_013「超过41周」');
+}
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_011');
+  if (x) x.preparation = x.preparation.map(t => /41\s*周/.test(t) ? '超过预产期(40+1周)未发动需讨论催产方案' : t);
+  ok('反例·cs_011 写回「40+1周催产」⇒ audit 点名「引产/催产时点早于 41 周」',
+    audit(copy).some(s => /cs_011 preparation\[\d+\] 写「40\+1周」的引产\/催产时点早于 41 周/.test(s)),
+    '未点名 cs_011 引产时点');
 }
 badCase('删掉 cs_010', (d) => {
   const i = d.findIndex(v => v.id === 'cs_010');
