@@ -16,6 +16,17 @@
   >
     <div v-if="loading" class="sc-loading">正在读取…</div>
 
+    <!--
+      取数失败必须是独立的一态：不能落到下面的「没有待处理的冲突」。
+      以前 catch 里只弹一个 toast，toast 消失后弹窗照常显示「没有待处理的冲突」，
+      用户会以为手机和 NAS 已经一致、把冲突关掉不管（P2-12 同类：失败伪装成空数据）。
+    -->
+    <div v-else-if="loadError" class="sc-error">
+      <div class="sc-error-title">读取冲突列表失败</div>
+      <div class="sc-error-msg">{{ loadError }}</div>
+      <n-button size="small" @click="load">重试</n-button>
+    </div>
+
     <div v-else-if="!items.length" class="sc-empty">
       没有待处理的冲突
       <span class="sc-empty-hint">手机端和 NAS 的数据是一致的</span>
@@ -90,6 +101,8 @@ const showModel = computed({
 
 const items = ref<SyncConflict[]>([])
 const loading = ref(false)
+/** 取数失败的原因；非空时模板显示错误态 + 重试，绝不显示「没有冲突」的空态 */
+const loadError = ref('')
 const busy = ref('')
 
 /** 字段中文名：只覆盖常见列，认不出来的直接显示列名（总比空着好，排查时也知道是哪一列） */
@@ -130,8 +143,9 @@ function fmt(v: any) {
 function diffRows(c: SyncConflict) {
   const client = c.client_payload || {}
   const server = c.server_payload || {}
-  const keys = c.changed_fields.length
-    ? c.changed_fields
+  const changed = Array.isArray(c.changed_fields) ? c.changed_fields : []
+  const keys = changed.length
+    ? changed
     : Object.keys(client).filter((k) => k !== 'id' && String(client[k] ?? '') !== String(server[k] ?? ''))
   return keys.map((k) => ({ key: k, label: labelOf(k), server: fmt(server[k]), client: fmt(client[k]) }))
 }
@@ -143,11 +157,15 @@ function deviceName(id: string) {
 
 async function load() {
   loading.value = true
+  loadError.value = ''
   try {
     const res = await syncApi.listConflicts()
     items.value = (res.data || []) as SyncConflict[]
   } catch (e: any) {
-    message.error(e?.message || '读取冲突列表失败')
+    // 失败就让弹窗停在错误态 + 重试：不保留上一次的旧列表（会变成过期数据），
+    // 也不显示空态（会把「没拉到」说成「没有冲突、两边一致」）。
+    items.value = []
+    loadError.value = e?.message || '读取冲突列表失败'
   } finally {
     loading.value = false
   }
@@ -173,6 +191,9 @@ watch(() => props.show, (v) => { if (v) load() })
 
 <style scoped>
 .sc-loading, .sc-empty { padding: 24px 0; text-align: center; color: var(--text-hint); }
+.sc-error { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 18px 12px; border-radius: 10px; color: var(--error-ink); background: var(--bg-tint-danger); }
+.sc-error-title { font-size: 14px; font-weight: 600; }
+.sc-error-msg { font-size: 12px; text-align: center; word-break: break-all; }
 .sc-empty-hint { display: block; margin-top: 6px; font-size: 12px; color: var(--text-hint); }
 .sc-summary { font-size: 12px; color: var(--text-hint); margin-bottom: 10px; }
 .sc-item { border: 1px solid rgba(0, 0, 0, .08); border-radius: 10px; padding: 12px; margin-bottom: 12px; }

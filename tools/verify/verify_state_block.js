@@ -19,12 +19,17 @@
  *   ② 三个页面**真的改用了** StateBlock（旧的内联 .empty-state 已消失）；
  *   ③ 记录页加载期间**不渲染** RecordList（否则显示"二十多项全没记"）；
  *   ④ 记录页的加载态与失败态**互斥**（不能同时为真）；
- *   ⑤ 页面里不再残留自写的 `.empty-state` 样式（避免又出现第二套实现）。
+ *   ⑤ 页面里不再残留自写的 `.empty-state` 样式（避免又出现第二套实现）；
+ *   ⑥ 冲突弹窗（components/sync/ConflictResolveDialog.vue）同样是三态互斥：
+ *     取数失败走错误态 + 重试，不许落到「没有待处理的冲突」空态，也不许留上一次的旧列表
+ *     （2026-12-21 P3-24：原先 catch 只弹 toast，失败被伪装成「两边一致」）。
  *
  * 【反例自检】（CS-01）
  *   R1 把记录页的「加载中不渲染列表」去掉 ⇒ 必须判红
  *   R2 让加载态与失败态同时可渲染 ⇒ 必须判红
  *   R3 把 StateBlock 的 error 态改回 empty ⇒ 必须判红
+ *   R4 去掉 .stage-unknown 的 background ⇒ 必须判红
+ *   R5~R8 冲突弹窗的错误态分支失效 / catch 不写 loadError / 失败不清旧列表 / 删掉错误态整块 ⇒ 必须判红
  *
  * 用法：node tools/verify/verify_state_block.js
  */
@@ -311,6 +316,66 @@ console.log('\n【G】反例自检')
   } finally {
     fs.writeFileSync(p, orig, 'utf8')
   }
+}
+
+/* ---------- ⑦ 冲突弹窗：取数失败不能伪装成「没有待处理的冲突」 ---------- */
+console.log('\n【H】冲突弹窗三态互斥（取数失败 ≠ 没有冲突）')
+/**
+ * 冲突弹窗的判据（纯函数：同一份判据既查真文件，也查内存里改坏的副本）。
+ * 背景：load() 的 catch 原来只弹一个 toast，弹窗主体照常落到「没有待处理的冲突」——
+ * 用户以为手机和 NAS 一致就把冲突放着不管（P2-12 同类：失败伪装成空数据）。
+ * 失败必须是独立一态：模板顺序 loading → loadError → empty；清掉旧列表；带重试。
+ */
+function conflictDialogFails(src) {
+  const fails = []
+  const t = src.indexOf('<template>')
+  const s = src.indexOf('<script')
+  const tpl = t >= 0 && s > t ? src.slice(t, s) : ''
+  const script = s >= 0 ? src.slice(s) : ''
+  const iLoading = tpl.indexOf('v-if="loading"')
+  const iError = tpl.indexOf('v-else-if="loadError"')
+  const iEmpty = tpl.indexOf('v-else-if="!items.length"')
+  if (!/const\s+loadError\s*=\s*ref/.test(script)) fails.push('没有 loadError 状态')
+  if (!/loadError\.value\s*=\s*''/.test(script)) fails.push('load() 开头没有清空上一次的 loadError（重试成功后会卡在错误态）')
+  const catchM = script.match(/catch\s*\([^)]*\)\s*\{([\s\S]{0,400}?)\n\s*\}/)
+  if (!catchM) fails.push('load() 里找不到 catch 分支')
+  else {
+    if (!/loadError\.value\s*=/.test(catchM[1])) fails.push('catch 里没有写入 loadError（失败会被当成空态）')
+    if (!/items\.value\s*=\s*\[\]/.test(catchM[1])) fails.push('失败后没有清掉旧列表（会显示上一次的过期数据）')
+  }
+  if (!(iLoading >= 0 && iError > iLoading && iEmpty > iError)) {
+    fails.push('模板三态顺序必须是 loading → loadError → empty（失败时不能落到「没有待处理的冲突」）')
+  }
+  const errBlock = iError >= 0 ? tpl.slice(iError, iEmpty > iError ? iEmpty : iError + 800) : ''
+  if (!/@click="load"/.test(errBlock)) fails.push('错误态里没有重试按钮（@click="load"）')
+  return fails
+}
+{
+  const p = path.join(SRC, 'components', 'sync', 'ConflictResolveDialog.vue')
+  const src = fs.readFileSync(p, 'utf8')
+  const fails = conflictDialogFails(src)
+  check(
+    fails.length === 0,
+    fails.length === 0
+      ? 'ConflictResolveDialog：取数失败走错误态 + 重试，不落空态、不留旧列表'
+      : `ConflictResolveDialog 三态不互斥：${fails.join('；')}`
+  )
+
+  // 反例自检（只改内存里的副本，不写源码文件）
+  const mut1 = src.replace('v-else-if="loadError"', 'v-else-if="loadErrorHidden"')
+  check(conflictDialogFails(mut1).length > 0, '反例 R5：错误态分支失效后能被识破（有效）')
+
+  const mut2 = src.replace("loadError.value = e?.message || '读取冲突列表失败'", '')
+  check(conflictDialogFails(mut2).length > 0, '反例 R6：catch 不再写 loadError（退回只弹 toast）后能被识破（有效）')
+
+  const mut3 = src.replace(/(catch\s*\([^)]*\)\s*\{[\s\S]{0,120}?)items\.value\s*=\s*\[\]/, '$1')
+  check(conflictDialogFails(mut3).length > 0, '反例 R7：失败后不清旧列表（留过期数据）能被识破（有效）')
+
+  const a = src.indexOf('    <div v-else-if="loadError"')
+  const b = src.indexOf('    <div v-else-if="!items.length"', a)
+  const mut4 = a >= 0 && b > a ? src.slice(0, a) + src.slice(b) : src
+  check(!/v-else-if="loadError"/.test(mut4) && conflictDialogFails(mut4).length > 0,
+    '反例 R8：整块错误态删掉（落回空态）后能被识破（有效）')
 }
 
 console.log('\n' + '='.repeat(60))
