@@ -474,6 +474,7 @@
   `checkup_subitem_aliases.json` 的 cs_014 登记 2 条旧名别名（「B超评估羊水量」→「B超(胎儿大小/羊水量/胎盘成熟度/胎位)」、「宫颈成熟度评分(Bishop评分)」→「宫颈检查(Bishop评分)」），读时归一、不改库。
   `tools/verify/verify_checkup_schedule_data.js` 的 `audit()` 新增 41 周（cs_014）分级与住院引产口径判据（超声必检且子项名写明四要素；NST、胎位检查、宫颈检查(Bishop评分)必检；description 必须写「住院…引产」且不得写「讨论引产」；preparation 不得写「住院观察」，必须有「住院…引产」与 Bishop / 宫颈成熟提示），S4 新增 cs_014 单点与分级哨兵，C 段新增 cs_014 别名断言，R 新增 8 条反例 + 8 条点名断言 + 1 条真实文件形态断言（188 → 208 项）。红检：换回修前 json（sha256 `3283B0F0…`）与修前别名表（sha256 `E840760A…`）跑同套 → 204 通过 / 4 失败 exit 1，还原核 sha256 `F3FBE3F0…`（CRLF 292 行 / LF-only 0）与 `10DDA75D…`（LF 32 行）一致后复跑 208/0。Break Check：禁用该判据分支 → 191 通过 / 17 失败 exit 1，还原核 sha256 `90B5A3A3…` 一致。
   相关 7 套（verify_checkup_schedule_data 208 / verify_checkup_identity 25 / verify_checkup_sorting 12 / e2e_checkup_migration 38 / probe_push_schedule_impact / verify_checkup_frontend_patch 12 / verify_fetal_dev_data 77）7/7 全绿 372 项 exit 0。
+- **产检「从 NAS 添加报告」网页端一直失败 + 入口校验补齐（P3-56）**：前端 `uploadReportFromNas`（`frontend/src/api/checkup.ts` 与已构建 `app/ui` 产物）用 `FormData` 发 multipart，而 `POST /checkups/:id/reports/from-nas` 没有 multipart 解析，`req.body` 恒 `{}`，永远回「缺少必填字段」；`routes/checkup.js` 新增 `parseFromNasFields`（multipart 用 `multer.none()` 只收文本字段、拒收文件字段，JSON/urlencoded 照旧），并补 `_isSafeOwnerId`（非法 `:id` 回「无效的ID格式」）、字段类型校验（回「字段类型不正确」）、`stat.isFile()` 守卫（目录/管道等回「NAS源路径不是普通文件」）、`copyFileSync` 失败只回可读文案并清理半截目标（不再把带服务端绝对路径的 EPERM/EISDIR 原文回给客户端）。`tools/verify/verify_path_traversal.js` 40 → 46 项；红检换回修前 `checkup.js` 40 通过 / 5 失败 exit 1，Break Check A/B 分别 43/2、45/1，修复版 46/0 exit 0。
 ---
 ## [Unreleased]
 

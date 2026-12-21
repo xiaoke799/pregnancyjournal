@@ -118,6 +118,30 @@ function uploadSingle(field) {
   };
 }
 
+// from-nas 的字段解析（P3-56）：
+// 网页端「从 NAS 添加报告」（frontend/src/api/checkup.ts 及已构建的 app/ui 产物）一直用
+// multipart/form-data + FormData 发 checkup_type / report_category / nas_path，
+// 但本路由没有 multer，express.json / urlencoded 都不解析 multipart ⇒ req.body 恒为 {} ⇒
+// 永远回「缺少必填字段」，这个入口从上线起就没成功过。
+// 按 Content-Type 分流：JSON / urlencoded 已被全局解析器填好，直接放行；
+// multipart 用 multer.none() 只收文本字段——任何文件字段一律拒收（LIMIT_UNEXPECTED_FILE），不落盘。
+const fromNasTextOnly = multer({
+  storage: multer.memoryStorage(),
+  limits: { fieldNameSize: 200, fieldSize: 64 * 1024, fields: 20 },
+});
+function parseFromNasFields(req, res, next) {
+  const ct = String(req.headers['content-type'] || '').toLowerCase();
+  if (!ct.startsWith('multipart/form-data')) return next();
+  fromNasTextOnly.none()(req, res, (err) => {
+    if (!err) return next();
+    const msg = err.code === 'LIMIT_UNEXPECTED_FILE'
+      ? '该接口只接收文本字段（nas_path 等），不接受文件上传'
+      : '表单字段解析失败';
+    logger.warn('checkup', `from-nas 字段解析失败: ${err.code || err.message}`);
+    return res.json({ code: 1001, data: null, message: msg });
+  });
+}
+
 const CHECKUP_BASE = path.join(config.PHOTOS_DIR, 'checkups');
 const UUID_REGEX = /^[a-f0-9-]{8,}$/;
 
@@ -733,12 +757,21 @@ router.get('/files/browse', async (req, res) => {
   }
 });
 
-router.post('/checkups/:id/reports/from-nas', async (req, res) => {
+router.post('/checkups/:id/reports/from-nas', parseFromNasFields, async (req, res) => {
   const staged = [];
   try {
-    const { nas_path, checkup_type, report_category, sub_item } = req.body;
+    if (!_isSafeOwnerId(req.params.id)) {
+      return res.json({ code: 1001, data: null, message: '无效的ID格式' });
+    }
+    const { nas_path, checkup_type, report_category, sub_item } = req.body || {};
     if (!nas_path || !checkup_type || !report_category) {
       return res.json({ code: 1001, data: null, message: '缺少必填字段' });
+    }
+    // 类型校验（P3-56）：nas_path=123 之类非字符串会让 path.normalize 抛 Node 内部 TypeError，
+    // 原文（The "path" argument must be of type string…）会经 catch 直接回给客户端。
+    if (typeof nas_path !== 'string' || typeof checkup_type !== 'string' || typeof report_category !== 'string'
+      || (sub_item != null && typeof sub_item !== 'string')) {
+      return res.json({ code: 1001, data: null, message: '字段类型不正确' });
     }
     const normalized = path.normalize(nas_path).replace(/\\/g, '/');
     if (!_isNasPathSafe(normalized)) {
@@ -748,6 +781,12 @@ router.post('/checkups/:id/reports/from-nas', async (req, res) => {
       return res.json({ code: 1001, data: null, message: 'NAS源文件不存在' });
     }
     const stat = fs.statSync(normalized);
+    // 只收普通文件（P3-56）：目录/管道/设备伪装成 xxx.jpg 时，目录会被 copyFileSync 抛
+    // EISDIR/EPERM——原始错误带源与目标的服务端绝对路径，经 catch 直接回给客户端；
+    // Linux 上若是指名 FIFO，同步 copyFileSync 还会一直阻塞事件循环。
+    if (!stat.isFile()) {
+      return res.json({ code: 1001, data: null, message: 'NAS源路径不是普通文件' });
+    }
     const ext = path.extname(nas_path);
     // from-nas 没有经过 multer，不能只靠 /files/browse 的过滤：客户端可以直接 POST 任意路径。
     // 与本地上传保持同一份扩展名白名单 + 同一份 PDF 文件头校验。
@@ -761,7 +800,14 @@ router.post('/checkups/:id/reports/from-nas', async (req, res) => {
     const filename = reportMeta.buildStoredName(path.basename(nas_path), sub_item || report_category, ext);
     const destPath = path.join(REPORTS_DIR, filename);
     _ensureDir(REPORTS_DIR);
-    fs.copyFileSync(normalized, destPath);
+    try {
+      fs.copyFileSync(normalized, destPath);
+    } catch (e) {
+      // fs 原始错误带源/目标绝对路径，只进日志；前端只给可读文案（P3-56）
+      logger.warn('checkup', `from-nas 复制失败 [${e.code || 'ERR'}]: ${e.message}`);
+      _cleanupStaged([destPath]); // 半截目标文件不留成孤儿
+      return res.json({ code: 1001, data: null, message: 'NAS文件复制失败，请检查权限或磁盘空间后重试' });
+    }
     // 产检报告/照片是孕期隐私：落盘后收紧权限（Linux 生效，Windows 静默）
     try { fs.chmodSync(destPath, 0o600); } catch (e) { /* ignore */ }
     staged.push(destPath);

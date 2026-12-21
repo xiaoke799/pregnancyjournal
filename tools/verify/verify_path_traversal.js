@@ -63,6 +63,35 @@ function req(method, urlPath, body = null) {
     r.end();
   });
 }
+
+/** 发 multipart/form-data（模拟网页端 FormData：checkup.ts 的 uploadReportFromNas 就是这么发的）。
+ *  files: [{ field, filename, content }] 可选，用来验证文本接口拒收文件字段。 */
+function reqMultipart(urlPath, fields, files = []) {
+  const boundary = '----PJFormBoundaryP356' + Date.now();
+  let body = '';
+  for (const [k, v] of Object.entries(fields)) {
+    body += `--${boundary}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`;
+  }
+  for (const f of files) {
+    body += `--${boundary}\r\nContent-Disposition: form-data; name="${f.field}"; filename="${f.filename}"\r\n`
+      + `Content-Type: application/octet-stream\r\n\r\n${f.content}\r\n`;
+  }
+  body += `--${boundary}--\r\n`;
+  return new Promise((resolve, reject) => {
+    const r = http.request({
+      host: '127.0.0.1', port: PORT, path: urlPath, method: 'POST',
+      headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}`, 'Content-Length': Buffer.byteLength(body) },
+    }, (res) => {
+      let d = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => (d += c));
+      res.on('end', () => { try { resolve({ status: res.statusCode, json: JSON.parse(d) }); } catch { resolve({ status: res.statusCode, json: null, raw: d.slice(0, 200) }); } });
+    });
+    r.on('error', reject);
+    r.write(body);
+    r.end();
+  });
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let pass = 0, fail = 0;
@@ -182,6 +211,52 @@ function why(r) {
       const rDel = await req('DELETE', '/api/v1/checkups/reports/' + okRow.id);
       check('导入的测试报告可清理', !!(rDel.json && rDel.json.code === 0), why(rDel));
     }
+
+    // —— from-nas 入口校验（P3-56）——
+    // ① 网页端「从 NAS 添加报告」（frontend/src/api/checkup.ts + 已构建 app/ui 产物）用
+    //    FormData(multipart/form-data) 发字段；路由原先没有 multer，全局只挂 json/urlencoded
+    //    ⇒ req.body 恒 {} ⇒ 永远回「缺少必填字段」，功能从上线起就没成功过。
+    const rMp = await reqMultipart('/api/v1/checkups/cs_001/reports/from-nas', {
+      checkup_type: 'standard', report_category: 'B超', nas_path: realJpg,
+    });
+    const mpRow = rMp.json && rMp.json.data;
+    check('网页端 multipart/form-data 调 from-nas 可导入（与 app/ui 产物同款请求）',
+      !!(rMp.json && rMp.json.code === 0 && mpRow && mpRow.id), why(rMp));
+    if (mpRow && mpRow.id) {
+      const rDel2 = await req('DELETE', '/api/v1/checkups/reports/' + mpRow.id);
+      check('multipart 导入的测试报告可清理', !!(rDel2.json && rDel2.json.code === 0), why(rDel2));
+    }
+    // ② 文本接口夹带文件字段：拒收（不落盘、不入库）
+    const rMpFile = await reqMultipart('/api/v1/checkups/cs_001/reports/from-nas', {
+      checkup_type: 'standard', report_category: 'B超', nas_path: realJpg,
+    }, [{ field: 'file', filename: 'x.jpg', content: 'not-a-real-jpg' }]);
+    check('拒绝: from-nas multipart 里夹带文件字段',
+      !!(rMpFile.json && rMpFile.json.code === 1001 && rMpFile.json.message === '该接口只接收文本字段（nas_path 等），不接受文件上传'),
+      why(rMpFile));
+    // ③ 非法 :id（带 . 等字符）：与 /reports、/photos 同口径拒绝，不再写入 checkup_report
+    const rBadId = await req('POST', '/api/v1/checkups/bad..id/reports/from-nas', {
+      nas_path: realJpg, checkup_type: 'standard', report_category: 'B超',
+    });
+    check('拒绝: from-nas 非法 :id（bad..id）',
+      !!(rBadId.json && rBadId.json.code === 1001 && rBadId.json.message === '无效的ID格式'), why(rBadId));
+    // ④ 目录伪装 .jpg：不能把 copyFileSync 的 EISDIR/EPERM 原文（带源/目标服务端绝对路径）回给前端
+    const dirJpg = path.join(AUTH_DIR, 'dir.jpg');
+    fs.rmSync(dirJpg, { recursive: true, force: true });
+    fs.mkdirSync(dirJpg, { recursive: true });
+    const rDir = await req('POST', '/api/v1/checkups/cs_001/reports/from-nas', {
+      nas_path: dirJpg, checkup_type: 'standard', report_category: 'B超',
+    });
+    const dirMsg = String((rDir.json && rDir.json.message) || '');
+    const dirLeak = dirMsg.includes(AUTH_DIR) || /copyfile|EPERM|EISDIR/i.test(dirMsg);
+    check('拒绝: from-nas 源路径是目录（dir.jpg），且不回服务端绝对路径',
+      !!(rDir.json && rDir.json.code === 1001 && rDir.json.message === 'NAS源路径不是普通文件') && !dirLeak,
+      dirLeak ? '⚠️ 泄露了服务端路径/errno 原文：' + dirMsg.slice(0, 80) : why(rDir));
+    // ⑤ 非字符串 nas_path：不能把 Node 内部 TypeError 原文回给客户端
+    const rType = await req('POST', '/api/v1/checkups/cs_001/reports/from-nas', {
+      nas_path: 123, checkup_type: 'standard', report_category: 'B超',
+    });
+    check('拒绝: from-nas nas_path 非字符串（回中文文案，不回 TypeError 原文）',
+      !!(rType.json && rType.json.code === 1001 && rType.json.message === '字段类型不正确'), why(rType));
 
     console.log('\n########## 3. /export/download-dir（导出产物下载）##########');
     for (const d of [outsideDir, '/etc', T]) {
