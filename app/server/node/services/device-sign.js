@@ -19,8 +19,9 @@
  * 【签名串（客户端必须一字不差地复刻）】
  *   `${ts}\n${nonce}\n${METHOD}\n${pathWithQuery}\n${bodyDigest}`
  *   · ts         Unix 秒，服务端容差 ±300s
- *   · nonce      客户端生成的随机串（≥16 字符），同一个 nonce 在 10 分钟内只能用一次
- *                （占用记录落在 sign_nonce 表里 —— 进程重启后仍然挡得住重放）
+ *   · nonce      客户端生成的随机串（16–128 个字符，只允许字母、数字与 `. _ ~ + / = -`），
+ *                同一个 nonce 在 10 分钟内只能用一次
+ *                （占用记录落在 .sign-nonce 文件里 —— 进程重启后仍然挡得住重放）
  *   · METHOD     大写
  *   · pathWithQuery  含 `/api/v1` 前缀与查询串，例如 `/api/v1/sync/pull?since=...`
  *   · bodyDigest 普通请求 = sha256(请求体原始字节) 的小写 hex（无请求体时是空串的 sha256）
@@ -43,6 +44,16 @@ const TS_SKEW_SEC = 300;
 const NONCE_TTL_MS = 10 * 60 * 1000;
 const NONCE_MAX = 5000; // 内存表水位：超过先清过期，仍超额才按插入顺序腾位（被腾的条目仍在盘上，靠回查磁盘继续挡重放）
 const NONCE_FLOOR = Math.floor(NONCE_MAX * 3 / 4); // 超额腾位后停在这个水位，留出追加余量
+const NONCE_MIN_LEN = 16;
+const NONCE_MAX_LEN = 128;
+// 允许的 nonce 字符：字母数字 + RFC 3986 unreserved / base64 / base64url 用到的符号。
+// 为什么不能只验「长度 ≥16」（P3-34）：`.sign-nonce` 是 `deviceId \t nonce \t 到期毫秒` 的 TSV，
+//   · 带 `\t` 的 nonce 会把一行写成四段 —— 重启重载时按前三个字段解析成「另一个 nonce」，
+//     到期值还是客户端塞在 nonce 里的那个数；原请求的 nonce 没被记住，10 分钟内重启后同一请求可重放成功；
+//   · 不设上限时（Node 默认 16KB 头上限内）一个上万字符的合法 nonce 能让每行占十几 KB，
+//     文件涨到 COMPACT_AT(20000) 行触发整理前可达几百 MB，且磁盘回查 / 整理要把整份读进内存。
+// 真实客户端（Android UUID hex 32 位、回归 randomBytes(16).toString('hex')）都在此字符集内。
+const NONCE_RE = /^[A-Za-z0-9._~+/=-]+$/;
 
 /** nonce 去重表：key = `${deviceId}:${nonce}` → 过期时间戳（内存第一层，热路径） */
 const _nonces = new Map();
@@ -244,8 +255,14 @@ function verifyRequest(req, dev) {
   if (!ts || !nonce || !sign) {
     return { ok: false, message: '缺少请求签名（X-PJ-Ts / X-PJ-Nonce / X-PJ-Sign）' };
   }
-  if (nonce.length < 16) {
-    return { ok: false, message: 'X-PJ-Nonce 太短（至少 16 字符）' };
+  if (nonce.length < NONCE_MIN_LEN) {
+    return { ok: false, message: `X-PJ-Nonce 太短（至少 ${NONCE_MIN_LEN} 字符）` };
+  }
+  if (nonce.length > NONCE_MAX_LEN) {
+    return { ok: false, message: `X-PJ-Nonce 太长（最多 ${NONCE_MAX_LEN} 字符）` };
+  }
+  if (!NONCE_RE.test(nonce)) {
+    return { ok: false, message: 'X-PJ-Nonce 含不支持的字符（只允许字母、数字与 . _ ~ + / = -）' };
   }
 
   // multipart 上传必须声明文件字节的 sha256：它是签名串的一部分，

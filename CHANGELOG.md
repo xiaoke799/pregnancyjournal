@@ -317,6 +317,17 @@
   S4 新增 cs_006 哨兵，R 新增 4 条反例 + 2 条点名断言（39 → 46 项）。
   前端 `weekly-development.ts` 两处固定增重值（「每周约 0.3~0.5kg」「孕晚期每周约 0.5kg」）属前端共享产物，本轮未动。
 
+- **请求签名 nonce 补字符集与长度上限校验**（`services/device-sign.js`、`tools/verify/verify_device_sign.js`）：
+  nonce 原来只验「≥16 字符」，不验字符集也不设上限。`.sign-nonce` 是 `deviceId \t nonce \t 到期毫秒` 的 TSV，
+  Node 的 HTTP 头解析放行制表符与超长值（换行被拒），带 `\t` 的合法签名请求（如 `aaaaaaaaaaaaaaaa\t9999999999999`）会把一行写成四段，
+  重启重载按前三段解析成「另一个 nonce」（到期值还是客户端塞进 nonce 里的那个数）—— 原请求的 nonce 没被记住，
+  10 分钟内重启后同一已签名请求可重放成功（探针实证重载后返回 `{"ok":true}`）；12,000 字符的长 nonce 也能通过并把单行撑到 12KB+，
+  追加文件涨到 COMPACT_AT(20000) 行才整理前可达几百 MB，磁盘回查 / 整理还要整份读进内存。现在 `verifyRequest` 要求 nonce 为
+  16–128 个字符、只允许字母数字与 `. _ ~ + / = -`（覆盖 Android 的 UUID hex 32 位、回归的 randomBytes(16).hex 与 base64/base64url），
+  超长或含制表符 / 空白 / 冒号等一律 401 且不占用去重表、不落盘。`verify_device_sign.js` 74 → 79 项（制表符 / 空格 / 冒号拒收、
+  128 字符用满字符集放行、129 字符拒收 5 项）。触发需同时持有 token 与 sign_key，属输入校验硬化；
+  `docs/mobile-sync-protocol.md` 的「≥16 字符」措辞（该文件正被并行会话修改）本轮未动。
+
 ---
 ## [Unreleased]
 

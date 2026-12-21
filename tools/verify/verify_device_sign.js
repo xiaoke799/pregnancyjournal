@@ -8,6 +8,9 @@
  * 仍被拒。但 HTTP 层**拨不动时钟**、也看不到模块内部状态，下面这些只有把模块本身拉出来才能验：
  *   · ±300 秒时间窗的**边界**（恰好 300 秒放行 / 301 秒拒）；越界请求不占 nonce 表；
  *   · nonce 长度边界（15 拒 / 16 放行）、TTL 边界（到期前 1ms 仍拒 / 恰好满 10 分钟按过期算）；
+ *   · nonce 字符集与上限（P3-34）：只允许字母数字与 `. _ ~ + / = -`、16–128 字符 ——
+ *     带 `\t` 的 nonce 会把 `.sign-nonce` 的 TSV 行写成四段，重启重载后被截断成另一个 nonce，
+ *     原请求的 nonce 没被记住、10 分钟内重启后可重放；上万字符的长 nonce 能把追加文件撑到几百 MB；
  *   · 签名错误的请求**不占用 nonce**（否则谁都能把去重表刷满，把正常请求挤成重放）；
  *   · nonce 去重按设备隔离（同一 nonce 换台设备不互相挡）；
  *   · 篡改请求体 / 路径 / 查询串 / 方法 / 用错 sign_key 全部拒；
@@ -210,6 +213,37 @@ try {
   const n16 = 'b'.repeat(16);
   const r16 = claim(sgn, devA, mkReq({}), T0_SEC, n16).r;
   ok('nonce 恰好 16 字符放行（长度边界）', r16.ok === true, r16);
+
+  // P3-34：nonce 原来只验「≥16 字符」，不验字符集也不设上限。
+  // 带 \t 的合法签名请求会把 .sign-nonce 的一行写成 `dev\tnonce前段\texp伪造值\t真实exp`，
+  // 重启重载按前三段解析成「另一个 nonce」⇒ 原 nonce 没被记住，10 分钟内重启后同一请求可重放；
+  // 上万字符的长 nonce 则每题一行占十几 KB，追加文件在 COMPACT_AT 前能涨到几百 MB。
+  const tabNonce = 'aaaaaaaaaaaaaaaa\t9999999999999';
+  const rTab = claim(sgn, devA, mkReq({}), T0_SEC, tabNonce).r;
+  ok('nonce 含制表符 \\t → 拒（不支持的字符），不进去重表、不落盘',
+    rTab.ok === false && /不支持的字符/.test(rTab.message || '')
+    && !sgn._nonces.has('dev-a:' + tabNonce)
+    && !sgn._nonces.has('dev-a:aaaaaaaaaaaaaaaa')
+    && !fs.readFileSync(NONCE_FILE, 'utf8').includes(tabNonce),
+    rTab);
+  const spaceNonce = 'aaaaaaaaaaaaaaaa bbbbbbbb';
+  const rSpace = claim(sgn, devA, mkReq({}), T0_SEC, spaceNonce).r;
+  ok('nonce 含空格 → 拒', rSpace.ok === false && /不支持的字符/.test(rSpace.message || ''), rSpace);
+  const colonNonce = 'aaaaaaaaaaaaaaaa:bbbbbbbb';
+  const rColon = claim(sgn, devA, mkReq({}), T0_SEC, colonNonce).r;
+  ok('nonce 含冒号 → 拒（内存键 deviceId:nonce 不以冒号当可注入分隔符）',
+    rColon.ok === false && /不支持的字符/.test(rColon.message || ''), rColon);
+  const nonce128 = 'A1._~+/=-'.repeat(16).slice(0, 128);
+  const r128 = claim(sgn, devA, mkReq({}), T0_SEC, nonce128).r;
+  ok('nonce 恰好 128 字符且用满允许字符集（字母数字 . _ ~ + / = -）放行',
+    nonce128.length === 128 && r128.ok === true, r128);
+  const nonce129 = 'a'.repeat(129);
+  const r129 = claim(sgn, devA, mkReq({}), T0_SEC, nonce129).r;
+  ok('nonce 129 字符 → 拒（上限 128），不进去重表、不落盘',
+    r129.ok === false && /太长/.test(r129.message || '')
+    && !sgn._nonces.has('dev-a:' + nonce129)
+    && !fs.readFileSync(NONCE_FILE, 'utf8').includes(nonce129),
+    r129);
 
   const mpBase = () => mkReq({
     method: 'POST', url: '/api/v1/photos', body: Buffer.from('raw-bytes-not-read'),
