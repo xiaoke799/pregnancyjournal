@@ -9,7 +9,7 @@
 ## 快速开始
 
 ```bash
-# 全套（132 套，跑完约 9–14 分钟；项数以运行器末尾汇总为准）
+# 全套（133 套，跑完约 9–14 分钟；项数以运行器末尾汇总为准）
 node tools/verify/run_all_suites.js
 
 # 日常：按本次改动自动选套件（闸门，红则非零退出）—— 改完代码就跑这个
@@ -281,7 +281,7 @@ tools/verify/
 | 改月子（产后 42 天）记录 / 倒计时 / `routes/postpartum.js`、`PostpartumView.vue`、`api/postpartum.ts` | `verify_postpartum.js`（**真后端**：分娩当天算第 1 天、42 天倒计时、一天一条 upsert 覆盖而非新增、未来/分娩前日期拦截、字段越界不落库、两份档案互不串数据、备份白名单含新表新列；断言器自带「会红」自检） |
 | 改前后端接口 | `verify_api_contracts.js`、`verify_upload_field_names.js` |
 | 动用药/补充方案、打卡、到点提醒 | `verify_dose_rules.js`（**纯函数 17 项**：7 天节奏串正反例，专防"静默错判该不该吃"；自带 `TZ=Asia/Shanghai`）+ `verify_dose_plan.js`（真后端：建/校验/孕周·日期·频率约束/打卡幂等/撤销/停用/删连带）+ `verify_dose_push.js`（到点只推该推的、**打卡后当天不再推**、开关生效、日志可机读） |
-| 动产检排期 json 的 id / 改 pregnancy·schedule_dates·custom_checkup·reminder 四表 | `probe_push_schedule_impact.js` |
+| 动产检排期 json 的 id / 改 pregnancy·schedule_dates·custom_checkup·reminder 四表 | `probe_push_schedule_impact.js`；改排期周窗 / description 文案再跑 `verify_checkup_schedule_data.js`（结构 15 条 + `week_range` 与 `week_start/week_end` 对齐 + description 的「X-Y周」必须落在本条周窗内 + 五种坏数据反例，2026-12-21 起） |
 | 改 `saveDb` / 落盘逻辑 | `t9_verify_db_fixes.js`、`verify_db_persist.js`、`probe_write_durability.js`（**D1 端到端层**：真后端四类业务路径 → SIGKILL 硬杀 → 重启读库 + 叠加写入不盖回）、`verify_write_persist.js`（**D1 单元层**：事务时序语义 + 打桩删 markDirty 的源码级反例）、`probe_async_save_race.js` |
 | 改结构迁移 / `SCHEMA_VERSION` / `cmd/upgrade_init` | `probe_schema_version.js`（静态契约 + 真跑 `initDb` 三场景：老库版本推进、降级库报未就绪、全新库写版本；两个摘语句反例）。**回落口径**：迁移失败绝不推进 `user_version`；`upgrade_init` 只复制快照、不动原库 |
 | 改 `server.js` 启动流程 / 落盘 fsync / 自动备份 | `probe_data_safety.js`（fsync 静态契约 + 真跑 `initDb` 验每日备份幂等/保留 7 份/不碰 `backup_*` + **真起两个进程**验第二个被拒、崩溃残留锁能接管 + **恢复码闸门**：没设码/错码/改码不带旧码一律 403 且库里零写入、错码不许覆盖已有记录）。🔴 单实例锁必须在 `initDb()` 之前：`initDb` 末尾会 `saveDb()`，晚一步就会用旧快照盖掉对方的新数据。🔴 闸门断言不能只看 403：先删后写再回滚也能返回 403，必须回头查数据 |

@@ -209,6 +209,13 @@
   过期删掉；现在按「最后活动」= `max(目录 mtime, part mtime)` 算。② 清理原来只在 `server.js`
   启动时跑一次，NAS 长跑几个月不重启就一直不清；现在模块自带每小时定时 `prune()`（`unref()`，
   不拖住进程退出），半截会话与未入库的暂存照片不再长期占盘。`verify_sync_merge.js` 加 5 条断言钉死。
+- **产检排期「大排畸」说明里的时间窗与条目周窗对齐**（`data/checkup_schedule.json` 的 cs_004）：
+  条目 `week_range` 是「20-24周」、`week_start=20 / week_end=24`（前端本周页也写「20~24 周的大排畸」），
+  `description` 却写「最佳时间22-26周」—— 同一条目两个时间窗，接口/导出读到就会把常规筛查窗口
+  记成 22 周以后。改为「最佳时间20-24周」。新增 `verify_checkup_schedule_data.js`（已注册进
+  `run_all_suites.js`，并挂到 `rules.js` 的 `checkup` 规则）：守 15 条结构 / `week_range` 前缀与
+  `week_start/week_end` 对齐 / 相邻周窗不倒序 / description 里的「X-Y周」必须落在本条周窗内
+  （preparation、items 里的周窗至少要有交集）/ 关键周窗哨兵 / 五种坏数据反例。
 
 ---
 ## [Unreleased]

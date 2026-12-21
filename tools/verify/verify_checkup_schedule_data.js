@@ -1,0 +1,200 @@
+#!/usr/bin/env node
+/**
+ * 产检排期数据口径自检（app/server/node/data/checkup_schedule.json）
+ *
+ * 【为什么需要它】
+ *   2026-12-21：cs_004（大排畸）的 description 写「最佳时间22-26周」，而同一条目的
+ *   week_range 是「20-24周」、week_start=20 / week_end=24 —— 同一条排期里两个互相打架的
+ *   时间窗（前端 weekly-development.ts 也写「20~24 周的大排畸」）。用户从接口 / 导出 /
+ *   客户端读到 description，就会把常规筛查窗口记成 22 周以后。
+ *   现有命中这个文件的规则（push-schedule-source / checkup）拉的套件是
+ *   probe_push_schedule_impact（诊断探针）、e2e_checkup_migration（迁移流程）、
+ *   verify_checkup_sorting（排序比较器）—— 没有一套读 description / 周区间文案，
+ *   改错周窗、删条目、文案与周窗冲突，此前没有任何套件会红。
+ *
+ * 本套守五件事：
+ *   S1 结构：15 条、id cs_001..cs_015 递增且不重复、周窗合法、字段齐全
+ *   S2 周窗自洽：week_range 前缀与 week_start/week_end 一致；相邻条目周窗不倒序
+ *   S3 文案口径：description 里写到的「X-Y周」必须落在本条 [week_start, week_end] 周窗内
+ *      （子集；cs_004「最佳时间22-26周」就是这么被判红的 —— 它与 20-24 有交集但不是子集）；
+ *      preparation / items 里写到的「X-Y周」必须与本条周窗有交集（如 cs_009 GBS 35-37 周贴边允许）
+ *   S4 关键哨兵：NT 11-13 / 大排畸 20-24 / OGTT 24-28 / 足月 37 / 过期 42
+ *   R  反例：把 22-26周 塞回 cs_004、删一条、week_range 与 week_start 错位、items 为空、
+ *      周窗倒序 —— 五种坏数据都必须判红；另有「规则表 / 运行器确实挂了本套件」的接线断言
+ */
+const fs = require('fs');
+const path = require('path');
+
+const ENV = require('./_env');
+const REPO = ENV.REPO;
+const DATA = path.join(REPO, 'app', 'server', 'node', 'data', 'checkup_schedule.json');
+const RUNNER = path.join(REPO, 'tools', 'verify', 'run_all_suites.js');
+const SUITE_NAME = 'verify_checkup_schedule_data';
+
+let pass = 0;
+let fail = 0;
+function ok(name, cond, detail) {
+  if (cond) { pass++; console.log('  ✓ ' + name); }
+  else { fail++; console.log('  ✗ ' + name + (detail ? '  → ' + detail : '')); }
+}
+
+// 周窗文案：20-24周 / 20~24周 / 20至24周 / 20到24周（只认带「周」字的区间，
+// 「5-6分钟/次」这类时间间隔不在此列）
+const RANGE_RX = /(\d+)\s*[-~～至到]\s*(\d+)\s*周/g;
+
+// 纯函数：审一份排期数据，返回错误清单（空 = 合规）。反例直接喂坏数据，不走真实文件。
+function audit(data) {
+  const errors = [];
+  if (!Array.isArray(data)) return ['顶层不是数组'];
+  if (data.length !== 15) errors.push('条数 ' + data.length + ' ≠ 15');
+  let prevEnd = -1;
+  data.forEach((e, i) => {
+    const tag = e && e.id ? e.id : ('#' + (i + 1));
+    if (!e || typeof e !== 'object') { errors.push(tag + ' 不是对象'); return; }
+    const expectId = 'cs_' + String(i + 1).padStart(3, '0');
+    if (e.id !== expectId) errors.push(tag + ' 序号错位（应为 ' + expectId + '）');
+    if (!Number.isInteger(e.week_start) || !Number.isInteger(e.week_end)) {
+      errors.push(tag + ' week_start/week_end 不是整数');
+      return;
+    }
+    const ws = e.week_start;
+    const we = e.week_end;
+    if (ws < 1 || we > 42 || ws > we) errors.push(tag + ' 周窗非法 [' + ws + ',' + we + ']');
+    if (ws < prevEnd) errors.push(tag + ' 周窗倒序/重叠：start=' + ws + ' < 上一条 end=' + prevEnd);
+    prevEnd = Math.max(prevEnd, we);
+    // week_range 前缀必须与周窗一致：20-24周… / 11-13+6周… / 37周…
+    const wr = typeof e.week_range === 'string' ? e.week_range : '';
+    const m = wr.match(/^(\d+)(?:-(\d+)(?:\+(\d+))?)?周/);
+    if (!m) errors.push(tag + ' week_range 无法解析: ' + JSON.stringify(e.week_range));
+    else {
+      const a = +m[1];
+      const b = m[2] === undefined ? a : +m[2];
+      if (a !== ws || b !== we) errors.push(tag + ' week_range(' + a + '-' + b + ') 与 week_start/week_end(' + ws + '-' + we + ') 不一致');
+    }
+    if (typeof e.name !== 'string' || !e.name.trim()) errors.push(tag + ' name 为空');
+    if (typeof e.is_mandatory !== 'boolean') errors.push(tag + ' is_mandatory 非布尔');
+    if (typeof e.description !== 'string' || !e.description.trim()) errors.push(tag + ' description 为空');
+    if (!Array.isArray(e.preparation) || !e.preparation.length || e.preparation.some(x => typeof x !== 'string' || !x.trim())) {
+      errors.push(tag + ' preparation 为空或含非字符串');
+    }
+    if (!Array.isArray(e.items) || !e.items.length) errors.push(tag + ' items 为空');
+    else {
+      e.items.forEach((it, k) => {
+        if (!it || typeof it.name !== 'string' || !it.name.trim()) errors.push(tag + ' items[' + k + '].name 为空');
+        else if (typeof it.required !== 'boolean') errors.push(tag + ' items[' + k + '].required 非布尔');
+      });
+    }
+    // 文案口径（两条）：
+    //   ① description 是条目自述，里面写的时间窗必须【落在】本条周窗内（子集）；
+    //      cs_004 的「最佳时间22-26周」与 20-24 周有交集但不是子集（22 周才开始就晚了），所以用子集判据。
+    //   ② preparation / items 里提到的「X-Y周」多是通用临床窗口（如 GBS 35-37 周），
+    //      允许贴边，但与本条周窗完全无交集的必须判红。
+    function scanWindows(text) {
+      const out = [];
+      RANGE_RX.lastIndex = 0;
+      let hit;
+      while ((hit = RANGE_RX.exec(text))) out.push({ raw: hit[0], a: +hit[1], b: +hit[2] });
+      return out;
+    }
+    if (typeof e.description === 'string') {
+      for (const w of scanWindows(e.description)) {
+        if (w.a > w.b) errors.push(tag + ' description 时间窗写反了: ' + w.raw);
+        else if (w.a < ws || w.b > we) errors.push(tag + ' description 写「' + w.raw + '」超出本条周窗 ' + ws + '-' + we + ' 周（说明与周窗打架）');
+      }
+    }
+    const texts = [];
+    if (Array.isArray(e.preparation)) e.preparation.forEach((t, k) => { if (typeof t === 'string') texts.push(['preparation[' + k + ']', t]); });
+    if (Array.isArray(e.items)) e.items.forEach((it, k) => { if (it && typeof it.name === 'string') texts.push(['items[' + k + ']', it.name]); });
+    for (const pair of texts) {
+      const where = pair[0];
+      const text = pair[1];
+      for (const w of scanWindows(text)) {
+        if (w.a > w.b) { errors.push(tag + ' ' + where + ' 时间窗写反了: ' + w.raw); continue; }
+        if (w.b < ws || w.a > we) {
+          errors.push(tag + ' ' + where + ' 写「' + w.raw + '」与本条周窗 ' + ws + '-' + we + ' 周无交集');
+        }
+      }
+    }
+  });
+  return errors;
+}
+
+console.log('=== S. 真实排期数据 ===');
+let real = null;
+let realErrors = ['文件不存在'];
+if (fs.existsSync(DATA)) {
+  try {
+    real = JSON.parse(fs.readFileSync(DATA, 'utf8'));
+    realErrors = audit(real);
+  } catch (e) {
+    realErrors = ['JSON 解析失败: ' + e.message];
+  }
+}
+ok('data/checkup_schedule.json 存在且是合法 JSON 数组', Array.isArray(real), DATA);
+ok('排期结构 / 周窗 / 文案口径全部合规（15 条）', realErrors.length === 0, realErrors.slice(0, 6).join(' | '));
+
+console.log('=== S4. 关键哨兵（周窗不被悄悄改掉）===');
+const byId = (id) => (real || []).find(x => x && x.id === id) || null;
+const c2 = byId('cs_002');
+const c4 = byId('cs_004');
+const c5 = byId('cs_005');
+const c10 = byId('cs_010');
+const c15 = byId('cs_015');
+ok('cs_002 NT：11-13 周', !!c2 && c2.week_start === 11 && c2.week_end === 13 && /NT/.test(c2.name), c2 && c2.week_range);
+ok('cs_004 大排畸：20-24 周，description 写 20-24 周（不再写 22-26 周）',
+  !!c4 && c4.week_start === 20 && c4.week_end === 24 && /大排畸/.test(c4.name)
+  && /20\s*-\s*24\s*周/.test(c4.description) && !/22\s*[-~～至到]\s*26\s*周/.test(c4.description),
+  c4 ? c4.description : '缺 cs_004');
+ok('cs_005 OGTT：24-28 周', !!c5 && c5.week_start === 24 && c5.week_end === 28 && /OGTT/.test(c5.name), c5 && c5.week_range);
+ok('cs_010 足月初检：37 周单点', !!c10 && c10.week_start === 37 && c10.week_end === 37, c10 && c10.week_range);
+ok('cs_015 过期妊娠处理：42 周单点', !!c15 && c15.week_start === 42 && c15.week_end === 42, c15 && c15.week_range);
+
+console.log('=== C. 接线（规则表 / 运行器）===');
+let picked = null;
+try {
+  const { pick } = require('./rules');
+  picked = pick(['app/server/node/data/checkup_schedule.json']);
+} catch (e) { picked = null; }
+ok('rules.js：改 checkup_schedule.json 会命中本套件',
+  !!picked && picked.suites.includes(SUITE_NAME),
+  picked ? ('命中: ' + picked.suites.join(',')) : 'rules.js 无法加载');
+const runnerSrc = fs.existsSync(RUNNER) ? fs.readFileSync(RUNNER, 'utf8') : '';
+ok('run_all_suites.js：SUITES 已注册本套件',
+  new RegExp(SUITE_NAME + "\\.js'").test(runnerSrc) || runnerSrc.includes(SUITE_NAME + '.js\''),
+  'SUITES 里找不到 ' + SUITE_NAME);
+// 读取端耦合：服务端仍从 ASSETS_DIR 读 checkup_schedule.json（改名/换路径必须同步改这里）
+const schedRoute = path.join(REPO, 'app', 'server', 'node', 'routes', 'checkup-schedule.js');
+const routeSrc = fs.existsSync(schedRoute) ? fs.readFileSync(schedRoute, 'utf8') : '';
+ok('routes/checkup-schedule.js 仍从 ASSETS_DIR 读 checkup_schedule.json',
+  /path\.join\(config\.ASSETS_DIR,\s*'checkup_schedule\.json'\)/.test(routeSrc));
+
+console.log('=== R. 反例（五种坏数据都必须判红）===');
+function badCase(name, mutate) {
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  mutate(copy);
+  const e = audit(copy);
+  ok('反例·' + name + ' 应判红', e.length > 0, '返回 0 条错误（假绿）');
+}
+badCase('cs_004 写回「最佳时间22-26周」', (d) => {
+  const x = d.find(v => v.id === 'cs_004');
+  if (x) x.description = '详细检查胎儿各器官结构发育，排查重大畸形。最佳时间22-26周';
+});
+badCase('删掉 cs_010', (d) => {
+  const i = d.findIndex(v => v.id === 'cs_010');
+  if (i >= 0) d.splice(i, 1);
+});
+badCase('week_range 与 week_start 错位', (d) => { if (d[3]) d[3].week_start = 18; });
+badCase('items 为空', (d) => { if (d[0]) d[0].items = []; });
+badCase('周窗从 15-20 改成 25-20（start>end 且倒序）', (d) => { if (d[2]) d[2].week_start = 25; });
+
+// 走真实文件的红检（不改仓库文件：把坏数据写到 .tmp 再喂同一个 audit）
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_004');
+  if (x) x.description = '详细检查胎儿各器官结构发育，排查重大畸形。最佳时间22-26周';
+  ok('反例·真实文件形态回到修复前 ⇒ audit 必须点名 cs_004（证明修的是真问题）',
+    audit(copy).some(s => /cs_004 description 写「22-26周」/.test(s)), '未点名 cs_004');
+}
+
+console.log('\n==== 结果：' + pass + ' 通过 / ' + fail + ' 失败 ====');
+process.exitCode = fail ? 1 : 0;

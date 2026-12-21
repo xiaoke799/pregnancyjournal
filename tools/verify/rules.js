@@ -259,8 +259,10 @@ const RULES = [
   {
     id: 'checkup',
     match: /checkup/i,
-    suites: ['e2e_checkup_migration', 'verify_checkup_sorting'],
-    why: '产检排期、老用户迁移、排序',
+    // verify_checkup_schedule_data（2026-12-21）：排期 json 的结构 + 周窗自洽 + 文案里写的
+    // 「X-Y周」必须落在条目周窗内（cs_004 曾写「最佳时间22-26周」与 20-24 周打架，无套件能发现）
+    suites: ['e2e_checkup_migration', 'verify_checkup_sorting', 'verify_checkup_schedule_data'],
+    why: '产检排期、老用户迁移、排序、排期数据口径（结构 / 周窗 / 文案一致性）',
   },
   {
     id: 'datetime',
