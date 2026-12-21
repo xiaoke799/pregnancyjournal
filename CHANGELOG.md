@@ -430,6 +430,11 @@
   改动：`pairRateLimit` 按 `rec.resetAt - now` 算 `retryS = Math.max(1, Math.ceil((rec.resetAt - now) / 1000))`，带 `Retry-After` 头与 `data: { retry_after_s: retryS }`，文案改为 `尝试过于频繁，请 ${Math.ceil(retryS / 60)} 分钟后再试`。
   `verify_sync_merge.js` 179 → 182 项：`httpReq` 返回值补 `hdr: res.headers`；末尾新增 3 项 —— 重启后从 127.0.0.1 签新码配对，第 11 次必须 HTTP 429、`Retry-After` 头与 `data.retry_after_s` 相等且在 1..600、文案分钟数与 `Retry-After` 一致。
   红检 180 通过 / 2 失败 exit 1（实得 `data:null`、无头）；改后 182/0；Break Check 去掉 `Retry-After` 头 → 180/2，还原核 sha256 `2F10D81B…` 一致后复跑 182/0
+- **产检排期 37 周「足周初检」（cs_010）缺指南必查的超声检查，把备查的宫颈检查(Bishop评分)标成必检，缺常规保健的胎位检查**（`app/server/node/data/checkup_schedule.json`）：
+  《孕前和孕期保健指南（2018）》妊娠 37~41 周产前检查：必查项目 ① 超声检查[评估胎儿大小、羊水量、胎盘成熟度、胎位，有条件可测脐动脉 S/D 比值] ② NST 检查（每周 1 次）；备查项目：子宫颈检查及 Bishop 评分；常规保健：询问胎动、宫缩、见红等，体格检查同妊娠 30~32 周产前检查（含胎位检查）。
+  改动：cs_010 items 6 → 8 项 —— 首位新增必检「B超(胎儿大小/羊水量/胎盘成熟度/胎位)」，新增必检「胎位检查」；「宫颈检查(Bishop评分)」required → false（备查，推荐）；「胎心监护(NST)」保持必检（37 周起由备查转为必查）；血常规、尿常规、血压体重宫高腹围、分娩征兆评估 保留必检（指南未列，国内临床常查，待医学顾问确认）；description 与 preparation 未动。
+  `tools/verify/verify_checkup_schedule_data.js` 的 `audit()` 新增第 7 次产检（37~41 周窗口）分级判据（超声必检且子项名写明胎儿大小 / 羊水量 / 胎盘成熟度 / 胎位；NST、胎位检查必检；宫颈检查(Bishop评分)必须存在且为推荐），S4 新增 cs_010 哨兵，R 新增 7 条反例 + 6 条点名断言 + 1 条真实文件形态断言（122 → 137 项）。红检：换回修前 json（sha256 `EBE0DC8E…`）跑同套 → 134 通过 / 3 失败 exit 1，还原核 sha256 `E6E85AA2…` 一致（CRLF 288 行 / LF-only 0）后复跑 137/0。Break Check：禁用该判据分支 → 123 通过 / 14 失败 exit 1，还原核 sha256 `41F9098C…` 一致。
+  相关 7 套（verify_checkup_schedule_data 137 / verify_checkup_identity 25 / verify_checkup_sorting 12 / e2e_checkup_migration 38 / probe_push_schedule_impact / verify_checkup_frontend_patch 12 / verify_fetal_dev_data 77）7/7 全绿 301 项 exit 0。
 ---
 ## [Unreleased]
 

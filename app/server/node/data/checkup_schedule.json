@@ -181,11 +181,13 @@
     "week_end": 37,
     "name": "足周初检",
     "items": [
+      { "name": "B超(胎儿大小/羊水量/胎盘成熟度/胎位)", "required": true },
       { "name": "血常规", "required": true },
       { "name": "尿常规", "required": true },
       { "name": "血压体重宫高腹围", "required": true },
+      { "name": "胎位检查", "required": true },
       { "name": "胎心监护(NST)", "required": true },
-      { "name": "宫颈检查(Bishop评分)", "required": true },
+      { "name": "宫颈检查(Bishop评分)", "required": false },
       { "name": "分娩征兆评估(见红/破水/规律宫缩)", "required": true }
     ],
     "is_mandatory": true,
