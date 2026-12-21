@@ -19,7 +19,7 @@
  *      （子集；cs_004「最佳时间22-26周」就是这么被判红的 —— 它与 20-24 有交集但不是子集）；
  *      preparation / items 里写到的「X-Y周」是子项自带的临床窗口（如 GBS 35-37 周），
  *      本条周窗必须落在该窗口内（既不能与它无交集，也不能早于窗口起点开检 / 晚于终点）
- *   S4 关键哨兵：首次产检分级（cs_001）/ 第 3 次产检分级（cs_004）/ 第 5 次产检分级（cs_007）/ 第 6 次产检备查分级（cs_008）/ 第 6 次产检晚段分级（cs_009）/ 第 7 次产检分级（cs_010）/ 第 7 次产检复检分级（cs_011）/ NT 11-13 / 大排畸 20-24 / 高龄产前诊断（cs_003）/ OGTT 24-28 / GBS 35-36（含 35-37 窗口）/ 足月 37 / 延期 41 / 过期 42；
+ *   S4 关键哨兵：首次产检分级（cs_001）/ 第 3 次产检分级（cs_004）/ 第 5 次产检分级（cs_007）/ 第 6 次产检备查分级（cs_008）/ 第 6 次产检晚段分级（cs_009）/ 第 7 次产检分级（cs_010）/ 第 7 次产检复检分级（cs_011）/ 第 7 次产检预产期前检查分级（cs_012）/ NT 11-13 / 大排畸 20-24 / 高龄产前诊断（cs_003）/ OGTT 24-28 / GBS 35-36（含 35-37 窗口）/ 足月 37 / 延期 41 / 过期 42；
  *      另核首次产检必查 / 备查分级口径（《孕前和孕期保健指南（2018）》，中华医学会妇产科学分会产科学组，
  *      首次产前检查 妊娠 6~13 周+6：尿常规、HBsAg 筛查、早孕期超声（6~8 周）属必查；甲状腺功能检测、
  *      丙型肝炎（HCV）筛查、心电图检查属备查（且指南「不推荐常规检查」明确尚无足够证据支持对所有孕妇
@@ -78,6 +78,11 @@
  *      备查项目：子宫颈检查及 Bishop 评分；常规保健：体格检查同妊娠 30~32 周产前检查（含胎位检查）。
  *      （2026-12-22：cs_011 原 items 6 项 —— 必查的超声写成「如需要」标成推荐，把备查项目的
  *      宫颈评分(Bishop)标成必检，也没有常规保健的胎位检查；超声 / 宫颈子项改名已在别名表登记）
+ *      另核第 7 次产检（37~41 周窗口）预产期前检查（cs_012，39 周）分级口径：同属妊娠 37~41 周产前检查窗口 ——
+ *      必查项目 ① 超声检查[评估胎儿大小、羊水量、胎盘成熟度、胎位…] ② NST 检查（每周 1 次）；
+ *      备查项目：子宫颈检查及 Bishop 评分；常规保健：体格检查同妊娠 30~32 周产前检查（含胎位检查）。
+ *      （2026-12-22：cs_012 原 items 6 项 —— 必查的超声写成「B超(羊水和胎盘评估)」标成推荐，
+ *      把备查项目的宫颈检查标成必检，也没有常规保健的胎位检查；超声 / 宫颈子项改名已在别名表登记）
  *   R  反例：把 22-26周 塞回 cs_004、把 cs_009 周窗退回 34-36、把 OGTT 写回「可少量活动」、
  *      把 cs_011 写回「40+1周…催产方案」、把 cs_003 写回「无创DNA-PLUS(≥35岁首选)」/
  *      「高龄孕妇(≥35岁)建议直接选择无创DNA-PLUS或羊水穿刺」、把 cs_006 写回
@@ -95,8 +100,10 @@
  *      删掉宫颈检查 / 删掉胎位检查 / 胎心监护(NST)标回推荐、
  *      把 cs_011 删掉超声 / 超声标回推荐 / 超声名写回「B超(羊水/胎盘/脐带)(如需要)」/
  *      宫颈检查(Bishop评分)标成必检 / 删掉宫颈检查 / 删掉胎位检查 / 胎心监护(NST)标回推荐、
+ *      把 cs_012 删掉超声 / 超声标回推荐 / 超声名写回「B超(羊水和胎盘评估)」/
+ *      宫颈检查(Bishop评分)标成必检 / 删掉宫颈检查 / 删掉胎位检查 / 胎心监护(NST)标回推荐、
  *      week_range 与 week_start 错位、items 为空、周窗倒序 —— 坏数据都必须判红；
- *      另有「规则表 / 运行器确实挂了本套件」「cs_003 / cs_001 / cs_009 / cs_011 子项改名已登记别名」的接线断言
+ *      另有「规则表 / 运行器确实挂了本套件」「cs_003 / cs_001 / cs_009 / cs_011 / cs_012 子项改名已登记别名」的接线断言
  */
 const fs = require('fs');
 const path = require('path');
@@ -536,6 +543,35 @@ function audit(data) {
       if (!cx11) errors.push(tag + ' 缺少备查项「宫颈检查(Bishop评分)」（指南妊娠 37~41 周备查项目：子宫颈检查及 Bishop 评分）');
       else if (cx11.required !== false) errors.push(tag + ' 的「' + cx11.name + '」标成必检（指南妊娠 37~41 周子宫颈检查及 Bishop 评分属备查项目，应为推荐）');
     }
+    // 第 7 次产检（37~41 周窗口）预产期前检查（cs_012，39 周）分级口径（《孕前和孕期保健指南（2018）》，
+    // 中华医学会妇产科学分会产科学组）：与 37 周 cs_010、38 周 cs_011 同属「妊娠 37~41 周产前检查」窗口 ——
+    //   必查项目：① 超声检查[评估胎儿大小、羊水量、胎盘成熟度、胎位，有条件可检测脐动脉收缩期峰值
+    //     和舒张末期流速之比（S/D 比值）等] ② NST 检查（每周 1 次）；
+    //   备查项目：子宫颈检查及 Bishop 评分；
+    //   常规保健：询问胎动、宫缩、见红等，体格检查同妊娠 30~32 周产前检查（含胎位检查）。
+    // 2026-12-22：cs_012（39 周「预产期前检查」）原 items 6 项 —— 必查的超声写成「B超(羊水和胎盘评估)」
+    //   标成推荐，把备查项目的宫颈检查标成必检，也没有常规保健的胎位检查；39 周仍是每周必查超声 + NST。
+    if (ws >= 39 && we <= 39) {
+      const its12 = Array.isArray(e.items) ? e.items.filter(it => it && typeof it.name === 'string') : [];
+      const pick12 = (rx) => its12.find(it => rx.test(it.name));
+      const us12 = pick12(/B超|超声/);
+      if (!us12 || us12.required !== true) errors.push(tag + ' 第 7 次产检（39 周）缺少必检的超声检查（指南妊娠 37~41 周必查项目 ①：评估胎儿大小、羊水量、胎盘成熟度、胎位）');
+      else {
+        const miss12 = [];
+        if (!/胎儿大小|胎儿体重/.test(us12.name)) miss12.push('胎儿大小');
+        if (!/羊水/.test(us12.name)) miss12.push('羊水量');
+        if (!/胎盘/.test(us12.name)) miss12.push('胎盘成熟度');
+        if (!/胎位/.test(us12.name)) miss12.push('胎位');
+        if (miss12.length) errors.push(tag + ' 第 7 次产检（39 周）的超声子项「' + us12.name + '」未写明指南 37~41 周必查要素：' + miss12.join('、'));
+      }
+      const nst12 = pick12(/胎心监护|NST/);
+      if (!nst12 || nst12.required !== true) errors.push(tag + ' 第 7 次产检（39 周）缺少必检的「胎心监护(NST)」（指南妊娠 37~41 周必查项目 ②：NST 检查，每周 1 次）');
+      const pos12 = pick12(/胎位检查/);
+      if (!pos12 || pos12.required !== true) errors.push(tag + ' 第 7 次产检（39 周）缺少必检的「胎位检查」（指南妊娠 37~41 周常规保健：体格检查同妊娠 30~32 周产前检查，含胎位检查）');
+      const cx12 = pick12(/宫颈|Bishop/);
+      if (!cx12) errors.push(tag + ' 缺少备查项「宫颈检查(Bishop评分)」（指南妊娠 37~41 周备查项目：子宫颈检查及 Bishop 评分）');
+      else if (cx12.required !== false) errors.push(tag + ' 的「' + cx12.name + '」标成必检（指南妊娠 37~41 周子宫颈检查及 Bishop 评分属备查项目，应为推荐）');
+    }
   });
   return errors;
 }
@@ -710,6 +746,22 @@ ok('cs_011 足周复检：38 周单点', !!c11 && c11.week_start === 38 && c11.w
     && !!cx11 && cx11.required === false,
     c11 ? it11.map(it => it.name + ':' + it.required).join(' | ') : '缺 cs_011');
 }
+ok('cs_012 预产期前检查：39 周单点', !!c12 && c12.week_start === 39 && c12.week_end === 39, c12 && c12.week_range);
+{
+  const it12 = (c12 && Array.isArray(c12.items)) ? c12.items.filter(it => it && typeof it.name === 'string') : [];
+  const pick12 = (rx) => it12.find(it => rx.test(it.name));
+  const us12 = pick12(/B超|超声/);
+  const nst12 = pick12(/胎心监护|NST/);
+  const pos12 = pick12(/胎位检查/);
+  const cx12 = pick12(/宫颈|Bishop/);
+  ok('cs_012 第 7 次产检（39 周）对齐《孕前和孕期保健指南（2018）》37~41 周窗口：超声（胎儿大小、羊水量、胎盘成熟度、胎位）/ NST / 胎位检查必检；宫颈检查(Bishop评分)为备查（推荐）',
+    !!c12 && c12.week_start === 39 && c12.week_end === 39
+    && !!us12 && us12.required === true && /胎儿大小/.test(us12.name) && /羊水量/.test(us12.name) && /胎盘成熟度/.test(us12.name) && /胎位/.test(us12.name)
+    && !!nst12 && nst12.required === true
+    && !!pos12 && pos12.required === true
+    && !!cx12 && cx12.required === false,
+    c12 ? it12.map(it => it.name + ':' + it.required).join(' | ') : '缺 cs_012');
+}
 ok('cs_011 / cs_012 / cs_013 引产时点统一为「满 41 周」（cs_011 不再写 40+1 周催产）',
   !!c11 && !!c12 && !!c13
   && Array.isArray(c11.preparation) && Array.isArray(c12.preparation) && Array.isArray(c13.preparation)
@@ -791,6 +843,16 @@ ok('cs_011 子项改名已登记别名（「B超(羊水/胎盘/脐带)(如需要
   && !c11.items.some(it => it && it.name === 'B超(羊水/胎盘/脐带)(如需要)')
   && !c11.items.some(it => it && it.name === '宫颈评分(Bishop)'),
   c11Alias ? JSON.stringify(c11Alias) : '别名表缺 cs_011');
+const c12Alias = aliasDoc && aliasDoc.aliases && aliasDoc.aliases.cs_012;
+ok('cs_012 子项改名已登记别名（「B超(羊水和胎盘评估)」→「B超(胎儿大小/羊水量/胎盘成熟度/胎位)」、「宫颈检查」→「宫颈检查(Bishop评分)」）',
+  !!c12 && !!c12Alias
+  && c12Alias['B超(羊水和胎盘评估)'] === 'B超(胎儿大小/羊水量/胎盘成熟度/胎位)'
+  && c12Alias['宫颈检查'] === '宫颈检查(Bishop评分)'
+  && c12.items.some(it => it && it.name === 'B超(胎儿大小/羊水量/胎盘成熟度/胎位)' && it.required === true)
+  && c12.items.some(it => it && it.name === '宫颈检查(Bishop评分)' && it.required === false)
+  && !c12.items.some(it => it && it.name === 'B超(羊水和胎盘评估)')
+  && !c12.items.some(it => it && it.name === '宫颈检查'),
+  c12Alias ? JSON.stringify(c12Alias) : '别名表缺 cs_012');
 
 console.log('=== R. 反例（坏数据都必须判红）===');
 function badCase(name, mutate) {
@@ -1453,6 +1515,82 @@ badCase('cs_011 胎心监护(NST) 标回「推荐」', (d) => {
     audit(copy).some(s => /cs_011 第 7 次产检（38 周）缺少必检的「胎心监护\(NST\)」/.test(s)),
     '未点名 cs_011 NST 分级');
 }
+badCase('cs_012 删掉必检的 B 超（胎儿大小/羊水量/胎盘成熟度/胎位）', (d) => {
+  const x = d.find(v => v.id === 'cs_012');
+  if (x) x.items = x.items.filter(it => !/B超|超声/.test(it.name));
+});
+badCase('cs_012 B 超标回「推荐」', (d) => {
+  const x = d.find(v => v.id === 'cs_012');
+  if (x) x.items = x.items.map(it => /B超|超声/.test(it.name) ? Object.assign({}, it, { required: false }) : it);
+});
+badCase('cs_012 B 超名写回「B超(羊水和胎盘评估)」', (d) => {
+  const x = d.find(v => v.id === 'cs_012');
+  if (x) x.items = x.items.map(it => /B超|超声/.test(it.name) ? Object.assign({}, it, { name: 'B超(羊水和胎盘评估)' }) : it);
+});
+badCase('cs_012 把备查项「宫颈检查(Bishop评分)」标成必检', (d) => {
+  const x = d.find(v => v.id === 'cs_012');
+  if (x) x.items = x.items.map(it => /宫颈|Bishop/.test(it.name) ? Object.assign({}, it, { required: true }) : it);
+});
+badCase('cs_012 删掉备查项「宫颈检查(Bishop评分)」', (d) => {
+  const x = d.find(v => v.id === 'cs_012');
+  if (x) x.items = x.items.filter(it => !/宫颈|Bishop/.test(it.name));
+});
+badCase('cs_012 删掉常规保健的「胎位检查」', (d) => {
+  const x = d.find(v => v.id === 'cs_012');
+  if (x) x.items = x.items.filter(it => !/胎位检查/.test(it.name));
+});
+badCase('cs_012 胎心监护(NST) 标回「推荐」', (d) => {
+  const x = d.find(v => v.id === 'cs_012');
+  if (x) x.items = x.items.map(it => /胎心监护|NST/.test(it.name) ? Object.assign({}, it, { required: false }) : it);
+});
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_012');
+  if (x) x.items = x.items.filter(it => !/B超|超声/.test(it.name));
+  ok('反例·cs_012 删掉 B 超 ⇒ audit 点名「第 7 次产检（39 周）缺少必检的超声检查」',
+    audit(copy).some(s => /cs_012 第 7 次产检（39 周）缺少必检的超声检查/.test(s)),
+    '未点名 cs_012 缺超声');
+}
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_012');
+  if (x) x.items = x.items.map(it => /B超|超声/.test(it.name) ? Object.assign({}, it, { name: 'B超(羊水和胎盘评估)' }) : it);
+  ok('反例·cs_012 B 超名写回「B超(羊水和胎盘评估)」⇒ audit 点名「未写明指南 37~41 周必查要素：胎儿大小、胎位」（旧名只写了羊水和胎盘评估，缺胎儿大小与胎位）',
+    audit(copy).some(s => /cs_012 第 7 次产检（39 周）的超声子项「B超\(羊水和胎盘评估\)」未写明指南 37~41 周必查要素：胎儿大小、胎位/.test(s)),
+    '未点名 cs_012 超声缺要素');
+}
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_012');
+  if (x) x.items = x.items.map(it => /宫颈|Bishop/.test(it.name) ? Object.assign({}, it, { required: true }) : it);
+  ok('反例·cs_012 宫颈检查标成必检 ⇒ audit 点名「宫颈检查(Bishop评分)」标成必检',
+    audit(copy).some(s => /cs_012 的「宫颈检查\(Bishop评分\)」标成必检/.test(s)),
+    '未点名 cs_012 宫颈检查分级');
+}
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_012');
+  if (x) x.items = x.items.filter(it => !/宫颈|Bishop/.test(it.name));
+  ok('反例·cs_012 删掉宫颈检查 ⇒ audit 点名「缺少备查项「宫颈检查(Bishop评分)」」',
+    audit(copy).some(s => /cs_012 缺少备查项「宫颈检查\(Bishop评分\)」/.test(s)),
+    '未点名 cs_012 缺宫颈检查');
+}
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_012');
+  if (x) x.items = x.items.filter(it => !/胎位检查/.test(it.name));
+  ok('反例·cs_012 删掉胎位检查 ⇒ audit 点名「第 7 次产检（39 周）缺少必检的「胎位检查」」',
+    audit(copy).some(s => /cs_012 第 7 次产检（39 周）缺少必检的「胎位检查」/.test(s)),
+    '未点名 cs_012 缺胎位检查');
+}
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_012');
+  if (x) x.items = x.items.map(it => /胎心监护|NST/.test(it.name) ? Object.assign({}, it, { required: false }) : it);
+  ok('反例·cs_012 NST 标回推荐 ⇒ audit 点名「第 7 次产检（39 周）缺少必检的「胎心监护(NST)」」',
+    audit(copy).some(s => /cs_012 第 7 次产检（39 周）缺少必检的「胎心监护\(NST\)」/.test(s)),
+    '未点名 cs_012 NST 分级');
+}
 badCase('删掉 cs_010', (d) => {
   const i = d.findIndex(v => v.id === 'cs_010');
   if (i >= 0) d.splice(i, 1);
@@ -1570,6 +1708,25 @@ badCase('周窗从 15-20 改成 25-20（start>end 且倒序）', (d) => { if (d[
     e11.some(s => /cs_011 第 7 次产检（38 周）缺少必检的超声检查/.test(s))
     && e11.some(s => /cs_011 的「宫颈评分\(Bishop\)」标成必检/.test(s))
     && e11.some(s => /cs_011 第 7 次产检（38 周）缺少必检的「胎位检查」/.test(s)), '未点名 cs_011 修复前形态');
+}
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_012');
+  if (x) {
+    x.items = [
+      { name: '血常规', required: true },
+      { name: '尿常规', required: true },
+      { name: '血压体重宫高腹围', required: true },
+      { name: '胎心监护(NST)', required: true },
+      { name: '宫颈检查', required: true },
+      { name: 'B超(羊水和胎盘评估)', required: false }
+    ];
+  }
+  const e12 = audit(copy);
+  ok('反例·真实文件形态回到修复前 ⇒ audit 必须点名 cs_012（超声标成推荐 / 宫颈检查 标成必检 / 缺胎位检查，证明修的是真问题）',
+    e12.some(s => /cs_012 第 7 次产检（39 周）缺少必检的超声检查/.test(s))
+    && e12.some(s => /cs_012 的「宫颈检查」标成必检/.test(s))
+    && e12.some(s => /cs_012 第 7 次产检（39 周）缺少必检的「胎位检查」/.test(s)), '未点名 cs_012 修复前形态');
 }
 
 console.log('\n==== 结果：' + pass + ' 通过 / ' + fail + ' 失败 ====');

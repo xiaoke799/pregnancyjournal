@@ -452,6 +452,12 @@
   改动：回环来源（`127.x` / `::1` / `localhost`）改按 `snapshot()` 实际地址给 `'lan'` → `'tailnet'` → `null`；有局域网地址时行为不变。
   `verify_sync_merge.js` 187 → 192 项（169.254 → null 纯函数断言 + `withIfaces` 桩 4 条：只有组网 → tailnet、只有虚拟网卡 → null、有内网 → lan）。
   改后 192/0 exit 0；Break Check 换回修前 `lan-info.js` → 188 通过 / 4 失败 exit 1，还原核 sha256 `7F54DE50…` 一致后复跑 192/0。
+- **产检排期 39 周「预产期前检查」（cs_012）把必查的超声写成「B超(羊水和胎盘评估)」标成推荐、把备查的宫颈检查标成必检，缺常规保健的胎位检查**（`app/server/node/data/checkup_schedule.json`、`app/server/node/data/checkup_subitem_aliases.json`）：
+  《孕前和孕期保健指南（2018）》妊娠 37~41 周产前检查：必查项目 ① 超声检查[评估胎儿大小、羊水量、胎盘成熟度、胎位，有条件可测脐动脉 S/D 比值] ② NST 检查（每周 1 次）；备查项目：子宫颈检查及 Bishop 评分；常规保健：询问胎动、宫缩、见红等，体格检查同妊娠 30~32 周产前检查（含胎位检查）。
+  改动：cs_012 items 6 → 7 项（按 cs_010 / cs_011 同序）—— 「B超(羊水和胎盘评估)」→「B超(胎儿大小/羊水量/胎盘成熟度/胎位)」且 required false → true（必查 ① 超声）；新增必检「胎位检查」；「宫颈检查」→「宫颈检查(Bishop评分)」且 required true → false（备查，推荐）；「胎心监护(NST)」保持必检（每周 1 次）；血常规、尿常规、血压体重宫高腹围 保留必检（指南未列，国内临床常查，待医学顾问确认）；description 与 preparation 未动。
+  `checkup_subitem_aliases.json` 的 cs_012 登记 2 条旧名别名（「B超(羊水和胎盘评估)」→「B超(胎儿大小/羊水量/胎盘成熟度/胎位)」、「宫颈检查」→「宫颈检查(Bishop评分)」），读时归一、不改库。
+  `tools/verify/verify_checkup_schedule_data.js` 的 `audit()` 新增 39 周（cs_012）分级判据（超声必检且子项名写明胎儿大小 / 羊水量 / 胎盘成熟度 / 胎位；NST、胎位检查必检；宫颈检查(Bishop评分)必须存在且为推荐），S4 新增 cs_012 哨兵，C 段新增 cs_012 别名断言，R 新增 7 条反例 + 6 条点名断言 + 1 条真实文件形态断言（154 → 171 项）。红检：换回修前 json（sha256 `A914CD7F…`）与修前别名表（sha256 `ACD7108D…`）跑同套 → 166 通过 / 5 失败 exit 1，还原核 sha256 `2EA9CF59…`（CRLF 290 行 / LF-only 0）与 `1BC6BCAE…`（LF 24 行）一致后复跑 171/0。Break Check：禁用该判据分支 → 157 通过 / 14 失败 exit 1，还原核 sha256 `722AA552…` 一致。
+  相关 7 套（verify_checkup_schedule_data 171 / verify_checkup_identity 25 / verify_checkup_sorting 12 / e2e_checkup_migration 38 / probe_push_schedule_impact / verify_checkup_frontend_patch 12 / verify_fetal_dev_data 77）7/7 全绿 335 项 exit 0。
 ---
 ## [Unreleased]
 

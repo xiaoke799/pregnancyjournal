@@ -220,12 +220,13 @@
     "week_end": 39,
     "name": "预产期前检查",
     "items": [
+      { "name": "B超(胎儿大小/羊水量/胎盘成熟度/胎位)", "required": true },
       { "name": "血常规", "required": true },
       { "name": "尿常规", "required": true },
       { "name": "血压体重宫高腹围", "required": true },
+      { "name": "胎位检查", "required": true },
       { "name": "胎心监护(NST)", "required": true },
-      { "name": "宫颈检查", "required": true },
-      { "name": "B超(羊水和胎盘评估)", "required": false }
+      { "name": "宫颈检查(Bishop评分)", "required": false }
     ],
     "is_mandatory": true,
     "description": "接近预产期，密切观察临产信号",
