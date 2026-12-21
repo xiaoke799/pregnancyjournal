@@ -197,6 +197,13 @@
   端口）转发，浏览器 Origin 却仍带访问端口（控制台 :5666 内嵌应用 :80）；旧逻辑拿含端口的 host 串
   做全等比对，同主机仅端口不同就被误判异源 403，网页端「开启通道」点不开、设备端口起不来。改为两端
   剥端口、只比主机名；跨主机仍拒，`Sec-Fetch-Site: cross-site` 拦截保留，设备端口 Bearer 通道豁免不变。
+- **组网地址（100.64/10）不再被网卡名过滤整段丢掉**（`services/lan-info.js`）：容器/虚拟网卡的
+  「名字含关键词就跳过」套在网卡循环最外层，名单里又含 `tailscale` —— 而 Tailscale 隧道网卡本身就叫
+  `tailscale0`（Linux）/ `Tailscale`（Windows），100.x 只挂在这张网卡上，结果 `snapshot().tailnet`
+  恒为 `[]`：配对响应、`/sync/state` 的 `endpoints.tailnet`、UDP 发现都不带组网地址，安卓
+  `Endpoints.absorb` 永远学不到 `tailnetBase`（"出门走组网"自愈断链）。现在名字过滤只作用于 `lan`，
+  `tailnet` 不看网卡名；`verify_sync_merge.js` 加两组网卡桩断言（Linux `tailscale0` / Windows
+  `Tailscale`）钉死，本机实测修复前 `tailnet: []` → 修复后 `["100.75.87.5"]`。
 
 ---
 ## [Unreleased]

@@ -302,6 +302,53 @@ async function waitUp(base) {
   // 匹配漏掉了它们，手机拿着 192.168.116.1 去连，每次都白等几秒。现在改成"名字里含"。
   ok('地址清单里没有 VMware 虚拟网段', !snap.lan.some((ip) => /^192\.168\.(116|95)\./.test(ip)), snap.lan);
 
+  // ---------- 组网地址（100.64/10）不能按网卡名被过滤掉（P3-20） ----------
+  // 2026-12-21：VIRTUAL_NAME 含 `tailscale`，而 Tailscale 的隧道网卡本身就叫 tailscale0（Linux）
+  // / Tailscale（Windows）。以前过滤条件套在循环最外层 ⇒ tailnet 恒为 []：配对响应、/sync/state
+  // 的 endpoints、UDP 发现都发不出 100.x，安卓 Endpoints.absorb 永远学不到 tailnetBase。
+  // 用网卡桩重建模块来钉：同一份逻辑在开发机（可能没装 Tailscale）也能红。
+  {
+    const realIfaces = os.networkInterfaces;
+    const lanInfoPath = require.resolve(path.join(SERVER_DIR, 'services', 'lan-info.js'));
+    // snapshot() 是惰性取网卡（调用时才 os.networkInterfaces()），所以桩要在 fn 执行期间一直挂着，
+    // 不能 require 完就还原 —— 否则测到的是本机真实网卡，断言看着绿其实没验证到桩。
+    const withIfaces = (ifaces, fn) => {
+      os.networkInterfaces = () => ifaces;
+      delete require.cache[lanInfoPath];
+      try {
+        return fn(require(lanInfoPath));
+      } finally {
+        os.networkInterfaces = realIfaces;
+        delete require.cache[lanInfoPath];
+      }
+    };
+    try {
+      const u = withIfaces({
+        lo: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
+        eth0: [{ address: '192.168.1.13', family: 'IPv4', internal: false }],
+        docker0: [{ address: '172.17.0.1', family: 'IPv4', internal: false }],
+        'VMware Network Adapter VMnet8': [{ address: '192.168.116.1', family: 'IPv4', internal: false }],
+        tailscale0: [{ address: '100.95.88.91', family: 'IPv4', internal: false }],
+      }, (m) => m.urls(7801, '192.168.1.9'));
+      ok('组网地址进 tailnet（Linux tailscale0 不被网卡名过滤掉）',
+        u.tailnet.includes('http://100.95.88.91:7801'), u);
+      ok('tailnet 里没有局域网/虚拟网卡地址',
+        !u.tailnet.some((x) => /192\.168\.|172\.17\./.test(x)), u.tailnet);
+      ok('lan 仍排除容器/虚拟网卡，只留真实内网',
+        u.lan.length === 1 && u.lan[0] === 'http://192.168.1.13:7801', u.lan);
+
+      const uw = withIfaces({
+        'Tailscale': [{ address: '100.75.87.5', family: 'IPv4', internal: false }],
+        '以太网': [{ address: '192.168.9.7', family: 'IPv4', internal: false }],
+      }, (m) => m.urls(7801, '192.168.9.20'));
+      ok('组网地址进 tailnet（Windows 网卡名 Tailscale 同样不被过滤）',
+        uw.tailnet.includes('http://100.75.87.5:7801'), uw);
+    } finally {
+      os.networkInterfaces = realIfaces;
+      delete require.cache[lanInfoPath];
+    }
+  }
+
   fs.rmSync(DATA_DIR, { recursive: true, force: true });
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const port = await freePort();

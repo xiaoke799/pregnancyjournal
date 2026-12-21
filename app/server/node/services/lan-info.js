@@ -14,6 +14,9 @@
  *   · 其余（公网/其他）⇒ 不列出
  * 名字上排掉容器/虚拟网卡：docker / br- / veth / cni / flannel / virbr / vmnet / vEthernet。
  * 那些地址手机连不上，列出来只会让客户端多试几次、每次都超时。
+ * 这条「按网卡名过滤」只对 lan 生效；tailnet（100.64/10）不看网卡名 ——
+ * Tailscale 的隧道网卡本身就叫 tailscale0（Linux）/ Tailscale（Windows），
+ * 把名字过滤套在 tailnet 上等于把唯一能自动下发的组网地址删光（P3-20）。
  *
  * ⚠️ 地址会变（DHCP、换网卡、开 VPN），所以有 10 秒缓存，不永久记住。
  */
@@ -24,7 +27,7 @@ const CACHE_MS = 10 * 1000;
 let _cache = null;
 let _cacheAt = 0;
 
-// 容器/虚拟网卡：名字里**含**这些片段的一律不列。
+// 容器/虚拟网卡：名字里**含**这些片段的不进 lan（只过滤 lan，见 snapshot() 里的说明）。
 // 注意是"含"不是"以…开头"：Windows 上网卡名是「VMware Network Adapter VMnet8」
 // 「vEthernet (WSL (Hyper-V firewall))」这种，按开头匹配就漏了 —— 真机上漏过一次，
 // 手机拿到 192.168.116.1（VMware NAT）去连，每次都先白等几秒超时。
@@ -60,18 +63,23 @@ function snapshot() {
     ifaces = {};
   }
   for (const [name, list] of Object.entries(ifaces)) {
-    if (VIRTUAL_NAME.test(name)) continue;
+    const virtual = VIRTUAL_NAME.test(name);
     for (const info of list || []) {
       // Node 18+ 的 family 是数字 4；老版本是字符串 'IPv4'。两种都认。
       const isV4 = info.family === 4 || info.family === 'IPv4';
       if (!isV4 || info.internal) continue;
       const kind = _classify(info.address);
       if (kind === 'lan') {
+        // 容器/虚拟网卡的名字过滤只在这里生效：它们拿的是 10/172/192 段，手机连不上。
+        if (virtual) continue;
         // 169.254/16 = 系统自己编的地址（没拿到 DHCP）。留着只会让客户端去连一个
         // 谁都不在的网段；来源判定那边仍然放行这个网段，只是不作为"可连地址"推荐。
         if (/^169\.254\./.test(info.address)) continue;
         lan.push(info.address);
       } else if (kind === 'tailnet') {
+        // 组网地址不看网卡名：tailscale0 / Tailscale 正是隧道网卡自己。
+        // 以前把 VIRTUAL_NAME 套在循环最外层，Linux NAS 上 tailnet 永远是 []，
+        // 安卓 Endpoints 拿不到可自愈的 100.x 地址（P3-20）。
         tailnet.push(info.address);
       }
     }
