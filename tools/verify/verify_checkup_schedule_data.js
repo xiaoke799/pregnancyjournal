@@ -19,15 +19,21 @@
  *      （子集；cs_004「最佳时间22-26周」就是这么被判红的 —— 它与 20-24 有交集但不是子集）；
  *      preparation / items 里写到的「X-Y周」是子项自带的临床窗口（如 GBS 35-37 周），
  *      本条周窗必须落在该窗口内（既不能与它无交集，也不能早于窗口起点开检 / 晚于终点）
- *   S4 关键哨兵：NT 11-13 / 大排畸 20-24 / OGTT 24-28 / GBS 35-36（含 35-37 窗口）/ 足月 37 / 过期 42；
+ *   S4 关键哨兵：NT 11-13 / 大排畸 20-24 / 高龄产前诊断（cs_003）/ OGTT 24-28 / GBS 35-36（含 35-37 窗口）/ 足月 37 / 过期 42；
  *      另核 OGTT 检查期间口径：preparation 必须写「静坐 / 别走动」，不得建议「可少量活动」
  *      （《妊娠期高血糖诊治指南（2022）》：检查期间静坐、禁烟；前端 w24 tip 也写「别走动」）；
  *      另核引产时点口径：38-40 周条目里提到「引产 / 催产」的句子不得把时点写成早于 41 周
- *      （《妊娠晚期促子宫颈成熟与引产指南》：延期妊娠 = 妊娠已达 41 周仍未临产者，应予引产）
+ *      （《妊娠晚期促子宫颈成熟与引产指南》：延期妊娠 = 妊娠已达 41 周仍未临产者，应予引产）；
+ *      另核高龄产前诊断口径：提到高龄(≥35 岁)的文案不得把无创筛查写成「首选 / 与羊穿并列」，
+ *      必须给出产前诊断（羊水穿刺）建议，且提 NIPT 的文案要点明「属筛查、不能替代诊断」
+ *      （《高龄妇女妊娠前、妊娠期及分娩期管理专家共识（2019）》：高龄孕妇首选侵入性产前诊断，
+ *      拒绝或禁忌者知情后可考虑 NIPT；中华医学会围产医学分会高龄孕产妇管理共识：推荐所有
+ *      高龄孕妇行产前诊断，<40 岁且仅年龄为高危因素者知情同意下可考虑 NIPT）
  *   R  反例：把 22-26周 塞回 cs_004、把 cs_009 周窗退回 34-36、把 OGTT 写回「可少量活动」、
- *      把 cs_011 写回「40+1周…催产方案」、删一条、
+ *      把 cs_011 写回「40+1周…催产方案」、把 cs_003 写回「无创DNA-PLUS(≥35岁首选)」/
+ *      「高龄孕妇(≥35岁)建议直接选择无创DNA-PLUS或羊水穿刺」、删一条、
  *      week_range 与 week_start 错位、items 为空、周窗倒序 —— 坏数据都必须判红；
- *      另有「规则表 / 运行器确实挂了本套件」的接线断言
+ *      另有「规则表 / 运行器确实挂了本套件」「cs_003 子项改名已登记别名」的接线断言
  */
 const fs = require('fs');
 const path = require('path');
@@ -168,6 +174,41 @@ function audit(data) {
         }
       }
     }
+    // 高龄产前诊断口径：预产期年龄 ≥35 岁属于产前诊断指征
+    // （《产前诊断技术管理办法》/《高龄妇女妊娠前、妊娠期及分娩期管理专家共识（2019）》：
+    //  高龄孕妇首选侵入性产前诊断，拒绝或禁忌者知情后可考虑 NIPT 并告知局限性；
+    //  中华医学会围产医学分会高龄孕产妇管理共识：推荐所有高龄孕妇行产前诊断，<40 岁且
+    //  仅年龄为高危因素者在知情同意下可考虑孕 12+0~22+6 周 NIPT 并超声随访）。
+    // 2026-12-21：cs_003 原写「无创DNA-PLUS(≥35岁首选)」「高龄孕妇(≥35岁)建议直接选择
+    // 无创DNA-PLUS或羊水穿刺」「≥35岁或唐筛高风险者选无创DNA或羊穿」—— 把 NIPT 筛查
+    // 与介入性产前诊断并列成高龄「首选」，与指南口径冲突。
+    const amaLines = [];
+    if (typeof e.description === 'string') amaLines.push(['description', e.description]);
+    if (Array.isArray(e.preparation)) e.preparation.forEach((t, k) => { if (typeof t === 'string') amaLines.push(['preparation[' + k + ']', t]); });
+    const AMA_RX = /高龄|≥\s*35|35\s*岁/;
+    const NIPT_RX = /无创|NIPT/;
+    for (const pair of amaLines) {
+      const where = pair[0];
+      const text = pair[1];
+      if (!AMA_RX.test(text)) continue;
+      if (/(首选|优先选择|建议选择|直接选择|选)[^。；]{0,6}(无创|NIPT)/.test(text) && !/拒绝|不宜|知情/.test(text)) {
+        errors.push(tag + ' ' + where + ' 把无创写成高龄(≥35岁)首选/并列选项（高龄应首选介入性产前诊断，NIPT 属筛查）');
+      }
+      if (!/产前诊断|羊水穿刺|羊穿/.test(text)) {
+        errors.push(tag + ' ' + where + ' 提到高龄(≥35岁)却未给出产前诊断（羊水穿刺）建议');
+      }
+    }
+    if (Array.isArray(e.items)) {
+      e.items.forEach((it, k) => {
+        if (it && typeof it.name === 'string' && NIPT_RX.test(it.name) && /首选|优先/.test(it.name)) {
+          errors.push(tag + ' items[' + k + '] 写「' + it.name + '」把无创筛查写成首选（高龄首选介入性产前诊断，NIPT 属筛查）');
+        }
+      });
+    }
+    if (amaLines.some(p => AMA_RX.test(p[1])) && amaLines.some(p => NIPT_RX.test(p[1]))) {
+      const clarifies = amaLines.some(p => NIPT_RX.test(p[1]) && /筛查/.test(p[1]) && /诊断/.test(p[1]));
+      if (!clarifies) errors.push(tag + ' 提及高龄与无创的文案缺少「NIPT 属筛查、不能替代诊断」说明');
+    }
   });
   return errors;
 }
@@ -202,6 +243,15 @@ ok('cs_004 大排畸：20-24 周，description 写 20-24 周（不再写 22-26 �
   !!c4 && c4.week_start === 20 && c4.week_end === 24 && /大排畸/.test(c4.name)
   && /20\s*-\s*24\s*周/.test(c4.description) && !/22\s*[-~～至到]\s*26\s*周/.test(c4.description),
   c4 ? c4.description : '缺 cs_004');
+const c3 = byId('cs_003');
+ok('cs_003 高龄产前诊断口径：子项名不写「≥35岁首选」，desc/prep 写「产前诊断（羊水穿刺）」并点明 NIPT 属筛查',
+  !!c3 && Array.isArray(c3.items) && Array.isArray(c3.preparation) && typeof c3.description === 'string'
+  && !c3.items.some(it => it && /无创|NIPT/.test(it.name) && /首选|优先/.test(it.name))
+  && c3.items.some(it => it && /羊水穿刺/.test(it.name))
+  && /产前诊断/.test(c3.description) && /筛查/.test(c3.description)
+  && c3.preparation.some(t => /高龄/.test(t) && /产前诊断/.test(t) && /筛查/.test(t) && /诊断/.test(t) && /拒绝|不宜/.test(t))
+  && !/直接选择无创|首选无创|选无创DNA或羊穿/.test(c3.description),
+  c3 ? (c3.description + ' || ' + c3.items.map(it => it.name).join('|')) : '缺 cs_003');
 ok('cs_005 OGTT：24-28 周', !!c5 && c5.week_start === 24 && c5.week_end === 28 && /OGTT/.test(c5.name), c5 && c5.week_range);
 ok('cs_005 OGTT 检查期间：preparation 写「静坐 / 别走动」，不再写「可少量活动」',
   !!c5 && Array.isArray(c5.preparation)
@@ -242,6 +292,15 @@ const schedRoute = path.join(REPO, 'app', 'server', 'node', 'routes', 'checkup-s
 const routeSrc = fs.existsSync(schedRoute) ? fs.readFileSync(schedRoute, 'utf8') : '';
 ok('routes/checkup-schedule.js 仍从 ASSETS_DIR 读 checkup_schedule.json',
   /path\.join\(config\.ASSETS_DIR,\s*'checkup_schedule\.json'\)/.test(routeSrc));
+// 子项改名必须同步登记别名（历史报告按 sub_item 中文字符串挂行，否则老报告掉进「其他报告」）
+const aliasFile = path.join(REPO, 'app', 'server', 'node', 'data', 'checkup_subitem_aliases.json');
+let aliasDoc = null;
+try { aliasDoc = JSON.parse(fs.readFileSync(aliasFile, 'utf8')); } catch (e) { aliasDoc = null; }
+const c3Alias = aliasDoc && aliasDoc.aliases && aliasDoc.aliases.cs_003;
+ok('cs_003 子项改名已登记别名（旧名「无创DNA-PLUS(≥35岁首选)」→ 现名「无创DNA-PLUS(扩展性筛查)」）',
+  !!c3 && !!c3Alias && typeof c3Alias['无创DNA-PLUS(≥35岁首选)'] === 'string'
+  && c3.items.some(it => it && it.name === c3Alias['无创DNA-PLUS(≥35岁首选)']),
+  c3Alias ? JSON.stringify(c3Alias) : '别名表缺 cs_003');
 
 console.log('=== R. 反例（坏数据都必须判红）===');
 function badCase(name, mutate) {
@@ -309,6 +368,45 @@ badCase('cs_013 写回「超过41周需住院处理」', (d) => {
   ok('反例·cs_011 写回「40+1周催产」⇒ audit 点名「引产/催产时点早于 41 周」',
     audit(copy).some(s => /cs_011 preparation\[\d+\] 写「40\+1周」的引产\/催产时点早于 41 周/.test(s)),
     '未点名 cs_011 引产时点');
+}
+badCase('cs_003 写回「高龄孕妇(≥35岁)建议直接选择无创DNA-PLUS或羊水穿刺」', (d) => {
+  const x = d.find(v => v.id === 'cs_003');
+  if (x) x.preparation = x.preparation.map(t => /高龄/.test(t) ? '高龄孕妇(≥35岁)建议直接选择无创DNA-PLUS或羊水穿刺' : t);
+});
+badCase('cs_003 子项名写回「无创DNA-PLUS(≥35岁首选)」', (d) => {
+  const x = d.find(v => v.id === 'cs_003');
+  if (x) x.items = x.items.map(it => it.name === '无创DNA-PLUS(扩展性筛查)' ? Object.assign({}, it, { name: '无创DNA-PLUS(≥35岁首选)' }) : it);
+});
+badCase('cs_003 description 写回「≥35岁或唐筛高风险者选无创DNA或羊穿」', (d) => {
+  const x = d.find(v => v.id === 'cs_003');
+  if (x) x.description = '评估21三体、18三体、开放性神经管缺陷风险。≥35岁或唐筛高风险者选无创DNA或羊穿';
+});
+badCase('cs_003 删掉「NIPT 属筛查、不能替代诊断」说明', (d) => {
+  const x = d.find(v => v.id === 'cs_003');
+  if (x) {
+    x.description = '评估21三体、18三体、开放性神经管缺陷风险。预产期年龄≥35岁建议产前诊断（羊水穿刺）';
+    x.preparation = x.preparation.map(t => /高龄/.test(t) ? '高龄孕妇(预产期年龄≥35岁)建议首选羊水穿刺等产前诊断；拒绝或不宜穿刺时，知情选择后可考虑无创DNA' : t);
+  }
+});
+badCase('cs_003 提到高龄但删掉产前诊断建议', (d) => {
+  const x = d.find(v => v.id === 'cs_003');
+  if (x) x.preparation = x.preparation.map(t => /高龄/.test(t) ? '高龄孕妇(≥35岁)可考虑无创DNA（NIPT 属筛查，不能替代诊断）' : t);
+});
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_003');
+  if (x) x.preparation = x.preparation.map(t => /高龄/.test(t) ? '高龄孕妇(≥35岁)建议直接选择无创DNA-PLUS或羊水穿刺' : t);
+  ok('反例·cs_003 写回「建议直接选择无创DNA-PLUS或羊水穿刺」⇒ audit 点名「把无创写成高龄(≥35岁)首选/并列选项」',
+    audit(copy).some(s => /cs_003 preparation\[\d+\] 把无创写成高龄\(≥35岁\)首选\/并列选项/.test(s)),
+    '未点名 cs_003 把无创写成高龄首选');
+}
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_003');
+  if (x) x.items = x.items.map(it => it.name === '无创DNA-PLUS(扩展性筛查)' ? Object.assign({}, it, { name: '无创DNA-PLUS(≥35岁首选)' }) : it);
+  ok('反例·cs_003 子项名写回「无创DNA-PLUS(≥35岁首选)」⇒ audit 点名「把无创筛查写成首选」',
+    audit(copy).some(s => /cs_003 items\[\d+\] 写「无创DNA-PLUS\(≥35岁首选\)」把无创筛查写成首选/.test(s)),
+    '未点名 cs_003 子项名');
 }
 badCase('删掉 cs_010', (d) => {
   const i = d.findIndex(v => v.id === 'cs_010');

@@ -51,15 +51,15 @@
     "items": [
       { "name": "中期唐氏筛查(二联/三联)", "required": true },
       { "name": "无创DNA(NIPT)(替代方案)", "required": false },
-      { "name": "无创DNA-PLUS(≥35岁首选)", "required": false },
+      { "name": "无创DNA-PLUS(扩展性筛查)", "required": false },
       { "name": "羊水穿刺(介入性产前诊断)", "required": false },
       { "name": "血常规", "required": false },
       { "name": "尿常规", "required": false },
       { "name": "血压体重宫高腹围", "required": true }
     ],
     "is_mandatory": true,
-    "description": "评估21三体、18三体、开放性神经管缺陷风险。≥35岁或唐筛高风险者选无创DNA或羊穿",
-    "preparation": ["中期唐筛需空腹", "无创DNA无需空腹", "携带身份证和医保卡", "高龄孕妇(≥35岁)建议直接选择无创DNA-PLUS或羊水穿刺", "唐筛和无创二选一即可"]
+    "description": "评估21三体、18三体、开放性神经管缺陷风险。预产期年龄≥35岁建议产前诊断（羊水穿刺），NIPT 属筛查不能替代诊断",
+    "preparation": ["中期唐筛需空腹", "无创DNA无需空腹", "携带身份证和医保卡", "高龄孕妇(预产期年龄≥35岁)建议首选羊水穿刺等产前诊断；拒绝或不宜穿刺时，知情选择后可考虑无创DNA（NIPT 属筛查，不能替代诊断）", "唐筛和无创二选一即可"]
   },
   {
     "id": "cs_004",
