@@ -384,6 +384,72 @@ async function waitUp(base) {
     }
   }
 
+  // ---------- UDP 自动发现：端口被占时 start() 不再谎报、status 带 last_error（P3-52） ----------
+  // 2026-12-22：与 device-channel 的 P3-44 同一类病 —— bind 是异步的，旧版 start() 同步回
+  // {ok:true, port}（不看 listening / error），status() 只有 {listening:!!_sock, port}：
+  //   · 刚调用 start() 的那一瞬 _sock 已赋值 ⇒ status().listening 是 true（其实还没绑上）；
+  //   · UDP 端口被别的程序占着 ⇒ 下一拍 error 事件悄悄把 _sock 摘掉，接口里只剩 listening:false，
+  //     没有 last_error（只有服务日志里一行 WARN），pair.html 还写着「点自动发现」。
+  // 子进程 + 独立 STORAGE_DIR：不在本进程 require config，不碰仓库 data 目录。
+  {
+    const ldPath = path.join(SERVER_DIR, 'services', 'lan-discovery.js');
+    const runLd = (udpPort) => {
+      const ldData = path.join(os.tmpdir(), `pj-ld-probe-${process.pid}-${udpPort}`);
+      const stub = [
+        `const m = require(${JSON.stringify(ldPath)});`,
+        "const p = m.start();",
+        "const s0 = m.status();",
+        "Promise.resolve(p).then((r) => {",
+        "  const s1 = m.status();",
+        "  m.stop();",
+        "  const s2 = m.status();",
+        "  console.log(JSON.stringify({ r, s0, s1, s2 }));",
+        "  process.exit(0);",
+        "});",
+      ].join('\n');
+      const rr = spawnSync(process.execPath, ['-e', stub], {
+        env: Object.assign({}, process.env, {
+          PJ_DEVICE_PORT: '7801', PJ_DISCOVER_PORT: String(udpPort), STORAGE_DIR: ldData,
+        }),
+        encoding: 'utf8', timeout: 15000,
+      });
+      try { fs.rmSync(ldData, { recursive: true, force: true }); } catch (e) { /* ignore */ }
+      let parsed = null;
+      try { parsed = JSON.parse(String(rr.stdout || '').trim().split('\n').pop()); } catch (e) { /* 断言里报 */ }
+      return { rr, parsed };
+    };
+
+    // ① UDP 端口被占：另一进程（reuseAddr:false）先占住
+    const occPort = await freePort();
+    const occUdp = freeUdpPortNear(occPort);
+    const blocker = dgram.createSocket({ type: 'udp4', reuseAddr: false });
+    await new Promise((resolve, reject) => { blocker.once('error', reject); blocker.bind(occUdp, '0.0.0.0', resolve); });
+    const a = runLd(occUdp);
+    try { blocker.close(); } catch (e) { /* ignore */ }
+    ok('发现子进程跑通（UDP 端口被占）', a.rr.status === 0 && !!a.parsed,
+      { status: a.rr.status, out: String(a.rr.stdout || '').slice(-300), err: String(a.rr.stderr || '').slice(-300) });
+    ok('UDP 端口被占：start() 等 bind 结果，resolve 为 ok:false + reason=bind-failed（不再同步回 ok:true）',
+      !!a.parsed && a.parsed.r && a.parsed.r.ok === false && a.parsed.r.reason === 'bind-failed', a.parsed && a.parsed.r);
+    ok('bind 结果回来前 status().listening 不谎报 true（调用后同步读到的就是 false）',
+      !!a.parsed && a.parsed.s0 && a.parsed.s0.listening === false, a.parsed && a.parsed.s0);
+    ok('bind 失败后 status() 带 last_error 与端口（不再只有日志里知道）',
+      !!a.parsed && a.parsed.s1 && a.parsed.s1.listening === false && typeof a.parsed.s1.last_error === 'string'
+        && a.parsed.s1.last_error.length > 0 && a.parsed.s1.port === occUdp, a.parsed && a.parsed.s1);
+    ok('stop() 后 status() 清掉 last_error（通道关了不残留旧错）',
+      !!a.parsed && a.parsed.s2 && a.parsed.s2.listening === false && a.parsed.s2.last_error === null, a.parsed && a.parsed.s2);
+
+    // ② 空闲端口：正常路径口径一致（bind 前 false → listening 后 true）
+    const freeTcp = await freePort();
+    const freeUdp = freeUdpPortNear(freeTcp);
+    const b = runLd(freeUdp);
+    ok('空闲端口：start() 返回 Promise，await 后 ok:true + port',
+      !!b.parsed && b.parsed.r && b.parsed.r.ok === true && b.parsed.r.port === freeUdp, b.parsed && b.parsed.r);
+    ok('空闲端口：bind 结果回来前 listening 也是 false，listening 后为 true 且 last_error 为 null',
+      !!b.parsed && b.parsed.s0 && b.parsed.s0.listening === false && b.parsed.s1 && b.parsed.s1.listening === true
+        && b.parsed.s1.last_error === null, b.parsed && { s0: b.parsed && b.parsed.s0, s1: b.parsed && b.parsed.s1 });
+    ok('空闲端口：stop() 后 listening 回 false', !!b.parsed && b.parsed.s2 && b.parsed.s2.listening === false, b.parsed && b.parsed.s2);
+  }
+
   // ---------- 分块上传清理：按「最后活动」算 TTL + 每小时定时清（P3-21） ----------
   // 2026-12-21：prune() 原来只看会话目录 mtime（= 建会话 / 写 meta 的时刻）：传了 23 小时、
   // 刚续上一块也会被当成过期删掉；而且 server.js 只在启动时调一次 prune()，NAS 长跑几个月
@@ -528,6 +594,11 @@ async function waitUp(base) {
     // P3-44：开启接口等 listen 结果回来再回话，成功时响应里的 listening 必须已经是 true
     ok('勾同意后开启（响应里 listening 已为 true）',
       ch1.body && ch1.body.code === 0 && !!ch1.body.data && ch1.body.data.listening === true, ch1.body);
+    // P3-52：同样等 UDP 发现的 bind 结果回来再回话（响应里 discover.listening 必须已经是 true）
+    ok('勾同意后开启（响应里 discover.listening 也已为 true —— 等 UDP bind 回来才回话）',
+      ch1.body && ch1.body.code === 0 && !!ch1.body.data && !!ch1.body.data.discover
+        && ch1.body.data.discover.listening === true && ch1.body.data.discover.last_error === null,
+      ch1.body && ch1.body.data && ch1.body.data.discover);
 
     const probeOn = await udpProbe(udpPort, 'PJ?1', 1500);
     ok('通道开启后能发现本机',
@@ -1518,6 +1589,68 @@ async function waitUp(base) {
     } else {
       lines.push('  - 跳过「错码配对 8 次触发 device-guard 封禁」：无独立来源 IP 可用（Not run）');
     }
+
+    // ---------- UDP 发现端口被占：设备通道照常可用，discover 如实说「没起来、为什么」（P3-52） ----------
+    // 场景：NAS 上 UDP 7802 被别的程序占着（或两个实例）。TCP 设备端口 7801 照常能听（手输地址仍可配对），
+    // 但局域网自动发现起不来。旧版：开启响应 / status() 里 discover 只有 {port, listening:false}，
+    // 没有原因（顶层 last_error 只记 TCP）；要等「关闭再开启」才会再试一次发现。
+    // 现在：等 UDP bind 结果回来才回话，discover.last_error 带真实原因；再点「开启」顺带重试一次发现。
+    child.kill();
+    await new Promise((r) => setTimeout(r, 800));
+    const bindUdpBlocker = async (p) => {
+      for (let i = 0; i < 20; i++) {
+        const s = dgram.createSocket({ type: 'udp4', reuseAddr: false });
+        try {
+          await new Promise((resolve, reject) => {
+            s.once('error', reject);
+            s.bind(p, '0.0.0.0', () => { s.removeListener('error', reject); resolve(); });
+          });
+          return s;
+        } catch (e) {
+          try { s.close(); } catch (_) { /* ignore */ }
+          await new Promise((r) => setTimeout(r, 150));
+        }
+      }
+      return null;
+    };
+    const udpBlocker = await bindUdpBlocker(udpPort);
+    ok('能占住 UDP 发现端口（模拟被别的程序占用）', !!udpBlocker, { udpPort });
+    child = spawnServer();
+    const upUdpBusy = await waitUp(BASE);
+    // 上一步通道是 enabled 状态：进程重启后 attach() 按已保存的开关把 TCP 端口拉起；
+    // enable 的响应等这次发现 bind 结果回来（attach 那次还在飞就等同一条 Promise，不会抢跑）
+    const chUdpBusy = await gw(BASE, 'POST', '/api/v1/devices/channel', { enabled: true, consent: true });
+    const cbu = chUdpBusy.body && chUdpBusy.body.data ? chUdpBusy.body.data : {};
+    const discBusy = cbu.discover || {};
+    ok('UDP 端口被占：设备通道照常开启（code:0、TCP listening:true），discover.listening:false',
+      upUdpBusy && !!chUdpBusy.body && chUdpBusy.body.code === 0 && cbu.listening === true
+        && discBusy.listening === false && discBusy.port === udpPort,
+      { code: chUdpBusy.body && chUdpBusy.body.code, listening: cbu.listening, discover: discBusy });
+    ok('UDP 端口被占：discover.last_error 带真实原因（不再只有日志里一行 WARN）',
+      typeof discBusy.last_error === 'string' && discBusy.last_error.length > 0, discBusy);
+    ok('UDP 端口被占：顶层 last_error 仍为 null（TCP 没坏，两件事不混成一个字段）',
+      cbu.last_error === null, cbu.last_error);
+    const stUdpBusy = await gw(BASE, 'GET', '/api/v1/devices/channel');
+    const dUdpBusy = stUdpBusy.body && stUdpBusy.body.data ? stUdpBusy.body.data : {};
+    ok('UDP 端口被占：GET 读回一致（discover.listening:false + last_error 与开启响应相同）',
+      !!dUdpBusy.discover && dUdpBusy.discover.listening === false && typeof dUdpBusy.discover.last_error === 'string'
+        && dUdpBusy.discover.last_error.length > 0 && dUdpBusy.discover.last_error === discBusy.last_error,
+      dUdpBusy.discover);
+    const devWhileUdpBusy = await dev(port, 'GET', '/sync/state');
+    ok('UDP 起不来不影响设备端口：无令牌请求照常走到鉴权（HTTP 401，不是连接被拒）',
+      devWhileUdpBusy.status === 401, { status: devWhileUdpBusy.status });
+    // 释放 UDP 端口后，不关通道、直接再点一次「开启」→ 顺带重试发现并自愈
+    try { udpBlocker.close(); } catch (e) { /* ignore */ }
+    await new Promise((r) => setTimeout(r, 150));
+    const chUdpHeal = await gw(BASE, 'POST', '/api/v1/devices/channel', { enabled: true, consent: true });
+    const cuh = chUdpHeal.body && chUdpHeal.body.data ? chUdpHeal.body.data : {};
+    ok('UDP 端口释放后再点开启：discover 自愈（listening:true，last_error 清空），不用先关通道',
+      !!chUdpHeal.body && chUdpHeal.body.code === 0 && cuh.listening === true
+        && !!cuh.discover && cuh.discover.listening === true && cuh.discover.last_error === null,
+      { code: chUdpHeal.body && chUdpHeal.body.code, discover: cuh.discover });
+    const probeHeal = await udpProbe(udpPort, 'PJ?1', 1500);
+    ok('UDP 端口释放后自动发现恢复应答（探询能发现本机）',
+      probeHeal.got && probeHeal.json && probeHeal.json.app === 'pregnancyjournal', probeHeal);
   } catch (e) {
     fail++;
     lines.push('  ✘ 异常: ' + e.message);

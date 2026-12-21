@@ -458,6 +458,11 @@
   `checkup_subitem_aliases.json` 的 cs_012 登记 2 条旧名别名（「B超(羊水和胎盘评估)」→「B超(胎儿大小/羊水量/胎盘成熟度/胎位)」、「宫颈检查」→「宫颈检查(Bishop评分)」），读时归一、不改库。
   `tools/verify/verify_checkup_schedule_data.js` 的 `audit()` 新增 39 周（cs_012）分级判据（超声必检且子项名写明胎儿大小 / 羊水量 / 胎盘成熟度 / 胎位；NST、胎位检查必检；宫颈检查(Bishop评分)必须存在且为推荐），S4 新增 cs_012 哨兵，C 段新增 cs_012 别名断言，R 新增 7 条反例 + 6 条点名断言 + 1 条真实文件形态断言（154 → 171 项）。红检：换回修前 json（sha256 `A914CD7F…`）与修前别名表（sha256 `ACD7108D…`）跑同套 → 166 通过 / 5 失败 exit 1，还原核 sha256 `2EA9CF59…`（CRLF 290 行 / LF-only 0）与 `1BC6BCAE…`（LF 24 行）一致后复跑 171/0。Break Check：禁用该判据分支 → 157 通过 / 14 失败 exit 1，还原核 sha256 `722AA552…` 一致。
   相关 7 套（verify_checkup_schedule_data 171 / verify_checkup_identity 25 / verify_checkup_sorting 12 / e2e_checkup_migration 38 / probe_push_schedule_impact / verify_checkup_frontend_patch 12 / verify_fetal_dev_data 77）7/7 全绿 335 项 exit 0。
+- **UDP 局域网自动发现在端口被占时被静默吞掉：`start()` 同步回 `ok:true` 不看 bind 结果，`status()` 只有 `{listening:false, port}`，说不出为什么、还能不能自动发现**（`app/server/node/services/lan-discovery.js`、`app/server/node/services/device-channel.js`、`tools/verify/verify_sync_merge.js`）：
+  UDP 7802 被别的程序占着（或两个实例）时，`bind` 的 error 是异步的：旧 `start()` 同步 `return { ok: true, port }`、`_sock` 先赋值 ⇒ 刚调用那一瞬 `status().listening` 是 true；下一拍 error 才把 `_sock` 摘掉，接口里只剩 `discover:{port, listening:false}`，没有 `last_error`（顶层 `last_error` 只记 TCP，WARN 只在日志里）；且通道已在监听时再点「开启」直接回 `already`，不会重试发现。
+  改动：`lan-discovery.start()` 改返回 Promise，等 `listening` / `error` 回来才 resolve（成功 `{ok:true, port}`，失败 `{ok:false, reason:'bind-failed'}`），`status()` 增 `last_error`、`listening` 只在 bind 成功（`_bound`）后为 true，`stop()` 结算在飞的 bind 并清 `last_error`；`device-channel.startListener()` 在 TCP listening 回调里等发现 bind 结果再 `finish`（发现起不来不影响设备端口、仍 `code:0`），已在监听时再点「开启」顺带重试一次发现（端口腾出来后自愈，不用先关通道）。
+  `verify_sync_merge.js` 192 → 209 项：子进程直测模块（端口被占：`ok:false + bind-failed`、同步读到 `listening:false`、`last_error` 非空、`stop()` 清错；空闲端口同口径）+ 开启响应 `discover.listening:true` + 端到端（占住 UDP 端口 → 通道照常开启、`discover.last_error` 带原因、顶层 `last_error` 仍 null、设备端口 401 照常；释放后再点开启 → 自愈 + 探询恢复应答）。
+  改后 209/0 exit 0；Red Check 换回修前两文件 → 199 通过 / 10 失败 exit 1，还原核 sha256 `3C215EF2…` / `A0FDE356…` 一致后复跑 209/0；Break Check A（`listening: !!_sock`）→ 207/2、Break Check B（去掉已在监听时的发现重试）→ 207/2，各还原复核一致。
 ---
 ## [Unreleased]
 

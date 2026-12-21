@@ -15,6 +15,8 @@
  *   ① 没有 consent_version 或版本不匹配 ⇒ 即使 enabled=true 也不监听（协议改过要重新同意）；
  *   ② 端口被别人占用 ⇒ 只记 lastError，不影响主服务；开启请求**如实回 1004**（listening:false），
  *      不谎报「已开启」（listen 是异步的，得等 listening/error 事件回来再答，P3-44）；
+ *      UDP 发现端口被占 ⇒ 不影响设备端口（开启照常成功、手输地址可配对），但 discover.listening /
+ *      discover.last_error 如实反映，再点「开启」会顺带重试一次发现（P3-52）；
  *   ③ 关闭开关 ⇒ 立刻 close()，不等重启；已签发的令牌保留（重新开启后继续有效），
  *      要作废请到配对页逐台撤销或「撤销全部」；
  *   ④ **来源不在内网/组网网段 ⇒ 直接 403，不进 express**（见 isAllowedSource）。
@@ -210,7 +212,18 @@ function _handler(req, res) {
  */
 function startListener() {
   if (_starting) return _starting;
-  if (_srv) return Promise.resolve({ ok: true, already: true, port: config.DEVICE_PORT });
+  if (_srv) {
+    // 已在监听：再点「开启」顺带重试一次发现（P3-52）—— UDP 端口先被占、后来腾出来时
+    // 用户不用先关通道再开；发现已经在听 / 端口没配就直接回 already。
+    if (lanDiscovery.status().listening || !lanDiscovery.status().port) {
+      return Promise.resolve({ ok: true, already: true, port: config.DEVICE_PORT });
+    }
+    let retry = null;
+    try { retry = lanDiscovery.start(); } catch (e) { retry = Promise.resolve({ ok: false, reason: 'exception' }); }
+    return Promise.resolve(retry)
+      .catch(() => ({ ok: false, reason: 'exception' }))
+      .then(() => ({ ok: true, already: true, port: config.DEVICE_PORT }));
+  }
   const port = config.DEVICE_PORT;
   if (!port) {
     _state.lastError = '未配置端口（PJ_DEVICE_PORT）';
@@ -249,9 +262,15 @@ function startListener() {
       _state.lastError = null;
       const st = readSetting();
       log.startup('手机客户端通道已开启', { port, allow_public: st.allow_public });
-      // 端口起来之后再开发现：反过来的话，手机上可能先发现一个还没在听的端口
-      try { lanDiscovery.start(); } catch (e) { log.warn('设备通道', `局域网发现启动失败: ${e.message}`); }
-      finish({ ok: true, port });
+      // 端口起来之后再开发现：反过来的话，手机上可能先发现一个还没在听的端口。
+      // 等发现的 bind 结果回来再 finish（P3-52）：发现起不来（UDP 端口被占等）不影响设备端口 ——
+      // 手输地址仍可配对，这里照常 ok:true —— 但开启响应 / status() 里的 discover.listening 与
+      // discover.last_error 要是这一刻的真实值：看得出自动发现有没有起来、为什么没起来。
+      let dp = null;
+      try { dp = lanDiscovery.start(); } catch (e) { dp = Promise.resolve({ ok: false, reason: 'exception' }); }
+      Promise.resolve(dp)
+        .catch(() => ({ ok: false, reason: 'exception' }))
+        .then(() => finish({ ok: true, port }));
     });
   } catch (e) {
     _state.lastError = e.message;
