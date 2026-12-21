@@ -19,7 +19,7 @@
  *      （子集；cs_004「最佳时间22-26周」就是这么被判红的 —— 它与 20-24 有交集但不是子集）；
  *      preparation / items 里写到的「X-Y周」是子项自带的临床窗口（如 GBS 35-37 周），
  *      本条周窗必须落在该窗口内（既不能与它无交集，也不能早于窗口起点开检 / 晚于终点）
- *   S4 关键哨兵：首次产检分级（cs_001）/ NT 11-13 / 大排畸 20-24 / 高龄产前诊断（cs_003）/ OGTT 24-28 / GBS 35-36（含 35-37 窗口）/ 足月 37 / 延期 41 / 过期 42；
+ *   S4 关键哨兵：首次产检分级（cs_001）/ 第 3 次产检分级（cs_004）/ NT 11-13 / 大排畸 20-24 / 高龄产前诊断（cs_003）/ OGTT 24-28 / GBS 35-36（含 35-37 窗口）/ 足月 37 / 延期 41 / 过期 42；
  *      另核首次产检必查 / 备查分级口径（《孕前和孕期保健指南（2018）》，中华医学会妇产科学分会产科学组，
  *      首次产前检查 妊娠 6~13 周+6：尿常规、HBsAg 筛查、早孕期超声（6~8 周）属必查；甲状腺功能检测、
  *      丙型肝炎（HCV）筛查、心电图检查属备查（且指南「不推荐常规检查」明确尚无足够证据支持对所有孕妇
@@ -42,13 +42,18 @@
  *      另核妊娠时限术语口径：过期妊娠 = 妊娠达到或超过 42 周（≥294 日）尚未分娩，延期妊娠 = 妊娠已达 41 周
  *      仍未临产者；41 周及之前条目不得把本阶段称作「过期妊娠」，41 周之前也不得用「延期妊娠」
  *      （《妇产科学》；《妊娠晚期促子宫颈成熟与引产指南》；《妊娠并发症和合并症终止妊娠时机的专家共识》）
+ *      另核第 3 次产检分级口径：妊娠 20~24 周产前检查必查项目 ①胎儿系统超声筛查（妊娠 20~24 周）
+ *      ②血常规 ③尿常规；备查项目：经阴道超声测量子宫颈长度，进行早产的预测（早产高危者）
+ *      （《孕前和孕期保健指南（2018）》；2026-12-21：cs_004 原把血常规 / 尿常规标成推荐，
+ *      且缺备查项「经阴道超声测量宫颈长度」）
  *   R  反例：把 22-26周 塞回 cs_004、把 cs_009 周窗退回 34-36、把 OGTT 写回「可少量活动」、
  *      把 cs_011 写回「40+1周…催产方案」、把 cs_003 写回「无创DNA-PLUS(≥35岁首选)」/
  *      「高龄孕妇(≥35岁)建议直接选择无创DNA-PLUS或羊水穿刺」、把 cs_006 写回
  *      「每周增重不超过0.5kg为宜」/删掉「单胎」/删掉肥胖档/删掉增重参考整行、
  *      把 cs_014 写回「41周(过期妊娠)」/「过期妊娠风险略增」、
  *      把 cs_001 尿常规标回推荐 / 甲功标回必检 / 丙肝抗体标回必检 / 乙肝丙肝合回一条必检 /
- *      删掉地中海贫血筛查 / 心电图标成必检 / 删掉早孕 B 超、删一条、
+ *      删掉地中海贫血筛查 / 心电图标成必检 / 删掉早孕 B 超、
+ *      把 cs_004 血常规 / 尿常规标回推荐 / 宫颈长度测量标成必检 / 删掉宫颈长度测量 / 删掉系统超声、删一条、
  *      week_range 与 week_start 错位、items 为空、周窗倒序 —— 坏数据都必须判红；
  *      另有「规则表 / 运行器确实挂了本套件」「cs_003 / cs_001 子项改名（拆行）已登记别名」的接线断言
  */
@@ -318,6 +323,25 @@ function audit(data) {
       if (!us || us.required !== true) errors.push(tag + ' 首次产检缺少必检的早孕期超声检查（指南首次产检必查项目 ⑪：妊娠 6~8 周超声确定宫内妊娠及孕周）');
       if (!findItem(/地中海贫血/)) errors.push(tag + ' 首次产检缺少「地中海贫血筛查」（指南首次产检必查项目 ⑩，广东、广西、海南、湖南、湖北、四川、重庆等地区）');
     }
+    // 第 3 次产检必查 / 备查分级口径（《孕前和孕期保健指南（2018）》，中华医学会妇产科学分会产科学组）：
+    //   妊娠 20~24 周产前检查必查项目：①胎儿系统超声筛查（妊娠 20~24 周），筛查胎儿的严重畸形
+    //     ②血常规 ③尿常规；
+    //   备查项目：经阴道超声测量子宫颈长度，进行早产的预测（早产高危者）。
+    // 2026-12-21：cs_004（20-24 周「大排畸（系统超声）」）原把「血常规」「尿常规」标成推荐，
+    //   且没有指南备查项目「经阴道超声测量宫颈长度」。
+    if (ws >= 20 && we <= 24 && /大排畸|系统超声/.test(e.name || '')) {
+      const its3 = Array.isArray(e.items) ? e.items.filter(it => it && typeof it.name === 'string') : [];
+      const pick3 = (rx) => its3.find(it => rx.test(it.name));
+      const us3 = pick3(/系统超声|大排畸/);
+      if (!us3 || us3.required !== true) errors.push(tag + ' 第 3 次产检缺少必检的胎儿系统超声筛查（指南妊娠 20~24 周必查项目 ①）');
+      const cbc3 = pick3(/血常规/);
+      if (!cbc3 || cbc3.required !== true) errors.push(tag + ' 第 3 次产检的「' + (cbc3 ? cbc3.name : '血常规') + '」标成推荐或缺失（指南妊娠 20~24 周必查项目 ②「血常规」，应为必检）');
+      const ur3 = pick3(/尿常规/);
+      if (!ur3 || ur3.required !== true) errors.push(tag + ' 第 3 次产检的「' + (ur3 ? ur3.name : '尿常规') + '」标成推荐或缺失（指南妊娠 20~24 周必查项目 ③「尿常规」，应为必检）');
+      const cx3 = pick3(/宫颈长度|宫颈管长度|子宫颈长度/);
+      if (!cx3) errors.push(tag + ' 第 3 次产检缺少备查项「经阴道超声测量宫颈长度」（指南妊娠 20~24 周备查项目，早产高危者）');
+      else if (cx3.required !== false) errors.push(tag + ' 第 3 次产检的「' + cx3.name + '」标成必检（指南妊娠 20~24 周经阴道超声测量宫颈长度属备查项目，应为推荐）');
+    }
   });
   return errors;
 }
@@ -373,6 +397,20 @@ ok('cs_004 大排畸：20-24 周，description 写 20-24 周（不再写 22-26 �
   !!c4 && c4.week_start === 20 && c4.week_end === 24 && /大排畸/.test(c4.name)
   && /20\s*-\s*24\s*周/.test(c4.description) && !/22\s*[-~～至到]\s*26\s*周/.test(c4.description),
   c4 ? c4.description : '缺 cs_004');
+{
+  const it4 = (c4 && Array.isArray(c4.items)) ? c4.items.filter(it => it && typeof it.name === 'string') : [];
+  const pick4 = (rx) => it4.find(it => rx.test(it.name));
+  const us4 = pick4(/系统超声|大排畸/);
+  const cbc4 = pick4(/血常规/);
+  const ur4 = pick4(/尿常规/);
+  const cx4 = pick4(/宫颈长度|宫颈管长度|子宫颈长度/);
+  ok('cs_004 第 3 次产检分级对齐《孕前和孕期保健指南（2018）》：系统超声 / 血常规 / 尿常规必检；含备查项宫颈长度测量（早产高危者，推荐）',
+    !!c4 && !!us4 && us4.required === true
+    && !!cbc4 && cbc4.required === true
+    && !!ur4 && ur4.required === true
+    && !!cx4 && cx4.required === false && /早产/.test(cx4.name),
+    c4 ? it4.map(it => it.name + ':' + it.required).join(' | ') : '缺 cs_004');
+}
 const c3 = byId('cs_003');
 ok('cs_003 高龄产前诊断口径：子项名不写「≥35岁首选」，desc/prep 写「产前诊断（羊水穿刺）」并点明 NIPT 属筛查',
   !!c3 && Array.isArray(c3.items) && Array.isArray(c3.preparation) && typeof c3.description === 'string'
@@ -688,6 +726,44 @@ badCase('cs_001 删掉「经阴道B超确认宫内妊娠」', (d) => {
   ok('反例·cs_001 删掉地中海贫血筛查 ⇒ audit 点名「缺少「地中海贫血筛查」」',
     audit(copy).some(s => /cs_001 首次产检缺少「地中海贫血筛查」/.test(s)),
     '未点名 cs_001 缺地贫筛查');
+}
+badCase('cs_004 血常规标回「推荐」', (d) => {
+  const x = d.find(v => v.id === 'cs_004');
+  if (x) x.items = x.items.map(it => it.name === '血常规' ? Object.assign({}, it, { required: false }) : it);
+});
+badCase('cs_004 尿常规标回「推荐」', (d) => {
+  const x = d.find(v => v.id === 'cs_004');
+  if (x) x.items = x.items.map(it => it.name === '尿常规' ? Object.assign({}, it, { required: false }) : it);
+});
+badCase('cs_004 把备查项宫颈长度测量标成「必检」', (d) => {
+  const x = d.find(v => v.id === 'cs_004');
+  if (x) x.items = x.items.map(it => /宫颈长度/.test(it.name) ? Object.assign({}, it, { required: true }) : it);
+});
+badCase('cs_004 删掉备查项「经阴道超声测量宫颈长度」', (d) => {
+  const x = d.find(v => v.id === 'cs_004');
+  if (x) x.items = x.items.filter(it => !/宫颈长度/.test(it.name));
+});
+badCase('cs_004 删掉系统超声（大排畸）', (d) => {
+  const x = d.find(v => v.id === 'cs_004');
+  if (x) x.items = x.items.filter(it => !/系统超声|大排畸/.test(it.name));
+});
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_004');
+  if (x) x.items = x.items.map(it => (it.name === '血常规' || it.name === '尿常规') ? Object.assign({}, it, { required: false }) : it);
+  const errs = audit(copy);
+  ok('反例·cs_004 血常规 + 尿常规标回推荐 ⇒ audit 点名两条',
+    errs.some(s => /cs_004 第 3 次产检的「血常规」标成推荐或缺失/.test(s))
+    && errs.some(s => /cs_004 第 3 次产检的「尿常规」标成推荐或缺失/.test(s)),
+    '未点名 cs_004 血常规 / 尿常规分级');
+}
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_004');
+  if (x) x.items = x.items.filter(it => !/宫颈长度/.test(it.name));
+  ok('反例·cs_004 删掉宫颈长度测量 ⇒ audit 点名「缺少备查项「经阴道超声测量宫颈长度」」',
+    audit(copy).some(s => /cs_004 第 3 次产检缺少备查项「经阴道超声测量宫颈长度」/.test(s)),
+    '未点名 cs_004 缺备查项宫颈长度');
 }
 badCase('删掉 cs_010', (d) => {
   const i = d.findIndex(v => v.id === 'cs_010');

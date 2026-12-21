@@ -72,9 +72,10 @@
     "items": [
       { "name": "系统超声检查(大排畸)", "required": true },
       { "name": "胎儿心脏彩超(如有指征)", "required": false },
-      { "name": "血常规", "required": false },
-      { "name": "尿常规", "required": false },
-      { "name": "血压体重宫高腹围", "required": true }
+      { "name": "血常规", "required": true },
+      { "name": "尿常规", "required": true },
+      { "name": "血压体重宫高腹围", "required": true },
+      { "name": "经阴道超声测量宫颈长度(早产高危者)", "required": false }
     ],
     "is_mandatory": true,
     "description": "详细检查胎儿各器官结构发育，排查重大畸形。最佳时间20-24周",

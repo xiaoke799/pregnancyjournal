@@ -371,6 +371,14 @@
   `e2e_checkup_upload.js` 新增 `countTmp()` 与 6 项断言（7 → 13 项：报告 / 照片两条穿越被拒后 `.upload-tmp` 计数不变、正常产检照片上传成功并落盘、
   成功后 `.upload-tmp` 仍为 0）；`verify_checkup_report_view.js` audit 的 `_cleanupStaged(staged)` 阈值 2 → 3，新增反例「只摘第一处（/photos）回滚 ⇒ no-rollback」（57 → 58 项）。
   红检：HEAD 版 `routes/checkup.js` 下 e2e 3 项 FAIL exit 1（残留 1 / 2 / 2 个文件）、report_view 57/1 exit 1；还原修复版核 sha256 `3ACD27ED…` 一致后复跑 13/13 与 58/0。
+
+- **产检排期第 3 次产检（`cs_004`，20-24 周「大排畸（系统超声）」）把指南必查的「血常规」「尿常规」标成推荐，且缺备查项目「经阴道超声测量子宫颈长度」**（`app/server/node/data/checkup_schedule.json`、`tools/verify/verify_checkup_schedule_data.js`）：
+  《孕前和孕期保健指南（2018）》妊娠 20~24 周产前检查：必查项目 ①胎儿系统超声筛查（妊娠 20~24 周）②血常规 ③尿常规；备查项目：经阴道超声测量子宫颈长度，进行早产的预测（早产高危者）。
+  原 `cs_004` 的「血常规」「尿常规」为 `required:false`（界面显示「推荐」），且没有宫颈长度测量项。改动：血常规 / 尿常规 → 必检；新增「经阴道超声测量宫颈长度(早产高危者)」推荐（备查项，不强制）。
+  `verify_checkup_schedule_data.js` 的 `audit()` 新增第 3 次产检必查 / 备查分级判据（20-24 周且名称含大排畸 / 系统超声的条目：系统超声 / 血常规 / 尿常规必须必检；不得缺备查项宫颈长度测量，存在时必须为推荐），
+  S4 新增 cs_004 哨兵，R 新增 5 条反例 + 2 条点名断言（66 → 74 项）。红检：换回修前 `checkup_schedule.json` 跑同套 → 72 通过 / 2 失败 exit 1（audit 点名 cs_004 血常规 / 尿常规标成推荐或缺失、缺备查项「经阴道超声测量宫颈长度」；
+  S4 哨兵红），还原核 sha256 `80338F0C…` 一致（CRLF 279 行 / LF-only 0）后复跑 74/0。Break Check：禁用该判据分支 → 67 通过 / 7 失败 exit 1，还原核 sha256 `6FC0BAF5…` 一致。
+  相关 7 套（verify_checkup_schedule_data 74 / verify_checkup_identity 25 / verify_checkup_sorting 12 / e2e_checkup_migration 38 / probe_push_schedule_impact / verify_checkup_frontend_patch 12 / verify_fetal_dev_data 77）7/7 全绿 238 项 exit 0。
 ---
 ## [Unreleased]
 
