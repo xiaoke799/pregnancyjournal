@@ -19,7 +19,7 @@
  *      （子集；cs_004「最佳时间22-26周」就是这么被判红的 —— 它与 20-24 有交集但不是子集）；
  *      preparation / items 里写到的「X-Y周」是子项自带的临床窗口（如 GBS 35-37 周），
  *      本条周窗必须落在该窗口内（既不能与它无交集，也不能早于窗口起点开检 / 晚于终点）
- *   S4 关键哨兵：首次产检分级（cs_001）/ 第 3 次产检分级（cs_004）/ NT 11-13 / 大排畸 20-24 / 高龄产前诊断（cs_003）/ OGTT 24-28 / GBS 35-36（含 35-37 窗口）/ 足月 37 / 延期 41 / 过期 42；
+ *   S4 关键哨兵：首次产检分级（cs_001）/ 第 3 次产检分级（cs_004）/ 第 5 次产检分级（cs_007）/ NT 11-13 / 大排畸 20-24 / 高龄产前诊断（cs_003）/ OGTT 24-28 / GBS 35-36（含 35-37 窗口）/ 足月 37 / 延期 41 / 过期 42；
  *      另核首次产检必查 / 备查分级口径（《孕前和孕期保健指南（2018）》，中华医学会妇产科学分会产科学组，
  *      首次产前检查 妊娠 6~13 周+6：尿常规、HBsAg 筛查、早孕期超声（6~8 周）属必查；甲状腺功能检测、
  *      丙型肝炎（HCV）筛查、心电图检查属备查（且指南「不推荐常规检查」明确尚无足够证据支持对所有孕妇
@@ -46,6 +46,11 @@
  *      ②血常规 ③尿常规；备查项目：经阴道超声测量子宫颈长度，进行早产的预测（早产高危者）
  *      （《孕前和孕期保健指南（2018）》；2026-12-21：cs_004 原把血常规 / 尿常规标成推荐，
  *      且缺备查项「经阴道超声测量宫颈长度」）
+ *      另核第 5 次产检必查口径：妊娠 29~32 周产前检查必查项目 ①血常规、尿常规 ②超声检查：胎儿生长发育情况、
+ *      羊水量、胎位、胎盘位置等；常规保健：体格检查同前，胎位检查；备查项目：无。
+ *      preparation 不得提未列入 items 的「胎心监护」（NST 在 33~36 周才是备查项目：孕 32~34 周以后高危孕妇）
+ *      （《孕前和孕期保健指南（2018）》；2026-12-22：cs_007 原 items 只有血常规 / 尿常规 / 血压体重宫高腹围三项、
+ *      缺必查的超声检查与常规保健的胎位检查，且 preparation 三条都在讲胎心监护、items 里却没有 NST 子项）
  *   R  反例：把 22-26周 塞回 cs_004、把 cs_009 周窗退回 34-36、把 OGTT 写回「可少量活动」、
  *      把 cs_011 写回「40+1周…催产方案」、把 cs_003 写回「无创DNA-PLUS(≥35岁首选)」/
  *      「高龄孕妇(≥35岁)建议直接选择无创DNA-PLUS或羊水穿刺」、把 cs_006 写回
@@ -54,6 +59,7 @@
  *      把 cs_001 尿常规标回推荐 / 甲功标回必检 / 丙肝抗体标回必检 / 乙肝丙肝合回一条必检 /
  *      删掉地中海贫血筛查 / 心电图标成必检 / 删掉早孕 B 超、
  *      把 cs_004 血常规 / 尿常规标回推荐 / 宫颈长度测量标成必检 / 删掉宫颈长度测量 / 删掉系统超声、删一条、
+ *      把 cs_007 删掉超声 / 超声标回推荐 / 超声名删掉羊水量 / 血常规·尿常规标回推荐 / 删掉胎位检查 / preparation 写回胎心监护、
  *      week_range 与 week_start 错位、items 为空、周窗倒序 —— 坏数据都必须判红；
  *      另有「规则表 / 运行器确实挂了本套件」「cs_003 / cs_001 子项改名（拆行）已登记别名」的接线断言
  */
@@ -342,6 +348,34 @@ function audit(data) {
       if (!cx3) errors.push(tag + ' 第 3 次产检缺少备查项「经阴道超声测量宫颈长度」（指南妊娠 20~24 周备查项目，早产高危者）');
       else if (cx3.required !== false) errors.push(tag + ' 第 3 次产检的「' + cx3.name + '」标成必检（指南妊娠 20~24 周经阴道超声测量宫颈长度属备查项目，应为推荐）');
     }
+    // 第 5 次产检必查口径（《孕前和孕期保健指南（2018）》，中华医学会妇产科学分会产科学组）：
+    //   妊娠 29~32 周产前检查必查项目：①血常规、尿常规 ②超声检查：胎儿生长发育情况、羊水量、胎位、胎盘位置等；
+    //   常规保健：体格检查同妊娠 14~19 周+6（血压、体质量、宫底高度、胎心率测定）；胎位检查；备查项目：无。
+    // 2026-12-22：cs_007（30-32 周「晚孕常规检查」）原 items 只有血常规 / 尿常规 / 血压体重宫高腹围三项，
+    //   缺必查的超声检查，也无常规保健的胎位检查；preparation 三条都在说胎心监护，items 里却没有 NST 子项。
+    if (ws >= 29 && we <= 32) {
+      const its5 = Array.isArray(e.items) ? e.items.filter(it => it && typeof it.name === 'string') : [];
+      const pick5 = (rx) => its5.find(it => rx.test(it.name));
+      const us5 = pick5(/B超|超声/);
+      if (!us5 || us5.required !== true) errors.push(tag + ' 第 5 次产检缺少必检的超声检查（指南妊娠 29~32 周必查项目 ②：胎儿生长发育情况、羊水量、胎位、胎盘位置等）');
+      else {
+        const miss5 = [];
+        if (!/生长|发育|大小/.test(us5.name)) miss5.push('胎儿生长发育');
+        if (!/羊水/.test(us5.name)) miss5.push('羊水量');
+        if (!/胎位/.test(us5.name)) miss5.push('胎位');
+        if (!/胎盘/.test(us5.name)) miss5.push('胎盘位置');
+        if (miss5.length) errors.push(tag + ' 第 5 次产检的超声子项「' + us5.name + '」未写明指南 29~32 周必查要素：' + miss5.join('、'));
+      }
+      const cbc5 = pick5(/血常规/);
+      if (!cbc5 || cbc5.required !== true) errors.push(tag + ' 第 5 次产检的「' + (cbc5 ? cbc5.name : '血常规') + '」标成推荐或缺失（指南妊娠 29~32 周必查项目 ①「血常规、尿常规」，应为必检）');
+      const ur5 = pick5(/尿常规/);
+      if (!ur5 || ur5.required !== true) errors.push(tag + ' 第 5 次产检的「' + (ur5 ? ur5.name : '尿常规') + '」标成推荐或缺失（指南妊娠 29~32 周必查项目 ①「血常规、尿常规」，应为必检）');
+      const pos5 = pick5(/胎位检查/);
+      if (!pos5 || pos5.required !== true) errors.push(tag + ' 第 5 次产检缺少必检的「胎位检查」（指南妊娠 29~32 周常规保健：体格检查同前；胎位检查）');
+      if (Array.isArray(e.preparation) && e.preparation.some(t => typeof t === 'string' && /胎心监护/.test(t)) && !pick5(/胎心监护|NST/)) {
+        errors.push(tag + ' preparation 提到「胎心监护」但 items 没有胎心监护 / NST 子项（指南妊娠 29~32 周必查项目无 NST、备查项目为无）');
+      }
+    }
   });
   return errors;
 }
@@ -410,6 +444,23 @@ ok('cs_004 大排畸：20-24 周，description 写 20-24 周（不再写 22-26 �
     && !!ur4 && ur4.required === true
     && !!cx4 && cx4.required === false && /早产/.test(cx4.name),
     c4 ? it4.map(it => it.name + ':' + it.required).join(' | ') : '缺 cs_004');
+}
+{
+  const c7 = byId('cs_007');
+  const it7 = (c7 && Array.isArray(c7.items)) ? c7.items.filter(it => it && typeof it.name === 'string') : [];
+  const pick7 = (rx) => it7.find(it => rx.test(it.name));
+  const us7 = pick7(/B超|超声/);
+  const cbc7 = pick7(/血常规/);
+  const ur7 = pick7(/尿常规/);
+  const pos7 = pick7(/胎位检查/);
+  ok('cs_007 第 5 次产检对齐《孕前和孕期保健指南（2018）》：血常规 / 尿常规 / 超声（胎儿生长发育、羊水量、胎位、胎盘位置）/ 胎位检查必检；preparation 不再提未列入子项的胎心监护',
+    !!c7 && c7.week_start === 30 && c7.week_end === 32
+    && !!us7 && us7.required === true && /生长发育/.test(us7.name) && /羊水量/.test(us7.name) && /胎位/.test(us7.name) && /胎盘位置/.test(us7.name)
+    && !!cbc7 && cbc7.required === true
+    && !!ur7 && ur7.required === true
+    && !!pos7 && pos7.required === true
+    && Array.isArray(c7.preparation) && !c7.preparation.some(t => typeof t === 'string' && /胎心监护/.test(t)),
+    c7 ? (it7.map(it => it.name + ':' + it.required).join(' | ') + ' || ' + (c7.preparation || []).join(' | ')) : '缺 cs_007');
 }
 const c3 = byId('cs_003');
 ok('cs_003 高龄产前诊断口径：子项名不写「≥35岁首选」，desc/prep 写「产前诊断（羊水穿刺）」并点明 NIPT 属筛查',
@@ -765,6 +816,58 @@ badCase('cs_004 删掉系统超声（大排畸）', (d) => {
     audit(copy).some(s => /cs_004 第 3 次产检缺少备查项「经阴道超声测量宫颈长度」/.test(s)),
     '未点名 cs_004 缺备查项宫颈长度');
 }
+badCase('cs_007 删掉必检的 B 超（胎儿生长发育/羊水量/胎位/胎盘位置）', (d) => {
+  const x = d.find(v => v.id === 'cs_007');
+  if (x) x.items = x.items.filter(it => !/B超|超声/.test(it.name));
+});
+badCase('cs_007 B 超标回「推荐」', (d) => {
+  const x = d.find(v => v.id === 'cs_007');
+  if (x) x.items = x.items.map(it => /B超/.test(it.name) ? Object.assign({}, it, { required: false }) : it);
+});
+badCase('cs_007 B 超名删掉「羊水量」', (d) => {
+  const x = d.find(v => v.id === 'cs_007');
+  if (x) x.items = x.items.map(it => /B超/.test(it.name) ? Object.assign({}, it, { name: 'B超(胎儿生长发育/胎位/胎盘位置)' }) : it);
+});
+badCase('cs_007 血常规标回「推荐」', (d) => {
+  const x = d.find(v => v.id === 'cs_007');
+  if (x) x.items = x.items.map(it => it.name === '血常规' ? Object.assign({}, it, { required: false }) : it);
+});
+badCase('cs_007 尿常规标回「推荐」', (d) => {
+  const x = d.find(v => v.id === 'cs_007');
+  if (x) x.items = x.items.map(it => it.name === '尿常规' ? Object.assign({}, it, { required: false }) : it);
+});
+badCase('cs_007 删掉常规保健的「胎位检查」', (d) => {
+  const x = d.find(v => v.id === 'cs_007');
+  if (x) x.items = x.items.filter(it => !/胎位检查/.test(it.name));
+});
+badCase('cs_007 preparation 写回「胎心监护前适当进食」', (d) => {
+  const x = d.find(v => v.id === 'cs_007');
+  if (x) x.preparation = ['胎心监护前适当进食（避免低血糖导致胎动减少）', '胎心监护约20-40分钟，可带点零食和水', '自备胎动计数记录给医生参考'];
+});
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_007');
+  if (x) x.items = x.items.filter(it => !/B超|超声/.test(it.name));
+  ok('反例·cs_007 删掉 B 超 ⇒ audit 点名「缺少必检的超声检查」',
+    audit(copy).some(s => /cs_007 第 5 次产检缺少必检的超声检查/.test(s)),
+    '未点名 cs_007 缺超声');
+}
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_007');
+  if (x) x.items = x.items.map(it => /B超/.test(it.name) ? Object.assign({}, it, { name: 'B超(胎儿生长发育/胎位/胎盘位置)' }) : it);
+  ok('反例·cs_007 B 超名删掉「羊水量」⇒ audit 点名「未写明指南 29~32 周必查要素：羊水量」',
+    audit(copy).some(s => /cs_007 第 5 次产检的超声子项「B超\(胎儿生长发育\/胎位\/胎盘位置\)」未写明指南 29~32 周必查要素：羊水量/.test(s)),
+    '未点名超声缺羊水量');
+}
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_007');
+  if (x) x.preparation = ['胎心监护前适当进食（避免低血糖导致胎动减少）', '胎心监护约20-40分钟，可带点零食和水', '自备胎动计数记录给医生参考'];
+  ok('反例·cs_007 preparation 写回「胎心监护」⇒ audit 点名「提到「胎心监护」但 items 没有胎心监护 / NST 子项」',
+    audit(copy).some(s => /cs_007 preparation 提到「胎心监护」但 items 没有胎心监护 \/ NST 子项/.test(s)),
+    '未点名 cs_007 胎心监护文案与子项不符');
+}
 badCase('删掉 cs_010', (d) => {
   const i = d.findIndex(v => v.id === 'cs_010');
   if (i >= 0) d.splice(i, 1);
@@ -787,6 +890,19 @@ badCase('周窗从 15-20 改成 25-20（start>end 且倒序）', (d) => { if (d[
   if (x) { x.week_range = '34-36周(孕9月)'; x.week_start = 34; x.week_end = 36; }
   ok('反例·真实文件形态回到修复前 ⇒ audit 必须点名 cs_009 早于 GBS 窗口（证明修的是真问题）',
     audit(copy).some(s => /cs_009 items\[0\] 写「35-37周」但本条周窗起点 34 周早于该窗口起点 35 周/.test(s)), '未点名 cs_009 GBS 窗口');
+}
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_007');
+  if (x) {
+    x.items = [{ name: '血常规', required: true }, { name: '尿常规', required: true }, { name: '血压体重宫高腹围', required: true }];
+    x.preparation = ['胎心监护前适当进食（避免低血糖导致胎动减少）', '胎心监护约20-40分钟，可带点零食和水', '自备胎动计数记录给医生参考'];
+  }
+  const e7 = audit(copy);
+  ok('反例·真实文件形态回到修复前 ⇒ audit 必须点名 cs_007（缺超声 / 胎位检查 / 胎心监护无对应子项，证明修的是真问题）',
+    e7.some(s => /cs_007 第 5 次产检缺少必检的超声检查/.test(s))
+    && e7.some(s => /cs_007 第 5 次产检缺少必检的「胎位检查」/.test(s))
+    && e7.some(s => /cs_007 preparation 提到「胎心监护」但 items 没有胎心监护 \/ NST 子项/.test(s)), '未点名 cs_007 修复前形态');
 }
 
 console.log('\n==== 结果：' + pass + ' 通过 / ' + fail + ' 失败 ====');

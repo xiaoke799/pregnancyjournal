@@ -386,6 +386,12 @@
   `?offset=` / `?offset=0x0` / `?offset=0.0` 各 400、纯十进制 offset=0 正常收下（对照）、1 字节会话 complete 通过、删除后 `.upload-sessions` 计数回初值。
   改前先跑新断言：147 通过 / 10 失败 exit 1（四类非法 size 均 200，会话目录 2→6；`?offset=` 回 200 offset 1）。改后 157/0 exit 0；断点检查：只回退 `routes/uploads.js` → 153 通过 / 4 失败，只回退 `chunked-upload.js` → 151 通过 / 6 失败，还原核 sha256 一致后复跑 157/0。
   相关 8 套（verify_device_guard 35 / verify_device_sign 79 / verify_admin_gate 111 / t14_access_control 21 / verify_backup_schema_coverage 8 / verify_harness_discipline 71 / verify_inflight_baseline 42 / verify_rule_coverage 8）8/8 全绿 375 项 exit 0；`gate.js --staged` 14/14 套 615 项 exit 0。
+- **产检排期第 5 次产检（cs_007，30-32 周「晚孕常规检查」）缺指南必查的超声检查，preparation 三条全在讲没有子项的胎心监护**（`app/server/node/data/checkup_schedule.json`）：
+  《孕前和孕期保健指南（2018）》妊娠 29~32 周产前检查必查项目：①血常规、尿常规 ②超声检查：胎儿生长发育情况、羊水量、胎位、胎盘位置等；常规保健含胎位检查；备查项目：无。
+  改动：cs_007 新增必检「B超(胎儿生长发育/羊水量/胎位/胎盘位置)」与「胎位检查」，description 补超声评估，preparation 三条「胎心监护…」改为 B 超无需空腹、继续每天自数胎动并带胎动计数记录、提前了解分娩方式 / 母乳喂养 / 新生儿护理知识。
+  `tools/verify/verify_checkup_schedule_data.js` 的 `audit()` 新增第 5 次产检必查口径判据（29-32 周条目：超声必检且名称写明胎儿生长发育 / 羊水量 / 胎位 / 胎盘位置；血常规 / 尿常规 / 胎位检查必检；preparation 提「胎心监护」但 items 无 NST 子项判红），
+  S4 新增 cs_007 哨兵，R 新增 7 条反例 + 3 条点名断言 + 1 条真实文件形态断言（74 → 86 项）。红检：换回修前 json 跑同套 → 83 通过 / 3 失败 exit 1，还原核 sha256 `FF87B604…` 一致（CRLF 281 行 / LF-only 0）后复跑 86/0。Break Check：禁用该判据分支 → 75 通过 / 11 失败 exit 1，还原核 sha256 `EFC02097…` 一致。
+  相关 7 套（verify_checkup_schedule_data 86 / verify_checkup_identity 25 / verify_checkup_sorting 12 / e2e_checkup_migration 38 / probe_push_schedule_impact / verify_checkup_frontend_patch 12 / verify_fetal_dev_data 77）7/7 全绿 250 项 exit 0。
 ---
 ## [Unreleased]
 
