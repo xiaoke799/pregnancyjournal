@@ -404,6 +404,12 @@
   `verify_sync_merge.js` 157 → 176 项（HTTP 层删 part 收尾 404/1006 + part 占成目录 EISDIR 500 固定文案 + DELETE 清理；服务层子进程逐 errno 故障注入 11 项；
   routes 桩件 4 项）。红检 160 通过 / 16 失败 exit 1（含 `ENOSPC: ... write 'C:\...\.upload-sessions\...'` 原文泄露），改后 176/0；Break Check 禁用 ENOENT 分支
   173/3、击穿 `_fail` 兜底与 `retryable` 透传 174/2，还原核 sha256 一致后复跑 176/0；选区 14 套 634 项全绿 exit 0。
+- **产检排期第 6 次产检（cs_008，32-34 周「晚孕复查」）preparation 写「胎心监护前适当进食活动」但 items 没有 NST 子项，且缺 32~34 周备查项与常规保健胎位检查**（`app/server/node/data/checkup_schedule.json`）：
+  《孕前和孕期保健指南（2018）》妊娠 33~36 周产前检查：必查项目 尿常规；备查项目 ①妊娠 35~37 周 B 族链球菌（GBS）筛查（高危因素孕妇）②妊娠 32~34 周肝功能、血清胆汁酸检测（妊娠期肝内胆汁淤积症高发病率地区的孕妇）③妊娠 32~34 周后可开始电子胎心监护（NST，高危孕妇）④心电图复查（高危孕妇）；常规保健要询问胎动、阴道出血、宫缩、皮肤瘙痒等，体格检查同妊娠 29~32 周产前检查（含胎位检查）。
+  改动：cs_008 新增必检「胎位检查」，新增三项备查（推荐）子项「胎心监护(NST)(高危孕妇)」「肝功能+血清胆汁酸(妊娠期肝内胆汁淤积症高发地区)」「心电图复查(高危孕妇)」；preparation 改为「胎心监护(NST)前适当进食活动，避免空腹导致胎动减少」「抽血查肝功能、血清胆汁酸需空腹，妊娠期肝内胆汁淤积症高发地区或高危孕妇可提前咨询医生是否加做」「关注是否有规律宫缩感或下坠感；如出现皮肤瘙痒（尤其手心脚心）或阴道出血，及时告知医生」。
+  `tools/verify/verify_checkup_schedule_data.js` 的 `audit()` 新增第 6 次产检备查 / 常规保健口径判据（32-34 周条目：尿常规必检；胎位检查必检；NST / 肝功能+血清胆汁酸 / 心电图复查三项备查必须存在且为推荐；preparation 提「胎心监护」但 items 无 NST 子项判红；preparation 缺「皮肤瘙痒」提示判红），
+  S4 新增 cs_008 哨兵，R 新增 9 条反例 + 6 条点名断言 + 1 条真实文件形态断言（86 → 103 项）。红检：换回修前 json 跑同套 → 100 通过 / 3 失败 exit 1，还原核 sha256 `A062B280…` 一致（CRLF 285 行 / LF-only 0）后复跑 103/0。Break Check：禁用该判据分支 → 87 通过 / 16 失败 exit 1，还原核 sha256 `EB7FBD71…` 一致。
+  相关 7 套（verify_checkup_schedule_data 103 / verify_checkup_identity 25 / verify_checkup_sorting 12 / e2e_checkup_migration 38 / probe_push_schedule_impact / verify_checkup_frontend_patch 12 / verify_fetal_dev_data 77）7/7 全绿 267 项 exit 0。
 ---
 ## [Unreleased]
 

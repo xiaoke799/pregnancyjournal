@@ -143,11 +143,15 @@
       { "name": "血常规", "required": true },
       { "name": "尿常规", "required": true },
       { "name": "血压体重宫高腹围", "required": true },
+      { "name": "胎位检查", "required": true },
+      { "name": "胎心监护(NST)(高危孕妇)", "required": false },
+      { "name": "肝功能+血清胆汁酸(妊娠期肝内胆汁淤积症高发地区)", "required": false },
+      { "name": "心电图复查(高危孕妇)", "required": false },
       { "name": "骨盆测量(外测量)", "required": false }
     ],
     "is_mandatory": true,
     "description": "评估胎儿生长曲线、羊水量、胎盘成熟度及脐血流情况",
-    "preparation": ["B超无需特殊准备", "胎心监护前适当进食活动", "关注是否有规律宫缩感或下坠感"]
+    "preparation": ["B超无需特殊准备", "胎心监护(NST)前适当进食活动，避免空腹导致胎动减少", "抽血查肝功能、血清胆汁酸需空腹，妊娠期肝内胆汁淤积症高发地区或高危孕妇可提前咨询医生是否加做", "关注是否有规律宫缩感或下坠感；如出现皮肤瘙痒（尤其手心脚心）或阴道出血，及时告知医生"]
   },
   {
     "id": "cs_009",
