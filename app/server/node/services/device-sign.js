@@ -79,10 +79,14 @@ function _pruneNonces(now) {
  * 代价上限：断电/硬关机可能丢最后几行 —— 那种情况下攻击者也要恰好抓到包并同时断电。
  *
  * 文件：`<DATA_DIR>/.sign-nonce`，每行 `device_id \t nonce \t 到期毫秒`。
- * 启动时读回未过期的行；超过 COMPACT_AT 行就原子重写一遍（去过期 + 去重）。
+ * 启动时读回未过期的行；文件行数（含过期行与重复追加）超过 COMPACT_AT 就原子重写一遍（去过期 + 去重）。
  */
 const NONCE_FILE = path.join(config.DATA_DIR, '.sign-nonce');
 const COMPACT_AT = 20000;
+// .sign-nonce 当前行数估计：load 时数非空行、每次成功追加 +1、重写成功后归为实际写入行数。
+// ⚠️ 不能拿 `_nonces.size` 当整理阈值：内存表被 NONCE_MAX=5000 封顶（超了砍最早 1/4），
+//    永远到不了 20000 ⇒ 整理分支不可达、文件只追加不收缩（P3-30）。
+let _diskLines = 0;
 let _storeLoaded = false;
 
 function _loadStore() {
@@ -97,6 +101,7 @@ function _loadStore() {
   }
   for (const line of text.split('\n')) {
     if (!line) continue;
+    _diskLines += 1; // 过期 / 坏行也占着文件行数，整理阈值按真实行数算
     const [dev, nonce, exp] = line.split('\t');
     if (!dev || !nonce) continue;
     const e = Number(exp);
@@ -116,6 +121,7 @@ function _compactStore(now) {
     const tmp = `${NONCE_FILE}.tmp`;
     fs.writeFileSync(tmp, lines.join('\n') + (lines.length ? '\n' : ''), { mode: 0o600 });
     fs.renameSync(tmp, NONCE_FILE);
+    _diskLines = lines.length;
   } catch (e) {
     log.warn('设备', `nonce 记录整理失败（继续用内存 + 追加）: ${e.message}`);
   }
@@ -130,13 +136,14 @@ function _claimNonce(deviceId, nonce, now) {
   if (hit && hit > now) return false;
   try {
     fs.appendFileSync(NONCE_FILE, `${deviceId}\t${nonce}\t${exp}\n`, { mode: 0o600 });
+    _diskLines += 1;
   } catch (e) {
     // 写不进去（盘满 / 只读）不能把请求一起拒掉：签名已经验过了，
     // 内存层仍然挡得住同进程内的重放，只是丢了"重启后仍有效"这一层。
     log.warn('设备', `nonce 落盘失败（本次仅内存去重）: ${e.message}`);
   }
   _nonces.set(nk, exp);
-  if (_nonces.size > COMPACT_AT) _compactStore(now);
+  if (_diskLines > COMPACT_AT) _compactStore(now);
   return true;
 }
 

@@ -454,8 +454,10 @@ const RULES = [
     // 改 sync 表并触发 tombstone 广播到手机，漏挂规则等于改它时闸门说「不用跑」（P3-16）。
     // 2026-12-21：`device-guard` 的时间维度（15 分钟到期解封 / 5 分钟滑动窗口 / 容量上限淘汰）
     // 由直接单测 `verify_device_guard` 守——HTTP 层动不了时钟，verify_sync_merge 只覆盖到 429 主干。
+    // 2026-12-21：`device-sign` 的时间窗 / nonce TTL / 去重表 / `.sign-nonce` 整理由
+    // `verify_device_sign` 直接单测守（P3-30：整理阈值原先看内存表 size，被 NONCE_MAX 封顶永远到不了）。
     match: /^app\/server\/node\/services\/(sync|sync-tables|device-auth|device-channel|device-sign|device-guard|device-audit|upload-verify|chunked-upload|lan-info|lan-discovery|nas-audit)\.js$/i,
-    suites: ['verify_sync_merge', 'verify_device_guard', 'verify_admin_gate', 't14_access_control', 'verify_backup_schema_coverage'],
+    suites: ['verify_sync_merge', 'verify_device_guard', 'verify_device_sign', 'verify_admin_gate', 't14_access_control', 'verify_backup_schema_coverage'],
     why: '设备令牌/配对码/请求签名、通道开关与来源白名单、增量同步的幂等与冲突、删除留痕与新表结构、局域网发现（UDP 会向外说话，只许回内网、只许回不含密钥的信息）、失败限流（封错来源=全家断网，封不住=白做）、审计日志（写进凭据=永久泄露）、数据对账（修错一行=写 tombstone 让全家手机跟着删）：错在"放行"或"静默覆盖"上，没有任何报错可依赖',
   },
   {

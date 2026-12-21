@@ -312,6 +312,10 @@ const SUITES = [
   // device-guard 直接单测（2026-12-21）：HTTP 层动不了时钟，封禁到期解封 / 5 分钟滑动窗口 /
   // 解封后重新计数 / 容量上限淘汰 / recent_blocks 降序截断 / succeed 不清封禁 只有拉出模块本身才验得到。
   [path.join(UP, 'verify_device_guard.js'), '设备失败限流封禁(device-guard)', '约 0.2 秒'],
+  // device-sign 直接单测（2026-12-21）：HTTP 层拨不动时钟、也看不到 nonce 表内部，
+  // ±300 秒时间窗边界 / nonce TTL 边界 / 签名错不占去重表 / multipart 摘要 / 落盘格式 /
+  // 重启重载 / 内存表淘汰 / `.sign-nonce` 超 COMPACT_AT 行触发原子整理（P3-30）只有拉出模块才验得到。
+  [path.join(UP, 'verify_device_sign.js'), '设备请求签名与 nonce 存储(device-sign)', '约 0.5 秒'],
   // ---- 模板 / 渲染 / 可读性 ----
   // ⚠️ 这三套此前**一直没进 runner**：记忆里写着「新增路由必须同步 verify_render.js」
   //    「改模板跑 verify_render.js」，但没人跑 ⇒ 约定形同虚设，脚本在旁边烂掉也不知道。

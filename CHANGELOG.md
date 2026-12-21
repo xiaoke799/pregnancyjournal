@@ -270,6 +270,17 @@
   `verify_checkup_schedule_data.js` 的 `audit()` 新增引产时点判据（38-40 周条目里带「引产 / 催产」的句子不得把
   时点写成早于 41 周，且不得写「超过 41 周」），S4 新增 cs_011/cs_012/cs_013 哨兵、R 新增两条反例与点名断言
   （套件 30 通过 / 0 失败）。
+- **设备请求签名 `device-sign` 补直接单测，并修掉 `.sign-nonce` 整理分支不可达导致的只追加不收缩**
+  （`tools/verify/verify_device_sign.js`、`services/device-sign.js`）：原整理触发条件写的是
+  `_nonces.size > COMPACT_AT(20000)`，而内存表被 `NONCE_MAX=5000` 封顶（超了砍最早 1/4）⇒ 内存表永远到不了
+  20000，`_compactStore` 是死分支，`<DATA_DIR>/.sign-nonce` 每个成功请求追加一行（过期行 / 重复行从不清理）
+  只增不减，长跑后占盘且重启 `_loadStore` 要整份读入内存。改为按**文件行数**触发：`_loadStore` 数非空行、
+  成功追加 +1、`_diskLines > COMPACT_AT` 时原子重写（去过期 + 去重）成功后归为实际写入行数，写失败不归零
+  便于下一条重试。新套件 68 项直接单测：HMAC 已知向量、摘要与签名串独立复刻、±300 秒时间窗边界、nonce
+  长度 / TTL 边界、签名错误不占去重表、按设备隔离、篡改体 / 路径 / 查询串 / 方法、multipart sha 校验、
+  落盘格式与重启重载、512 常规清理与 5000 超额淘汰，以及 19999 行（19997 过期 + 2 条重复有效行）→
+  20000 行不整理 → 20001 行整理成 3 行（去过期 + 去重）。注册进 `run_all_suites.js`（134→135 套）并挂到
+  `rules.js` 的 `server-sync` 规则（改 `device-sign.js` 必跑）。
 
 ---
 ## [Unreleased]
