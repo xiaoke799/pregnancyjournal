@@ -201,12 +201,13 @@
     "week_end": 38,
     "name": "足周复检",
     "items": [
+      { "name": "B超(胎儿大小/羊水量/胎盘成熟度/胎位)", "required": true },
       { "name": "血常规", "required": true },
       { "name": "尿常规", "required": true },
       { "name": "血压体重宫高腹围", "required": true },
+      { "name": "胎位检查", "required": true },
       { "name": "胎心监护(NST)", "required": true },
-      { "name": "宫颈评分(Bishop)", "required": true },
-      { "name": "B超(羊水/胎盘/脐带)(如需要)", "required": false }
+      { "name": "宫颈检查(Bishop评分)", "required": false }
     ],
     "is_mandatory": true,
     "description": "继续每周产检，评估宫颈条件和临产征兆",

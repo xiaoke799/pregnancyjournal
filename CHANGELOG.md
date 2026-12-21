@@ -441,6 +441,12 @@
   从 127.0.0.1 连发 8 次错码（`code:'000000'`）→ 全部 HTTP 200 + 1002，第 9 次必须 HTTP 429 且带 `Retry-After` 头 + `data.retry_after_s`（840 < s ≤ 900，
   文案「来源认证失败次数过多，已临时限制；{ceil(s/60)} 分钟后再试」），审计 `guard_block` 记下 `kind: 'pair-code'`（182 → 187 项）。
   Break Check：摘掉那行 `guard.fail` 跑同套 → 182 通过 / 5 失败 exit 1（原静态 `guardHook` + 新 4 条打红），还原核 sha256 一致；改后 187/0 exit 0。
+- **产检排期 38 周「足周复检」（cs_011）把必查的超声写成「如需要」标成推荐、把备查的宫颈评分(Bishop)标成必检，缺常规保健的胎位检查**（`app/server/node/data/checkup_schedule.json`、`app/server/node/data/checkup_subitem_aliases.json`）：
+  《孕前和孕期保健指南（2018）》妊娠 37~41 周产前检查：必查项目 ① 超声检查[评估胎儿大小、羊水量、胎盘成熟度、胎位，有条件可测脐动脉 S/D 比值] ② NST 检查（每周 1 次）；备查项目：子宫颈检查及 Bishop 评分；常规保健：询问胎动、宫缩、见红等，体格检查同妊娠 30~32 周产前检查（含胎位检查）。
+  改动：cs_011 items 6 → 7 项（按 cs_010 同序）—— 「B超(羊水/胎盘/脐带)(如需要)」→「B超(胎儿大小/羊水量/胎盘成熟度/胎位)」且 required false → true（必查 ① 超声）；新增必检「胎位检查」；「宫颈评分(Bishop)」→「宫颈检查(Bishop评分)」且 required true → false（备查，推荐）；「胎心监护(NST)」保持必检（每周 1 次）；血常规、尿常规、血压体重宫高腹围 保留必检（指南未列，国内临床常查，待医学顾问确认）；description 与 preparation 未动。
+  `checkup_subitem_aliases.json` 的 cs_011 登记 2 条旧名别名（「B超(羊水/胎盘/脐带)(如需要)」→「B超(胎儿大小/羊水量/胎盘成熟度/胎位)」、「宫颈评分(Bishop)」→「宫颈检查(Bishop评分)」），读时归一、不改库。
+  `tools/verify/verify_checkup_schedule_data.js` 的 `audit()` 新增 38 周（cs_011）分级判据（超声必检且子项名写明胎儿大小 / 羊水量 / 胎盘成熟度 / 胎位；NST、胎位检查必检；宫颈检查(Bishop评分)必须存在且为推荐），S4 新增 cs_011 哨兵，C 段新增 cs_011 别名断言，R 新增 7 条反例 + 6 条点名断言 + 1 条真实文件形态断言（137 → 154 项）。红检：换回修前 json（sha256 `E6E85AA2…`）与修前别名表（sha256 `02F4940A…`）跑同套 → 149 通过 / 5 失败 exit 1，还原核 sha256 `A914CD7F…`（CRLF 290 行 / LF-only 0）与 `ACD7108D…` 一致后复跑 154/0。Break Check：禁用该判据分支 → 140 通过 / 14 失败 exit 1，还原核 sha256 `DE0B9F75…` 一致。
+  相关 7 套（verify_checkup_schedule_data 154 / verify_checkup_identity 25 / verify_checkup_sorting 12 / e2e_checkup_migration 38 / probe_push_schedule_impact / verify_checkup_frontend_patch 12 / verify_fetal_dev_data 77）7/7 全绿 318 项 exit 0。
 ---
 ## [Unreleased]
 
