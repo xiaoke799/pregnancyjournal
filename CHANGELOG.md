@@ -392,6 +392,18 @@
   `tools/verify/verify_checkup_schedule_data.js` 的 `audit()` 新增第 5 次产检必查口径判据（29-32 周条目：超声必检且名称写明胎儿生长发育 / 羊水量 / 胎位 / 胎盘位置；血常规 / 尿常规 / 胎位检查必检；preparation 提「胎心监护」但 items 无 NST 子项判红），
   S4 新增 cs_007 哨兵，R 新增 7 条反例 + 3 条点名断言 + 1 条真实文件形态断言（74 → 86 项）。红检：换回修前 json 跑同套 → 83 通过 / 3 失败 exit 1，还原核 sha256 `FF87B604…` 一致（CRLF 281 行 / LF-only 0）后复跑 86/0。Break Check：禁用该判据分支 → 75 通过 / 11 失败 exit 1，还原核 sha256 `EFC02097…` 一致。
   相关 7 套（verify_checkup_schedule_data 86 / verify_checkup_identity 25 / verify_checkup_sorting 12 / e2e_checkup_migration 38 / probe_push_schedule_impact / verify_checkup_frontend_patch 12 / verify_fetal_dev_data 77）7/7 全绿 250 项 exit 0。
+- **分块上传底层 fs 异常归一：ENOENT 回 404「会话不存在」，磁盘满 / 只读回 500 + 人话 + `retryable:true`，不再透出 `DATA_DIR` 路径**（`app/server/node/services/chunked-upload.js`、`app/server/node/routes/uploads.js`）：
+  旧实现里 `create` / `append` / `complete`（`sha256File`、`_writeMeta`）/ `consume`（`renameSync`）的 fs 报错原文（带 `.upload-sessions\<id>\part` 绝对路径）
+  从 `routes/uploads.js` 的 `_fail(res, e)` 按 400 + `e.message` 原样回出去：fnos 模式被出口脱敏整句换成通用「操作失败，请稍后重试」，客户端分不清
+  「会话没了、重新 init」与「NAS 暂时写不进、字节先留着」；dev 模式 / 设备端口还会把绝对路径漏给客户端。现在 `chunked-upload.js` 新增
+  `_fsFailure`（与 `photo.js` 的 `storageFailureOf` 同口径）：ENOENT → 404「上传会话不存在或已过期」（`create` 例外走通用 500）；ENOSPC / EDQUOT →
+  500「NAS 磁盘空间不足，上传暂存没有写进去」、EROFS / EACCES / EPERM → 500「NAS 上的上传暂存目录暂时不能写入（权限或只读）」、其它存储 errno →
+  500「NAS 写入失败，上传暂存没有写进去」，三种都带 `retryable: true`；EISDIR 等其余 → 500「上传暂存写入失败，请稍后重试」；errno 与路径只进服务端日志。
+  `create` 失败先清半截会话目录；`consume` 先查 part 是否还在（不在 → 清空壳 + 404，part 还在不误删会话）；`attachStaged` 透 `retryable` 且
+  未预期异常回固定 500；`routes/uploads.js` 的 `_fail` 不再把无 status 的异常原文回给客户端，并把 `retryable: true` 透进响应体。
+  `verify_sync_merge.js` 157 → 176 项（HTTP 层删 part 收尾 404/1006 + part 占成目录 EISDIR 500 固定文案 + DELETE 清理；服务层子进程逐 errno 故障注入 11 项；
+  routes 桩件 4 项）。红检 160 通过 / 16 失败 exit 1（含 `ENOSPC: ... write 'C:\...\.upload-sessions\...'` 原文泄露），改后 176/0；Break Check 禁用 ENOENT 分支
+  173/3、击穿 `_fail` 兜底与 `retryable` 透传 174/2，还原核 sha256 一致后复跑 176/0；选区 14 套 634 项全绿 exit 0。
 ---
 ## [Unreleased]
 

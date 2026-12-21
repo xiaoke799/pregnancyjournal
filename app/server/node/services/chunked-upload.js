@@ -34,6 +34,8 @@
  *     NAS 一跑几个月不重启，光靠启动清理等于没清（2026-12-21 P3-21）；
  *   · 会话绑 device_id：别的设备拿到 upload_id 也用不了（还要令牌 + 签名）；
  *   · 目录在 DATA_DIR 下（持久化、升级不丢），启动时也会清一遍过期的。
+ *   · 底层 fs 异常归一（P3-42）：ENOENT（会话/part 被并发清掉）→ 404；存储类 errno → 500 + 人话 + retryable:true；
+ *     原始 errno 与路径只进服务端日志，绝不写进回给客户端的 message。
  */
 
 const fs = require('fs');
@@ -139,6 +141,40 @@ function _rmDir(dir) {
   try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* 失败留待 TTL 清理 */ }
 }
 
+// ============ fs 异常归一（2026-12-22，P3-42）============
+// 底层 fs 报错的原文带绝对路径（`ENOENT: ... open 'D:\...\.upload-sessions\<id>\part'`）：
+//   ① 把 DATA_DIR 的目录结构漏给客户端（dev 模式 / 设备端口直接回 e.message；fnos 模式虽被
+//      server.js 出口脱敏换成通用「操作失败，请稍后重试」，但原来那句真实原因也跟着丢了）；
+//   ② 客户端分不清「会话没了、重新 init」与「NAS 暂时写不进、字节先留着等会儿再试」。
+// 与 routes/photo.js 的 storageFailureOf 同一口径，服务层把 fs 异常翻成带 status 的业务错误：
+//   · ENOENT —— 会话目录 / part 在两次系统调用之间被清掉（prune 到期、另一请求 abort、consume 搬走）
+//     ⇒ 404「上传会话不存在或已过期」，客户端重新 init；
+//   · 存储类 errno（ENOSPC/EACCES/EROFS…）⇒ 500 + 人话 + retryable:true（客户端据此保留字节等重试）；
+//   · 其余（EISDIR/ENOTDIR…）⇒ 500 + 固定文案；原始 errno 与路径只进服务端日志。
+const STORAGE_ERRNOS = new Set(['EPERM', 'EACCES', 'EROFS', 'ENOSPC', 'EDQUOT', 'EIO', 'EMFILE', 'ENFILE']);
+
+function _fsFailure(e, what, opts) {
+  const errno = String((e && e.code) || '');
+  const raw = e && e.message ? e.message : String(e);
+  // create() 传 { gone: false }：刚建会话没有「会话不存在」一说，ENOENT 只可能是存储根目录不可用 ⇒ 走通用 500
+  const allowGone = !(opts && opts.gone === false);
+  if (errno === 'ENOENT' && allowGone) {
+    logger.warn('上传', `${what}失败：会话或分块文件已不在 [ENOENT] ${raw}`);
+    return Object.assign(new Error('上传会话不存在或已过期'), { status: 404 });
+  }
+  if (STORAGE_ERRNOS.has(errno)) {
+    const message = (errno === 'ENOSPC' || errno === 'EDQUOT')
+      ? 'NAS 磁盘空间不足，上传暂存没有写进去'
+      : (errno === 'EROFS' || errno === 'EACCES' || errno === 'EPERM')
+        ? 'NAS 上的上传暂存目录暂时不能写入（权限或只读）'
+        : 'NAS 写入失败，上传暂存没有写进去';
+    logger.warn('上传', `${what}失败（可重试）[${errno}]: ${raw}`);
+    return Object.assign(new Error(message), { status: 500, retryable: true });
+  }
+  logger.warn('上传', `${what}失败[${errno || 'ERR'}]: ${raw}`);
+  return Object.assign(new Error('上传暂存写入失败，请稍后重试'), { status: 500 });
+}
+
 /**
  * 建一个上传会话。
  * @param {string} [target] 目标口子：'photo' | 'diary_image' | 'checkup_report'；
@@ -164,18 +200,24 @@ function create({ deviceId, filename, mime, size, sha256, target }) {
   }
   const id = crypto.randomUUID();
   const dir = _sessionDir(id);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(_partPath(id), Buffer.alloc(0), { mode: 0o600 });
-  _writeMeta(id, {
-    device_id: deviceId,
-    filename: _safeName(filename),
-    mime: String(mime || 'application/octet-stream').slice(0, 120),
-    target: String(target || '').trim() || null,
-    size: total,
-    sha256: declared,
-    state: 'open',
-    created_at: Date.now(),
-  });
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(_partPath(id), Buffer.alloc(0), { mode: 0o600 });
+    _writeMeta(id, {
+      device_id: deviceId,
+      filename: _safeName(filename),
+      mime: String(mime || 'application/octet-stream').slice(0, 120),
+      target: String(target || '').trim() || null,
+      size: total,
+      sha256: declared,
+      state: 'open',
+      created_at: Date.now(),
+    });
+  } catch (e) {
+    // 半截会话（建了目录没写成 part/meta）不留在盘上：_readMeta 读不到，只会变成 24h 后才清的空壳
+    _rmDir(dir);
+    throw _fsFailure(e, '创建分块会话', { gone: false });
+  }
   logger.info('上传', `分块会话已创建: ${id} size=${total} name=${_safeName(filename)}`);
   return { upload_id: id, offset: 0, chunk_size: CHUNK_SIZE, max_bytes: cap };
 }
@@ -227,7 +269,12 @@ function append(id, deviceId, offset, buf) {
   if (current + buf.length > meta.size) {
     throw Object.assign(new Error('这一块超出了声明的文件大小'), { status: 400, offset: current });
   }
-  fs.appendFileSync(part, buf);
+  try {
+    fs.appendFileSync(part, buf);
+  } catch (e) {
+    // 目录在 _getOwned 与这里之间被 prune/abort 清掉 → ENOENT → 404 会话不存在（不是 400 + 路径原文）
+    throw _fsFailure(e, '追加分块');
+  }
   const received = current + buf.length;
   return { offset: received, received };
 }
@@ -248,13 +295,22 @@ async function complete(id, deviceId) {
       { status: 409, offset: got },
     );
   }
-  const actual = await sha256File(part);
+  let actual;
+  try {
+    actual = await sha256File(part);
+  } catch (e) {
+    throw _fsFailure(e, '校验分块内容');
+  }
   if (actual !== meta.sha256) {
     _rmDir(_sessionDir(id));
     logger.warn('上传', `分块内容校验失败，会话已作废: ${id}（声明 ${meta.sha256.slice(0, 12)}… 实际 ${actual.slice(0, 12)}…）`);
     throw Object.assign(new Error('文件内容校验失败（sha256 不符），请重新上传'), { status: 400 });
   }
-  _writeMeta(id, { ...meta, state: 'ready', verified_at: Date.now() });
+  try {
+    _writeMeta(id, { ...meta, state: 'ready', verified_at: Date.now() });
+  } catch (e) {
+    throw _fsFailure(e, '写会话状态');
+  }
   logger.info('上传', `分块会话校验通过: ${id} size=${meta.size}`);
   return { upload_id: id, offset: got, size: meta.size, ready: true };
 }
@@ -270,9 +326,21 @@ function consume(id, deviceId) {
   if (meta.state !== 'ready') {
     throw Object.assign(new Error('这个上传还没完成校验（先调 /complete）'), { status: 409 });
   }
+  const part = _partPath(id);
+  if (!fs.existsSync(part)) {
+    // meta 还在、part 却没了（盘上被并发清理 / 搬走）：会话已经交不出字节 → 清掉空壳回 404，别留到 24h TTL
+    _rmDir(_sessionDir(id));
+    throw Object.assign(new Error('上传会话不存在或已过期'), { status: 404 });
+  }
   const ext = path.extname(meta.filename) || '';
   const staged = path.join(STAGING_ROOT, `${crypto.randomUUID()}${ext}`);
-  fs.renameSync(_partPath(id), staged);
+  try {
+    fs.renameSync(part, staged);
+  } catch (e) {
+    // part 在 existsSync 与 rename 之间被删掉 → 同为「会话已不在」（顺手清空壳）；part 还在就别误删会话
+    if (e && e.code === 'ENOENT' && !fs.existsSync(part)) _rmDir(_sessionDir(id));
+    throw _fsFailure(e, '交接暂存文件');
+  }
   try { fs.chmodSync(staged, 0o600); } catch (e) { /* Windows 无害 */ }
   _rmDir(_sessionDir(id));
   return {
@@ -365,8 +433,8 @@ function attachStaged(req, res, next, opts = {}) {
   const raw = req.headers['x-pj-staged-upload'];
   if (!raw) return false;
   const id = String(raw).trim();
-  const fail = (status, message) => {
-    res.status(status).json({ code: status === 404 ? 1006 : 1001, data: null, message });
+  const fail = (status, message, extra) => {
+    res.status(status).json(Object.assign({ code: status === 404 ? 1006 : 1001, data: null, message }, extra || {}));
     return true;
   };
   // 分块上传只对设备端口开放：网关/网页请求带这个头没有任何理由，直接拒
@@ -375,7 +443,13 @@ function attachStaged(req, res, next, opts = {}) {
   try {
     file = consume(id, req.state && req.state.device_id);
   } catch (e) {
-    return fail(e.status || 400, e.message);
+    // 带数字 status 的才是服务层有意给的业务错误（consume 的 fs 异常已在 _fsFailure 归一）；
+    // 其余未预期异常只记日志、回固定 500 文案 —— e.message 可能是带绝对路径的 fs 原文，不能透给客户端
+    if (!e || typeof e.status !== 'number') {
+      logger.warn('上传', `分块收尾未预期异常: ${e && e.message ? e.message : e}`);
+      return fail(500, '上传服务暂时不可用，请稍后重试');
+    }
+    return fail(e.status, e.message, e.retryable === true ? { retryable: true } : null);
   }
   const maxBytes = Number(opts.maxBytes) || MAX_BYTES;
   if (file.size > maxBytes) {

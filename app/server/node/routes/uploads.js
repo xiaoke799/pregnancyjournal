@@ -29,10 +29,19 @@ function deviceOnly(req, res, next) {
 }
 
 function _fail(res, e) {
-  const status = e.status || 400;
+  // 只把服务层有意抛出的业务错误（带数字 status）回给客户端；其余未预期异常（fs 报错原文、TypeError…）
+  // 一律记日志 + 固定 500 文案，绝不透出 e.message：Node 的 fs 错误原文带 DATA_DIR 绝对路径
+  // （fnos 模式还有 server.js 出口脱敏兜底，dev 模式 / 设备端口这层就是唯一防线）。
+  if (!e || typeof e.status !== 'number') {
+    logger.warn('上传', `分块上传未预期异常: ${e && e.message ? e.message : e}`);
+    return res.status(500).json({ code: 1001, data: null, message: '上传服务暂时不可用，请稍后重试' });
+  }
+  const status = e.status;
   const body = { code: status === 404 ? 1006 : 1001, data: null, message: e.message || '上传失败' };
   // 409 一律附上"服务端已收到的字节数"：客户端据此续传，而不是从头再来
   if (status === 409 && typeof e.offset === 'number') body.data = { offset: e.offset };
+  // 存储类临时失败（磁盘满 / 只读 / 权限）：显式告诉客户端「字节先留着，等会儿再试」（Android 读 body.retryable）
+  if (e.retryable === true) body.retryable = true;
   return res.status(status).json(body);
 }
 

@@ -1010,6 +1010,209 @@ async function waitUp(base) {
         { before: sessBefore, after: countSess() });
     }
 
+    // ---------- 分块 fs 异常归一：会话被并发清掉 → 404，存储写失败 → 500 人话 + retryable，不透 DATA_DIR 路径（P3-42） ----------
+    // 旧实现里 fs 报错原文（`ENOENT: ... rename 'D:\...\.upload-sessions\<id>\part' -> ...`）从服务层裸冒到
+    // routes/uploads.js 的 _fail → 400 + e.message：fnos 模式被出口脱敏整句换成通用「操作失败，请稍后重试」，
+    // 客户端分不清「会话没了、重新 init」与「NAS 暂时写不进、字节先留着」；dev 模式还会把 DATA_DIR 绝对路径吐出去。
+    {
+      const sessDirOf = (id) => path.join(DATA_DIR, '.upload-sessions', id);
+
+      // (a) complete 之后 part 被并发清掉（meta 还在、state=ready）：带 X-PJ-Staged-Upload 收尾应回 404/1006 + 业务文案，并清掉空壳会话
+      const beforeA = countSess();
+      const initGone = await dev(port, 'POST', '/uploads', {
+        filename: 'gone.png', mime: 'image/png', size: ONE_BYTE.length, sha256: sha256Hex(ONE_BYTE),
+      }, token);
+      const goneId = initGone.body && initGone.body.data && initGone.body.data.upload_id;
+      await devChunk(port, goneId, 0, ONE_BYTE, token);
+      await dev(port, 'POST', `/uploads/${goneId}/complete`, {}, token);
+      fs.rmSync(path.join(sessDirOf(goneId), 'part'), { force: true });
+      const stagedGone = await devStaged(port, '/photos', goneId, token, { pregnancy_id: upPreg, photo_type: 'belly' });
+      ok('分块：收尾时 part 被并发清掉 → 404 + code 1006 + 业务文案「上传会话不存在或已过期」（不是 400 + 通用脱敏文案）',
+        stagedGone.status === 404 && stagedGone.body && stagedGone.body.code === 1006
+        && stagedGone.body.message === '上传会话不存在或已过期',
+        { status: stagedGone.status, body: stagedGone.body });
+      ok('分块：并发 ENOENT 后空壳会话目录被清掉（.upload-sessions 计数回初值）',
+        !fs.existsSync(sessDirOf(goneId)) && countSess() === beforeA,
+        { dirExists: fs.existsSync(sessDirOf(goneId)), before: beforeA, after: countSess() });
+
+      // (b) append 写盘遇到非 ENOENT 的 fs 错误（part 位置被占成目录 → EISDIR）：500 + 固定人话，不透 errno / 路径
+      const initDir = await dev(port, 'POST', '/uploads', {
+        filename: 'isdir.png', mime: 'image/png', size: 65536, sha256: 'e'.repeat(64),
+      }, token);
+      const dirId = initDir.body && initDir.body.data && initDir.body.data.upload_id;
+      fs.rmSync(path.join(sessDirOf(dirId), 'part'), { force: true });
+      fs.mkdirSync(path.join(sessDirOf(dirId), 'part'));
+      const statDir = await dev(port, 'GET', `/uploads/${dirId}`, null, token);
+      const dirOffset = statDir.body && statDir.body.data && statDir.body.data.offset;
+      const chunkOnDir = await devChunk(port, dirId, dirOffset, ONE_BYTE, token);
+      ok('分块：append 遇到 fs 写错误（part 被占成目录）→ 500 + 固定人话，不透 errno / 路径',
+        chunkOnDir.status === 500 && chunkOnDir.body && chunkOnDir.body.code === 1001
+        && chunkOnDir.body.message === '上传暂存写入失败，请稍后重试'
+        && chunkOnDir.body.retryable === undefined,
+        { status: chunkOnDir.status, body: chunkOnDir.body });
+      const delDir = await dev(port, 'DELETE', `/uploads/${dirId}`, null, token);
+      ok('分块：fs 写错误后会话仍可 DELETE 清理，计数回初值',
+        delDir.status === 200 && countSess() === beforeA,
+        { status: delDir.status, after: countSess(), before: beforeA });
+
+      // (c) 服务层逐类 errno 故障注入（子进程 + 临时 STORAGE_DIR，不碰仓库 data 目录）
+      const FSERR_DIR = path.join(os.tmpdir(), `pj-chunk-fserr-${process.pid}`);
+      fs.rmSync(FSERR_DIR, { recursive: true, force: true });
+      const stubFs = [
+        "const fs = require('fs');",
+        "const path = require('path');",
+        "const crypto = require('crypto');",
+        "const { EventEmitter } = require('events');",
+        `const SERVER_DIR = ${JSON.stringify(SERVER_DIR)};`,
+        "const cu = require(path.join(SERVER_DIR, 'services', 'chunked-upload.js'));",
+        "const DEV = 'dev-fserr-test';",
+        "const sha = crypto.createHash('sha256').update(Buffer.from('0123456789')).digest('hex');",
+        "const realAppend = fs.appendFileSync, realRead = fs.createReadStream, realMkdir = fs.mkdirSync, realRename = fs.renameSync, realWrite = fs.writeFileSync;",
+        "function mkErr(code, msg) { const e = new Error(msg); e.code = code; return e; }",
+        "function grab(fn) { try { fn(); return { ok: true }; } catch (e) { return { status: e.status, message: e.message, retryable: e.retryable === true }; } }",
+        "(async () => {",
+        "  const out = {};",
+        "  const a = cu.create({ deviceId: DEV, filename: 'a.png', mime: 'image/png', size: 10, sha256: sha });",
+        "  const partA = path.join(cu._roots.SESSION_ROOT, a.upload_id, 'part');",
+        "  fs.appendFileSync = () => { throw mkErr('ENOSPC', \"ENOSPC: no space left on device, write '\" + partA + \"'\"); };",
+        "  out.enospc = grab(() => cu.append(a.upload_id, DEV, 0, Buffer.from('0123456789')));",
+        "  fs.appendFileSync = () => { throw mkErr('EACCES', \"EACCES: permission denied, open '\" + partA + \"'\"); };",
+        "  out.eacces = grab(() => cu.append(a.upload_id, DEV, 0, Buffer.from('0123456789')));",
+        "  fs.appendFileSync = () => { throw mkErr('ENOENT', \"ENOENT: no such file or directory, open '\" + partA + \"'\"); };",
+        "  out.enoentAppend = grab(() => cu.append(a.upload_id, DEV, 0, Buffer.from('0123456789')));",
+        "  fs.appendFileSync = realAppend;",
+        "  cu.append(a.upload_id, DEV, 0, Buffer.from('0123456789'));",
+        "  const b = cu.create({ deviceId: DEV, filename: 'b.png', mime: 'image/png', size: 10, sha256: sha });",
+        "  cu.append(b.upload_id, DEV, 0, Buffer.from('0123456789'));",
+        "  fs.createReadStream = () => { const ee = new EventEmitter(); process.nextTick(() => ee.emit('error', mkErr('ENOENT', \"ENOENT: no such file or directory, open '\" + path.join(cu._roots.SESSION_ROOT, b.upload_id, 'part') + \"'\"))); return ee; };",
+        "  try { await cu.complete(b.upload_id, DEV); out.enoentComplete = { ok: true }; } catch (e) { out.enoentComplete = { status: e.status, message: e.message, retryable: e.retryable === true }; }",
+        "  fs.createReadStream = realRead;",
+        "  const c = cu.create({ deviceId: DEV, filename: 'c.png', mime: 'image/png', size: 10, sha256: sha });",
+        "  cu.append(c.upload_id, DEV, 0, Buffer.from('0123456789'));",
+        "  fs.renameSync = () => { throw mkErr('EACCES', \"EACCES: permission denied, rename '/x/meta.json.tmp' -> '/x/meta.json'\"); };",
+        "  try { await cu.complete(c.upload_id, DEV); out.eaccesMeta = { ok: true }; } catch (e) { out.eaccesMeta = { status: e.status, message: e.message, retryable: e.retryable === true }; }",
+        "  fs.renameSync = realRename;",
+        "  const d = cu.create({ deviceId: DEV, filename: 'd.png', mime: 'image/png', size: 10, sha256: sha });",
+        "  cu.append(d.upload_id, DEV, 0, Buffer.from('0123456789'));",
+        "  await cu.complete(d.upload_id, DEV);",
+        "  fs.renameSync = () => { throw mkErr('ENOENT', \"ENOENT: no such file or directory, rename '\" + path.join(cu._roots.SESSION_ROOT, d.upload_id, 'part') + \"'\"); };",
+        "  out.enoentConsume = grab(() => cu.consume(d.upload_id, DEV));",
+        "  fs.renameSync = realRename;",
+        "  const e2 = cu.create({ deviceId: DEV, filename: 'e.png', mime: 'image/png', size: 10, sha256: sha });",
+        "  cu.append(e2.upload_id, DEV, 0, Buffer.from('0123456789'));",
+        "  await cu.complete(e2.upload_id, DEV);",
+        "  fs.rmSync(path.join(cu._roots.SESSION_ROOT, e2.upload_id, 'part'), { force: true });",
+        "  out.missingPartConsume = grab(() => cu.consume(e2.upload_id, DEV));",
+        "  out.missingPartDirGone = !fs.existsSync(path.join(cu._roots.SESSION_ROOT, e2.upload_id));",
+        "  const nBefore = fs.readdirSync(cu._roots.SESSION_ROOT).length;",
+        "  fs.writeFileSync = () => { throw mkErr('ENOSPC', \"ENOSPC: no space left on device, write '\" + path.join(cu._roots.SESSION_ROOT, 'x', 'part') + \"'\"); };",
+        "  out.enospcCreate = grab(() => cu.create({ deviceId: DEV, filename: 'f.png', mime: 'image/png', size: 10, sha256: sha }));",
+        "  out.enospcCreateLeak = fs.readdirSync(cu._roots.SESSION_ROOT).length - nBefore;",
+        "  fs.writeFileSync = () => { throw mkErr('ENOENT', \"ENOENT: no such file or directory, open '/vol1/data/.upload-sessions/x/part'\"); };",
+        "  const nBefore2 = fs.readdirSync(cu._roots.SESSION_ROOT).length;",
+        "  out.enoentCreate = grab(() => cu.create({ deviceId: DEV, filename: 'g2.png', mime: 'image/png', size: 10, sha256: sha }));",
+        "  out.enoentCreateLeak = fs.readdirSync(cu._roots.SESSION_ROOT).length - nBefore2;",
+        "  fs.writeFileSync = realWrite;",
+        "  fs.mkdirSync = () => { throw mkErr('EROFS', \"EROFS: read-only file system, mkdir '/vol1/x'\"); };",
+        "  out.erofsCreate = grab(() => cu.create({ deviceId: DEV, filename: 'g.png', mime: 'image/png', size: 10, sha256: sha }));",
+        "  fs.mkdirSync = realMkdir;",
+        "  cu.stopPruneTimer();",
+        "  console.log('FSERR_OUT ' + JSON.stringify(out));",
+        "  process.exit(0);",
+        "})();",
+      ].join('\n');
+      const rrFs = spawnSync(process.execPath, ['-e', stubFs], {
+        env: Object.assign({}, process.env, { STORAGE_DIR: FSERR_DIR, DATA_DIR: FSERR_DIR, TRIM_PKGVAR: FSERR_DIR }),
+        encoding: 'utf8', timeout: 15000,
+      });
+      let fsr = null;
+      try { fsr = JSON.parse(String(rrFs.stdout || '').split('FSERR_OUT ').pop().trim().split('\n')[0]); } catch (e) { /* 断言里报 */ }
+      ok('fs 异常归一子进程跑通', rrFs.status === 0 && !!fsr,
+        { status: rrFs.status, out: String(rrFs.stdout || '').slice(-400), err: String(rrFs.stderr || '').slice(-400) });
+      const noPathLeak = (m) => typeof m === 'string'
+        && !/upload-sessions|upload-staging|[A-Za-z]:[\\/]|ENOENT|EACCES|EROFS|ENOSPC|EISDIR/.test(m);
+      ok('fs：append 遇 ENOSPC → 500 +「NAS 磁盘空间不足…」+ retryable:true，不透路径',
+        !!fsr && fsr.enospc.status === 500 && fsr.enospc.message === 'NAS 磁盘空间不足，上传暂存没有写进去'
+        && fsr.enospc.retryable === true && noPathLeak(fsr.enospc.message), fsr && fsr.enospc);
+      ok('fs：append 遇 EACCES → 500 +「NAS 上的上传暂存目录暂时不能写入…」+ retryable:true',
+        !!fsr && fsr.eacces.status === 500 && fsr.eacces.message === 'NAS 上的上传暂存目录暂时不能写入（权限或只读）'
+        && fsr.eacces.retryable === true && noPathLeak(fsr.eacces.message), fsr && fsr.eacces);
+      ok('fs：append 遇 ENOENT → 404「上传会话不存在或已过期」（不是 400 + 路径原文）',
+        !!fsr && fsr.enoentAppend.status === 404 && fsr.enoentAppend.message === '上传会话不存在或已过期'
+        && noPathLeak(fsr.enoentAppend.message), fsr && fsr.enoentAppend);
+      ok('fs：complete 校验时 part 被清掉（sha256File ENOENT）→ 404 会话不存在',
+        !!fsr && fsr.enoentComplete.status === 404 && fsr.enoentComplete.message === '上传会话不存在或已过期',
+        fsr && fsr.enoentComplete);
+      ok('fs：complete 写 meta 遇 EACCES → 500 + 只读/权限人话 + retryable:true',
+        !!fsr && fsr.eaccesMeta.status === 500 && fsr.eaccesMeta.message === 'NAS 上的上传暂存目录暂时不能写入（权限或只读）'
+        && fsr.eaccesMeta.retryable === true, fsr && fsr.eaccesMeta);
+      ok('fs：consume 时 rename ENOENT → 404（part 还在不误删会话）',
+        !!fsr && fsr.enoentConsume.status === 404 && fsr.enoentConsume.message === '上传会话不存在或已过期',
+        fsr && fsr.enoentConsume);
+      ok('fs：consume 时 part 真没了 → 404 且空壳会话目录清掉',
+        !!fsr && fsr.missingPartConsume.status === 404 && fsr.missingPartDirGone === true,
+        fsr && { r: fsr.missingPartConsume, gone: fsr.missingPartDirGone });
+      ok('fs：create 写 part 遇 ENOSPC → 500 磁盘满人话 + retryable:true，且不留半截会话目录',
+        !!fsr && fsr.enospcCreate.status === 500 && fsr.enospcCreate.message === 'NAS 磁盘空间不足，上传暂存没有写进去'
+        && fsr.enospcCreate.retryable === true && fsr.enospcCreateLeak === 0,
+        fsr && { r: fsr.enospcCreate, leak: fsr.enospcCreateLeak });
+      ok('fs：create 遇 ENOENT（存储根目录不可用）→ 500 通用文案而不是 404 会话不存在，且不留半截会话目录',
+        !!fsr && fsr.enoentCreate.status === 500 && fsr.enoentCreate.message === '上传暂存写入失败，请稍后重试'
+        && fsr.enoentCreate.retryable === false && fsr.enoentCreateLeak === 0,
+        fsr && { r: fsr.enoentCreate, leak: fsr.enoentCreateLeak });
+      ok('fs：create 遇 EROFS → 500 只读/权限人话 + retryable:true',
+        !!fsr && fsr.erofsCreate.status === 500 && fsr.erofsCreate.message === 'NAS 上的上传暂存目录暂时不能写入（权限或只读）'
+        && fsr.erofsCreate.retryable === true, fsr && fsr.erofsCreate);
+      fs.rmSync(FSERR_DIR, { recursive: true, force: true });
+
+      // (d) routes/uploads.js：服务层抛出无 status 的未预期异常 → 固定 500 不透原文/路径；带 retryable 的存储错误把 retryable 透给客户端
+      const stubRoute = [
+        "const path = require('path');",
+        `const SERVER_DIR = ${JSON.stringify(SERVER_DIR)};`,
+        "const cuPath = require.resolve(path.join(SERVER_DIR, 'services', 'chunked-upload.js'));",
+        "let mode = 'unexpected';",
+        "require.cache[cuPath] = { id: cuPath, filename: cuPath, loaded: true, exports: {",
+        "  create() {",
+        "    if (mode === 'unexpected') throw new TypeError(\"Cannot read properties of undefined (reading 'x') at D:\\\\secret\\\\chunked.js\");",
+        "    if (mode === 'retryable') throw Object.assign(new Error('NAS 磁盘空间不足，上传暂存没有写进去'), { status: 500, retryable: true });",
+        "    throw Object.assign(new Error('上传会话不存在或已过期'), { status: 404 });",
+        "  },",
+        "} };",
+        "const router = require(path.join(SERVER_DIR, 'routes', 'uploads.js'));",
+        "function postHandler() {",
+        "  const layer = router.stack.find((l) => l.route && l.route.path === '/uploads' && l.route.methods && l.route.methods.post);",
+        "  const hs = layer.route.stack; return hs[hs.length - 1].handle;",
+        "}",
+        "function call(m) {",
+        "  mode = m;",
+        "  const res = { code: 0, body: null, status(s) { this.code = s; return this; }, json(b) { this.body = b; return this; } };",
+        "  postHandler()({ _deviceChannel: true, state: { device_id: 'dev-x' }, body: { filename: 'a.png', mime: 'image/png', size: 1, sha256: 'a'.repeat(64) }, ip: '127.0.0.1' }, res);",
+        "  return { status: res.code, body: res.body };",
+        "}",
+        "const out = { unexpected: call('unexpected'), retryable: call('retryable'), gone: call('gone') };",
+        "console.log('ROUTE_OUT ' + JSON.stringify(out));",
+        "process.exit(0);",
+      ].join('\n');
+      const rrRoute = spawnSync(process.execPath, ['-e', stubRoute], {
+        env: Object.assign({}, process.env, { STORAGE_DIR: FSERR_DIR, DATA_DIR: FSERR_DIR, TRIM_PKGVAR: FSERR_DIR }),
+        encoding: 'utf8', timeout: 15000,
+      });
+      let rtr = null;
+      try { rtr = JSON.parse(String(rrRoute.stdout || '').split('ROUTE_OUT ').pop().trim().split('\n')[0]); } catch (e) { /* 断言里报 */ }
+      ok('routes/uploads 未预期异常子进程跑通', rrRoute.status === 0 && !!rtr,
+        { status: rrRoute.status, out: String(rrRoute.stdout || '').slice(-400), err: String(rrRoute.stderr || '').slice(-400) });
+      ok('routes：服务层抛出无 status 的 TypeError → 500 + 固定文案，不透原文/路径',
+        !!rtr && rtr.unexpected.status === 500 && rtr.unexpected.body.code === 1001
+        && rtr.unexpected.body.message === '上传服务暂时不可用，请稍后重试'
+        && !/Cannot read|secret|D:/.test(JSON.stringify(rtr.unexpected.body)), rtr && rtr.unexpected);
+      ok('routes：存储类可重试错误 → 500 + body.retryable=true 透传给客户端',
+        !!rtr && rtr.retryable.status === 500 && rtr.retryable.body.retryable === true
+        && rtr.retryable.body.message === 'NAS 磁盘空间不足，上传暂存没有写进去', rtr && rtr.retryable);
+      ok('routes：404 业务错误 → code 1006 照旧',
+        !!rtr && rtr.gone.status === 404 && rtr.gone.body.code === 1006
+        && rtr.gone.body.message === '上传会话不存在或已过期', rtr && rtr.gone);
+    }
+
     // 目标口子上限：init 在传字节之前就按真实闸门拒掉（fail-fast，别把注定被收尾驳回的大块白传）
     const MB = 1024 * 1024;
     const diaryBig = await dev(port, 'POST', '/uploads', {
