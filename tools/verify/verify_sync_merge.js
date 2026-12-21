@@ -295,6 +295,7 @@ async function waitUp(base) {
   ok('来源分类：内网 → lan', lanInfo.preferredForSource('192.168.1.9') === 'lan');
   ok('来源分类：组网 → tailnet', lanInfo.preferredForSource('100.75.87.5') === 'tailnet');
   ok('来源分类：公网 → null', lanInfo.preferredForSource('125.84.148.81') === null);
+  ok('来源分类：169.254 自编地址不给默认路线（null）', lanInfo.preferredForSource('169.254.3.3') === null);
   const snap = lanInfo.snapshot();
   // 169.254/16 是"没拿到 DHCP 时系统自己编的地址"，推给手机只会让它去连一个谁都不在的网段
   ok('地址清单里没有 169.254 自编地址', !snap.lan.some((ip) => ip.startsWith('169.254.')), snap.lan);
@@ -343,6 +344,40 @@ async function waitUp(base) {
       }, (m) => m.urls(7801, '192.168.9.20'));
       ok('组网地址进 tailnet（Windows 网卡名 Tailscale 同样不被过滤）',
         uw.tailnet.includes('http://100.75.87.5:7801'), uw);
+
+      // P3-50：本机回环来源（127.0.0.1 / ::1）没有"来源网段"可判，preferred 必须指向**真有地址的那条路**。
+      // 以前固定回 'lan'：本机一个局域网地址都没有（只装了组网 / 网卡全被 VIRTUAL_NAME 滤掉）时
+      // preferred=lan 而 lan 清单为空 —— 客户端照 preferred 选路只能拿到空清单、得自己兜底。
+      const uOnlyTailnet = withIfaces({
+        lo: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
+        tailscale0: [{ address: '100.95.88.91', family: 'IPv4', internal: false }],
+      }, (m) => ({
+        pref4: m.preferredForSource('127.0.0.1'),
+        pref6: m.preferredForSource('::1'),
+        urls: m.urls(7801, '127.0.0.1'),
+      }));
+      ok('只有组网地址时：本机回环来源 preferred 落回 tailnet（不谎报 lan；lan 清单为空却不指向空路）',
+        uOnlyTailnet.pref4 === 'tailnet' && uOnlyTailnet.urls.lan.length === 0
+          && uOnlyTailnet.urls.tailnet.length === 1, uOnlyTailnet);
+      ok('::1 回环来源与 127.0.0.1 同口径（preferred=tailnet，以前是 null）',
+        uOnlyTailnet.pref6 === 'tailnet', uOnlyTailnet.pref6);
+      const uNoAddr = withIfaces({
+        lo: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
+        docker0: [{ address: '172.17.0.1', family: 'IPv4', internal: false }],
+      }, (m) => ({
+        pref4: m.preferredForSource('127.0.0.1'),
+        pref6: m.preferredForSource('::1'),
+        urls: m.urls(7801, '127.0.0.1'),
+      }));
+      ok('一条可下发地址都没有时：本机回环来源 preferred=null（不指向空清单）',
+        uNoAddr.pref4 === null && uNoAddr.pref6 === null
+          && uNoAddr.urls.lan.length === 0 && uNoAddr.urls.tailnet.length === 0, uNoAddr);
+      const uLan = withIfaces({
+        lo: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
+        eth0: [{ address: '192.168.1.13', family: 'IPv4', internal: false }],
+      }, (m) => ({ pref4: m.preferredForSource('127.0.0.1'), pref6: m.preferredForSource('::1') }));
+      ok('有局域网地址时：本机回环来源仍 preferred=lan（常态不变）',
+        uLan.pref4 === 'lan' && uLan.pref6 === 'lan', uLan);
     } finally {
       os.networkInterfaces = realIfaces;
       delete require.cache[lanInfoPath];

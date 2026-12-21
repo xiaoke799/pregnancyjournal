@@ -447,6 +447,11 @@
   `checkup_subitem_aliases.json` 的 cs_011 登记 2 条旧名别名（「B超(羊水/胎盘/脐带)(如需要)」→「B超(胎儿大小/羊水量/胎盘成熟度/胎位)」、「宫颈评分(Bishop)」→「宫颈检查(Bishop评分)」），读时归一、不改库。
   `tools/verify/verify_checkup_schedule_data.js` 的 `audit()` 新增 38 周（cs_011）分级判据（超声必检且子项名写明胎儿大小 / 羊水量 / 胎盘成熟度 / 胎位；NST、胎位检查必检；宫颈检查(Bishop评分)必须存在且为推荐），S4 新增 cs_011 哨兵，C 段新增 cs_011 别名断言，R 新增 7 条反例 + 6 条点名断言 + 1 条真实文件形态断言（137 → 154 项）。红检：换回修前 json（sha256 `E6E85AA2…`）与修前别名表（sha256 `02F4940A…`）跑同套 → 149 通过 / 5 失败 exit 1，还原核 sha256 `A914CD7F…`（CRLF 290 行 / LF-only 0）与 `ACD7108D…` 一致后复跑 154/0。Break Check：禁用该判据分支 → 140 通过 / 14 失败 exit 1，还原核 sha256 `DE0B9F75…` 一致。
   相关 7 套（verify_checkup_schedule_data 154 / verify_checkup_identity 25 / verify_checkup_sorting 12 / e2e_checkup_migration 38 / probe_push_schedule_impact / verify_checkup_frontend_patch 12 / verify_fetal_dev_data 77）7/7 全绿 318 项 exit 0。
+- **本机回环来源的 `preferred` 固定回 `lan`，`lan` 清单为空时指向一条不存在的路**（`app/server/node/services/lan-info.js`、`tools/verify/verify_sync_merge.js`）：
+  `preferredForSource` 对 `127.x` 直接 `return 'lan'`，不看本机 `snapshot().lan` 是否真有地址 —— NAS 只装组网或网卡全被 `VIRTUAL_NAME` 滤掉时，`/sync/state` endpoints、配对响应 `server`、UDP 发现都回 `preferred:'lan'` 而 `lan:[]`；`::1` 则落进 null。
+  改动：回环来源（`127.x` / `::1` / `localhost`）改按 `snapshot()` 实际地址给 `'lan'` → `'tailnet'` → `null`；有局域网地址时行为不变。
+  `verify_sync_merge.js` 187 → 192 项（169.254 → null 纯函数断言 + `withIfaces` 桩 4 条：只有组网 → tailnet、只有虚拟网卡 → null、有内网 → lan）。
+  改后 192/0 exit 0；Break Check 换回修前 `lan-info.js` → 188 通过 / 4 失败 exit 1，还原核 sha256 `7F54DE50…` 一致后复跑 192/0。
 ---
 ## [Unreleased]
 

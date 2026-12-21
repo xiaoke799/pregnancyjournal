@@ -127,7 +127,15 @@ function preferredForSource(sourceIp) {
   const kind = _classify(src);
   if (kind === 'tailnet') return 'tailnet';
   if (kind === 'lan') return /^169\.254\./.test(src) ? null : 'lan';
-  if (/^127\./.test(src)) return 'lan'; // 本机自测：当成"局域网直连"看
+  // 本机回环（127.x / ::1）没有"来源网段"可判，只能按本机现在**真的有**哪些可下发地址来给：
+  // 以前固定回 'lan'，可本机一个局域网地址都没有（只装了 Tailscale / 网卡全被 VIRTUAL_NAME 滤掉）时
+  // `lan` 清单是空的 ⇒ preferred 指向一条不存在的路，客户端照它选路只能拿到空清单、得自己兜底（P3-50）。
+  if (/^127\./.test(src) || src === '::1' || src === 'localhost') {
+    const s = snapshot();
+    if (s.lan.length) return 'lan';
+    if (s.tailnet.length) return 'tailnet';
+    return null;
+  }
   return null;
 }
 
