@@ -410,6 +410,14 @@
   `tools/verify/verify_checkup_schedule_data.js` 的 `audit()` 新增第 6 次产检备查 / 常规保健口径判据（32-34 周条目：尿常规必检；胎位检查必检；NST / 肝功能+血清胆汁酸 / 心电图复查三项备查必须存在且为推荐；preparation 提「胎心监护」但 items 无 NST 子项判红；preparation 缺「皮肤瘙痒」提示判红），
   S4 新增 cs_008 哨兵，R 新增 9 条反例 + 6 条点名断言 + 1 条真实文件形态断言（86 → 103 项）。红检：换回修前 json 跑同套 → 100 通过 / 3 失败 exit 1，还原核 sha256 `A062B280…` 一致（CRLF 285 行 / LF-only 0）后复跑 103/0。Break Check：禁用该判据分支 → 87 通过 / 16 失败 exit 1，还原核 sha256 `EB7FBD71…` 一致。
   相关 7 套（verify_checkup_schedule_data 103 / verify_checkup_identity 25 / verify_checkup_sorting 12 / e2e_checkup_migration 38 / probe_push_schedule_impact / verify_checkup_frontend_patch 12 / verify_fetal_dev_data 77）7/7 全绿 267 项 exit 0。
+- **设备通道「开启」在端口被占用时谎报成功：`POST /devices/channel` 回 `code:0` + `listening:true`，实际一个字节都没在听**（`app/server/node/services/device-channel.js`、`app/server/node/routes/devices.js`）：
+  `startListener()` 以前同步调 `_srv.listen(...)` 后立刻 `return { ok: true, port }` —— `EADDRINUSE` 是异步 `error` 事件，HTTP 响应早已写完 `code:0` + `data.listening:true`（`listening: !!_srv`），
+  `pair.html` 显示「已开启 · 端口 7801 正在监听」，实际没在听；路由里 `!r.ok` 的 1004「开启失败：端口可能已被占用，请查看应用日志」对真实占端口场景不可达（只有 `no-port` / `no-app` / 同步异常才回 1004）。
+  改动：`startListener()` 返回 Promise，等 listen 的 `listening` / `error` 事件回来再 resolve —— 失败 `{ok:false, reason:'listen-failed'}`（先 `if (_srv === srv) _srv = null` 再 resolve，`status().listening` 如实为 `false`、`last_error` 记真实 errno 文案）；
+  `lanDiscovery.start()` 包 try/catch，绑定失败不开发现；新增 `_starting` 记「正在 bind 的 Promise」（bind 未完成时再点「开启」等同一个结果，不再回 `already:true` 报成功）；
+  `enable()` 与 `POST /devices/channel` 处理器改 `async`，`await` 之后 `!r.ok` 按 `reason` 回 1004（`listen-failed` → 「开启失败：端口可能已被占用，请查看应用日志」，`no-port` 照旧，其余 → 「开启失败：请查看应用日志」）。`attach()` 仍不 await（该 Promise 只 resolve 不 reject）。
+  `verify_sync_merge.js` 176 → 179 项：端口被占时开启回 1004 且 `data.listening === false`、文案含「端口可能已被占用」且带 `last_error`、此时 UDP 发现也没开；另把「勾同意后开启」「能重新开启通道」收紧为响应里 `listening === true`。
+  红检 177 通过 / 2 失败 exit 1（实得 `{"code":0,"enabled":true,"listening":true}`、`{"message":"success","last_error":null}`）；改后 179/0；Break Check A（失败也报成功）177/2、B（不摘 `_srv`）42/2，还原核 sha256 `8915E4DD…` 一致后复跑 179/0；选区 11 套 568 项全绿 exit 0。
 ---
 ## [Unreleased]
 

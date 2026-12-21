@@ -13,7 +13,8 @@
  *
  * 【fail-closed 的四条】
  *   ① 没有 consent_version 或版本不匹配 ⇒ 即使 enabled=true 也不监听（协议改过要重新同意）；
- *   ② 端口被别人占用 ⇒ 只记 lastError，不影响主服务；
+ *   ② 端口被别人占用 ⇒ 只记 lastError，不影响主服务；开启请求**如实回 1004**（listening:false），
+ *      不谎报「已开启」（listen 是异步的，得等 listening/error 事件回来再答，P3-44）；
  *   ③ 关闭开关 ⇒ 立刻 close()，不等重启；已签发的令牌保留（重新开启后继续有效），
  *      要作废请到配对页逐台撤销或「撤销全部」；
  *   ④ **来源不在内网/组网网段 ⇒ 直接 403，不进 express**（见 isAllowedSource）。
@@ -38,6 +39,9 @@ const CONSENT_VERSION = '2026-12-13-v1';
 
 let _srv = null;
 let _app = null;
+// 正在 bind 的 Promise（startListener 返回的那个）：同一时刻连点两次「开启」时第二次等同一个结果，
+// 不能因为 _srv 已建就回 already:true —— 那会在第一次其实 EADDRINUSE 时也报成功（P3-44）。
+let _starting = null;
 const _state = { lastError: null, blocked: 0, lastBlockedIp: '', lastBlockedAt: null };
 
 // ============ 来源判定 ============
@@ -193,42 +197,69 @@ function _handler(req, res) {
   return _app(req, res);
 }
 
+/**
+ * 开始监听设备端口。
+ * @returns {Promise<{ok:boolean, reason?:string, port?:number, already?:boolean}>}
+ *
+ * ⚠️ 必须等 listen 的 listening / error 事件回来再给结果（P3-44）：listen 是异步的，以前同步
+ * 返回 {ok:true} ⇒ 端口被别的进程占着时，POST /devices/channel 照样回 code:0 + listening:true，
+ * pair.html 显示「已开启 · 端口正在监听」，实际一个字节都没在听；routes/devices.js 里
+ * 「开启失败：端口可能已被占用」的 1004 分支对真实占端口场景不可达。
+ * 现在绑定失败如实回 ok:false + reason:'listen-failed'（_srv 摘掉、last_error 记下真实原因）。
+ * 这个 Promise 只会 resolve、不会 reject：启动时 attach() 不 await 也不会有未处理的拒绝。
+ */
 function startListener() {
-  if (_srv) return { ok: true, already: true, port: config.DEVICE_PORT };
+  if (_starting) return _starting;
+  if (_srv) return Promise.resolve({ ok: true, already: true, port: config.DEVICE_PORT });
   const port = config.DEVICE_PORT;
   if (!port) {
     _state.lastError = '未配置端口（PJ_DEVICE_PORT）';
     log.warn('设备通道', '开启失败：未配置端口');
-    return { ok: false, reason: 'no-port' };
+    return Promise.resolve({ ok: false, reason: 'no-port' });
   }
   if (!_app) {
     _state.lastError = '应用尚未就绪';
-    return { ok: false, reason: 'no-app' };
+    return Promise.resolve({ ok: false, reason: 'no-app' });
   }
+  let resolveFn = null;
+  let settled = false;
+  const p = new Promise((resolve) => { resolveFn = resolve; });
+  const finish = (r) => {
+    if (settled) return;
+    settled = true;
+    if (_starting === p) _starting = null;
+    resolveFn(r);
+  };
+  _starting = p;
+  let srv = null;
   try {
     const http = require('http');
-    _srv = http.createServer(_handler);
+    srv = http.createServer(_handler);
+    _srv = srv;
     // 上传/导出这类长请求不被默认 2 分钟超时切断
-    _srv.setTimeout(120000);
-    _srv.on('error', (e) => {
+    srv.setTimeout(120000);
+    srv.on('error', (e) => {
       // 端口被占时**不能拖垮主服务**：网关那条照常可用，只是 App 连不上。
       _state.lastError = e.message;
-      _srv = null;
+      if (_srv === srv) _srv = null; // 只摘自己：别把后来新建的监听引用抹掉
       log.error('设备通道', `监听 ${port} 失败（网关访问不受影响）: ${e.message}`);
+      finish({ ok: false, reason: 'listen-failed' });
     });
-    _srv.listen(port, '0.0.0.0', () => {
+    srv.listen(port, '0.0.0.0', () => {
       _state.lastError = null;
       const st = readSetting();
       log.startup('手机客户端通道已开启', { port, allow_public: st.allow_public });
       // 端口起来之后再开发现：反过来的话，手机上可能先发现一个还没在听的端口
-      lanDiscovery.start();
+      try { lanDiscovery.start(); } catch (e) { log.warn('设备通道', `局域网发现启动失败: ${e.message}`); }
+      finish({ ok: true, port });
     });
-    return { ok: true, port };
   } catch (e) {
     _state.lastError = e.message;
+    if (_srv === srv) _srv = null;
     log.error('设备通道', `启动失败: ${e.message}`);
-    return { ok: false, reason: 'exception' };
+    finish({ ok: false, reason: 'exception' });
   }
+  return p;
 }
 
 function stopListener() {
@@ -295,8 +326,10 @@ function status() {
 /**
  * 开启。必须带 consent=true —— 这一条不是形式：页面上是个勾选框，
  * 服务端再判一次，避免有人用脚本把通道打开却没走同意流程。
+ * 异步（P3-44）：等端口真的监听成功 / 失败再回结果 —— 被占用时 ok:false（reason:'listen-failed'），
+ * 由路由如实回 1004；返回的 status 是那一刻的真实状态（listening / last_error）。
  */
-function enable({ by, consent, allowPublic }) {
+async function enable({ by, consent, allowPublic }) {
   if (!consent) return { ok: false, reason: 'no-consent' };
   const prev = readSetting();
   writeSetting({
@@ -308,7 +341,7 @@ function enable({ by, consent, allowPublic }) {
     allow_public: allowPublic === undefined ? prev.allow_public : !!allowPublic,
     by: by || '',
   });
-  const r = startListener();
+  const r = await startListener();
   log.info('设备通道', '用户同意协议并开启通道', { by: by || '', ok: r.ok, allow_public: !!allowPublic });
   return { ok: r.ok, reason: r.reason, status: status() };
 }

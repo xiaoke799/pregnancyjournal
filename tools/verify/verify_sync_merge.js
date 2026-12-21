@@ -490,7 +490,9 @@ async function waitUp(base) {
     // 同一端口再被服务端绑上就收不到回包（试占过端口也一样），
     // 会让"能发现"这条假红。真机是 Linux，没有这个怪癖。
     const ch1 = await gw(BASE, 'POST', '/api/v1/devices/channel', { enabled: true, consent: true });
-    ok('勾同意后开启', ch1.body && ch1.body.code === 0, ch1.body);
+    // P3-44：开启接口等 listen 结果回来再回话，成功时响应里的 listening 必须已经是 true
+    ok('勾同意后开启（响应里 listening 已为 true）',
+      ch1.body && ch1.body.code === 0 && !!ch1.body.data && ch1.body.data.listening === true, ch1.body);
 
     const probeOn = await udpProbe(udpPort, 'PJ?1', 1500);
     ok('通道开启后能发现本机',
@@ -523,9 +525,32 @@ async function waitUp(base) {
     const probeOff = await udpProbe(udpPort, 'PJ?1', 800);
     ok('通道关闭后 UDP 发现不再回包', probeOff.got === false, probeOff);
 
+    // ---------- 端口被占用时不能谎报「已开启」（P3-44） ----------
+    // 以前 enable() 同步返回 {ok:true}：listen 的 EADDRINUSE 是异步 error 事件，HTTP 响应早已写完
+    // code:0 + listening:true ⇒ pair.html 显示「已开启 · 端口正在监听」，实际一个字节都没在听；
+    // routes/devices.js 里「开启失败：端口可能已被占用」的 1004 分支对真实占端口场景不可达。
+    const blocker = net.createServer();
+    await new Promise((resolve, reject) => {
+      blocker.once('error', reject);
+      blocker.listen(port, '0.0.0.0', resolve);
+    });
+    const chBusy = await gw(BASE, 'POST', '/api/v1/devices/channel', { enabled: true, consent: true });
+    ok('端口被占用：开启如实回 1004（不再 code 0 + listening:true 谎报）',
+      !!chBusy.body && chBusy.body.code === 1004 && !!chBusy.body.data && chBusy.body.data.listening === false,
+      chBusy.body && { code: chBusy.body.code, enabled: chBusy.body.data && chBusy.body.data.enabled,
+        listening: chBusy.body.data && chBusy.body.data.listening });
+    ok('端口被占用：文案点明端口可能被占用，并带上 last_error',
+      /端口可能已被占用/.test(String(chBusy.body && chBusy.body.message))
+        && !!(chBusy.body && chBusy.body.data && chBusy.body.data.last_error),
+      chBusy.body && { message: chBusy.body.message, last_error: chBusy.body.data && chBusy.body.data.last_error });
+    const chBusyProbe = await udpProbe(udpPort, 'PJ?1', 500);
+    ok('端口被占用时 UDP 发现也没开（没在听就不该回包）', chBusyProbe.got === false, chBusyProbe);
+    await new Promise((resolve) => blocker.close(resolve));
+
     // 后面的用例还要用设备端口，重新开回来
     const chAgain = await gw(BASE, 'POST', '/api/v1/devices/channel', { enabled: true, consent: true });
-    ok('能重新开启通道', chAgain.body && chAgain.body.code === 0, chAgain.body);
+    ok('能重新开启通道（响应里 listening 已为 true）',
+      chAgain.body && chAgain.body.code === 0 && !!chAgain.body.data && chAgain.body.data.listening === true, chAgain.body);
 
     // ---------- 配对 ----------
     const codeRes = await gw(BASE, 'POST', '/api/v1/devices/pair-code', {});
