@@ -448,15 +448,19 @@ const RULES = [
     // 出错的表现全是安静型的：幂等坏了→同一条记录存五份；冲突判定坏了→家人刚改的被覆盖；
     // 留痕坏了→网页删掉的在手机复活；恢复后没换代次→手机拿旧游标永远补不齐。
     // 单独一套端到端（verify_sync_merge）盯业务语义，配对/令牌那一侧复用鉴权套件。
-    match: /^app\/server\/node\/services\/(sync|sync-tables|device-auth|device-channel|device-sign|device-guard|device-audit|upload-verify|chunked-upload|lan-info|lan-discovery)\.js$/i,
+    // 2026-12-21：补挂 `nas-audit`（NAS 侧数据对账：删行写留痕、孤儿/冲突/缺文件修复）—— 它直接
+    // 改 sync 表并触发 tombstone 广播到手机，漏挂规则等于改它时闸门说「不用跑」（P3-16）。
+    match: /^app\/server\/node\/services\/(sync|sync-tables|device-auth|device-channel|device-sign|device-guard|device-audit|upload-verify|chunked-upload|lan-info|lan-discovery|nas-audit)\.js$/i,
     suites: ['verify_sync_merge', 'verify_admin_gate', 't14_access_control', 'verify_backup_schema_coverage'],
-    why: '设备令牌/配对码/请求签名、通道开关与来源白名单、增量同步的幂等与冲突、删除留痕与新表结构、局域网发现（UDP 会向外说话，只许回内网、只许回不含密钥的信息）、失败限流（封错来源=全家断网，封不住=白做）、审计日志（写进凭据=永久泄露）：错在"放行"或"静默覆盖"上，没有任何报错可依赖',
+    why: '设备令牌/配对码/请求签名、通道开关与来源白名单、增量同步的幂等与冲突、删除留痕与新表结构、局域网发现（UDP 会向外说话，只许回内网、只许回不含密钥的信息）、失败限流（封错来源=全家断网，封不住=白做）、审计日志（写进凭据=永久泄露）、数据对账（修错一行=写 tombstone 让全家手机跟着删）：错在"放行"或"静默覆盖"上，没有任何报错可依赖',
   },
   {
     id: 'server-route-sync',
-    match: /^app\/server\/node\/routes\/(sync|devices|uploads)\.js$/i,
+    // 2026-12-21：补 `audit`（/sync/audit、/sync/audit/fix、/sync/audit/restore）—— 写接口只许网页侧，
+    // 设备令牌 403；这条闸门写反了就是把「替全家删行/补文件」开放给手机端（P3-16）。
+    match: /^app\/server\/node\/routes\/(sync|devices|uploads|audit)\.js$/i,
     suites: ['verify_sync_merge', 'verify_admin_gate', 't14_access_control'],
-    why: '同步/配对接口层：唯一免令牌入口是 POST /devices/pair，多放一个就是后门',
+    why: '同步/配对/对账接口层：唯一免令牌入口是 POST /devices/pair，多放一个就是后门；对账写接口只许网页侧（设备令牌 403）',
   },
   {
     id: 'verify-self',

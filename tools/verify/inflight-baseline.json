@@ -22,13 +22,6 @@
       "addedAt": "2026-12-20"
     },
     {
-      "suite": "verify_rule_coverage",
-      "reason": "并行会话在途：新建 app/server/node/services/nas-audit.js 尚未挂规则命中",
-      "owner": "并行会话（nas-audit 收口者）",
-      "until": "2026-12-27",
-      "addedAt": "2026-12-20"
-    },
-    {
       "suite": "lessons.js",
       "reason": "并行会话在途：LESSONS.md 新增 L-212~L-254 字段尚未补全（错题本六字段格式未规整完）",
       "owner": "并行会话（LESSONS 规整者）",
