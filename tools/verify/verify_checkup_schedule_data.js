@@ -19,8 +19,10 @@
  *      （子集；cs_004「最佳时间22-26周」就是这么被判红的 —— 它与 20-24 有交集但不是子集）；
  *      preparation / items 里写到的「X-Y周」是子项自带的临床窗口（如 GBS 35-37 周），
  *      本条周窗必须落在该窗口内（既不能与它无交集，也不能早于窗口起点开检 / 晚于终点）
- *   S4 关键哨兵：NT 11-13 / 大排畸 20-24 / OGTT 24-28 / GBS 35-36（含 35-37 窗口）/ 足月 37 / 过期 42
- *   R  反例：把 22-26周 塞回 cs_004、把 cs_009 周窗退回 34-36、删一条、
+ *   S4 关键哨兵：NT 11-13 / 大排畸 20-24 / OGTT 24-28 / GBS 35-36（含 35-37 窗口）/ 足月 37 / 过期 42；
+ *      另核 OGTT 检查期间口径：preparation 必须写「静坐 / 别走动」，不得建议「可少量活动」
+ *      （《妊娠期高血糖诊治指南（2022）》：检查期间静坐、禁烟；前端 w24 tip 也写「别走动」）
+ *   R  反例：把 22-26周 塞回 cs_004、把 cs_009 周窗退回 34-36、把 OGTT 写回「可少量活动」、删一条、
  *      week_range 与 week_start 错位、items 为空、周窗倒序 —— 坏数据都必须判红；
  *      另有「规则表 / 运行器确实挂了本套件」的接线断言
  */
@@ -123,6 +125,17 @@ function audit(data) {
         }
       }
     }
+    // OGTT 检查期间口径：指南写「检查期间静坐、禁烟」，活动会影响血糖读数
+    // （2026-12-21：cs_005 preparation 原写「期间不能进食饮水，可少量活动」，与指南和
+    //  前端 weekly-development.ts w24 tip「喝糖水 1 小时抽血期间别走动」都打架）。
+    // 条目 items 含 OGTT 时：preparation 不得建议「可少量活动 / 可活动 / 适当活动」，
+    // 且必须有一条「静坐 / 别走动」的就检行为提示。
+    if (Array.isArray(e.items) && e.items.some(it => it && typeof it.name === 'string' && /OGTT/.test(it.name))) {
+      const prep = Array.isArray(e.preparation) ? e.preparation.filter(t => typeof t === 'string') : [];
+      const badAct = prep.find(t => /(可|可以|适当|适量).{0,4}活动/.test(t));
+      if (badAct) errors.push(tag + ' preparation 写「' + badAct + '」与 OGTT「检查期间静坐」口径冲突（活动会影响血糖读数）');
+      if (!prep.some(t => /静坐|别走动|不要走动|避免剧烈运动/.test(t))) errors.push(tag + ' preparation 缺少 OGTT 检查期间「静坐 / 别走动」提示');
+    }
   });
   return errors;
 }
@@ -155,6 +168,11 @@ ok('cs_004 大排畸：20-24 周，description 写 20-24 周（不再写 22-26 �
   && /20\s*-\s*24\s*周/.test(c4.description) && !/22\s*[-~～至到]\s*26\s*周/.test(c4.description),
   c4 ? c4.description : '缺 cs_004');
 ok('cs_005 OGTT：24-28 周', !!c5 && c5.week_start === 24 && c5.week_end === 28 && /OGTT/.test(c5.name), c5 && c5.week_range);
+ok('cs_005 OGTT 检查期间：preparation 写「静坐 / 别走动」，不再写「可少量活动」',
+  !!c5 && Array.isArray(c5.preparation)
+  && c5.preparation.some(t => typeof t === 'string' && /静坐/.test(t))
+  && !c5.preparation.some(t => typeof t === 'string' && /可少量活动|可活动/.test(t)),
+  c5 ? c5.preparation.join(' | ') : '缺 cs_005');
 ok('cs_009 分娩前准备检查：35-36 周（不早于 GBS 35-37 周筛查窗口），items 仍含 GBS 35-37 周',
   !!c9 && c9.week_start === 35 && c9.week_end === 36 && /^35-36周/.test(c9.week_range || '')
   && (c9.items || []).some(it => it && /GBS筛查\(35-37周\)/.test(it.name) && it.required === true),
@@ -207,6 +225,22 @@ badCase('cs_009 周窗终点拖到 38 周（晚于 GBS 窗口收口）', (d) => 
   ok('反例·cs_009 终点 38 周 ⇒ audit 点名「晚于该窗口终点 37 周」',
     audit(copy).some(s => /cs_009 items\[0\] 写「35-37周」但本条周窗终点 38 周晚于该窗口终点 37 周/.test(s)),
     '未报终点越界');
+}
+badCase('cs_005 OGTT 检查期间写回「可少量活动」', (d) => {
+  const x = d.find(v => v.id === 'cs_005');
+  if (x) x.preparation = x.preparation.map(t => /静坐/.test(t) ? '期间不能进食饮水，可少量活动' : t);
+});
+badCase('cs_005 删掉 OGTT 检查期间的「静坐 / 别走动」提示', (d) => {
+  const x = d.find(v => v.id === 'cs_005');
+  if (x) x.preparation = x.preparation.filter(t => !/静坐|别走动/.test(t));
+});
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_005');
+  if (x) x.preparation = x.preparation.map(t => /静坐/.test(t) ? '期间不能进食饮水，可少量活动' : t);
+  ok('反例·cs_005 写回「可少量活动」⇒ audit 点名「与 OGTT「检查期间静坐」口径冲突」',
+    audit(copy).some(s => /cs_005 preparation 写「期间不能进食饮水，可少量活动」与 OGTT「检查期间静坐」口径冲突/.test(s)),
+    '未点名 OGTT 检查期间口径');
 }
 badCase('删掉 cs_010', (d) => {
   const i = d.findIndex(v => v.id === 'cs_010');
