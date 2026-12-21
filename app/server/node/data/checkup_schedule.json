@@ -259,16 +259,17 @@
     "name": "催产评估",
     "items": [
       { "name": "胎心监护(NST)", "required": true },
-      { "name": "B超评估羊水量", "required": true },
+      { "name": "B超(胎儿大小/羊水量/胎盘成熟度/胎位)", "required": true },
       { "name": "胎盘功能评估", "required": true },
-      { "name": "宫颈成熟度评分(Bishop评分)", "required": true },
+      { "name": "宫颈检查(Bishop评分)", "required": true },
       { "name": "血压体重", "required": true },
       { "name": "尿常规", "required": true },
+      { "name": "胎位检查", "required": true },
       { "name": "凝血功能复查", "required": false }
     ],
     "is_mandatory": true,
-    "description": "妊娠已达41周（延期妊娠），通常需住院评估胎儿状况与宫颈条件，讨论引产方式",
-    "preparation": ["通常需住院观察", "了解缩宫素静滴和人工破膜的过程", "做好心理准备，延期妊娠继续待产风险会逐渐增加"]
+    "description": "妊娠已达41周（延期妊娠），按指南应住院并引产，评估胎儿宫内状况与宫颈条件后选择引产方式",
+    "preparation": ["妊娠≥41周，按指南应住院并引产，不建议继续在家待产", "了解缩宫素静滴和人工破膜的过程", "引产前会先评估宫颈成熟度（Bishop评分）：评分<6分为宫颈不成熟，需先促宫颈成熟", "做好心理准备，延期妊娠继续待产风险会逐渐增加"]
   },
   {
     "id": "cs_015",
