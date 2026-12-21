@@ -70,10 +70,14 @@ router.get('/uploads/:id', deviceOnly, (req, res) => {
 //    —— 进 pathWithQuery ⇒ 进签名，改 offset 签名就不过。
 router.put('/uploads/:id', deviceOnly, (req, res) => {
   try {
-    const offset = Number(req.query.offset);
-    if (!Number.isFinite(offset) || offset < 0) {
+    // 只收纯十进制非负整数：Number('')=0、Number('0x10')=16、Number('1e2')=100、Number(['1'])=1 ——
+    // 隐式转换会把「没写 offset」「写成别的进制 / 科学计数」当成合法偏移。空串和数组直接 400。
+    const rawOffset = req.query.offset;
+    const offsetOk = typeof rawOffset === 'string' && /^\d+$/.test(rawOffset) && Number.isSafeInteger(Number(rawOffset));
+    if (!offsetOk) {
       return res.status(400).json({ code: 1001, data: null, message: 'offset 必须是非负整数（放在查询串里）' });
     }
+    const offset = Number(rawOffset);
     // express.raw 只对 application/octet-stream 生效；不是 Buffer 说明客户端没按约定发
     const buf = Buffer.isBuffer(req.body) ? req.body : null;
     if (!buf) {

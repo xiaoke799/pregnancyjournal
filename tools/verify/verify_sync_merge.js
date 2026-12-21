@@ -960,6 +960,56 @@ async function waitUp(base) {
     const hugeChunk = await devChunk(port, init5.body.data.upload_id, 0, Buffer.alloc(9 * 1024 * 1024, 1), token);
     ok('分块：单块超过 8MB 拒绝', hugeChunk.status === 413, hugeChunk.status);
 
+    // ---------- 分块入参契约：size 只收 JSON 正整数、offset 只收十进制非负整数（P3-40） ----------
+    // 旧实现用 `Number(size)` 隐式转换：true→1、[5]→5、"100"→100 都能建出会话；1.5 更糟 ——
+    // append 只能按整字节加、complete 要求 got === meta.size，这个会话永远凑不齐，只能等 24h TTL。
+    const countSess = () => { try { return fs.readdirSync(path.join(DATA_DIR, '.upload-sessions')).length; } catch (e) { return 0; } };
+    const sessBefore = countSess();
+    const BAD_SIZES = [
+      ['true（布尔）', true],
+      ['[5]（数组）', [5]],
+      ['"100"（数字字符串）', '100'],
+      ['1.5（小数）', 1.5],
+    ];
+    for (const [label, bad] of BAD_SIZES) {
+      const r = await dev(port, 'POST', '/uploads', {
+        filename: 'x.png', mime: 'image/png', size: bad, sha256: 'f'.repeat(64),
+      }, token);
+      ok(`分块：size=${label} 被 400 拒（必须是 JSON 正整数）`,
+        r.status === 400 && r.body && r.body.code === 1001 && /正整数/.test(String(r.body.message || '')),
+        { status: r.status, body: r.body });
+    }
+    ok('分块：被拒的 init 不在 .upload-sessions 里留会话目录', countSess() === sessBefore,
+      { before: sessBefore, after: countSess() });
+
+    // 最小合法值 size=1 仍收；随后用 1 字节会话验 offset 的字面量口径
+    const ONE_BYTE = Buffer.from([7]);
+    const initOne = await dev(port, 'POST', '/uploads', {
+      filename: 'one.bin', mime: 'application/octet-stream', size: 1, sha256: sha256Hex(ONE_BYTE),
+    }, token);
+    const oneId = initOne.body && initOne.body.data && initOne.body.data.upload_id;
+    ok('分块：size=1（最小正整数）照常建会话', !!oneId, initOne.body);
+    if (oneId) {
+      const offEmpty = await devChunk(port, oneId, '', ONE_BYTE, token);
+      ok('分块：offset 空串（?offset=）→ 400，不当成 0 收下', offEmpty.status === 400,
+        { status: offEmpty.status, body: offEmpty.body });
+      const offHex = await devChunk(port, oneId, '0x0', ONE_BYTE, token);
+      ok('分块：offset 十六进制（?offset=0x0）→ 400', offHex.status === 400,
+        { status: offHex.status, body: offHex.body });
+      const offFloat = await devChunk(port, oneId, '0.0', ONE_BYTE, token);
+      ok('分块：offset 小数写法（?offset=0.0）→ 400', offFloat.status === 400,
+        { status: offFloat.status, body: offFloat.body });
+      const offOk = await devChunk(port, oneId, 0, ONE_BYTE, token);
+      ok('分块：纯十进制 offset=0 正常收下（对照）', offOk.body && offOk.body.code === 0 && offOk.body.data.offset === 1,
+        offOk.body);
+      const oneDone = await dev(port, 'POST', `/uploads/${oneId}/complete`, {}, token);
+      ok('分块：1 字节会话 complete 通过（size=1 真能收完）',
+        oneDone.body && oneDone.body.code === 0 && oneDone.body.data.ready === true, oneDone.body);
+      await dev(port, 'DELETE', `/uploads/${oneId}`, null, token);
+      ok('分块：1 字节会话删除后 .upload-sessions 计数回到初值', countSess() === sessBefore,
+        { before: sessBefore, after: countSess() });
+    }
+
     // 目标口子上限：init 在传字节之前就按真实闸门拒掉（fail-fast，别把注定被收尾驳回的大块白传）
     const MB = 1024 * 1024;
     const diaryBig = await dev(port, 'POST', '/uploads', {

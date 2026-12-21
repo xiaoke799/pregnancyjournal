@@ -379,6 +379,13 @@
   S4 新增 cs_004 哨兵，R 新增 5 条反例 + 2 条点名断言（66 → 74 项）。红检：换回修前 `checkup_schedule.json` 跑同套 → 72 通过 / 2 失败 exit 1（audit 点名 cs_004 血常规 / 尿常规标成推荐或缺失、缺备查项「经阴道超声测量宫颈长度」；
   S4 哨兵红），还原核 sha256 `80338F0C…` 一致（CRLF 279 行 / LF-only 0）后复跑 74/0。Break Check：禁用该判据分支 → 67 通过 / 7 失败 exit 1，还原核 sha256 `6FC0BAF5…` 一致。
   相关 7 套（verify_checkup_schedule_data 74 / verify_checkup_identity 25 / verify_checkup_sorting 12 / e2e_checkup_migration 38 / probe_push_schedule_impact / verify_checkup_frontend_patch 12 / verify_fetal_dev_data 77）7/7 全绿 238 项 exit 0。
+- **分块上传入参用 `Number()` 隐式转换：`size` 收下 `true` / `[5]` / `"100"` / `1.5`，`offset` 收下空串 `?offset=` 当成 0**（`app/server/node/services/chunked-upload.js`、`app/server/node/routes/uploads.js`）：
+  `create()` 原先 `Number(size)` 后只判有限正数：`Number(true)=1`、`Number([5])=5`、`Number("100")=100` 都能建出会话；`1.5` 小数会话永远凑不齐（append 整字节加、complete 要求 got === size），只能等 24h TTL 清掉。
+  改动：`size` 必须是 JSON 数字且 `Number.isInteger(size) && size > 0`，否则 400「size 必须是正整数（字节）」；`PUT /uploads/:id` 的 `offset` 必须是匹配 `/^\d+$/` 的字符串且 `Number.isSafeInteger`，否则 400「offset 必须是非负整数」。
+  `tools/verify/verify_sync_merge.js` 新增 12 项断言（145 → 157 项）：4 种非法 size 各 400 + code 1001 + 文案含「正整数」、被拒 init 不在 `.upload-sessions` 留目录、`size=1` 最小正整数照常建会话、
+  `?offset=` / `?offset=0x0` / `?offset=0.0` 各 400、纯十进制 offset=0 正常收下（对照）、1 字节会话 complete 通过、删除后 `.upload-sessions` 计数回初值。
+  改前先跑新断言：147 通过 / 10 失败 exit 1（四类非法 size 均 200，会话目录 2→6；`?offset=` 回 200 offset 1）。改后 157/0 exit 0；断点检查：只回退 `routes/uploads.js` → 153 通过 / 4 失败，只回退 `chunked-upload.js` → 151 通过 / 6 失败，还原核 sha256 一致后复跑 157/0。
+  相关 8 套（verify_device_guard 35 / verify_device_sign 79 / verify_admin_gate 111 / t14_access_control 21 / verify_backup_schema_coverage 8 / verify_harness_discipline 71 / verify_inflight_baseline 42 / verify_rule_coverage 8）8/8 全绿 375 项 exit 0；`gate.js --staged` 14/14 套 615 项 exit 0。
 ---
 ## [Unreleased]
 

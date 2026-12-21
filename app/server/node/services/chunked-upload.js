@@ -147,10 +147,13 @@ function _rmDir(dir) {
  */
 function create({ deviceId, filename, mime, size, sha256, target }) {
   if (!deviceId) throw Object.assign(new Error('缺少设备身份'), { status: 403 });
-  const total = Number(size);
-  if (!Number.isFinite(total) || total <= 0) {
+  // 只收 JSON 数字里的正整数。别用 Number(size) 隐式转换：Number(true)=1、Number([5])=5、
+  // Number('100')=100 都会把非法类型放进来；1.5 这种小数更糟 —— append 只能整字节加、
+  // complete 要求 got === meta.size，这个会话永远收不完，客户端对着它反复续传直到 24h TTL。
+  if (typeof size !== 'number' || !Number.isInteger(size) || size <= 0) {
     throw Object.assign(new Error('size 必须是正整数（字节）'), { status: 400 });
   }
+  const total = size;
   const cap = capForTarget(target);
   if (total > cap) {
     throw Object.assign(new Error(`文件过大：该口子最大 ${Math.floor(cap / 1048576)}MB`), { status: 413 });
