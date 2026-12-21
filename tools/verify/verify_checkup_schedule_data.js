@@ -19,7 +19,7 @@
  *      （子集；cs_004「最佳时间22-26周」就是这么被判红的 —— 它与 20-24 有交集但不是子集）；
  *      preparation / items 里写到的「X-Y周」是子项自带的临床窗口（如 GBS 35-37 周），
  *      本条周窗必须落在该窗口内（既不能与它无交集，也不能早于窗口起点开检 / 晚于终点）
- *   S4 关键哨兵：NT 11-13 / 大排畸 20-24 / 高龄产前诊断（cs_003）/ OGTT 24-28 / GBS 35-36（含 35-37 窗口）/ 足月 37 / 过期 42；
+ *   S4 关键哨兵：NT 11-13 / 大排畸 20-24 / 高龄产前诊断（cs_003）/ OGTT 24-28 / GBS 35-36（含 35-37 窗口）/ 足月 37 / 延期 41 / 过期 42；
  *      另核 OGTT 检查期间口径：preparation 必须写「静坐 / 别走动」，不得建议「可少量活动」
  *      （《妊娠期高血糖诊治指南（2022）》：检查期间静坐、禁烟；前端 w24 tip 也写「别走动」）；
  *      另核引产时点口径：38-40 周条目里提到「引产 / 催产」的句子不得把时点写成早于 41 周
@@ -34,10 +34,14 @@
  *      （WS/T 801—2022《妊娠期妇女体重增长推荐值标准》，单胎自然妊娠，孕中晚期每周增重：
  *      低体重 BMI<18.5 为 0.37~0.56kg、正常 18.5≤BMI<24.0 为 0.26~0.48kg、
  *      超重 24.0≤BMI<28.0 为 0.22~0.37kg、肥胖 BMI≥28.0 为 0.15~0.30kg）
+ *      另核妊娠时限术语口径：过期妊娠 = 妊娠达到或超过 42 周（≥294 日）尚未分娩，延期妊娠 = 妊娠已达 41 周
+ *      仍未临产者；41 周及之前条目不得把本阶段称作「过期妊娠」，41 周之前也不得用「延期妊娠」
+ *      （《妇产科学》；《妊娠晚期促子宫颈成熟与引产指南》；《妊娠并发症和合并症终止妊娠时机的专家共识》）
  *   R  反例：把 22-26周 塞回 cs_004、把 cs_009 周窗退回 34-36、把 OGTT 写回「可少量活动」、
  *      把 cs_011 写回「40+1周…催产方案」、把 cs_003 写回「无创DNA-PLUS(≥35岁首选)」/
  *      「高龄孕妇(≥35岁)建议直接选择无创DNA-PLUS或羊水穿刺」、把 cs_006 写回
- *      「每周增重不超过0.5kg为宜」/删掉「单胎」/删掉肥胖档/删掉增重参考整行、删一条、
+ *      「每周增重不超过0.5kg为宜」/删掉「单胎」/删掉肥胖档/删掉增重参考整行、
+ *      把 cs_014 写回「41周(过期妊娠)」/「过期妊娠风险略增」、删一条、
  *      week_range 与 week_start 错位、items 为空、周窗倒序 —— 坏数据都必须判红；
  *      另有「规则表 / 运行器确实挂了本套件」「cs_003 子项改名已登记别名」的接线断言
  */
@@ -180,6 +184,31 @@ function audit(data) {
         }
       }
     }
+    // 妊娠时限术语口径：过期妊娠 = 妊娠达到或超过 42 周（≥294 日）尚未分娩；
+    // 延期妊娠 = 妊娠已达 41 周仍未临产者（《妇产科学》：过期妊娠 ≥42 周；
+    // 《妊娠晚期促子宫颈成熟与引产指南》：引产适应证「延期妊娠（妊娠已达 41 周仍未临产者）或过期妊娠」；
+    // 《妊娠并发症和合并症终止妊娠时机的专家共识》：过期妊娠（≥42 周），建议 41 周~41 周+6 终止妊娠）。
+    // 2026-12-21：cs_014（41 周）week_range 写「41周(过期妊娠)」、preparation 写「过期妊娠风险略增」，
+    // 与 cs_015（42 周，过期妊娠处理）同名重复，把 41 周误称为过期妊娠。
+    {
+      const termLines = [['week_range', wr]];
+      if (typeof e.description === 'string') termLines.push(['description', e.description]);
+      if (Array.isArray(e.preparation)) e.preparation.forEach((t, k) => { if (typeof t === 'string') termLines.push(['preparation[' + k + ']', t]); });
+      for (const pair of termLines) {
+        const where = pair[0];
+        const text = pair[1];
+        if (where === 'week_range' && /过期妊娠/.test(text) && we < 42) {
+          errors.push(tag + ' week_range 写「' + text + '」把 41 周标成过期妊娠（过期妊娠 = 妊娠 ≥42 周尚未分娩；41 周为「延期妊娠」）');
+          continue;
+        }
+        if (where !== 'week_range' && /过期妊娠/.test(text) && we < 42 && !/≥\s*42|42\s*周/.test(text)) {
+          errors.push(tag + ' ' + where + ' 写「过期妊娠」把本条（≤41 周）称作过期妊娠（41 周为「延期妊娠」，≥42 周才是过期妊娠）');
+        }
+        if (/延期妊娠/.test(text) && ws < 41) {
+          errors.push(tag + ' ' + where + ' 写「延期妊娠」但本条周窗起点 ' + ws + ' 周早于 41 周（延期妊娠 = 妊娠已达 41 周仍未临产者）');
+        }
+      }
+    }
     // 高龄产前诊断口径：预产期年龄 ≥35 岁属于产前诊断指征
     // （《产前诊断技术管理办法》/《高龄妇女妊娠前、妊娠期及分娩期管理专家共识（2019）》：
     //  高龄孕妇首选侵入性产前诊断，拒绝或禁忌者知情后可考虑 NIPT 并告知局限性；
@@ -319,6 +348,14 @@ ok('cs_011 / cs_012 / cs_013 引产时点统一为「满 41 周」（cs_011 不�
   && !c13.preparation.some(t => /超过\s*41\s*周/.test(t)),
   [c11, c12, c13].map(x => x ? (x.id + '=' + (x.preparation || []).join('|')) : '缺条目').join(' ; '));
 ok('cs_015 过期妊娠处理：42 周单点', !!c15 && c15.week_start === 42 && c15.week_end === 42, c15 && c15.week_range);
+const c14 = byId('cs_014');
+ok('cs_014 41 周：week_range 标「延期妊娠」，desc/prep 不把 41 周称作「过期妊娠」',
+  !!c14 && c14.week_start === 41 && c14.week_end === 41
+  && /^41周\(延期妊娠\)/.test(c14.week_range || '')
+  && !/过期妊娠/.test(c14.week_range || '')
+  && typeof c14.description === 'string' && /延期妊娠/.test(c14.description) && !/过期妊娠/.test(c14.description)
+  && Array.isArray(c14.preparation) && c14.preparation.every(t => !/过期妊娠/.test(t)),
+  c14 ? (c14.week_range + ' || ' + c14.description + ' || ' + (c14.preparation || []).join(' | ')) : '缺 cs_014');
 const c6 = byId('cs_006');
 ok('cs_006 孕期增重口径：按孕前 BMI 分 4 档（单胎，WS/T 801—2022），不再写「每周增重不超过0.5kg」一把尺子',
   !!c6 && Array.isArray(c6.preparation)
@@ -494,6 +531,46 @@ badCase('cs_006 把增重参考删成只剩「记录近期体重变化」', (d) 
   ok('反例·cs_006 删掉「单胎」⇒ audit 点名「只适用于单胎自然妊娠」',
     audit(copy).some(s => /cs_006 孕中晚期每周增重参考未注明「单胎」/.test(s)),
     '未点名单胎限定');
+}
+badCase('cs_014 周窗标签写回「41周(过期妊娠)」', (d) => {
+  const x = d.find(v => v.id === 'cs_014');
+  if (x) x.week_range = '41周(过期妊娠)';
+});
+badCase('cs_014 preparation 写回「过期妊娠风险略增」', (d) => {
+  const x = d.find(v => v.id === 'cs_014');
+  if (x) x.preparation = x.preparation.map(t => /延期妊娠/.test(t) ? '做好心理准备，过期妊娠风险略增' : t);
+});
+badCase('cs_014 description 自称「过期妊娠」', (d) => {
+  const x = d.find(v => v.id === 'cs_014');
+  if (x) x.description = '已进入过期妊娠阶段，住院评估胎儿状况与宫颈条件，决定催产方式';
+});
+badCase('cs_011（38 周）提前写「延期妊娠」', (d) => {
+  const x = d.find(v => v.id === 'cs_011');
+  if (x) x.description = '继续每周产检，已进入延期妊娠阶段，评估宫颈条件和临产征兆';
+});
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_014');
+  if (x) x.week_range = '41周(过期妊娠)';
+  ok('反例·cs_014 写回「41周(过期妊娠)」⇒ audit 点名「把 41 周标成过期妊娠」',
+    audit(copy).some(s => /cs_014 week_range 写「41周\(过期妊娠\)」把 41 周标成过期妊娠/.test(s)),
+    '未点名 cs_014 week_range 过期妊娠');
+}
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_014');
+  if (x) x.preparation = x.preparation.map(t => /延期妊娠/.test(t) ? '做好心理准备，过期妊娠风险略增' : t);
+  ok('反例·cs_014 preparation 写回「过期妊娠风险略增」⇒ audit 点名「把本条（≤41 周）称作过期妊娠」',
+    audit(copy).some(s => /cs_014 preparation\[\d+\] 写「过期妊娠」把本条（≤41 周）称作过期妊娠/.test(s)),
+    '未点名 cs_014 preparation 过期妊娠');
+}
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_011');
+  if (x) x.description = '继续每周产检，已进入延期妊娠阶段，评估宫颈条件和临产征兆';
+  ok('反例·cs_011 提前写「延期妊娠」⇒ audit 点名「周窗起点 38 周早于 41 周」',
+    audit(copy).some(s => /cs_011 description 写「延期妊娠」但本条周窗起点 38 周早于 41 周/.test(s)),
+    '未点名 cs_011 延期妊娠起点');
 }
 badCase('删掉 cs_010', (d) => {
   const i = d.findIndex(v => v.id === 'cs_010');
