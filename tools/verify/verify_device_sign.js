@@ -16,7 +16,10 @@
  *   · 签名串逐字复刻协议（ts\nnonce\nMETHOD\npathWithQuery\nbodyDigest，method 大写、保留
  *     originalUrl 的查询串、缺 originalUrl 退回 url）；
  *   · `.sign-nonce` 落盘格式、重启重载后仍拒旧 nonce、坏行 / 过期行跳过；
- *   · `_pruneNonces` 的 512 条常规清理与 5000 条超额淘汰最旧 1/4；
+ *   · `_pruneNonces` 的 512 条常规清理与 5000 条超额腾位（先清过期、再腾到 3/4 水位）；
+ *     被腾出内存的**未过期** nonce 仍在 `.sign-nonce` 里：内存未命中时回查磁盘挡下重放，
+ *     整理也不会顺手删掉它们（P3-32：原实现只删内存、整理从内存重建文件 ⇒ 被腾的未过期
+ *     nonce 盘上也消失，抓包者可在 ±300 秒窗口内重放成功）；
  *   · **文件行数超过 COMPACT_AT 触发原子整理**（去过期 + 去重）—— 2026-12-21 发现原实现的
  *     阈值判的是 `_nonces.size > COMPACT_AT`，而内存表被 NONCE_MAX=5000 封顶永远到不了 20000，
  *     整理分支不可达、`.sign-nonce` 只追加不收缩（P3-30）。本段先设 19999 行（2 条重复有效行 +
@@ -127,9 +130,9 @@ try {
 
   // ---- A. 常量与导出 ----
   console.log('\nA. 常量与导出');
-  ok('TS_SKEW_SEC=300 / NONCE_TTL_MS=10 分钟',
-    sgn.TS_SKEW_SEC === SKEW && sgn.NONCE_TTL_MS === TTL,
-    { TS_SKEW_SEC: sgn.TS_SKEW_SEC, NONCE_TTL_MS: sgn.NONCE_TTL_MS });
+  ok('TS_SKEW_SEC=300 / NONCE_TTL_MS=10 分钟 / NONCE_MAX=5000',
+    sgn.TS_SKEW_SEC === SKEW && sgn.NONCE_TTL_MS === TTL && sgn.NONCE_MAX === 5000,
+    { TS_SKEW_SEC: sgn.TS_SKEW_SEC, NONCE_TTL_MS: sgn.NONCE_TTL_MS, NONCE_MAX: sgn.NONCE_MAX });
   ok('导出 verifyRequest / canonicalString / bodyDigest / hmacHex / _claimNonce / _nonces(Map)',
     typeof sgn.verifyRequest === 'function' && typeof sgn.canonicalString === 'function'
     && typeof sgn.bodyDigest === 'function' && typeof sgn.hmacHex === 'function'
@@ -352,8 +355,8 @@ try {
     && fs.readFileSync(NONCE_FILE, 'utf8').includes('restart-fresh-nonce-0001'));
   sgn = sign2;
 
-  // ---- G. 容量：常规清理与超额淘汰 ----
-  console.log('\nG. 内存表容量与淘汰');
+  // ---- G. 容量：过期清理、超额腾位、被腾出的未过期 nonce 仍拒重放（P3-32） ----
+  console.log('\nG. 内存表容量与超额腾位（磁盘回查）');
   fakeNow = T0_MS;
   const beforePrune = sgn._nonces.size;
   for (let i = 0; i < 300; i++) sgn._nonces.set(`expired:old-${i}`, fakeNow - 1);
@@ -366,19 +369,56 @@ try {
     !sgn._nonces.has('expired:old-0') && !sgn._nonces.has('expired:old-299')
     && sgn._nonces.has('keep:keep-nonce-0000') && sgn._nonces.has('keep:keep-nonce-0299'));
 
+  // 超额：内存里塞 5200 条未过期（模拟 10 分钟内有 > NONCE_MAX 个合法签名请求）
   const bulkKey = (i) => 'bulk:bulk-nonce-' + String(i).padStart(4, '0');
   const BULK = 5200;
+  const FLOOR = Math.floor(sgn.NONCE_MAX * 3 / 4);
   for (let i = 0; i < BULK; i++) sgn._nonces.set(bulkKey(i), fakeNow + 60000);
   const totalBeforeCap = sgn._nonces.size;
-  const capDrop = Math.floor(totalBeforeCap / 4);
   const capClaim = sgn._claimNonce('bulk-dev', 'bulk-new-nonce-0001', fakeNow);
-  ok('_pruneNonces 超额（>5000）按插入顺序砍最早 1/4 防止内存刷爆',
-    capClaim === true && sgn._nonces.size === totalBeforeCap - capDrop + 1,
-    { totalBeforeCap, capDrop, actual: sgn._nonces.size, expect: totalBeforeCap - capDrop + 1 });
-  ok('超额淘汰最旧条目、保留最新条目与新 nonce',
+  ok('_pruneNonces 超额（>5000）：先清过期再按插入顺序腾到 3/4 水位（3750），内存仍有界',
+    capClaim === true && sgn._nonces.size === FLOOR + 1,
+    { totalBeforeCap, expect: FLOOR + 1, actual: sgn._nonces.size });
+  ok('超额腾掉最早的条目、保留最新条目与新 nonce',
     !sgn._nonces.has(bulkKey(0)) && !sgn._nonces.has(bulkKey(1))
     && sgn._nonces.has(bulkKey(BULK - 1)) && sgn._nonces.has('bulk-dev:bulk-new-nonce-0001'),
     { first: sgn._nonces.has(bulkKey(0)), last: sgn._nonces.has(bulkKey(BULK - 1)) });
+
+  // 被腾出的「未过期」nonce 不能当新 nonce 放行：真实落盘后再触发腾位 + 整理
+  fakeNow = T0_MS;
+  const CAP_LIVE = 19990; // + 10 条过期行 = 20000 行（恰好 == COMPACT_AT）
+  const capLines = [];
+  for (let i = 0; i < CAP_LIVE; i++) capLines.push(`cap-ev\tlive-nonce-${String(i).padStart(5, '0')}\t${fakeNow + TTL}`);
+  for (let i = 0; i < 10; i++) capLines.push(`cap-ev\tdead-nonce-${String(i).padStart(5, '0')}\t${fakeNow - 1}`);
+  fs.writeFileSync(NONCE_FILE, capLines.join('\n') + '\n');
+  delete require.cache[signPath];
+  sgn = require(signPath);
+  const devCap = { id: 'cap-ev', sign_key: 'sk_test_key_capcapcapcapcapcap' };
+  const capFresh = claim(sgn, devCap, mkReq({}), T0_SEC, 'fresh-after-cap-nonce-0001');
+  ok('载入 19990 条未过期记录后首次占用：内存腾到 3750 水位（+1 新 nonce）且有界',
+    capFresh.r.ok === true && sgn._nonces.size === FLOOR + 1,
+    { r: capFresh.r, size: sgn._nonces.size, expect: FLOOR + 1 });
+  // 此刻磁盘被追加到 20001 行 > COMPACT_AT 已触发整理：被腾出的未过期条目必须仍在文件里
+  const capFileLines = fs.readFileSync(NONCE_FILE, 'utf8').split('\n').filter(Boolean);
+  ok('腾位后追加触发整理：被内存腾出的未过期 nonce 仍保留在 .sign-nonce（不随整理消失）',
+    capFileLines.length === CAP_LIVE + 1
+    && capFileLines.includes(`cap-ev\tlive-nonce-00000\t${fakeNow + TTL}`)
+    && !capFileLines.some((l) => l.includes('dead-nonce-')),
+    { lines: capFileLines.length, expect: CAP_LIVE + 1, has0: capFileLines.some((l) => l.startsWith('cap-ev\tlive-nonce-00000\t')) });
+  ok('被腾出内存的未过期 nonce（live-nonce-00000）确实不在内存表里（前提成立）',
+    !sgn._nonces.has('cap-ev:live-nonce-00000'));
+  const evictedReplay = claim(sgn, devCap, mkReq({}), T0_SEC, 'live-nonce-00000');
+  ok('被腾出内存的未过期 nonce 重放仍被拒（内存未命中 → 回查磁盘挡下，文案「已经处理过」）',
+    evictedReplay.r.ok === false && /已经处理过/.test(evictedReplay.r.message || '')
+    && !sgn._nonces.has('cap-ev:live-nonce-00000'),
+    evictedReplay.r);
+  const capFresh2 = claim(sgn, devCap, mkReq({}), T0_SEC, 'fresh-after-cap-nonce-0002');
+  ok('回查磁盘只挡用过的 nonce：全新的 nonce 照常放行（不误伤）', capFresh2.r.ok === true, capFresh2.r);
+  fakeNow = T0_MS + TTL;
+  const evictedExpiredSec = Math.floor(fakeNow / 1000);
+  const evictedExpired = claim(sgn, devCap, mkReq({}), evictedExpiredSec, 'live-nonce-00000');
+  ok('满 10 分钟过期后同一 nonce 可重新占用（磁盘回查只认未过期行）',
+    evictedExpired.r.ok === true, evictedExpired.r);
 
   // ---- H. .sign-nonce 整理：按文件行数触发（P3-30） ----
   console.log('\nH. .sign-nonce 文件整理（COMPACT_AT 按文件行数触发）');

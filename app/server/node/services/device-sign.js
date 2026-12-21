@@ -41,26 +41,50 @@ const log = require('../logger');
 
 const TS_SKEW_SEC = 300;
 const NONCE_TTL_MS = 10 * 60 * 1000;
-const NONCE_MAX = 5000; // 超出就按插入顺序清旧的，防止被刷爆内存
+const NONCE_MAX = 5000; // 内存表水位：超过先清过期，仍超额才按插入顺序腾位（被腾的条目仍在盘上，靠回查磁盘继续挡重放）
+const NONCE_FLOOR = Math.floor(NONCE_MAX * 3 / 4); // 超额腾位后停在这个水位，留出追加余量
 
 /** nonce 去重表：key = `${deviceId}:${nonce}` → 过期时间戳（内存第一层，热路径） */
 const _nonces = new Map();
+// 是否曾经把「未过期」的 nonce 从内存腾出去过。为 true 时，内存未命中必须回查 .sign-nonce：
+// 被腾出的条目还在磁盘里，不查就会把它们当新 nonce 放行（重放窗口回归）。
+// 整理成功后盘上不再有「只在盘上、不在内存」的未过期条目时，_compactStore 会把它复位回 false。
+let _evictedLive = false;
 
 function _pruneNonces(now) {
-  if (_nonces.size <= NONCE_MAX) {
-    // 常规清理：只删真正过期的
-    if (_nonces.size < 512) return;
-    for (const [k, exp] of _nonces) {
-      if (exp <= now) _nonces.delete(k);
-    }
-    return;
+  if (_nonces.size < 512) return;
+  // 先清真正过期的（常规清理；超额时也能腾出位置）
+  for (const [k, exp] of _nonces) {
+    if (exp <= now) _nonces.delete(k);
   }
-  // 超额（有人在刷）：按插入顺序砍掉最早的 1/4
-  let drop = Math.floor(_nonces.size / 4);
+  if (_nonces.size <= NONCE_MAX) return;
+  // 清完过期仍超额（10 分钟内有 > NONCE_MAX 个未过期的合法签名请求）：按插入顺序腾掉最早的，
+  // 直到 3/4 水位。⚠️ 腾掉 ≠ 作废：它们还在 .sign-nonce 里，内存未命中时由 _claimNonce 回查磁盘。
+  // 原实现只删内存、且整理时从内存重建文件 ⇒ 被腾的未过期 nonce 在盘上也一起消失，
+  // 抓包者可在 ±300 秒时间窗内把这条请求重放成功（P3-32）。
+  let drop = _nonces.size - NONCE_FLOOR;
   for (const k of _nonces.keys()) {
     _nonces.delete(k);
     if (--drop <= 0) break;
   }
+  _evictedLive = true;
+}
+
+/** 内存未命中时回查磁盘：.sign-nonce 里是否已有同一 (deviceId, nonce) 的未过期行 */
+function _hasLiveOnDisk(deviceId, nonce, now) {
+  let text = '';
+  try {
+    text = fs.readFileSync(NONCE_FILE, 'utf8');
+  } catch (e) {
+    return false;
+  }
+  const prefix = `${deviceId}\t${nonce}\t`;
+  for (const line of text.split('\n')) {
+    if (!line.startsWith(prefix)) continue;
+    const e = Number(line.slice(prefix.length));
+    if (Number.isFinite(e) && e > now) return true;
+  }
+  return false;
 }
 
 /**
@@ -80,11 +104,13 @@ function _pruneNonces(now) {
  *
  * 文件：`<DATA_DIR>/.sign-nonce`，每行 `device_id \t nonce \t 到期毫秒`。
  * 启动时读回未过期的行；文件行数（含过期行与重复追加）超过 COMPACT_AT 就原子重写一遍（去过期 + 去重）。
+ * 内存超额时被腾出的未过期条目只留在盘上：整理时以磁盘内容为底合并（不会顺手删掉它们），
+ * 内存未命中时回查磁盘挡住重放。
  */
 const NONCE_FILE = path.join(config.DATA_DIR, '.sign-nonce');
 const COMPACT_AT = 20000;
 // .sign-nonce 当前行数估计：load 时数非空行、每次成功追加 +1、重写成功后归为实际写入行数。
-// ⚠️ 不能拿 `_nonces.size` 当整理阈值：内存表被 NONCE_MAX=5000 封顶（超了砍最早 1/4），
+// ⚠️ 不能拿 `_nonces.size` 当整理阈值：内存表被 NONCE_MAX=5000 封顶（超了腾到 3/4 水位），
 //    永远到不了 20000 ⇒ 整理分支不可达、文件只追加不收缩（P3-30）。
 let _diskLines = 0;
 let _storeLoaded = false;
@@ -109,11 +135,29 @@ function _loadStore() {
   }
 }
 
-/** 原子重写：只留未过期的行（同时去掉重复写过的同一 nonce） */
+/** 原子重写：保留所有未过期记录（内存表 + 已被内存腾出但仍在盘上的），去过期 + 去重 */
 function _compactStore(now) {
-  const lines = [];
   for (const [k, exp] of _nonces) {
-    if (exp <= now) { _nonces.delete(k); continue; }
+    if (exp <= now) _nonces.delete(k);
+  }
+  const merged = new Map();
+  // 以磁盘内容为底：内存超额腾出的未过期条目只活在盘上，不能让整理顺手把它们删了
+  try {
+    const text = fs.readFileSync(NONCE_FILE, 'utf8');
+    for (const line of text.split('\n')) {
+      const [dev, nonce, exp] = line.split('\t');
+      if (!dev || !nonce) continue;
+      const e = Number(exp);
+      if (Number.isFinite(e) && e > now) merged.set(`${dev}:${nonce}`, e);
+    }
+  } catch (e) { /* 文件读不到：只靠内存表 */ }
+  for (const [k, exp] of _nonces) {
+    if (exp > now) merged.set(k, exp);
+  }
+  let diskOnly = 0;
+  for (const k of merged.keys()) if (!_nonces.has(k)) diskOnly += 1;
+  const lines = [];
+  for (const [k, exp] of merged) {
     const idx = k.indexOf(':');
     lines.push(`${k.slice(0, idx)}\t${k.slice(idx + 1)}\t${exp}`);
   }
@@ -122,6 +166,7 @@ function _compactStore(now) {
     fs.writeFileSync(tmp, lines.join('\n') + (lines.length ? '\n' : ''), { mode: 0o600 });
     fs.renameSync(tmp, NONCE_FILE);
     _diskLines = lines.length;
+    _evictedLive = diskOnly > 0;
   } catch (e) {
     log.warn('设备', `nonce 记录整理失败（继续用内存 + 追加）: ${e.message}`);
   }
@@ -134,6 +179,8 @@ function _claimNonce(deviceId, nonce, now) {
   _pruneNonces(now);
   const hit = _nonces.get(nk);
   if (hit && hit > now) return false;
+  // 内存未命中不代表没见过：内存超额腾出过的条目仍在磁盘上，回查挡住重放
+  if (_evictedLive && _hasLiveOnDisk(deviceId, nonce, now)) return false;
   try {
     fs.appendFileSync(NONCE_FILE, `${deviceId}\t${nonce}\t${exp}\n`, { mode: 0o600 });
     _diskLines += 1;
@@ -241,6 +288,7 @@ module.exports = {
   hmacHex,
   TS_SKEW_SEC,
   NONCE_TTL_MS,
+  NONCE_MAX,
   _nonces, // 仅测试用：清表
   _claimNonce, // 仅测试用：直接验"重启后仍拒绝同一个 nonce"
 };
