@@ -12,13 +12,19 @@
  *   · 一条设备一条记录，可单独撤销；撤销后**下一次请求**就失效（每个请求都查库，不做本地缓存）。
  *
  * 【配对码】
- *   · 用户在网页端点「添加设备」，服务端生成 6 位数字码，5 分钟有效、一次性、最多试 5 次；
+ *   · 用户在网页端点「添加设备」，服务端生成 6 位数字码，5 分钟有效、一次性（校验通过即作废，
+ *     同一码不能配第二台）；
  *   · App 拿码换 token，token 只回这一次（服务端不留明文，丢了只能重新配对）；
  *   · 配对码只存在内存里：重启即全部失效，不会因为忘了撤销而长期留一个可用入口。
  *
- * ⚠️ 6 位码只有 100 万种，真正的防线是「5 分钟 + 一次性 + 每 IP 限流」这三条同时生效。
- *    不要为了"方便"把有效期拉长到 30 分钟、也不要放开试错次数 —— 那等于把 100 万种
- *    变成可以离线穷举的空间。
+ * ⚠️ 6 位码只有 100 万种，真正的防线是「5 分钟 + 一次性 + 每 IP 限流 + 来源失败封禁」同时生效：
+ *    · routes/devices.js 的 pairRateLimit：每 IP 10 次 / 10 分钟（含成功）；
+ *    · services/device-guard.js：同一来源认证失败 8 次封 15 分钟（错码也计入，封禁期内 429）。
+ *    错码不计到「某一个码」头上 —— 6 位码互相独立，猜 000000 猜错 5 次对 123456 毫无影响，
+ *    所以这里**没有**「每码试错次数」这种东西（以前那个 PAIR_MAX_TRIES / rec.tries 永远走不到：
+ *    错码在 `!rec` 就返回了，对码第一次就被 delete；2026-12-21 已删，别再当防线加回来）。
+ *    不要为了"方便"把有效期拉长到 30 分钟、也不要放开每 IP 限额与封禁阈值 —— 那等于把 100 万种
+ *    变成可以穷举的空间。
  */
 
 const crypto = require('crypto');
@@ -27,7 +33,6 @@ const log = require('../logger');
 
 const TOKEN_PREFIX = 'pj_';
 const PAIR_TTL_MS = 5 * 60 * 1000;
-const PAIR_MAX_TRIES = 5;
 const PAIR_MAX_ACTIVE = 3; // 同时最多 3 个待用配对码，防止被刷爆内存
 
 /** token → 库里存的摘要。口径与 services/restore-code.js 一致（不加盐：token 本身 192 bit 随机）。 */
@@ -49,7 +54,7 @@ function newSignKey() {
 }
 
 // ============ 配对码（内存） ============
-const _codes = new Map(); // code -> { expiresAt, tries, createdBy }
+const _codes = new Map(); // code -> { expiresAt, createdAt, createdBy }
 
 function _pruneCodes() {
   const now = Date.now();
@@ -75,14 +80,18 @@ function issuePairCode(createdBy) {
   }
   // randomInt 的上界是开区间；取 0..999999 再补零，保证永远 6 位
   const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
-  _codes.set(code, { expiresAt: Date.now() + PAIR_TTL_MS, createdAt: Date.now(), tries: 0, createdBy: createdBy || '' });
+  const now = Date.now();
+  _codes.set(code, { expiresAt: now + PAIR_TTL_MS, createdAt: now, createdBy: createdBy || '' });
   log.info('设备', '已生成配对码（5 分钟内有效，一次性）', { by: createdBy || '' });
   return { code, expiresIn: Math.floor(PAIR_TTL_MS / 1000) };
 }
 
 /**
  * 校验并作废一个配对码。
- * @returns {{ ok: boolean, reason?: 'not_found'|'expired'|'too_many' }}
+ * 只有 ok / not_found 两态：错码、过期、已被用掉对外统一 not_found（不透露码是否存在）。
+ * 反复猜码的防线不在这里（单个码没有独立的试错计数，理由见文件头），
+ * 而在 routes/devices.js 的 pairRateLimit 与 services/device-guard.js。
+ * @returns {{ ok: boolean, reason?: 'not_found' }}
  */
 function consumePairCode(code) {
   _pruneCodes();
@@ -90,12 +99,6 @@ function consumePairCode(code) {
   const rec = _codes.get(key);
   // 不存在 / 已过期 / 已被用掉，对外**统一一个原因**：不告诉攻击者"这个码存在但过期了"
   if (!rec) return { ok: false, reason: 'not_found' };
-  rec.tries += 1;
-  if (rec.tries > PAIR_MAX_TRIES) {
-    _codes.delete(key);
-    log.warn('设备', '配对码尝试次数超限，已作废');
-    return { ok: false, reason: 'too_many' };
-  }
   _codes.delete(key); // 一次性：校验通过即作废，同一码不能配第二台
   return { ok: true };
 }

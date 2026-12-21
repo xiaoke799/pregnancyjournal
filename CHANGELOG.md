@@ -16,7 +16,8 @@
   独立端口服务自建 App（设备令牌）。该端口只放行 `/api`，没有静态页与 SPA 兜底。
 - **设备令牌**：`device` 表一设备一条，库里只存 `sha256(token)`；撤销后下一次请求即 401
   （每请求查库，不做进程内缓存）。
-- **配对**：网页端 `pair.html` 生成一次性 6 位码（5 分钟、每 IP 限流、单码最多试 5 次），
+- **配对**：网页端 `pair.html` 生成一次性 6 位码（5 分钟有效、一次性、每 IP 限流 10 次/10 分钟；
+  同一来源认证失败 8 次封 15 分钟，配对码错也计入 —— 见 `services/device-guard.js`），
   App 拿码换令牌，令牌只回一次。接口：`GET /api/v1/devices`、`POST /devices/pair-code`、
   `POST /devices/pair`、`DELETE /devices/:id`、`POST /devices/revoke-all`。
 - **开关默认关闭**：状态存 `app_config.device_channel`（`{enabled, consent_at, consent_version, by}`），
@@ -237,6 +238,15 @@
   无缝衔接；`checkup-identity` ±1 周容差仍认 34 周旧完成标记）。`verify_checkup_schedule_data.js`：
   preparation/items 的临床窗口判据从「有交集」收紧为「本条周窗必须落在子项窗口内」，新增 cs_009 哨兵
   与「退回 34-36 周」「终点拖到 38 周」反例（含点名断言）。
+- **配对码「单码最多试 5 次」是从不执行的死分支，已删除并校正口径**（`services/device-auth.js`、
+  `routes/devices.js`）：`consumePairCode()` 里的 `rec.tries += 1; if (rec.tries > PAIR_MAX_TRIES) …`
+  永远走不到 —— 错码在 `!rec` 直接返回 `not_found`，对码第一次校验通过就被 `_codes.delete(key)`
+  ⇒ `rec.tries` 最多只到 1。真实防线一直是「5 分钟 TTL + 一次性 + `pairRateLimit`（每 IP 10 次/10 分钟）
+  + `device-guard`（同一来源认证失败 8 次封 15 分钟，错码也计入）」；文件头 / 路由注释 / 本文件 0.0.39
+  配对条目原先写的「最多试 5 次」与实现不符，现按真实防线改写，并删掉 `PAIR_MAX_TRIES` 与 `rec.tries`。
+  `verify_sync_merge.js` 新增 2 条断言：同一配对码二次使用 → 1002（走「无效或已过期」统一口径）；
+  静态判据（剥注释后）钉死 `device-auth.js` 不再出现单码试错计数、错码分支必须调 `device-guard.fail(req.ip, 'pair-code')`。
+  行为不变（删的是死代码），套件 137 通过 / 0 失败。
 
 ---
 ## [Unreleased]

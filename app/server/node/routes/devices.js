@@ -84,8 +84,9 @@ function guardSameSite(req, res, next) {
   next();
 }
 
-// 配对接口的 IP 限流：6 位码的真正防线是"5 分钟 + 一次性 + 5 次"，这里再兜一层，
-// 防止有人用不同配对码把同一个 IP 的尝试次数刷成天文数字。
+// 配对接口的 IP 限流：6 位码的防线是「5 分钟 + 一次性 + 每 IP 限流 + 来源失败封禁」，
+// 单码没有独立的试错次数（猜错的是别的码，记在某个码头上没有意义）；
+// 这里管住单个 IP：10 分钟内最多 10 次配对请求（含成功），超过一律 429。
 const _pairHits = new Map(); // ip -> { count, resetAt }
 const PAIR_WINDOW_MS = 10 * 60 * 1000;
 const PAIR_WINDOW_MAX = 10;
@@ -156,8 +157,8 @@ router.post('/devices/pair', pairRateLimit, (req, res) => {
     }
     const r = deviceAuth.consumePairCode(code);
     if (!r.ok) {
-      // 配对码错了也计入失败限流：6 位只有 100 万种，靠"每码 5 次"挡不住换着码试，
-      // 要有一条按来源封的口子（见 services/device-guard.js）。
+      // 配对码错了也计入失败限流：6 位只有 100 万种，单码没有试错次数（猜的是别的码），
+      // 换着码试要靠这条按来源封的口子兜住（见 services/device-guard.js：8 次失败封 15 分钟）。
       try { require('../services/device-guard').fail(req.ip, 'pair-code'); } catch (e) { /* ignore */ }
       try { require('../services/device-audit').record('pair_fail', { ip: req.ip, name }); } catch (e) { /* ignore */ }
       // 不区分「不存在」和「已过期」：少给攻击者一个可用来判断码是否有效的信号

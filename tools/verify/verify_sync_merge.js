@@ -521,6 +521,24 @@ async function waitUp(base) {
     const token = paired.body && paired.body.data && paired.body.data.token;
     ok('配对换到设备令牌', !!token && String(token).startsWith('pj_'), paired.body);
 
+    // 一次性是真的：同一个码第二次用必须被拒（走 not_found 的统一口径，不透露「已用过」）
+    const reused = await dev(port, 'POST', '/devices/pair', { code: pairCode, name: '拿旧码再配一台' });
+    ok('配对码用过一次即作废：同一码再配 → 1002',
+      reused.body && reused.body.code === 1002 && /无效或已过期/.test(String(reused.body.message || '')),
+      reused.body);
+
+    // 防回归（静态）：单码没有「试错次数」这种东西 —— 错码在 `!rec` 就返回了，任何 rec.tries 计数分支
+    // 都是永远走不到的死代码；真正的防线是 5 分钟 + 一次性 + pairRateLimit + device-guard（错码也计入）。
+    // 判据只看**去掉注释后的代码**（文件头会解释历史，不能把说明文字当成残留代码）。
+    const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+    const deviceAuthCode = stripComments(fs.readFileSync(path.join(SERVER_DIR, 'services/device-auth.js'), 'utf8'));
+    const devicesRouteCode = stripComments(fs.readFileSync(path.join(SERVER_DIR, 'routes/devices.js'), 'utf8'));
+    const deadTries = /PAIR_MAX_TRIES|\.tries\b/.test(deviceAuthCode);
+    const guardHook = /device-guard'\)\.fail\(req\.ip, 'pair-code'\)/.test(devicesRouteCode);
+    ok('配对码防线口径：无「每码试错次数」死代码，错码计入 device-guard pair-code',
+      !deadTries && guardHook && deviceAuthCode.includes('consumePairCode') && devicesRouteCode.includes('consumePairCode'),
+      { deadTries, guardHook });
+
     signKey = paired.body && paired.body.data && paired.body.data.sign_key;
     ok('配对同时下发签名密钥', !!signKey && String(signKey).startsWith('sk_'), paired.body && paired.body.data && { keys: Object.keys(paired.body.data) });
 
