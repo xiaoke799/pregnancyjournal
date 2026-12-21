@@ -253,6 +253,15 @@
   静坐等候，别走动或剧烈运动（活动会影响血糖读数）」。`verify_checkup_schedule_data.js` 的 `audit()` 新增 OGTT
   检查期间判据（preparation 不得建议「可少量活动 / 可活动 / 适当活动」，必须含「静坐 / 别走动」提示），
   S4 新增 cs_005 哨兵、R 新增两条反例与点名断言（套件 25 通过 / 0 失败）。
+- **设备失败限流 `device-guard` 补直接单测**（`tools/verify/verify_device_guard.js`）：原有 `verify_sync_merge.js`
+  的 HTTP 集成只覆盖主干（8 次失败→429、封禁期内正确令牌也 429、别的来源不受牵连、中途成功清计数、
+  `guard_block` 审计），HTTP 层拨不动时钟 ⇒ 封禁 15 分钟到期自动解封、5 分钟滑动窗口（含恰好满 5 分钟按
+  过期算的边界）、解封后重新从 0 计数、封禁期内重复 fail 不延长封禁 / 不重复计 `blocked_total` / 不刷审计、
+  `succeed` 只清失败计数不清封禁、`MAX_TRACKED=500` 淘汰最久没动静的来源（被淘汰的重新从 0 数）、
+  `stats.recent_blocks` 按剩余时间降序只露 3 条、空 / 缺省来源归并 `unknown` 此前都没断言。新套件用模块自带
+  `_setNow` 假时钟直接测 35 项；`DATA_DIR`/`STORAGE_DIR` 在 require 前指到系统临时目录（`guard_block` 审计
+  写临时目录并读回断言，不碰仓库 `data/`）。注册进 `run_all_suites.js`（133→134 套），并挂到 `rules.js` 的
+  `server-sync` 规则（改 `device-guard.js` 必跑）。
 
 ---
 ## [Unreleased]
