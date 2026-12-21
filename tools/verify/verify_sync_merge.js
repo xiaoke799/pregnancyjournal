@@ -47,7 +47,7 @@ function httpReq(opts, body) {
       res.on('end', () => {
         let json = null;
         try { json = JSON.parse(buf); } catch (e) { /* 非 JSON 原样返回 */ }
-        resolve({ status: res.statusCode, body: json, raw: buf });
+        resolve({ status: res.statusCode, body: json, raw: buf, hdr: res.headers });
       });
     });
     req.on('error', reject);
@@ -1412,6 +1412,37 @@ async function waitUp(base) {
     ok('审计不含令牌明文', !auditRaw.includes(String(token)), null);
     ok('审计不含签名密钥明文', !auditRaw.includes(String(signKey)), null);
     ok('审计不含配对码', !auditRaw.includes(String(pairCode)), null);
+
+    // ---------- 配对接口的 IP 限流（10 分钟最多 10 次，含成功） ----------
+    // 放在最后：会把 127.0.0.1 的配对配额用完。进程重启过 ⇒ 内存里的 _pairHits 是空的；
+    // 每次都签一张新码去配（设计口径是「含成功」），第 11 次必须 429。
+    // 429 的形态要与 device-guard 封禁对齐：HTTP 429 + Retry-After 头 + data.retry_after_s
+    // （协议 §429 客户端必读；安卓 ApiClient.callOnce 取头与 body 的较大者作 retryAfterSec）。
+    if (VICTIM) {
+      let pairThrottled = null;
+      let pairTries = 0;
+      for (let i = 0; i < 12 && !pairThrottled; i++) {
+        const c = await gw(BASE, 'POST', '/api/v1/devices/pair-code', {});
+        const one = c.body && c.body.data && c.body.data.code;
+        const r = await dev(port, 'POST', '/devices/pair', { code: one, name: `限流计数-${i + 1}` });
+        pairTries += 1;
+        if (r.status === 429) pairThrottled = r;
+      }
+      ok('同一来源 10 分钟内配对第 11 次 → HTTP 429', !!pairThrottled && pairTries === 11,
+        { pairTries, status: pairThrottled && pairThrottled.status });
+      const pairRetryHeader = pairThrottled ? Number((pairThrottled.hdr || {})['retry-after']) : 0;
+      const pairRetryBody = pairThrottled && pairThrottled.body && pairThrottled.body.data
+        ? pairThrottled.body.data.retry_after_s : 0;
+      ok('配对 429 带 Retry-After 头与 data.retry_after_s（与 device-guard 429 同形）',
+        pairRetryHeader > 0 && pairRetryHeader <= 600 && pairRetryBody === pairRetryHeader,
+        { retryAfter: pairRetryHeader, retryAfterBody: pairRetryBody, body: pairThrottled && pairThrottled.body });
+      ok('配对 429 文案的分钟数按剩余时间算（不再写死 10 分钟）',
+        !!pairThrottled && !!pairThrottled.body
+          && pairThrottled.body.message === `尝试过于频繁，请 ${Math.ceil(pairRetryHeader / 60)} 分钟后再试`,
+        pairThrottled && pairThrottled.body && pairThrottled.body.message);
+    } else {
+      lines.push('  - 跳过「配对接口 IP 限流 429 形态」：无独立来源 IP 可用，ATTACKER 退化为 127.0.0.1 已封禁（Not run）');
+    }
   } catch (e) {
     fail++;
     lines.push('  ✘ 异常: ' + e.message);

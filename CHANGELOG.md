@@ -424,6 +424,12 @@
   `tools/verify/verify_checkup_schedule_data.js` 的 `audit()` 新增 35-36 周条目备查 / 常规保健口径判据（尿常规 / GBS / 胎位检查必检；NST / 心电图复查必须为推荐；preparation 提胎心监护但无 NST 子项判红；缺皮肤瘙痒提示判红），
   S4 新增 cs_009 哨兵，C 新增 cs_009 改名别名断言，R 新增 8 条反例 + 8 条点名断言 + 1 条真实文件形态断言（103 → 122 项）。红检：换回修前 json 跑同套 → 116 通过 / 6 失败 exit 1，还原核 sha256 `EBE0DC8E…` 一致（CRLF 286 行 / LF-only 0）后复跑 122/0。Break Check：禁用该判据分支 → 105 通过 / 17 失败 exit 1，还原核 sha256 `BE661AF4…` 一致。
   相关 7 套（verify_checkup_schedule_data 122 / verify_checkup_identity 25 / verify_checkup_sorting 12 / e2e_checkup_migration 38 / probe_push_schedule_impact / verify_checkup_frontend_patch 12 / verify_fetal_dev_data 77）7/7 全绿 286 项 exit 0。
+- **配对接口的 IP 限流 429 不带 `Retry-After` 头与 `data.retry_after_s`，文案里的「10 分钟」写死**（`app/server/node/routes/devices.js`、`tools/verify/verify_sync_merge.js`）：
+  `pairRateLimit` 超过「每 IP 10 次 / 10 分钟（含成功）」后原样回 `{"code":429,"data":null,"message":"尝试过于频繁，请 10 分钟后再试"}` —— 与设备端口 `device-guard` 封禁 429 及 `docs/mobile-sync-protocol.md` §429 约定的形状（HTTP 429 + `Retry-After` + `data.retry_after_s`）不一致；
+  安卓 `ApiClient.callOnce` 从这两处取较大者作 `retryAfterSec`，配上对 429 时只能拿到 0；且固定窗口从该 IP 第一次请求算起，剩余时间可能远不到 10 分钟。
+  改动：`pairRateLimit` 按 `rec.resetAt - now` 算 `retryS = Math.max(1, Math.ceil((rec.resetAt - now) / 1000))`，带 `Retry-After` 头与 `data: { retry_after_s: retryS }`，文案改为 `尝试过于频繁，请 ${Math.ceil(retryS / 60)} 分钟后再试`。
+  `verify_sync_merge.js` 179 → 182 项：`httpReq` 返回值补 `hdr: res.headers`；末尾新增 3 项 —— 重启后从 127.0.0.1 签新码配对，第 11 次必须 HTTP 429、`Retry-After` 头与 `data.retry_after_s` 相等且在 1..600、文案分钟数与 `Retry-After` 一致。
+  红检 180 通过 / 2 失败 exit 1（实得 `data:null`、无头）；改后 182/0；Break Check 去掉 `Retry-After` 头 → 180/2，还原核 sha256 `2F10D81B…` 一致后复跑 182/0
 ---
 ## [Unreleased]
 

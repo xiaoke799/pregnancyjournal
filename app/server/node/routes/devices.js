@@ -87,6 +87,9 @@ function guardSameSite(req, res, next) {
 // 配对接口的 IP 限流：6 位码的防线是「5 分钟 + 一次性 + 每 IP 限流 + 来源失败封禁」，
 // 单码没有独立的试错次数（猜错的是别的码，记在某个码头上没有意义）；
 // 这里管住单个 IP：10 分钟内最多 10 次配对请求（含成功），超过一律 429。
+// 429 的形态与设备端口 device-guard 封禁对齐（P3-46）：HTTP 429 + `Retry-After` 头 + `data.retry_after_s`。
+// 两处 429 客户端读的是同一份约定（安卓 `ApiClient.callOnce` 取头与 body 的较大者作 `retryAfterSec`），
+// 这里只回 `data:null` 会让「还要等多久」只剩一句写死的「10 分钟」—— 窗口可能只剩 1 分钟，也可能马上到期。
 const _pairHits = new Map(); // ip -> { count, resetAt }
 const PAIR_WINDOW_MS = 10 * 60 * 1000;
 const PAIR_WINDOW_MAX = 10;
@@ -102,7 +105,13 @@ function pairRateLimit(req, res, next) {
   rec.count += 1;
   if (rec.count > PAIR_WINDOW_MAX) {
     log.warn('设备', `配对请求过于频繁，已拒绝: ${ip}`, { count: rec.count });
-    return res.status(429).json({ code: 429, data: null, message: '尝试过于频繁，请 10 分钟后再试' });
+    const retryS = Math.max(1, Math.ceil((rec.resetAt - now) / 1000));
+    res.set('Retry-After', String(retryS));
+    return res.status(429).json({
+      code: 429,
+      data: { retry_after_s: retryS },
+      message: `尝试过于频繁，请 ${Math.ceil(retryS / 60)} 分钟后再试`,
+    });
   }
   next();
 }
