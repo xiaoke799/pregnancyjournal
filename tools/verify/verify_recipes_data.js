@@ -38,6 +38,12 @@
 //   阶段 / 配料 / 文案 / 餐别 / 注意事项 与主库同名菜逐字段对齐（按主库分类分组重排，id 仍 def_01..def_38），
 //   「兜底 = 主库的镜像」由 G 段守。
 //
+// 2026-12-22（P3-79）：猪肝每周限量口径两套打架 —— food_safety_v3.json 的猪肝 limit 写「每周不超过50g」，
+//   recipe_004 菠菜猪肝汤 contraindications 写「每周不宜超过2次」（按一份 100g 算等于每周 200g，差 4 倍）；
+//   《中国居民膳食指南（2022）》孕期：每周 1~2 次动物血或肝脏、每次 20~50g（50g 猪肝的维生素A 已接近成人
+//   UL 3000μg RAE/天 —— 安陆市政府科普引膳食指南表）。两边统一成同一句「每周 1~2 次、每次 20~50g 即可，不宜多吃」；
+//   本套 auditFacts 锚点 + 反例 43 与 verify_food_safety_data 的 F ⑨ 锚点互为对偶。
+//
 // 本套守九件事：
 //   S 结构：合法 JSON 数组、110 道、id 唯一且格式合法、菜名唯一、分类/阶段/餐别枚举合法、
 //           suitable_weeks 两个整数且 0 ≤ w0 ≤ w1 ≤ 42、配料/描述/营养/health_benefits 非空、nutrition_details.calories 为数字
@@ -49,7 +55,8 @@
 //           未标 nursing 的 0 命中；孕期 0..42 周与修复前的内联过滤逐格一致（修产后不能把孕期改坏）；旧口径反例必红
 //   T 文案自洽：description / nutrition / health_benefits / special_notes / contraindications 不得提到配料表里没有的
 //               孕期慎用食材（薏米/桂圆/木瓜/红糖/油条/山楂/螃蟹…），也不得写「不升糖 / 降血糖 / 防癌」这类承诺
-//   F 事实锚点：上面 6 道菜的修后文案；猪肝两道菜提示维生素A / 通草鲫鱼汤提示咨询医生 / 三文鱼·白切鸡提示全熟 /
+//   F 事实锚点：上面 6 道菜的修后文案；猪肝两道菜提示维生素A（且菠菜猪肝汤的限量口径须与食材安全库一致：每周 1~2 次、
+//               每次 20~50g，不得写「每周不宜超过2次」）/ 通草鲫鱼汤提示咨询医生 / 三文鱼·白切鸡提示全熟 /
 //               四季豆炒熟 / 豆浆煮沸 / 溏心类不做
 //   C 读取端耦合：diet.js 读 recipes.json 并从 services/diet-filter 取 weekToStage + matchesWeekStage（两路由各一处、
 //                 无内联副本）；diet-filter.js 的 _weekToStage 四档边界、nursing 分支在周窗之前 return true；
@@ -299,6 +306,9 @@ function auditFacts(list) {
     '全麦馒头不得写「不升糖」，须提示控制分量');
   // 孕期硬提示锚点
   need('recipe_004', (r) => /维生素A/.test(ci(r)), '菠菜猪肝汤（含猪肝）contraindications 须提示维生素A');
+  // P3-79：猪肝限量口径必须与 food_safety_v3.json 的猪肝 limit 同一句（每周 1~2 次、每次 20~50g；膳食指南 2022 孕期口径）
+  need('recipe_004', (r) => /每周\s*1\s*[~～\-–—]\s*2\s*次/.test(ci(r)) && /20\s*[~～\-–—]\s*50\s*g/.test(ci(r)) && !/每周不宜超过\s*2\s*次/.test(ci(r)),
+    '菠菜猪肝汤（含猪肝）contraindications 限量口径须与食材安全库猪肝条目一致（每周 1~2 次、每次 20~50g），不得再写「每周不宜超过2次」');
   need('recipe_048', (r) => /维生素A/.test(sn(r)), '麻油猪肝（含猪肝）special_notes 须提示维生素A');
   need('recipe_050', (r) => /咨询医生/.test(sn(r)), '通草鲫鱼汤（含通草，中药材）special_notes 须提示咨询医生');
   need('recipe_033', (r) => /全熟/.test(sn(r)), '三文鱼炒饭 special_notes 须提示煎至全熟');
@@ -759,6 +769,11 @@ console.log('=== R. 反例（每种坏数据都必须判红）===');
     ok('反例·兜底删掉一道（37 道）应判红', auditFallback(d, real.data).length > 0, '审计漏报'); }
   // 42. 对照：干净兜底克隆 auditFallback 0 问题（不是恒红）
   { ok('对照·干净兜底克隆 auditFallback 0 问题（不是恒红）', auditFallback(cloneFb(), real.data).length === 0, '误报'); }
+
+  // ===== P3-79 猪肝限量口径（与 verify_food_safety_data 的 F ⑨ 锚点对偶）=====
+  // 43. recipe_004 contraindications 写回「猪肝维生素A含量高，每周不宜超过2次」（修前口径，与食材安全库「每次 20~50g」打架）
+  { const d = clone(); byId(d, 'recipe_004').contraindications = '猪肝维生素A含量高，每周不宜超过2次';
+    ok('反例·菠菜猪肝汤 contraindications 写回「每周不宜超过2次」应判红', auditFacts(d).length > 0, '审计漏报'); }
 })();
 
 console.log('\n==== 结果：' + PASS + ' 通过 / ' + FAIL + ' 失败 ====');

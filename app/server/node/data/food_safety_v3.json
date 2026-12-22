@@ -4871,7 +4871,7 @@
         {
           "name": "猪肝",
           "safety": "limit",
-          "note": "富铁富叶酸但维生素A极高，每周不超过50g",
+          "note": "富铁富叶酸但维生素A极高；每周 1~2 次、每次 20~50g 即可，不宜多吃",
           "safety_by_stage": {
             "preparing": "limit",
             "early": "limit",

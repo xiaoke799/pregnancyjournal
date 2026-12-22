@@ -17,7 +17,7 @@
 //           顶层 safe 不得在孕期三阶段写 unsafe/avoid；顶层 limit 五阶段都得是 limit；
 //           note 明确写某阶段「慎用 / 不宜 / 避免 / 禁食 / 少吃」等强警示时，该阶段不得是 safe（P3-78）；
 //           recipes.json 里不得有菜谱直接用 avoid 食材（与 loadAvoidIngredients 过滤同口径）
-//   F 事实锚点：酒精（含料酒不标 safe）/ 生食（含三文鱼须煮熟）/ 高汞鱼 / 咖啡因 200mg / 巴氏奶与蓝纹奶酪 / 活血类药食同源 / 木瓜山楂桂圆薏米 early=unsafe
+//   F 事实锚点：酒精（含料酒不标 safe）/ 生食（含三文鱼须煮熟）/ 高汞鱼 / 咖啡因 200mg / 巴氏奶与蓝纹奶酪 / 活血类药食同源 / 木瓜山楂桂圆薏米 early=unsafe / 猪肝限量口径（每周 1~2 次、每次 20~50g，P3-79）
 //   C 读取端耦合：diet.js 仍读该文件、avoid 过滤仍按 safety === 'avoid'、映射表 avoid→unsafe 分支、
 //                 /diet/food-safety 与 /search 路由、export.js 内置清单、build.ps1 静态数据清单、FoodSafetyCard 处理 unsafe
 //   R 反例：坏条目 / 坏元数据 / 重名 / 缺阶段 / 非法等级 / 锚点被改 / 计数漂移 / 顶层 safe 写 unsafe —— 每条都必须判红
@@ -222,6 +222,12 @@ function auditFacts(d) {
   //   辣椒叶 note 写「孕晚期应避免辛辣刺激」⇒ late 必须 caution（此前两处 note 与阶段相反，阶段写的是 safe）
   need('马齿苋', (it) => it.safety === 'caution' && (it.safety_by_stage || {}).early === 'caution', 'note 写「孕早期慎用」⇒ early 必须 caution（不得 safe）');
   need('辣椒叶', (it) => (it.safety_by_stage || {}).late === 'caution', 'note 写「孕晚期应避免辛辣刺激」⇒ late 必须 caution（不得 safe）');
+  // ⑨ 猪肝限量口径（P3-79）：维生素A 极高（约 50g 猪肝即接近成人维生素A 可耐受最高摄入量 3000μg RAE/天），
+  //   《中国居民膳食指南（2022）》孕期：每周 1~2 次动物血或肝脏、每次 20~50g ⇒ note 必须与食谱 recipe_004 同口径，
+  //   不得再写「每周不超过50g」这种与「每周 1~2 次、每次 20~50g」打架的旧文案（recipes.json 那边有对偶锚点）
+  need('猪肝', (it) => it.safety === 'limit' && /每周\s*1\s*[~～\-–—]\s*2\s*次/.test(String(it.note || '')) &&
+    /20\s*[~～\-–—]\s*50\s*g/.test(String(it.note || '')) && !/每周不超过\s*50\s*g/.test(String(it.note || '')),
+    '必须 limit 且 note 写「每周 1~2 次、每次 20~50g」限量口径（与 recipes.json 菠菜猪肝汤一致）');
   return errs;
 }
 
@@ -303,6 +309,8 @@ ok('F 事实锚点全部成立', fErrs.length === 0, fErrs.slice(0, 6).join(' | 
     it('三文鱼').safety === 'safe' && /彻底煮熟/.test(String(it('三文鱼').note || '')));
   ok('正向锚点·马齿苋 early caution（note 孕早期慎用）；辣椒叶 late caution（note 孕晚期应避免辛辣刺激）',
     (it('马齿苋').safety_by_stage || {}).early === 'caution' && (it('辣椒叶').safety_by_stage || {}).late === 'caution');
+  ok('正向锚点·猪肝 limit 且 note 写「每周 1~2 次、每次 20~50g」限量口径',
+    it('猪肝').safety === 'limit' && /每周\s*1\s*[~～\-–—]\s*2\s*次/.test(String(it('猪肝').note || '')) && /20\s*[~～\-–—]\s*50\s*g/.test(String(it('猪肝').note || '')));
 })();
 
 // ===== C. 读取端耦合 ====
@@ -423,6 +431,10 @@ console.log('=== R. 反例（每种坏数据都必须判红）===');
   // 21. 辣椒叶 late 改回 safe（note 仍写「孕晚期应避免辛辣刺激」）
   { const d = clone(); item(d, '辣椒叶').safety_by_stage.late = 'safe';
     ok('反例·辣椒叶 late 改回 safe（note 写孕晚期应避免辛辣刺激）应判红', auditConsistency(d).length > 0 && auditFacts(d).length > 0, '审计漏报'); }
+
+  // 22. 猪肝 note 写回「每周不超过50g」（与食谱 recipe_004「每周 1~2 次、每次 20~50g」打架的修前文案）
+  { const d = clone(); item(d, '猪肝').note = '富铁富叶酸但维生素A极高，每周不超过50g';
+    ok('反例·猪肝 note 写回「每周不超过50g」应判红', auditFacts(d).length > 0, '审计漏报'); }
 })();
 
 console.log('\n==== 结果：' + PASS + ' 通过 / ' + FAIL + ' 失败 ====');
