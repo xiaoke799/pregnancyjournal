@@ -2101,11 +2101,10 @@
     "name": "麻油猪肝",
     "category": "荤菜",
     "suitable_weeks": [
-      38,
+      0,
       42
     ],
     "suitable_stage": [
-      "late",
       "nursing"
     ],
     "ingredients": [
@@ -2144,11 +2143,10 @@
     "name": "花生猪脚汤",
     "category": "汤品",
     "suitable_weeks": [
-      38,
+      0,
       42
     ],
     "suitable_stage": [
-      "late",
       "nursing"
     ],
     "ingredients": [
@@ -2187,11 +2185,10 @@
     "name": "通草鲫鱼汤",
     "category": "汤品",
     "suitable_weeks": [
-      38,
+      0,
       42
     ],
     "suitable_stage": [
-      "late",
       "nursing"
     ],
     "ingredients": [
@@ -2230,11 +2227,10 @@
     "name": "黄豆糙米粥",
     "category": "主食",
     "suitable_weeks": [
-      38,
+      0,
       42
     ],
     "suitable_stage": [
-      "late",
       "nursing"
     ],
     "ingredients": [

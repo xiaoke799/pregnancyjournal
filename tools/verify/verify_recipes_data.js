@@ -1,4 +1,4 @@
-// 推荐食谱数据口径（饮食页「孕期食谱」三餐推荐 / GET /diet/recipes / POST /diet/spin）—— 2026-12-22（P3-66 / P3-67）
+// 推荐食谱数据口径（饮食页「孕期食谱」三餐推荐 / GET /diet/recipes / POST /diet/spin）—— 2026-12-22（P3-66 / P3-67 / P3-69）
 //
 // 数据源：app/server/node/data/recipes.json（110 道：recipe_001..recipe_073 + add_* 37 道）。
 // 它驱动三处：
@@ -18,10 +18,22 @@
 //   上限全是 42，两条件一叠加 week≥43 全被周窗剔掉（实测 week=43 → count=0，spin → 1001「没有匹配的食谱」）。
 //   修法：筛选口径抽到 services/diet-filter.js，nursing 阶段不套孕周窗（周窗只到孕 42 周），只按 suitable_stage 取菜。
 //
-// 本套守七件事：
+// 2026-12-22（P3-69）：4 道月子菜（recipe_048 麻油猪肝 / 049 花生猪脚汤 / 050 通草鲫鱼汤 / 051 黄豆糙米粥）
+//   原来 suitable_stage 是 ["late","nursing"] + suitable_weeks [38,42]：孕 38–42 周（stage=late）的
+//   GET /diet/recipes?week=N 与饮食页孕晚期三餐桌都会把它们当「孕晚期食谱」推出来（实测 week=38/40 的 110 道、
+//   week=41/42 的 103 道候选里都有这 4 道；spin?week=40 抽 250 次命中 7 次）—— 可它们自己的文案写的是
+//   「产后第一周的经典补铁菜」「月子里的经典催乳汤」「下奶经典方」「产后主食的稳妥选择」，麻油猪肝还自己写着
+//   「孕期不宜多吃」（猪肝维生素A极高，见 food_safety_v3.json 的 limit）。修法：suitable_stage 只留 ["nursing"]
+//   （产后专用，孕期候选池不再出现）；suitable_weeks 改 [0,42] 占位（周窗只描述孕期 0~42 周，nursing 匹配不套周窗，
+//   写 [38,42] 会被读成「孕 38–42 周可吃」）。产后 week≥43 仍是 95 道、含这 4 道；孕 38–42 各周命中数减 4。
+//
+// 本套守八件事：
 //   S 结构：合法 JSON 数组、110 道、id 唯一且格式合法、菜名唯一、分类/阶段/餐别枚举合法、
 //           suitable_weeks 两个整数且 0 ≤ w0 ≤ w1 ≤ 42、配料/描述/营养/health_benefits 非空、nutrition_details.calories 为数字
-//   W 阶段可达：每道菜在 suitable_weeks 周窗内至少能命中一个列出的阶段（不出现「怎么过滤都推荐不出来」的死条目）
+//   W 阶段可达：每道菜在 suitable_weeks 周窗内至少能命中一个列出的（孕期）阶段（不出现「怎么过滤都推荐不出来」的死条目）；
+//           产后专用菜（只标 nursing）按产后口径（week>42 直接命中、不套周窗）可达，不算死条目
+//   P 产后归属（行为级）：文案只讲产后 / 月子 / 下奶（全篇不提孕期）的菜不得标孕期阶段；自述「孕期不宜」的菜不得标孕期阶段；
+//           产后专用菜 suitable_weeks 用 [0,42] 占位；4 道月子菜 stage 恰为 ["nursing"]、week 38–42 命不中、week 43/50 仍命中
 //   N 产后可达（行为级）：require services/diet-filter.js 真跑 —— weekToStage 边界；nursing 95 道在 week=43/50 全命中、
 //           未标 nursing 的 0 命中；孕期 0..42 周与修复前的内联过滤逐格一致（修产后不能把孕期改坏）；旧口径反例必红
 //   T 文案自洽：description / nutrition / health_benefits / special_notes / contraindications 不得提到配料表里没有的
@@ -138,10 +150,11 @@ function auditStructure(list) {
   return errs;
 }
 
-// W：周窗 × 阶段必须能对上。餐别筛选是「week ∈ suitable_weeks 且 stageOfWeek(week) ∈ suitable_stage」同时成立；
-//    若一道菜在它自己的周窗里一个列出的阶段都命中不了，那它永远推荐不出来（死条目）。
-//    注：nursing 只在 week>42 命中，而 suitable_weeks 上限是 42 —— 带 nursing 的 95 道是「产后也能吃」的标记，
-//    产后可达性（week>42 不套孕周窗）由下面的 N 段用 services/diet-filter.js 真跑守。
+// W：周窗 × 阶段必须能对上。孕期餐别筛选是「week ∈ suitable_weeks 且 stageOfWeek(week) ∈ suitable_stage」同时成立；
+//    若一道菜在它自己的周窗里一个列出的（孕期）阶段都命中不了，那它永远推荐不出来（死条目）。
+//    注：nursing 只在 week>42 命中，而 suitable_weeks 上限是 42 —— 带 nursing 的 95 道里 91 道同时标了孕期阶段
+//    （「孕期也能吃、产后也能吃」），另 4 道是产后专用（只标 nursing，P3-69）；产后匹配不套孕周窗（week>42 直接命中，
+//    见 services/diet-filter.js），所以只标 nursing 的菜按产后口径可达、不算死条目；产后可达由下面的 N 段真跑守。
 function auditReach(list) {
   const errs = [];
   for (const r of list) {
@@ -152,9 +165,8 @@ function auditReach(list) {
     const reach = new Set();
     for (let w = a; w <= b; w++) reach.add(stageOfWeek(w));
     const preg = r.suitable_stage.filter((s) => s !== 'nursing');
-    if (r.suitable_stage.length && preg.length === 0 && !reach.has('nursing')) {
-      errs.push((r.name || r.id) + ' 只标了 nursing，但周窗 ' + JSON.stringify(r.suitable_weeks) + ' 命不中 nursing');
-    } else if (preg.length && !preg.some((s) => reach.has(s))) {
+    if (preg.length === 0) continue; // 产后专用菜：周窗不参与匹配，产后可达由 N 段真跑守
+    if (!preg.some((s) => reach.has(s))) {
       errs.push((r.name || r.id) + ' 周窗 ' + JSON.stringify(r.suitable_weeks) + ' 内命不中任何列出阶段 ' + JSON.stringify(r.suitable_stage));
     }
   }
@@ -192,6 +204,39 @@ function auditNursingReach(list, matcher, week) {
   for (const r of list) {
     for (let wk = 0; wk <= 42; wk++) {
       if (!!matcher(r, wk) !== !!legacyMatches(r, wk)) { errs.push((r.name || r.id) + ' week=' + wk + ' 孕期口径与原过滤不一致'); break; }
+    }
+  }
+  return errs;
+}
+
+// P：产后专用 / 孕期否定文案的阶段归属（P3-69）。三条文案口径：
+//   A 整道菜只讲产后（产后 / 月子 / 下奶 / 催乳 / 通乳 / 哺乳）而不见任何孕期词（孕早 / 孕中 / 孕晚 / 孕期 / 孕妇 / 孕妈 / 怀孕）
+//     ⇒ 它是产后专用菜，suitable_stage 只能含 nursing，不得混进孕期阶段的候选池（否则孕周过滤会把月子菜推给孕妇）；
+//   B 文案自述「孕期不宜 / 孕期慎 / 孕期少吃 / 孕妇不宜…」⇒ 不得标任何孕期阶段（preparing / early / mid / late）——
+//     否则就是把一道自称「孕期不宜多吃」的菜（麻油猪肝：维生素A极高）放进了孕晚期三餐桌；
+//   C 产后专用菜（suitable_stage 只有 nursing）的 suitable_weeks 统一 [0,42] 占位：周窗只描述孕期 0–42 周，
+//     nursing 匹配不套周窗，写 [38,42] 会被读成「孕 38–42 周可吃」。
+const POSTPARTUM_WORDS = /产后|月子|下奶|催乳|通乳|哺乳/;
+const PRENATAL_WORDS = /孕早|孕中|孕晚|孕期|孕妇|孕妈|怀孕/;
+const PREGNANCY_NEGATIVE = /孕期(不宜|慎|少吃|忌|不建议)|孕妇(不宜|慎|忌)/;
+
+function auditPostpartumPlacement(list) {
+  const errs = [];
+  for (const r of list) {
+    if (!r || typeof r !== 'object') continue;
+    const tag = r.name || r.id;
+    const text = textFieldsOf(r).map((x) => x[1]).join(' ');
+    const stages = Array.isArray(r.suitable_stage) ? r.suitable_stage : [];
+    const antenatal = stages.filter((s) => s !== 'nursing');
+    const nursingOnly = stages.length > 0 && antenatal.length === 0;
+    if (POSTPARTUM_WORDS.test(text) && !PRENATAL_WORDS.test(text) && antenatal.length > 0) {
+      errs.push(tag + ' 文案只讲产后（产后 / 月子 / 下奶…）却标了孕期阶段 ' + JSON.stringify(antenatal));
+    }
+    if (PREGNANCY_NEGATIVE.test(text) && antenatal.length > 0) {
+      errs.push(tag + ' 文案写着「孕期不宜」却标了孕期阶段 ' + JSON.stringify(antenatal));
+    }
+    if (nursingOnly && !(Array.isArray(r.suitable_weeks) && r.suitable_weeks[0] === 0 && r.suitable_weeks[1] === 42)) {
+      errs.push(tag + ' 产后专用菜 suitable_weeks 应为 [0,42] 占位，实为 ' + JSON.stringify(r.suitable_weeks));
     }
   }
   return errs;
@@ -298,14 +343,14 @@ ok('S 结构全部合规（110 道 / id 与菜名唯一 / 分类·阶段·餐别
   ok('哨兵：7 个分类（荤菜 20 / 主食 18 / 汤品 20 / 早餐 12 / 素菜 16 / 甜品 12 / 饮品 12）',
     Object.keys(cnt).length === 7 && cnt['荤菜'] === 20 && cnt['主食'] === 18 && cnt['汤品'] === 20 &&
     cnt['早餐'] === 12 && cnt['素菜'] === 16 && cnt['甜品'] === 12 && cnt['饮品'] === 12, JSON.stringify(cnt));
-  ok('哨兵：阶段覆盖（late 110 道全量 / mid 106 / nursing 95 / early 88 / preparing 76）',
-    sc.late === 110 && sc.mid === 106 && sc.nursing === 95 && sc.early === 88 && sc.preparing === 76, JSON.stringify(sc));
+  ok('哨兵：阶段覆盖（late 106 道 = 110 − 4 道产后专用月子菜 / mid 106 / nursing 95 / early 88 / preparing 76）',
+    sc.late === 106 && sc.mid === 106 && sc.nursing === 95 && sc.early === 88 && sc.preparing === 76, JSON.stringify(sc));
 })();
 
 // ===== W. 阶段可达 ====
 console.log('=== W. 阶段可达（周窗 × 阶段能对上）===');
 const wErrs = real.data ? auditReach(real.data) : ['无数据'];
-ok('W 阶段可达（每道菜在自己的 suitable_weeks 周窗内至少命中一个列出的阶段，无死条目）', wErrs.length === 0, wErrs.slice(0, 5).join(' | '));
+ok('W 阶段可达（非产后专用的菜在自己的 suitable_weeks 周窗内至少命中一个列出的孕期阶段，无死条目；只标 nursing 的产后专用菜按产后口径可达）', wErrs.length === 0, wErrs.slice(0, 5).join(' | '));
 ok('stageOfWeek 口径与本文件头注一致（0→preparing / 13→early / 14→mid / 27→mid / 28→late / 42→late / 43→nursing）',
   stageOfWeek(0) === 'preparing' && stageOfWeek(13) === 'early' && stageOfWeek(14) === 'mid' &&
   stageOfWeek(27) === 'mid' && stageOfWeek(28) === 'late' && stageOfWeek(42) === 'late' && stageOfWeek(43) === 'nursing');
@@ -379,8 +424,8 @@ console.log('=== N. 产后阶段可达（行为级：require services/diet-filte
   const n50 = real.data.filter((r) => m(r, 50)).length;
   ok('哨兵：week=43 命中 95 道、week=50 同为 95 道（= suitable_stage 含 nursing 的道数）', n43 === 95 && n50 === 95, 'w43=' + n43 + ' w50=' + n50);
   const n42 = real.data.filter((r) => m(r, 42)).length;
-  ok('哨兵：week=42 仍命中 103 道、week=40 仍 110 道、week=0 仍 76 道（孕期口径与修复前实测一致）',
-    n42 === 103 && real.data.filter((r) => m(r, 40)).length === 110 && real.data.filter((r) => m(r, 0)).length === 76,
+  ok('哨兵：week=42 命中 99 道（103 − 4 道月子菜）、week=40 命中 106 道（110 − 4）、week=0 仍 76 道（P3-69 只动了这 4 道）',
+    n42 === 99 && real.data.filter((r) => m(r, 40)).length === 106 && real.data.filter((r) => m(r, 0)).length === 76,
     'w42=' + n42 + ' w40=' + real.data.filter((r) => m(r, 40)).length + ' w0=' + real.data.filter((r) => m(r, 0)).length);
   const nErrs = auditNursingReach(real.data, m, 43);
   ok('N 产后阶段可达（nursing 95 道 week=43 全命中 / 未标 nursing 0 命中 / week 0..42 与原内联口径逐格一致）',
@@ -390,6 +435,44 @@ console.log('=== N. 产后阶段可达（行为级：require services/diet-filte
   ok('反例·修复前内联口径（nursing 仍被周窗 week≤42 卡掉）喂 N 审计必须判红（95 道命不中）', legacyErrs.length === 95, 'errs=' + legacyErrs.length);
   ok('反例·旧口径 week=43 候选 0 道（与修复前实测 GET /diet/recipes?week=43 → count=0 一致）',
     real.data.filter((r) => legacyMatches(r, 43)).length === 0);
+})();
+
+// ===== P. 产后专用菜归属（月子菜不得标 late、不得出现在孕 38–42 周 late 候选池）—— 行为级：require services/diet-filter.js =====
+console.log('=== P. 产后专用菜归属（月子菜不标孕期阶段 / 孕 38–42 周不出现 / 产后仍可达）===');
+(function () {
+  if (!real.data) return;
+  const pErrs = auditPostpartumPlacement(real.data);
+  ok('P 产后归属（文案只讲产后的菜不标孕期阶段 / 自述「孕期不宜」的菜不标孕期阶段 / 产后专用菜 suitable_weeks 用 [0,42] 占位）',
+    pErrs.length === 0, pErrs.slice(0, 5).join(' | '));
+  const FOUR = ['recipe_048', 'recipe_049', 'recipe_050', 'recipe_051'];
+  const pick = (id) => real.data.find((r) => r.id === id);
+  const bad = FOUR.filter((id) => {
+    const r = pick(id);
+    return !r || JSON.stringify(r.suitable_stage) !== '["nursing"]' || JSON.stringify(r.suitable_weeks) !== '[0,42]';
+  });
+  ok('P 锚点：4 道月子菜（麻油猪肝 / 花生猪脚汤 / 通草鲫鱼汤 / 黄豆糙米粥）suitable_stage 恰为 ["nursing"]、suitable_weeks 为 [0,42] 占位',
+    bad.length === 0, bad.join(', '));
+  let mod = null;
+  try { mod = require(FILTER); } catch (e) { mod = null; }
+  if (!mod) return;
+  const m = mod.matchesWeekStage;
+  const leak = [];
+  for (const w of [38, 39, 40, 41, 42]) for (const id of FOUR) { const r = pick(id); if (r && m(r, w)) leak.push(id + '@week' + w); }
+  ok('P 行为：week=38..42（late，孕晚期）候选里不再有这 4 道月子菜（孕周接口不再把月子菜推给孕妇）', leak.length === 0, leak.join(', '));
+  const hit43 = FOUR.filter((id) => { const r = pick(id); return r && m(r, 43) && m(r, 50); }).length;
+  ok('P 行为：week=43 / week=50（产后 nursing）这 4 道月子菜仍全命中（产后仍可达，P3-67 修复不回退）', hit43 === 4, 'hit=' + hit43);
+  const c38 = real.data.filter((r) => m(r, 38)).length;
+  const c40 = real.data.filter((r) => m(r, 40)).length;
+  const c41 = real.data.filter((r) => m(r, 41)).length;
+  const c42 = real.data.filter((r) => m(r, 42)).length;
+  const c43 = real.data.filter((r) => m(r, 43)).length;
+  ok('P 哨兵：week=38 / 40 命中 106 道、week=41 / 42 命中 99 道、week=43 仍 95 道（与修前实测 110 / 110 / 103 / 103 / 95 只差这 4 道）',
+    c38 === 106 && c40 === 106 && c41 === 99 && c42 === 99 && c43 === 95, 'w38=' + c38 + ' w40=' + c40 + ' w41=' + c41 + ' w42=' + c42 + ' w43=' + c43);
+  // 不误报对照：混合菜（孕期也能吃、产后也能吃）文案里带「产后 / 哺乳 / 催奶 / 月子里」仍可保留孕期阶段
+  const mixed = ['recipe_011', 'recipe_016', 'recipe_053'].map(pick).filter(Boolean);
+  const mixedOk = mixed.length === 3 && mixed.every((r) => Array.isArray(r.suitable_stage) && r.suitable_stage.includes('mid') && r.suitable_stage.includes('late') && r.suitable_stage.includes('nursing'));
+  ok('P 不误报：同时写了孕期阶段与产后的混合菜（recipe_011 鸡汤 / recipe_016 鲫鱼豆腐汤 / recipe_053 山药排骨汤）仍保留 mid+late+nursing 且 P 审计 0 问题',
+    mixedOk && auditPostpartumPlacement(mixed).length === 0, mixed.map((r) => r.id + '=' + JSON.stringify(r.suitable_stage)).join(' '));
 })();
 
 // ===== R. 反例（每条都必须判红）=====
@@ -403,10 +486,10 @@ console.log('=== R. 反例（每种坏数据都必须判红）===');
   } catch (e) { avoidSet = null; }
   const clone = () => JSON.parse(JSON.stringify(real.data));
   const byId = (d, id) => d.find((r) => r.id === id);
-  const anyErr = (d) => auditStructure(d).length + auditReach(d).length + auditText(d).length + auditFacts(d).length + auditAvoid(d, avoidSet).length;
+  const anyErr = (d) => auditStructure(d).length + auditReach(d).length + auditText(d).length + auditFacts(d).length + auditAvoid(d, avoidSet).length + auditPostpartumPlacement(d).length;
 
   // 0. 干净克隆必须全绿（证明审计函数不是恒红/恒绿）
-  ok('R0 干净克隆五项审计合计 0 问题（不是恒红）', anyErr(clone()) === 0);
+  ok('R0 干净克隆六项审计合计 0 问题（不是恒红）', anyErr(clone()) === 0);
 
   // 1. recipe_009 health_benefits 写回「薏米健脾祛湿」
   { const d = clone(); byId(d, 'recipe_009').health_benefits[1] = '薏米健脾祛湿';
@@ -511,6 +594,39 @@ console.log('=== R. 反例（每种坏数据都必须判红）===');
   // 26. 配料里加猪肝但文案不提维生素A（通用规则）
   { const d = clone(); byId(d, 'recipe_002').ingredients.push('猪肝');
     ok('反例·配料加猪肝而文案不提维生素A应判红', auditFacts(d).length > 0, '审计漏报'); }
+
+  // ===== P3-69 产后专用菜归属 =====
+  // 27. 麻油猪肝 stage 写回 ["late","nursing"]（P3-69 修前口径）
+  { const d = clone(); byId(d, 'recipe_048').suitable_stage = ['late', 'nursing'];
+    ok('反例·麻油猪肝 stage 写回 ["late","nursing"] 应判红（自述「孕期不宜」还标 late）', auditPostpartumPlacement(d).length > 0, '审计漏报'); }
+
+  // 28. 花生猪脚汤 stage 写回 ["late","nursing"]
+  { const d = clone(); byId(d, 'recipe_049').suitable_stage = ['late', 'nursing'];
+    ok('反例·花生猪脚汤 stage 写回 ["late","nursing"] 应判红（文案只讲月子 / 催乳）', auditPostpartumPlacement(d).length > 0, '审计漏报'); }
+
+  // 29. 通草鲫鱼汤 stage 写回 ["late","nursing"]
+  { const d = clone(); byId(d, 'recipe_050').suitable_stage = ['late', 'nursing'];
+    ok('反例·通草鲫鱼汤 stage 写回 ["late","nursing"] 应判红（文案只讲下奶 / 通乳）', auditPostpartumPlacement(d).length > 0, '审计漏报'); }
+
+  // 30. 黄豆糙米粥 stage 写回 ["late","nursing"]
+  { const d = clone(); byId(d, 'recipe_051').suitable_stage = ['late', 'nursing'];
+    ok('反例·黄豆糙米粥 stage 写回 ["late","nursing"] 应判红（文案只讲产后主食）', auditPostpartumPlacement(d).length > 0, '审计漏报'); }
+
+  // 31. 普通孕期菜（红烧排骨 mid+late）文案写成「产后第一周…」（整道菜不提孕期）
+  { const d = clone(); byId(d, 'recipe_028').description = '产后第一周的经典补铁菜';
+    ok('反例·普通孕期菜（红烧排骨）文案写成「产后第一周…」却仍标 mid+late 应判红', auditPostpartumPlacement(d).length > 0, '审计漏报'); }
+
+  // 32. 普通孕期菜（红烧排骨）文案自述「孕期不宜多吃」
+  { const d = clone(); byId(d, 'recipe_028').special_notes = '孕期不宜多吃';
+    ok('反例·普通孕期菜（红烧排骨）文案写「孕期不宜多吃」却仍标 mid+late 应判红', auditPostpartumPlacement(d).length > 0, '审计漏报'); }
+
+  // 33. 产后专用菜 suitable_weeks 写回 [38,42]（不再是 [0,42] 占位）
+  { const d = clone(); byId(d, 'recipe_048').suitable_weeks = [38, 42];
+    ok('反例·产后专用菜 suitable_weeks 写回 [38,42] 应判红（应为 [0,42] 占位）', auditPostpartumPlacement(d).length > 0, '审计漏报'); }
+
+  // 34. 对照（不误报）：混合菜 鸡汤（文案「适合孕中晚期和产后恢复」）保留 mid+late+nursing 时 P 审计不报
+  { const d = clone();
+    ok('对照·混合菜 recipe_011 鸡汤（孕中晚期 + 产后）保留 mid+late+nursing 时 P 审计 0 问题', auditPostpartumPlacement([byId(d, 'recipe_011')]).length === 0, '误报'); }
 })();
 
 console.log('\n==== 结果：' + PASS + ' 通过 / ' + FAIL + ' 失败 ====');
