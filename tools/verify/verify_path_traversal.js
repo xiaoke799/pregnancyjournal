@@ -258,6 +258,59 @@ function why(r) {
     check('拒绝: from-nas nas_path 非字符串（回中文文案，不回 TypeError 原文）',
       !!(rType.json && rType.json.code === 1001 && rType.json.message === '字段类型不正确'), why(rType));
 
+    // —— /files/browse 单条坏条目与目录名含 %（P3-58）——
+    // ① 共享目录里残留一条悬挂链接（Windows 用指向不存在目标的 junction 复现，免管理员；Linux 等价于
+    //    坏软链 gone.jpg -> /nonexistent）：修前整页 .map 直接 statSync，一条坏条目就让整个目录
+    //    回 1001 + ENOENT 原文（带服务端绝对路径），「从 NAS 添加报告」整个目录打不开。
+    const goodDir = path.join(AUTH_DIR, 'browse-ok');
+    fs.rmSync(goodDir, { recursive: true, force: true });
+    fs.mkdirSync(goodDir, { recursive: true });
+    fs.copyFileSync(realJpg, path.join(goodDir, 'ok.jpg'));
+    const dangling = path.join(goodDir, 'gone.jpg');
+    let danglingMade = false;
+    try {
+      fs.symlinkSync(path.join(T, 'no-such-target'), dangling, process.platform === 'win32' ? 'junction' : 'dir');
+      danglingMade = true;
+    } catch (e) { console.log('  [跳过] 建不了悬挂链接: ' + e.message); }
+    if (danglingMade) {
+      const rDang = await req('GET', '/api/v1/files/browse?path=' + encodeURIComponent(goodDir));
+      const dangNames = (rDang.json && rDang.json.code === 0 && rDang.json.data && Array.isArray(rDang.json.data.entries))
+        ? rDang.json.data.entries.map((it) => it.name) : [];
+      const dangMsg = String((rDang.json && rDang.json.message) || '');
+      const dangLeak = rDang.json && rDang.json.code !== 0 && (dangMsg.includes(T) || /ENOENT/i.test(dangMsg));
+      check('悬挂目录项（坏链 gone.jpg）不拖垮整页：ok.jpg 照常列出、坏项跳过、不回 ENOENT 原文',
+        !!(rDang.json && rDang.json.code === 0 && dangNames.includes('ok.jpg') && !dangNames.includes('gone.jpg')) && !dangLeak,
+        why(rDang));
+      // 指向悬挂链接的 from-nas 仍要拒绝，且不回带路径的原始错误
+      const rDangNas = await req('POST', '/api/v1/checkups/cs_001/reports/from-nas', {
+        nas_path: dangling, checkup_type: 'standard', report_category: 'B超',
+      });
+      const dangNasMsg = String((rDangNas.json && rDangNas.json.message) || '');
+      check('拒绝: from-nas 指向悬挂链接（gone.jpg），且不回 ENOENT/服务端路径',
+        !!(rDangNas.json && rDangNas.json.code === 1001) && !dangNasMsg.includes(T) && !/ENOENT|no such file/i.test(dangNasMsg),
+        why(rDangNas));
+    }
+    // ② 目录名含 %：前端 axios params 只编码一次、Express 已解码一次；路由再 decodeURIComponent
+    //    会把合法 '%' 当转义序列抛 URIError: URI malformed（修前「100%done」目录永远打不开）。
+    const pctDir = path.join(AUTH_DIR, 'pct-100%done');
+    fs.rmSync(pctDir, { recursive: true, force: true });
+    fs.mkdirSync(pctDir, { recursive: true });
+    fs.writeFileSync(path.join(pctDir, 'note.txt'), 'x');
+    const rPct = await req('GET', '/api/v1/files/browse?path=' + encodeURIComponent(pctDir));
+    const pctMsg = String((rPct.json && rPct.json.message) || '');
+    check('目录名含 %（pct-100%done）仍可浏览：不再二次解码报 URI malformed',
+      !!(rPct.json && rPct.json.code === 0 && rPct.json.data && rPct.json.data.path === pctDir.replace(/\\/g, '/'))
+        && !/malformed|URIError/i.test(pctMsg),
+      why(rPct));
+    // ③ 畸形百分号转义：回中文 1001，不回 URIError 原文
+    const rBadEsc = await req('GET', '/api/v1/files/browse?path=%E4%ZZ');
+    check('拒绝: 畸形转义 %E4%ZZ 回中文 1001（不回 URIError 原文）',
+      !!(rBadEsc.json && rBadEsc.json.code === 1001 && rBadEsc.json.message === '路径不在允许范围内'), why(rBadEsc));
+    // ④ 重复 ?path 参数被解成数组：按虚拟根处理，不再抛 TypeError（The "path" argument must be of type string）
+    const rArr = await req('GET', '/api/v1/files/browse?path=' + encodeURIComponent(goodDir) + '&path=/etc');
+    check('重复 ?path（数组）不抛 TypeError：按虚拟根返回',
+      !!(rArr.json && rArr.json.code === 0 && rArr.json.data && rArr.json.data.path === '/'), why(rArr));
+
     console.log('\n########## 3. /export/download-dir（导出产物下载）##########');
     for (const d of [outsideDir, '/etc', T]) {
       const r = await req('GET', '/api/v1/export/download-dir?dir=' + encodeURIComponent(d));

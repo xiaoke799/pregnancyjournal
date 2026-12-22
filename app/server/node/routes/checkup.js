@@ -707,10 +707,16 @@ router.delete('/checkups/reports/:id', async (req, res) => {
   }
 });
 
+// /files/browse 列表里展示的扩展名（图片 + PDF；from-nas 另用 REPORT_EXTS 校验上传口径）
+const NAS_BROWSE_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.heic', '.gif', '.bmp', '.pdf'];
+
 router.get('/files/browse', async (req, res) => {
   try {
-    let reqPath = req.query.path || '/';
-    reqPath = decodeURIComponent(reqPath);
+    // 查询串已由 Express 解码过一次（前端 axios 的 params 也只编码一次），这里不能再 decodeURIComponent：
+    // 二次解码（P3-58）会把目录名里合法的 '%'（如「100%done」）当转义序列抛 URIError: URI malformed，
+    // 也会把字面 '%20' 的目录名解错。重复的 ?path=a&path=b 会被解成数组，直接按虚拟根处理。
+    let reqPath = req.query.path;
+    if (typeof reqPath !== 'string' || reqPath === '') reqPath = '/';
     const normalized = path.normalize(reqPath).replace(/\\/g, '/');
 
     // 根目录：作为虚拟入口，列出所有实际存在的可访问卷，避免“从根开始浏览”被白名单直接拒绝
@@ -730,30 +736,44 @@ router.get('/files/browse', async (req, res) => {
     if (!_isNasPathSafe(normalized)) {
       return res.json({ code: 1001, data: null, message: '路径不在允许范围内' });
     }
-    if (!fs.existsSync(normalized) || !fs.statSync(normalized).isDirectory()) {
+    // stat 失败（不存在 / 无权限 / 悬挂链接）一律按「目录不存在」回，
+    // 不把 Node 原始错误（带服务端绝对路径）回给客户端（P3-58）
+    let dirStat = null;
+    try { dirStat = fs.statSync(normalized); } catch (e) { dirStat = null; }
+    if (!dirStat || !dirStat.isDirectory()) {
       return res.json({ code: 1001, data: null, message: '目录不存在' });
     }
     // 父目录：卷根（如 /vol1）的上一层回到虚拟根 '/'
     const absParent = path.dirname(normalized).replace(/\\/g, '/');
     const parentPath = _isNasPathSafe(absParent) ? absParent : '/';
-    const entries = fs.readdirSync(normalized, { withFileTypes: true })
-      .filter(dirent => !dirent.name.startsWith('.'))
-      .filter(dirent => {
-        if (dirent.isDirectory()) return true;
+    const entries = [];
+    for (const dirent of fs.readdirSync(normalized, { withFileTypes: true })) {
+      if (dirent.name.startsWith('.')) continue;
+      const isDir = dirent.isDirectory();
+      if (!isDir) {
         const ext = path.extname(dirent.name).toLowerCase();
-        const imgExts = ['.jpg', '.jpeg', '.png', '.webp', '.heic', '.gif', '.bmp'];
-        return imgExts.includes(ext) || ext === '.pdf';
-      })
-      .map(dirent => ({
+        if (!NAS_BROWSE_EXTS.includes(ext)) continue;
+      }
+      const entryPath = path.join(normalized, dirent.name);
+      // 逐条 stat 兜底（P3-58）：坏软链 / 悬挂 junction（如共享目录里残留的 gone.jpg → 目标已删）
+      // / 无权限目标都会在这里抛 ENOENT/EACCES。以前整页 .map 直接 statSync，一条坏条目就让
+      // 整个目录回 1001 + Node 原始错误（带服务端绝对路径），「从 NAS 添加报告」整个目录打不开。
+      // 这类条目本来就打不开也导不进（from-nas 会回「NAS源文件不存在」），跳过即可。
+      let st = null;
+      try { st = fs.statSync(entryPath); } catch (e) { continue; }
+      entries.push({
         name: dirent.name,
-        path: path.join(normalized, dirent.name).replace(/\\/g, '/'),
-        type: dirent.isDirectory() ? 'dir' : 'file',
-        size: dirent.isDirectory() ? null : fs.statSync(path.join(normalized, dirent.name)).size,
-        mtime: fs.statSync(path.join(normalized, dirent.name)).mtime.getTime(),
-      }));
+        path: entryPath.replace(/\\/g, '/'),
+        type: isDir ? 'dir' : 'file',
+        size: isDir ? null : st.size,
+        mtime: st.mtime.getTime(),
+      });
+    }
     res.json({ code: 0, data: { path: normalized, parent: normalized === '/' ? null : parentPath, entries }, message: 'success' });
   } catch (e) {
-    res.json({ code: 1001, data: null, message: e.message });
+    // 读目录失败（EACCES/EPERM/IO 等）只进日志：Node 原始错误带服务端绝对路径，不回给客户端（P3-58）
+    logger.warn('checkup', `/files/browse 读取失败 [${e.code || 'ERR'}]: ${e.message}`);
+    res.json({ code: 1001, data: null, message: '目录读取失败' });
   }
 });
 

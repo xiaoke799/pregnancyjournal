@@ -480,6 +480,7 @@
   `checkup_subitem_aliases.json` 的 cs_015 登记 2 条旧名别名（「持续电子胎心监护」→「胎心监护(NST)」、「B超(羊水量与胎盘钙化)」→「B超(胎儿大小/羊水量/胎盘成熟度/胎位)」），读时归一、不改库。
   `tools/verify/verify_checkup_schedule_data.js` 的 `audit()` 新增 42 周（cs_015）过期妊娠判据分支（超声四要素、胎心监护(NST)、胎位检查、宫颈检查(Bishop评分)必检；OCT 须为推荐；description 写「住院…终止妊娠」与「引产」且不得写继续待产 / 期待治疗；preparation 须有住院终止妊娠 / Bishop / 胎动提示，剖宫产句须带产科指征语境），S4 新增 cs_015 哨兵，C 段新增 cs_015 别名断言，R 新增 15 条反例 + 14 条点名断言 + 1 条真实文件形态断言（208 → 239 项）。红检：换回修前 json（sha256 `F3FBE3F0…`）与修前别名表（sha256 `10DDA75D…`）跑同套 → 235 通过 / 4 失败 exit 1，还原核 sha256 `CDAC2AB5…`（CRLF 294 行 / LF-only 0）与 `0906B1A2…`（LF 36 行）一致后复跑 239/0。Break Check：禁用该判据分支 → 210 通过 / 29 失败 exit 1，还原核 sha256 `4A182B32…` 一致。
   相关 7 套（verify_checkup_schedule_data 239 / verify_checkup_identity 25 / verify_checkup_sorting 12 / e2e_checkup_migration 38 / probe_push_schedule_impact / verify_checkup_frontend_patch 12 / verify_fetal_dev_data 77）7/7 全绿 403 项 exit 0。
+- **产检 NAS 目录浏览不再被单条坏条目拖垮 + 目录名含 % 可浏览（P3-58）**：`routes/checkup.js` 的 `GET /files/browse` 逐条 `statSync` 加 try/catch——共享目录里残留的坏软链 / 悬挂 junction（如 `gone.jpg` 指向已删目标）以前会让整页回 1001 + `ENOENT` 原文（带服务端绝对路径），现在只跳过该坏条目、其余图片 / PDF 照常列出；去掉对 `req.query.path` 的二次 `decodeURIComponent`（Express 已解码一次），目录名里合法的 `%`（如 `100%done`）不再抛 `URI malformed`，畸形转义与重复 `?path` 数组也不再把内部错误原文回给客户端；目标目录 stat 失败统一回「目录不存在」、顶层异常只进日志回「目录读取失败」。`verify_path_traversal.js` 46 → 51 项（+5），红检 47/4、Break Check A 49/2、B 50/1。真机验证 not-run。
 ---
 ## [Unreleased]
 
