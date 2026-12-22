@@ -952,8 +952,9 @@
           <label>{{ customTarget.name }}</label>
           <div class="symptom-tag-grid">
             <span
-              v-for="opt in customTarget.options" :key="opt"
+              v-for="opt in customOptionChoices" :key="opt"
               class="symptom-chip" :class="{ selected: customForm.text === opt }"
+              :title="customTarget.options.includes(opt) ? opt : '这个选项已从清单里移除，这条旧记录仍保留原值'"
               @click="customForm.text = opt"
             >{{ opt }}</span>
           </div>
@@ -1460,6 +1461,8 @@ watch([() => selectedDate.value, () => pregnancyStore.currentPregnancy?.id], ([d
 }, { immediate: true })
 
 onMounted(() => window.addEventListener('record-added', fetchRecords))
+// 每次进入记录页强制刷新一次自定义记录项定义（首次加载时与 watch 里的请求合并成同一次）
+onMounted(() => { loadCustomRecordTypes(true) })
 onUnmounted(() => window.removeEventListener('record-added', fetchRecords))
 
 // ====== 事件处理 ======
@@ -1903,6 +1906,18 @@ const customHasSaved = computed(() => {
   if (!customTarget.value) return false
   return customRecordValue(currentRecords.value[0], customTargetId.value) !== undefined
 })
+/**
+ * 选项型的可选值 = 当前选项清单 + 「已记的旧值若已从清单里移除」也保留成一个可选项：
+ * 否则打开旧记录时一个都不高亮，用户改不了也存不回去（校验只认清单里有的值）。
+ */
+const customOptionChoices = computed<string[]>(() => {
+  const t = customTarget.value
+  if (!t) return []
+  const opts = [...t.options]
+  const cur = customForm.value.text
+  if (cur && !opts.includes(cur)) opts.unshift(cur)
+  return opts
+})
 function resetCustomForm() { customForm.value = { date: '', num: null, text: '' } }
 
 function openCustomRecordModal(id: string) {
@@ -1947,7 +1962,7 @@ async function saveCustom() {
     value = Number(n)
     if (!isFinite(value)) { message.warning('请输入有效数值'); return }
   } else if (t.kind === 'option') {
-    if (!customForm.value.text || !t.options.includes(customForm.value.text)) { message.warning('请选择一个选项'); return }
+    if (!customForm.value.text || !customOptionChoices.value.includes(customForm.value.text)) { message.warning('请选择一个选项'); return }
     value = customForm.value.text
   } else {
     const text = String(customForm.value.text || '').trim()

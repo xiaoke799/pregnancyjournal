@@ -1242,8 +1242,128 @@ out.push('【自定义记录条目】');
   check('daily_record.custom_records 进了导出白名单与 CSV 表头',
     /daily_record: \[[^\]]*'intimacy_record','custom_records','created_at'/.test(fs.readFileSync(`${ROOT}/app/server/node/routes/export.js`, 'utf-8'))
     && /\{ key: 'custom_records', label: '自定义记录' \}/.test(fs.readFileSync(`${ROOT}/app/server/node/routes/export.js`, 'utf-8')));
-}
 
+  // ---- 第二轮完善（「全面思考完善」）----
+  const expSrc2 = fs.readFileSync(`${ROOT}/app/server/node/routes/export.js`, 'utf-8');
+  check('CSV 导出把 custom_records 的 JSON 翻成可读「名称：值」（读不到定义退回原文）',
+    /function describeCustomRecords\(raw, typesById\)/.test(expSrc2)
+    && /f\.key === 'custom_records' \? describeCustomRecords\(row\.custom_records, customTypesById\)/.test(expSrc2)
+    && /custom_record_types/.test(expSrc2));
+  check('首页「今日记录」兜底里也报出今天记过的自定义条目（同读 daily_record.custom_records）',
+    has('dash', "from '@/utils/custom-record'") && has('dash', 'loadCustomRecordTypes()')
+    && has('dash', 'for (const t of customRecordTypes.value)')
+    && has('dash', 'if (customRecordValue(r, t.id) !== undefined) items.push(t.name)'));
+  check('管理弹窗：自定义项不许和内置 42 项 / 其它自定义项重名（即时提示，后端也会拦）',
+    has('visDialog', '已经是内置记录项的名字了') && has('visDialog', '已经有同名的自定义记录项')
+    && has('visDialog', 'allCategories.find((c) => c.label === name)'));
+  check('管理弹窗打开时强制刷新定义（别的设备改过 / 恢复备份后不会看到旧清单）',
+    has('visDialog', 'loadCustomRecordTypes(true)'));
+  check('记录页：进入页面强制刷新定义 + 选项型兼容「已从清单移除的旧值」',
+    has('view', "onMounted(() => { loadCustomRecordTypes(true) })")
+    && has('view', 'const customOptionChoices = computed')
+    && has('view', 'v-for="opt in customOptionChoices"')
+    && has('view', '!customOptionChoices.value.includes(customForm.value.text)'));
+
+// ---- 运行时：把 utils/custom-record.ts 打成 CJS，起一个 node 子进程真跑一遍 ----
+  // （parse/value/format 是纯函数；load/create/update/delete 用假 API 验证响应式列表的增删改与错误分支。
+  //   子进程是因为断言里要 await，而本脚本结尾是同步 process.exit，微任务排不到。）
+  let crPack = null, crErr = '';
+  try {
+    const os = require('os');
+    const esbuild = require(path.join(ROOT, 'frontend', 'node_modules', 'esbuild'));
+    const built = esbuild.buildSync({
+      entryPoints: [`${ROOT}/frontend/src/utils/custom-record.ts`],
+      bundle: true, format: 'cjs', platform: 'node', write: false, logLevel: 'silent',
+      external: ['vue', '@/api/custom-record'],
+    });
+    crPack = built.outputFiles[0].text;
+  } catch (e) { crErr = e.message; }
+  check('custom-record.ts 能用 esbuild 打成 CJS 在 node 里执行（运行时断言的前提，假 API 替身）', !!crPack, crErr);
+  if (crPack) {
+    const harnessSrc = [
+      "const Module = require('module');",
+      "const origLoad = Module._load;",
+      "Module._load = function (request) { if (request === 'vue') return { ref: (v) => ({ value: v }) }; if (request === '@/api/custom-record') return { customRecordApi: { list: (...a) => global.__CR_API_STUB__.list(...a), create: (...a) => global.__CR_API_STUB__.create(...a), update: (...a) => global.__CR_API_STUB__.update(...a), remove: (...a) => global.__CR_API_STUB__.remove(...a) } }; return origLoad.apply(this, arguments); };",
+      "const m = require(process.argv[2]);",
+      "const results = [];",
+      "const ck = (name, cond, extra) => results.push({ name, ok: !!cond, extra: extra || '' });",
+      "(async () => {",
+      "  const stub = global.__CR_API_STUB__ = {",
+      "    list: async () => ({ code: 0, data: { items: [] } }),",
+      "    create: async () => ({ code: 1001, message: 'x' }),",
+      "    update: async () => ({ code: 1001, message: 'x' }),",
+      "    remove: async () => ({ code: 1001, message: 'x' }),",
+      "  };",
+      "  ck('parseCustomRecords：null / 空串 / 坏 JSON / 数组 一律当空（不崩）',",
+      "    Object.keys(m.parseCustomRecords(null)).length === 0 && Object.keys(m.parseCustomRecords('')).length === 0",
+      "    && Object.keys(m.parseCustomRecords('{bad')).length === 0 && Object.keys(m.parseCustomRecords('[1,2]')).length === 0);",
+      "  const parsed = m.parseCustomRecords(JSON.stringify({ cr_a: 0, cr_b: 12.5, cr_c: 'hello', cr_d: '', cr_e: '   ', cr_f: null, cr_g: true }));",
+      "  ck('parseCustomRecords：保留 0 与有限数值 / 非空字符串，丢掉空串 / null / 布尔',",
+      "    parsed.cr_a === 0 && parsed.cr_b === 12.5 && parsed.cr_c === 'hello'",
+      "    && !('cr_d' in parsed) && !('cr_e' in parsed) && !('cr_f' in parsed) && !('cr_g' in parsed));",
+      "  const rec = { custom_records: JSON.stringify({ cr_a: 0, cr_b: 5 }) };",
+      "  ck('customRecordValue：0 算有值（不能被 !! 判成没记）、没有 / 坏 JSON 返回 undefined',",
+      "    m.customRecordValue(rec, 'cr_a') === 0 && m.customRecordValue(rec, 'cr_b') === 5",
+      "    && m.customRecordValue(rec, 'cr_x') === undefined && m.customRecordValue(null, 'cr_a') === undefined",
+      "    && m.customRecordValue({ custom_records: 'not-json' }, 'cr_a') === undefined);",
+      "  const numType = { id: 'cr_n', name: '喝水', kind: 'number', unit: 'ml', options: [], icon: '💧', color: '#000' };",
+      "  const txtType = { id: 'cr_t', name: '故事', kind: 'text', unit: '', options: [], icon: '📝', color: '#000' };",
+      "  ck('formatCustomRecordValue：数值带单位 / 无单位不带空格 / 文本原样 / 空值空串 / 超长截断',",
+      "    m.formatCustomRecordValue(numType, 1500) === '1500 ml'",
+      "    && m.formatCustomRecordValue({ ...numType, unit: '' }, 1500) === '1500'",
+      "    && m.formatCustomRecordValue(txtType, '小红帽') === '小红帽'",
+      "    && m.formatCustomRecordValue(numType, undefined) === ''",
+      "    && m.formatCustomRecordValue(txtType, '一二三四五六七八九十', 5) === '一二三四五…');",
+      "  stub.list = async () => ({ code: 0, data: { items: [",
+      "    { id: 'cr_1', name: '喝水打卡', kind: 'number', unit: 'ml', icon: '💧', color: '#0ea5e9' },",
+      "    { id: 'cr_bad', kind: 'text' },",
+      "    { id: 'cr_2', name: '胎教方式', kind: 'banana' },",
+      "  ] } });",
+      "  await m.loadCustomRecordTypes();",
+      "  ck('loadCustomRecordTypes：归一化返回（无 name 的脏项丢掉 / 坏 kind 退 text / 图标颜色补齐）',",
+      "    m.customRecordTypes.value.length === 2 && m.customRecordTypeById('cr_1').name === '喝水打卡'",
+      "    && m.customRecordTypeById('cr_2').kind === 'text' && !!m.customRecordTypeById('cr_2').icon",
+      "    && m.customRecordTypesLoaded.value === true);",
+      "  ck('isCustomRecordTypeId / customRecordTypeById 只认已定义 id',",
+      "    m.isCustomRecordTypeId('cr_1') === true && m.isCustomRecordTypeId('weight') === false);",
+      "  stub.create = async () => ({ code: 0, data: { id: 'cr_3', name: '胎教故事', kind: 'text', icon: '📝', color: '#8b5cf6' } });",
+      "  const cRes = await m.createCustomRecordType({ name: '胎教故事', kind: 'text' });",
+      "  ck('createCustomRecordType：成功后追加进响应式列表',",
+      "    cRes.ok === true && m.customRecordTypes.value.length === 3 && m.isCustomRecordTypeId('cr_3'));",
+      "  stub.create = async () => ({ code: 1001, message: '已经有同名的记录项了' });",
+      "  const cBad = await m.createCustomRecordType({ name: '胎教故事', kind: 'text' });",
+      "  ck('createCustomRecordType：后端拒绝时 ok=false 且带回原因、列表不变',",
+      "    cBad.ok === false && cBad.message === '已经有同名的记录项了' && m.customRecordTypes.value.length === 3);",
+      "  stub.update = async () => ({ code: 0, data: { id: 'cr_2', name: '胎教方式（改）', kind: 'text', icon: '🎯', color: '#0ea5e9' } });",
+      "  const uRes = await m.updateCustomRecordType('cr_2', { name: '胎教方式（改）', kind: 'text' });",
+      "  ck('updateCustomRecordType：成功后按 id 原地替换（改名生效、不重复追加）',",
+      "    uRes.ok === true && m.customRecordTypes.value.length === 3 && m.customRecordTypeById('cr_2').name === '胎教方式（改）');",
+      "  stub.remove = async () => ({ code: 0, data: { id: 'cr_3' } });",
+      "  const dRes = await m.deleteCustomRecordType('cr_3');",
+      "  ck('deleteCustomRecordType：成功后从列表移除',",
+      "    dRes.ok === true && m.customRecordTypes.value.length === 2 && !m.isCustomRecordTypeId('cr_3'));",
+      "  stub.list = async () => { throw new Error('网络挂了'); };",
+      "  await m.loadCustomRecordTypes(true);",
+      "  ck('loadCustomRecordTypes 失败（网络异常）保持现有列表、不抛异常', m.customRecordTypes.value.length === 2);",
+      "  console.log('__CR_RESULTS__' + JSON.stringify(results));",
+      "})().catch((e) => { console.log('__CR_RESULTS__' + JSON.stringify([{ name: 'custom-record.ts 运行时断言执行完成', ok: false, extra: String(e && e.message || e) }])); });",
+    ].join('\n');
+    const os2 = require('os');
+    const bundlePath = path.join(os2.tmpdir(), 'pj-custom-record-bundle.cjs');
+    const harnessPath = path.join(os2.tmpdir(), 'pj-custom-record-harness.cjs');
+    fs.writeFileSync(bundlePath, crPack);
+    fs.writeFileSync(harnessPath, harnessSrc);
+    let crResults = [];
+    try {
+      const outp = require('child_process').execFileSync(process.execPath, [harnessPath, bundlePath], { encoding: 'utf8', timeout: 60000 });
+      const line = outp.split('\n').find((l) => l.startsWith('__CR_RESULTS__'));
+      crResults = line ? JSON.parse(line.slice('__CR_RESULTS__'.length)) : [{ name: 'custom-record.ts 运行时断言输出可解析', ok: false, extra: outp.slice(0, 200) }];
+    } catch (e) {
+      crResults = [{ name: 'custom-record.ts 运行时断言子进程正常退出', ok: false, extra: e.message }];
+    }
+    for (const r of crResults) check(r.name, r.ok, r.extra);
+  }
+}
 console.log(out.join('\n'));
 console.log(`\n合计: ${pass} 通过 / ${fail} 失败`);
 process.exit(fail === 0 ? 0 : 1);

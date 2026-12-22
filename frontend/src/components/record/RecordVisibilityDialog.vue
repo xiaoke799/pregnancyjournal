@@ -206,11 +206,11 @@ import {
 const props = defineProps<{ show: boolean }>()
 const emit = defineEmits<{ (e: 'update:show', value: boolean): void }>()
 
-// 打开弹窗时拉一次自定义记录项定义（幂等；别人改了也能刷新）
+// 打开弹窗时强制刷新一次自定义记录项定义：别的设备可能刚加过 / 改过，恢复备份后也要跟上
 watch(
   () => props.show,
   (v) => {
-    if (v) loadCustomRecordTypes()
+    if (v) loadCustomRecordTypes(true)
   }
 )
 
@@ -318,6 +318,14 @@ async function submitEdit(): Promise<void> {
   const name = draft.value.name.trim()
   if (!name) { formError.value = '请填写名称'; return }
   if (name.length > CUSTOM_RECORD_NAME_MAX) { formError.value = `名称最多 ${CUSTOM_RECORD_NAME_MAX} 个字`; return }
+  // 不许和内置的 42 个记录项重名：否则记录列表 / 统计里会出现两个同名项，分不清谁是谁
+  const builtin = allCategories.find((c) => c.label === name)
+  if (builtin) { formError.value = `「${name}」已经是内置记录项的名字了，换一个吧`; return }
+  // 也不许和其它自定义项重名（后端同样会拦；这里先给即时反馈）
+  if (customRecordTypes.value.some((t) => t.id !== editingId.value && t.name === name)) {
+    formError.value = `已经有同名的自定义记录项「${name}」了`
+    return
+  }
   const kind = draft.value.kind
   const unit = kind === 'number' ? draft.value.unit.trim() : ''
   if (unit.length > CUSTOM_RECORD_UNIT_MAX) { formError.value = `单位最多 ${CUSTOM_RECORD_UNIT_MAX} 个字`; return }

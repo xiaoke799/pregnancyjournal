@@ -2098,6 +2098,27 @@ const CSV_FIELDS = [
 
 // CSV 转义（含公式注入防护）已抽到 services/csv.js，便于单独测试
 
+/**
+ * 自定义记录条目（2026-12-22 用户需求）：daily_record.custom_records 是一列 JSON
+ * （{ <记录项id>: 值 }），直接进 CSV 没人看得懂 ⇒ 翻成「名称：值；名称：值」。
+ * 定义从 app_config（custom_record_types）读；读不到定义 / 坏 JSON 时退回原文（不丢数据）。
+ */
+function describeCustomRecords(raw, typesById) {
+  if (raw == null || raw === '') return '';
+  let map = null;
+  try { map = JSON.parse(raw); } catch (e) { return String(raw); }
+  if (!map || typeof map !== 'object' || Array.isArray(map)) return String(raw);
+  const parts = [];
+  for (const [id, v] of Object.entries(map)) {
+    if (v == null || v === '') continue;
+    const t = typesById[id];
+    const name = t ? t.name : id;
+    const val = String(v) + (t && t.kind === 'number' && t.unit ? ' ' + t.unit : '');
+    parts.push(name + '：' + val);
+  }
+  return parts.join('；');
+}
+
 router.get('/export/csv', verifyAuth, async (req, res) => {
   try {
     const pregnancyId = req.query.pregnancy_id;
@@ -2126,10 +2147,18 @@ router.get('/export/csv', verifyAuth, async (req, res) => {
       return res.json({ code: 1001, data: null, message: '没有可导出的记录数据' });
     }
 
+    // 自定义记录条目的定义（名称 / 单位）：把 custom_records 的 JSON 翻成可读文本
+    const customTypesById = {};
+    try {
+      const cfgRow = db.queryOne('SELECT value FROM app_config WHERE key = ?', ['custom_record_types']);
+      const arr = cfgRow && cfgRow.value ? JSON.parse(cfgRow.value) : [];
+      if (Array.isArray(arr)) for (const t of arr) if (t && t.id && t.name) customTypesById[t.id] = t;
+    } catch (e) { /* 读不到定义就按原样输出 */ }
+
     const header = CSV_FIELDS.map(f => f.label).join(',');
     const csvLines = [header];
     for (const row of rows) {
-      csvLines.push(CSV_FIELDS.map(f => escapeCsv(row[f.key])).join(','));
+      csvLines.push(CSV_FIELDS.map(f => escapeCsv(f.key === 'custom_records' ? describeCustomRecords(row.custom_records, customTypesById) : row[f.key])).join(','));
     }
 
     const csvContent = '\uFEFF' + csvLines.join('\n');

@@ -400,6 +400,8 @@ import QuickLogDialog from '@/components/record/QuickLogDialog.vue'
 //    图表统一走 `@/components/common/ChartContainer.vue`：动态 import + 进入视口才渲染。
 import ChartContainer from '@/components/common/ChartContainer.vue'
 import AppIcon from '@/components/common/AppIcon.vue'
+// 自定义记录条目（用户自建，2026-12-22）：首页「今日记录」兜底里也要报出今天记过的自定义项
+import { customRecordTypes, customRecordValue, loadCustomRecordTypes } from '@/utils/custom-record'
 
 // ECharts 的 `use([...])` 注册也一并搬进了 ChartContainer ——
 // 这里再调一次等于把 echarts 又静态引进来（注册语句本身就要 import echarts/core）。
@@ -1058,7 +1060,12 @@ const OTHER_RECORD_CATEGORIES: Array<{ label: string; has: (r: any) => boolean }
 const otherRecordedItems = computed<string[]>(() => {
   const r: any = todayRecord.value
   if (!r) return []
-  return OTHER_RECORD_CATEGORIES.filter(c => c.has(r)).map(c => c.label)
+  const items = OTHER_RECORD_CATEGORIES.filter(c => c.has(r)).map(c => c.label)
+  // 自定义记录条目（用户自建，2026-12-22）：今天记了哪几项就报哪几项（与记录页同读 daily_record.custom_records）
+  for (const t of customRecordTypes.value) {
+    if (customRecordValue(r, t.id) !== undefined) items.push(t.name)
+  }
+  return items
 })
 
 /**
@@ -1188,6 +1195,7 @@ onMounted(async () => {
   if (!pregnancyStore.currentPregnancy) {
     await pregnancyStore.fetchActivePregnancy()
   }
+  loadCustomRecordTypes()
   loadDashboard()
 })
 watch(() => pregnancyStore.currentPregnancy?.id, (pid) => { if (pid) loadDashboard() })

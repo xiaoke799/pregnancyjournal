@@ -500,6 +500,15 @@ function killTree(pid) {
       !!(cMap2 && cMap2[numType.id] === 1500 && cMap2[textType.id] === '小红帽'),
       `读回 ${JSON.stringify(cg.custom_records)}`);
 
+    // CSV 导出：custom_records 必须翻成「名称：值」可读文本，而不是原始 JSON（2026-12-22 完善）
+    const csvRes = await req('GET', `${API}/export/csv?pregnancy_id=${pid}`);
+    const csvRaw = String(csvRes.raw || '');
+    check('自定义记录项：CSV 导出把取值翻成「名称：值」可读文本（不是原始 JSON）',
+      !!(csvRes.status === 200 && csvRaw.includes('自定义记录')
+        && csvRaw.includes('喝水打卡：1500 ml') && csvRaw.includes('胎教小故事：小红帽')
+        && !csvRaw.includes('{"' + numType.id + '"')),
+      `status=${csvRes.status} 含喝水打卡=${csvRaw.includes('喝水打卡：1500 ml')} 含胎教小故事=${csvRaw.includes('胎教小故事：小红帽')} 前120字=${csvRaw.slice(0, 120)}`);
+
     // 删定义：列表里没了，但历史取值仍在（与「隐藏记录项」同口径：数据不删，只是不展示）
     const del = await req('DELETE', `${API}/custom-record-types/${textType.id}`);
     const delAgain = await req('DELETE', `${API}/custom-record-types/${textType.id}`);
@@ -511,6 +520,13 @@ function killTree(pid) {
       !!(del.json && del.json.code === 0 && delAgain.json && delAgain.json.code !== 0
         && !items2.some((t) => t.id === textType.id) && cMap3 && cMap3[textType.id] === '小红帽'),
       `items=${items2.length} custom_records=${JSON.stringify(cg.custom_records)}`);
+
+    // 定义删了以后 CSV 仍导出历史取值（读不到名称退回 id，不丢数据）
+    const csvRes2 = await req('GET', `${API}/export/csv?pregnancy_id=${pid}`);
+    const csvRaw2 = String(csvRes2.raw || '');
+    check('自定义记录项：定义删了以后 CSV 仍导出历史取值（读不到名称退回 id，不丢数据）',
+      !!(csvRes2.status === 200 && csvRaw2.includes('喝水打卡：1500 ml') && csvRaw2.includes(textType.id + '：小红帽')),
+      `含喝水打卡=${csvRaw2.includes('喝水打卡：1500 ml')} 含旧id=${csvRaw2.includes(textType.id + '：小红帽')}`);
 
     // 清理：把本轮建的另两项也删掉，避免临时库跨次运行越攒越多
     await req('DELETE', `${API}/custom-record-types/${numType.id}`);
