@@ -278,15 +278,17 @@
     "week_end": 42,
     "name": "过期妊娠处理",
     "items": [
-      { "name": "持续电子胎心监护", "required": true },
-      { "name": "B超(羊水量与胎盘钙化)", "required": true },
-      { "name": "OCT催产素激惹试验", "required": true },
+      { "name": "胎心监护(NST)", "required": true },
+      { "name": "B超(胎儿大小/羊水量/胎盘成熟度/胎位)", "required": true },
+      { "name": "胎位检查", "required": true },
+      { "name": "宫颈检查(Bishop评分)", "required": true },
+      { "name": "OCT催产素激惹试验", "required": false },
       { "name": "血压体重", "required": true },
       { "name": "尿常规", "required": true },
       { "name": "凝血功能与肝肾功能复查", "required": true }
     ],
     "is_mandatory": true,
-    "description": "已达过期妊娠（≥42周），需严密监护，积极催产或剖宫产终止妊娠",
-    "preparation": ["必须住院处理", "持续电子胎心监护", "胎盘功能下降风险高，密切观察胎动", "做好剖宫产准备"]
+    "description": "妊娠已达42周（过期妊娠），应住院并尽快终止妊娠：评估宫颈成熟度后引产，有胎儿窘迫、羊水过少等产科指征时行剖宫产",
+    "preparation": ["妊娠≥42周（过期妊娠），必须住院处理，尽快终止妊娠，不要继续在家待产", "入院后做胎心监护(NST)和B超，评估胎儿大小、羊水量、胎盘成熟度与胎位", "引产前会先评估宫颈成熟度（Bishop评分）：评分<6分为宫颈不成熟，需先促宫颈成熟", "过期妊娠胎盘功能下降、羊水过少的风险升高，请密切观察胎动；剖宫产仅在胎儿窘迫、引产失败等产科指征时考虑"]
   }
 ]
