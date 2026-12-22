@@ -1,9 +1,10 @@
-// 推荐食谱数据口径（饮食页「孕期食谱」三餐推荐 / GET /diet/recipes / POST /diet/spin）—— 2026-12-22（P3-66）
+// 推荐食谱数据口径（饮食页「孕期食谱」三餐推荐 / GET /diet/recipes / POST /diet/spin）—— 2026-12-22（P3-66 / P3-67）
 //
 // 数据源：app/server/node/data/recipes.json（110 道：recipe_001..recipe_073 + add_* 37 道）。
 // 它驱动三处：
 //   ① 饮食页三餐推荐：DietView.vue 用 getAllRecipes()（GET /diet/recipes?all=true）拿全量，再按 suitable_stage 过滤组餐；
-//   ② GET /diet/recipes?week=N 与 POST /diet/spin?week=N：routes/diet.js 按 suitable_weeks 周窗 + _weekToStage(week) 过滤；
+//   ② GET /diet/recipes?week=N 与 POST /diet/spin?week=N：routes/diet.js 走 services/diet-filter.js
+//      （weekToStage + matchesWeekStage：suitable_weeks 周窗 × suitable_stage 阶段过滤）；
 //   ③ routes/diet.js 的 loadRecipes() 再用 food_safety_v3.json 里的 avoid 食材过一遍（verify_food_safety_data 同口径）。
 // 此前这份数据没有任何数据口径套件。2026-12-22 发现一批「食材清洗」后没跟着改的残留文案：
 //   recipe_009 红豆小米粥（前身「红豆薏米粥」）的 health_benefits 还在讲「薏米」「红糖」，contraindications 写「慎用薏米」；
@@ -12,15 +13,23 @@
 //   recipe_068 豆浆蒸饺 special_notes 写「油条…」——配料表里根本没有这些食材，而菜谱 suitable_stage 还标着全孕期适宜；
 //   另有 add_b05 全麦馒头写「全麦低GI，饱腹不升糖」：馒头是精制/半精制主食，升糖不低，「不升糖」是错误承诺。
 //
-// 本套守六件事：
+// 2026-12-22（P3-67）：/diet/recipes?week=N 与 /diet/spin?week=N 的 nursing（产后，week>42）阶段
+//   在服务端永远不可达 —— weekToStage(week) 在 week>42 返回 'nursing'，而 110 道菜的 suitable_weeks
+//   上限全是 42，两条件一叠加 week≥43 全被周窗剔掉（实测 week=43 → count=0，spin → 1001「没有匹配的食谱」）。
+//   修法：筛选口径抽到 services/diet-filter.js，nursing 阶段不套孕周窗（周窗只到孕 42 周），只按 suitable_stage 取菜。
+//
+// 本套守七件事：
 //   S 结构：合法 JSON 数组、110 道、id 唯一且格式合法、菜名唯一、分类/阶段/餐别枚举合法、
 //           suitable_weeks 两个整数且 0 ≤ w0 ≤ w1 ≤ 42、配料/描述/营养/health_benefits 非空、nutrition_details.calories 为数字
 //   W 阶段可达：每道菜在 suitable_weeks 周窗内至少能命中一个列出的阶段（不出现「怎么过滤都推荐不出来」的死条目）
+//   N 产后可达（行为级）：require services/diet-filter.js 真跑 —— weekToStage 边界；nursing 95 道在 week=43/50 全命中、
+//           未标 nursing 的 0 命中；孕期 0..42 周与修复前的内联过滤逐格一致（修产后不能把孕期改坏）；旧口径反例必红
 //   T 文案自洽：description / nutrition / health_benefits / special_notes / contraindications 不得提到配料表里没有的
 //               孕期慎用食材（薏米/桂圆/木瓜/红糖/油条/山楂/螃蟹…），也不得写「不升糖 / 降血糖 / 防癌」这类承诺
 //   F 事实锚点：上面 6 道菜的修后文案；猪肝两道菜提示维生素A / 通草鲫鱼汤提示咨询医生 / 三文鱼·白切鸡提示全熟 /
 //               四季豆炒熟 / 豆浆煮沸 / 溏心类不做
-//   C 读取端耦合：diet.js 仍读 recipes.json 并按 suitable_weeks + suitable_stage 过滤、_weekToStage 四档边界、
+//   C 读取端耦合：diet.js 读 recipes.json 并从 services/diet-filter 取 weekToStage + matchesWeekStage（两路由各一处、
+//                 无内联副本）；diet-filter.js 的 _weekToStage 四档边界、nursing 分支在周窗之前 return true；
 //                 avoid 过滤仍在、/diet/recipes 与 /diet/spin 路由、DietView 仍按 suitable_stage 取菜、build.ps1 静态数据清单
 //   R 反例：写回旧文案、写回「不升糖」、重名、重 id、非法分类/阶段、周窗倒序/越界、空配料、阶段不可达、avoid 食材… 都必须判红
 const path = require('path');
@@ -32,6 +41,7 @@ const APP = path.join(REPO, 'app', 'server', 'node');
 const RECIPES = path.join(APP, 'data', 'recipes.json');
 const FOOD = path.join(APP, 'data', 'food_safety_v3.json');
 const DIET = path.join(APP, 'routes', 'diet.js');
+const FILTER = path.join(APP, 'services', 'diet-filter.js');
 const DIET_VIEW = path.join(REPO, 'frontend', 'src', 'views', 'DietView.vue');
 const BUILD_PS1 = path.join(REPO, 'build.ps1');
 
@@ -130,8 +140,8 @@ function auditStructure(list) {
 
 // W：周窗 × 阶段必须能对上。餐别筛选是「week ∈ suitable_weeks 且 stageOfWeek(week) ∈ suitable_stage」同时成立；
 //    若一道菜在它自己的周窗里一个列出的阶段都命中不了，那它永远推荐不出来（死条目）。
-//    注：nursing 只在 week>42 命中，而 suitable_weeks 上限是 42 —— 带 nursing 的多为「产后也能吃」的标记
-//    （95 道），由前端/接口的相邻阶段扩展或产后场景消费，这里不强制 nursing 必须在周窗内可达。
+//    注：nursing 只在 week>42 命中，而 suitable_weeks 上限是 42 —— 带 nursing 的 95 道是「产后也能吃」的标记，
+//    产后可达性（week>42 不套孕周窗）由下面的 N 段用 services/diet-filter.js 真跑守。
 function auditReach(list) {
   const errs = [];
   for (const r of list) {
@@ -146,6 +156,42 @@ function auditReach(list) {
       errs.push((r.name || r.id) + ' 只标了 nursing，但周窗 ' + JSON.stringify(r.suitable_weeks) + ' 命不中 nursing');
     } else if (preg.length && !preg.some((s) => reach.has(s))) {
       errs.push((r.name || r.id) + ' 周窗 ' + JSON.stringify(r.suitable_weeks) + ' 内命不中任何列出阶段 ' + JSON.stringify(r.suitable_stage));
+    }
+  }
+  return errs;
+}
+
+// N：产后（nursing）阶段可达（行为级）。匹配函数由调用方注入，便于拿「修复前的旧口径」喂同一审计做反例。
+//   · 修复前 routes/diet.js 内联的过滤口径（先卡周窗 week ∈ [w0, w1] 再卡阶段）—— 只作反例对照，不参与生产；
+function legacyMatches(recipe, week) {
+  const stage = stageOfWeek(week);
+  const suitableWeeks = recipe.suitable_weeks || [0, 42];
+  if (Array.isArray(suitableWeeks) && suitableWeeks.length >= 2) {
+    if (week < suitableWeeks[0] || week > suitableWeeks[1]) return false;
+  }
+  const suitableStage = recipe.suitable_stage || [];
+  if (Array.isArray(suitableStage) && !suitableStage.includes(stage)) return false;
+  return true;
+}
+
+//   · 每道标 nursing 的菜在 week=43 / 50 必须命中（修复前全被周窗 week>42 剔掉 ⇒ 0 条）；
+//   · 未标 nursing 的菜在 week=43 不得命中；
+//   · 孕期 week 0..42 必须与原内联口径逐格一致（修产后不能把孕期改坏）。
+function auditNursingReach(list, matcher, week) {
+  const errs = [];
+  const w = week || 43;
+  const nursing = list.filter((r) => r && Array.isArray(r.suitable_stage) && r.suitable_stage.includes('nursing'));
+  if (!nursing.length) return ['没有一道菜标 nursing（哨兵失效）'];
+  for (const r of nursing) {
+    if (!matcher(r, w)) errs.push((r.name || r.id) + ' 标了 nursing 却在 week=' + w + ' 命不中');
+  }
+  for (const r of list) {
+    const isNursing = r && Array.isArray(r.suitable_stage) && r.suitable_stage.includes('nursing');
+    if (!isNursing && matcher(r, w)) errs.push((r.name || r.id) + ' 未标 nursing 却在 week=' + w + ' 命中');
+  }
+  for (const r of list) {
+    for (let wk = 0; wk <= 42; wk++) {
+      if (!!matcher(r, wk) !== !!legacyMatches(r, wk)) { errs.push((r.name || r.id) + ' week=' + wk + ' 孕期口径与原过滤不一致'); break; }
     }
   }
   return errs;
@@ -290,21 +336,61 @@ console.log('=== U. 食材安全库交叉 ===');
 // ===== C. 读取端耦合 ====
 console.log('=== C. 读取端耦合 ===');
 const dietSrc = fs.existsSync(DIET) ? fs.readFileSync(DIET, 'utf8') : '';
+const filterSrc = fs.existsSync(FILTER) ? fs.readFileSync(FILTER, 'utf8') : '';
 const viewSrc = fs.existsSync(DIET_VIEW) ? fs.readFileSync(DIET_VIEW, 'utf8') : '';
 const buildSrc = fs.existsSync(BUILD_PS1) ? fs.readFileSync(BUILD_PS1, 'utf8') : '';
 ok('diet.js 读取 recipes.json（loadRecipes）', /recipes\.json/.test(dietSrc) && /function loadRecipes\s*\(/.test(dietSrc));
-ok('diet.js 仍按 suitable_weeks + suitable_stage 双过滤（/diet/recipes 与 /diet/spin 各一处）',
-  (dietSrc.match(/suitable_weeks/g) || []).length >= 2 && (dietSrc.match(/suitable_stage/g) || []).length >= 2,
-  'suitable_weeks 命中 ' + (dietSrc.match(/suitable_weeks/g) || []).length + ' / suitable_stage 命中 ' + (dietSrc.match(/suitable_stage/g) || []).length);
-ok('diet.js 的 _weekToStage 四档边界不变（≤0 preparing / ≤13 early / ≤27 mid / ≤42 late / 其余 nursing）',
-  /if \(week <= 0\) return 'preparing'/.test(dietSrc) && /if \(week <= 13\) return 'early'/.test(dietSrc) &&
-  /if \(week <= 27\) return 'mid'/.test(dietSrc) && /if \(week <= 42\) return 'late'/.test(dietSrc) &&
-  /return 'nursing'/.test(dietSrc));
+ok('diet.js 从 services/diet-filter 取 weekToStage + matchesWeekStage（/diet/recipes 与 /diet/spin 各调一次，不再内联周窗/阶段副本）',
+  /require\('\.\.\/services\/diet-filter'\)/.test(dietSrc) &&
+  (dietSrc.match(/matchesWeekStage\(recipe, week\)/g) || []).length === 2 &&
+  (dietSrc.match(/weekToStage\(week\)/g) || []).length === 2 &&
+  !/_weekToStage/.test(dietSrc) && !/recipe\.suitable_weeks/.test(dietSrc) && !/recipe\.suitable_stage/.test(dietSrc),
+  'matchesWeekStage=' + (dietSrc.match(/matchesWeekStage\(recipe, week\)/g) || []).length +
+  ' weekToStage=' + (dietSrc.match(/weekToStage\(week\)/g) || []).length + ' _weekToStage=' + (dietSrc.match(/_weekToStage/g) || []).length);
+ok('services/diet-filter.js 的 weekToStage 四档边界不变（≤0 preparing / ≤13 early / ≤27 mid / ≤42 late / 其余 nursing）',
+  /if \(week <= 0\) return 'preparing'/.test(filterSrc) && /if \(week <= 13\) return 'early'/.test(filterSrc) &&
+  /if \(week <= 27\) return 'mid'/.test(filterSrc) && /if \(week <= 42\) return 'late'/.test(filterSrc) &&
+  /return 'nursing'/.test(filterSrc));
+ok('services/diet-filter.js 仍是 suitable_weeks 周窗 + suitable_stage 阶段双过滤，且 nursing 分支在周窗判断之前 return true（week>42 不套孕周窗）',
+  /const suitableWeeks = recipe\.suitable_weeks \|\| \[0, 42\];/.test(filterSrc) &&
+  /const suitableStage = recipe\.suitable_stage \|\| \[\];/.test(filterSrc) &&
+  /if \(stage === 'nursing'\) return true;/.test(filterSrc) &&
+  filterSrc.indexOf("if (stage === 'nursing') return true;") < filterSrc.indexOf('const suitableWeeks = recipe.suitable_weeks'));
 ok('diet.js 仍有 /diet/recipes 与 /diet/spin 两个路由', dietSrc.includes("'/diet/recipes'") && dietSrc.includes("'/diet/spin'"));
 ok('diet.js loadRecipes 仍有 avoid 食材过滤（.some(i => avoid.has(i))）', /\.some\(i => avoid\.has\(i\)\)/.test(dietSrc));
-ok('DietView.vue 仍用 getAllRecipes 全量取菜并按 suitable_stage 过滤、阶段口径同 _weekToStage',
+ok('DietView.vue 仍用 getAllRecipes 全量取菜并按 suitable_stage 过滤、阶段口径同 weekToStage',
   /getAllRecipes/.test(viewSrc) && /suitable_stage/.test(viewSrc) && /if\(w<=13\)return 'early'/.test(viewSrc) && /if\(w<=42\)return 'late'/.test(viewSrc));
 ok('build.ps1 静态数据清单仍含 recipes.json', buildSrc.includes('recipes.json'));
+
+// ===== N. 产后（nursing）阶段可达 —— 行为级：require services/diet-filter.js 真跑 =====
+console.log('=== N. 产后阶段可达（行为级：require services/diet-filter.js）===');
+(function () {
+  let mod = null;
+  try { mod = require(FILTER); } catch (e) { mod = null; }
+  ok('services/diet-filter.js 可 require 且导出 weekToStage / matchesWeekStage 两个函数',
+    !!mod && typeof mod.weekToStage === 'function' && typeof mod.matchesWeekStage === 'function');
+  if (!mod || !real.data) return;
+  const m = mod.matchesWeekStage;
+  const wk = mod.weekToStage;
+  ok('weekToStage 边界（0→preparing / 13→early / 14→mid / 27→mid / 28→late / 42→late / 43→nursing / 50→nursing）',
+    wk(0) === 'preparing' && wk(13) === 'early' && wk(14) === 'mid' && wk(27) === 'mid' &&
+    wk(28) === 'late' && wk(42) === 'late' && wk(43) === 'nursing' && wk(50) === 'nursing');
+  const n43 = real.data.filter((r) => m(r, 43)).length;
+  const n50 = real.data.filter((r) => m(r, 50)).length;
+  ok('哨兵：week=43 命中 95 道、week=50 同为 95 道（= suitable_stage 含 nursing 的道数）', n43 === 95 && n50 === 95, 'w43=' + n43 + ' w50=' + n50);
+  const n42 = real.data.filter((r) => m(r, 42)).length;
+  ok('哨兵：week=42 仍命中 103 道、week=40 仍 110 道、week=0 仍 76 道（孕期口径与修复前实测一致）',
+    n42 === 103 && real.data.filter((r) => m(r, 40)).length === 110 && real.data.filter((r) => m(r, 0)).length === 76,
+    'w42=' + n42 + ' w40=' + real.data.filter((r) => m(r, 40)).length + ' w0=' + real.data.filter((r) => m(r, 0)).length);
+  const nErrs = auditNursingReach(real.data, m, 43);
+  ok('N 产后阶段可达（nursing 95 道 week=43 全命中 / 未标 nursing 0 命中 / week 0..42 与原内联口径逐格一致）',
+    nErrs.length === 0, nErrs.slice(0, 6).join(' | '));
+  // 反例：拿修复前的内联口径喂同一个审计函数 → 必须判红（证明 N 审计不是恒绿）
+  const legacyErrs = auditNursingReach(real.data, legacyMatches, 43);
+  ok('反例·修复前内联口径（nursing 仍被周窗 week≤42 卡掉）喂 N 审计必须判红（95 道命不中）', legacyErrs.length === 95, 'errs=' + legacyErrs.length);
+  ok('反例·旧口径 week=43 候选 0 道（与修复前实测 GET /diet/recipes?week=43 → count=0 一致）',
+    real.data.filter((r) => legacyMatches(r, 43)).length === 0);
+})();
 
 // ===== R. 反例（每条都必须判红）=====
 console.log('=== R. 反例（每种坏数据都必须判红）===');

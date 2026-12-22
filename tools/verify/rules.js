@@ -314,10 +314,13 @@ const RULES = [
     // DietView 的 suitable_stage 过滤），此前没有任何数据口径套件；当天发现 5 道菜「食材清洗」后文案没跟着改
     // （配料已无薏米/桂圆/木瓜/红糖/油条，health_benefits / special_notes / contraindications 还在讲它们，
     // 菜谱却标着全孕期适宜），另有「全麦馒头」写「饱腹不升糖」。已修并由此套守住。
+    // 2026-12-22（P3-67）：筛选口径抽到 services/diet-filter.js —— 原先 /diet/recipes?week=N 与 /diet/spin?week=N
+    // 内联「周窗 week≤42」+「week>42 才是 nursing」两个条件，week≥43 全被剔掉（nursing 95 道服务端永远不可达、
+    // spin 回 1001）；现在 nursing 阶段不套孕周窗，一并挂进本规则（改 diet-filter.js 必跑本套）。
     id: 'recipes-data',
-    match: /(app\/server\/node\/data\/recipes\.json|app\/server\/node\/routes\/diet\.js)$/i,
+    match: /(app\/server\/node\/data\/recipes\.json|app\/server\/node\/routes\/diet\.js|app\/server\/node\/services\/diet-filter\.js)$/i,
     suites: ['verify_recipes_data'],
-    why: '推荐食谱数据口径：结构/唯一 id 与菜名、周窗×阶段可达、文案不得提到配料表里没有的孕期慎用食材（薏米/桂圆/木瓜/红糖/油条等）也不得写「不升糖」等承诺、猪肝/通草/全熟硬提示锚点、diet.js 与 DietView 读取端耦合',
+    why: '推荐食谱数据口径：结构/唯一 id 与菜名、周窗×阶段可达、产后 nursing 阶段可达（diet-filter：week>42 不套孕周窗、孕期 0..42 与原口径逐格一致）、文案不得提到配料表里没有的孕期慎用食材（薏米/桂圆/木瓜/红糖/油条等）也不得写「不升糖」等承诺、猪肝/通草/全熟硬提示锚点、diet.js 与 DietView 读取端耦合',
   },
   {
     id: 'frontend-types',

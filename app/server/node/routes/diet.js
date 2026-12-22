@@ -5,17 +5,12 @@ const config = require('../config');
 const fs = require('fs');
 const path = require('path');
 const logger = require('../logger');
+// 推荐食谱「孕周 × 阶段」筛选口径（阶段换算 + 周窗/阶段双过滤）收在 services/diet-filter.js 一处：
+// 2026-12-22（P3-67）week>42 的 nursing（产后）此前被周窗 week<=42 全部剔掉，服务端永远空池。
+const { weekToStage, matchesWeekStage } = require('../services/diet-filter');
 
 let _recipesCache = null;
 let _foodSafetyCache = null;
-
-function _weekToStage(week) {
-  if (week <= 0) return 'preparing';
-  if (week <= 13) return 'early';
-  if (week <= 27) return 'mid';
-  if (week <= 42) return 'late';
-  return 'nursing';
-}
 
 function _convertSafetyToByStage(safety) {
   const mapping = {
@@ -224,18 +219,10 @@ router.get('/diet/recipes', (req, res) => {
     }
 
     const week = parseInt(req.query.week) || 0;
-    const stage = _weekToStage(week);
+    const stage = weekToStage(week);
     logger.info('diet', `GET /recipes - week=${week}, stage=${stage}, total recipes=${recipesData.length}`);
 
-    const filteredRecipes = recipesData.filter(recipe => {
-      const suitableWeeks = recipe.suitable_weeks || [0, 42];
-      if (Array.isArray(suitableWeeks) && suitableWeeks.length >= 2) {
-        if (week < suitableWeeks[0] || week > suitableWeeks[1]) return false;
-      }
-      const suitableStage = recipe.suitable_stage || [];
-      if (Array.isArray(suitableStage) && !suitableStage.includes(stage)) return false;
-      return true;
-    });
+    const filteredRecipes = recipesData.filter(recipe => matchesWeekStage(recipe, week));
 
     logger.info('diet', `GET /recipes - filtered to ${filteredRecipes.length} recipes for stage=${stage}`);
     res.json({ code: 0, data: filteredRecipes, message: 'success' });
@@ -249,19 +236,11 @@ router.post('/diet/spin', (req, res) => {
   try {
     const body = req.body || {};
     const week = parseInt(req.query.week) || parseInt(body.week) || 0;
-    const stage = _weekToStage(week);
+    const stage = weekToStage(week);
     const recipesData = loadRecipes();
     logger.info('diet', `POST /spin - week=${week}, stage=${stage}`);
 
-    const candidates = recipesData.filter(recipe => {
-      const suitableWeeks = recipe.suitable_weeks || [0, 42];
-      if (Array.isArray(suitableWeeks) && suitableWeeks.length >= 2) {
-        if (week < suitableWeeks[0] || week > suitableWeeks[1]) return false;
-      }
-      const suitableStage = recipe.suitable_stage || [];
-      if (Array.isArray(suitableStage) && !suitableStage.includes(stage)) return false;
-      return true;
-    });
+    const candidates = recipesData.filter(recipe => matchesWeekStage(recipe, week));
 
     if (candidates.length === 0) {
       logger.warn('diet', `POST /spin - no matching recipes for week=${week}, stage=${stage}`);
