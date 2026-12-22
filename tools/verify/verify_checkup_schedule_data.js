@@ -124,7 +124,16 @@
  *      常规保健的「胎位检查」，胎心监护子项名「持续电子胎心监护」与 37~41 周的「胎心监护(NST)」不统一；
  *      description / preparation 写「积极催产或剖宫产终止妊娠」「做好剖宫产准备」，把剖宫产写成过期妊娠的
  *      常规选项之一，preparation 也没有住院后尽快终止妊娠、宫颈成熟度评估的提示。
- *      胎心监护(NST) / 超声子项改名已在别名表登记；OCT 名称不变，只把分级改为推荐（required:false））
+ *      另核数胎动计数法口径：preparation 提到「数胎动」的条目必须写《胎动管理专家共识（2025）》的计数法 ——
+ *      妊娠 28 周后取左侧卧位（非仰卧），专心连续准确计数 2h，胎动次数 10 次或以上即为满意的胎动；
+ *      计数 2h 内的胎动未达到 10 次需要进一步评估（推荐意见 2-2：感知胎动异常时及时就医；
+ *      推荐意见 3-1：就医后行无应激试验 NST 或超声等检查评估）；任何条目不得写「早中晚各数 1 小时」
+ *      「2 小时内 ≥6 次」「少于平时一半」这类旧计数法（中华医学会围产医学分会 / 中华医学会妇产科学分会产科学组，
+ *      中华围产医学杂志 2025;28(10):817-822）。
+ *      （2026-12-22：cs_006「从28周起每天自数胎动（早中晚各1小时）」、cs_007「继续每天自数胎动（早中晚各1小时）…」、
+ *      cs_012「每天认真数胎动（早中晚各1小时）」仍是旧计数法；cs_010「每天认真数胎动（异常立即就医）」未写计数法；
+ *      与前轮已对齐共识口径的前端「本周变化」w27 / w29 / w34（P3-85）也不一致）
+ *   R  反例： *      胎心监护(NST) / 超声子项改名已在别名表登记；OCT 名称不变，只把分级改为推荐（required:false））
  *   R  反例：把 22-26周 塞回 cs_004、把 cs_009 周窗退回 34-36、把 OGTT 写回「可少量活动」、
  *      把 cs_011 写回「40+1周…催产方案」、把 cs_003 写回「无创DNA-PLUS(≥35岁首选)」/
  *      「高龄孕妇(≥35岁)建议直接选择无创DNA-PLUS或羊水穿刺」、把 cs_006 写回
@@ -155,6 +164,10 @@
  *      胎心监护(NST)标成推荐 / 胎心监护名写回「持续电子胎心监护」/
  *      description 写回「积极催产或剖宫产终止妊娠」/ description 写回「继续待产」/
  *      preparation 写回「做好剖宫产准备」/ preparation 删掉 Bishop 提示 / preparation 删掉胎动提示、
+ *      week_range 与 week_start 错位、items 为空、周窗倒序 —— 坏数据都必须判红； *      preparation 写回「做好剖宫产准备」/ preparation 删掉 Bishop 提示 / preparation 删掉胎动提示、
+ *      把 cs_006 / cs_007 / cs_012 写回「早中晚各1小时」旧计数法 / cs_006 写回「2 小时内≥6 次」下限 /
+ *      cs_006 删掉「左侧卧位」/ cs_007 删掉「2 小时」/ cs_010 删掉「≥10 次」/ cs_010 删掉评估去向 /
+ *      cs_012 删掉「左侧卧位 + 2 小时」/ cs_006 删掉「从28周起」、
  *      week_range 与 week_start 错位、items 为空、周窗倒序 —— 坏数据都必须判红；
  *      另有「规则表 / 运行器确实挂了本套件」「cs_003 / cs_001 / cs_009 / cs_011 / cs_012 / cs_013 / cs_014 / cs_015 子项改名已登记别名」的接线断言
  */
@@ -786,6 +799,29 @@ function audit(data) {
         if (csec15 && !/指征|胎儿窘迫|引产失败|必要时|不能|无法/.test(csec15)) errors.push(tag + ' preparation 写「' + csec15 + '」把剖宫产写成过期妊娠的常规准备（剖宫产仅用于胎儿窘迫、引产失败等产科指征，单纯过期妊娠不是剖宫产指征）');
       }
     }
+    // 数胎动计数法口径（《胎动管理专家共识（2025）》）
+    //   共识（中华医学会围产医学分会 / 中华医学会妇产科学分会产科学组，中华围产医学杂志 2025;28(10):817-822）：
+    //   胎动计数的方法为妊娠 28 周后取左侧卧位（非仰卧），专心连续准确计数 2h，胎动次数 10 次或以上即为满意的胎动；
+    //   计数 2h 内的胎动未达到 10 次需要进一步评估；推荐意见 2-1：妊娠 28 周开始自我监测胎动；
+    //   推荐意见 2-2：感知胎动异常时及时就医；推荐意见 3-1：胎动减少就医后行 NST 或超声等检查评估。
+    //   2026-12-22：cs_006「从28周起每天自数胎动（早中晚各1小时）」、cs_007「继续每天自数胎动（早中晚各1小时）…」、
+    //   cs_012「每天认真数胎动（早中晚各1小时）」仍是旧计数法；cs_010「每天认真数胎动（异常立即就医）」没写计数法。
+    {
+      const prepFm = Array.isArray(e.preparation) ? e.preparation.filter(t => typeof t === 'string') : [];
+      const descFm = typeof e.description === 'string' ? e.description : '';
+      const allFm = [descFm].concat(prepFm).join(' ');
+      const oldFm = allFm.match(/(早中晚|早晚)\s*各?\s*数?\s*1\s*小时|各数\s*1\s*小时|2\s*小时内?\s*(≥|>=|大于等于)\s*6\s*次|少于平时一半/);
+      if (oldFm) errors.push(tag + ' 写「' + oldFm[0] + '」仍是旧数胎动计数法（《胎动管理专家共识（2025）》：妊娠 28 周后取左侧卧位、专心连续准确计数 2 小时，胎动 ≥10 次为满意；不足 10 次需进一步评估）');
+      const countFm = prepFm.filter(t => /数胎动/.test(t));
+      if (countFm.length) {
+        const joined = countFm.join(' ');
+        if (!/左侧卧位/.test(joined)) errors.push(tag + ' 数胎动提示未写「左侧卧位」（共识：妊娠 28 周后取左侧卧位，非仰卧）');
+        if (!/连续[^。；]{0,6}2\s*小时/.test(joined)) errors.push(tag + ' 数胎动提示未写「连续数 2 小时」（共识：专心连续准确计数 2 小时）');
+        if (!/10\s*次/.test(joined)) errors.push(tag + ' 数胎动提示未写「≥10 次为满意」（共识：2 小时胎动 10 次或以上即为满意的胎动）');
+        if (!/胎心监护|NST|就医|医院|超声/.test(joined)) errors.push(tag + ' 数胎动提示未写「不足 10 次 / 胎动异常」的进一步评估去向（共识：计数 2 小时未达 10 次需进一步评估，就医后行 NST 或超声）');
+        if (ws <= 28 && !/28\s*周/.test(joined)) errors.push(tag + ' 数胎动提示未写「从 28 周起」（共识推荐意见 2-1：妊娠 28 周开始自我监测胎动）');
+      }
+    }
   });
   return errors;
 }
@@ -1074,7 +1110,27 @@ ok('cs_006 孕期增重口径：按孕前 BMI 分 4 档（单胎，WS/T 801—20
   && !c6.preparation.some(t => typeof t === 'string' && /不超过\s*0?\.5\s*kg|每周增重不超过/.test(t)),
   c6 ? c6.preparation.join(' | ') : '缺 cs_006');
 
-console.log('=== C. 接线（规则表 / 运行器）===');
+// S4b. 数胎动计数法对齐《胎动管理专家共识（2025）》（2026-12-22）
+{
+  const fmIds = ['cs_006', 'cs_007', 'cs_010', 'cs_012'];
+  const fmText = (x) => (x && Array.isArray(x.preparation))
+    ? x.preparation.filter(t => typeof t === 'string' && /数胎动/.test(t)).join(' ')
+    : '';
+  const fmOk = (x) => {
+    const t = fmText(x);
+    return /左侧卧位/.test(t) && /连续[^。；]{0,6}2\s*小时/.test(t) && /10\s*次/.test(t) && /胎心监护|NST|就医|医院|超声/.test(t);
+  };
+  const fmOldList = (real || []).filter(x => x && Array.isArray(x.preparation)
+    && x.preparation.some(t => typeof t === 'string' && /(早中晚|早晚)\s*各?\s*数?\s*1\s*小时|各数\s*1\s*小时|2\s*小时内?\s*(≥|>=|大于等于)\s*6\s*次|少于平时一半/.test(t)));
+  ok('数胎动计数法对齐《胎动管理专家共识（2025）》：cs_006 / cs_007 / cs_010 / cs_012 的 preparation 写「左侧卧位 + 专心连续数 2 小时 + ≥10 次为满意」并写明不足 10 次 / 胎动异常的评估去向；全部 15 条不再出现「早中晚各1小时」旧计数法',
+    fmIds.every(id => fmOk(byId(id))) && fmOldList.length === 0,
+    fmIds.map(id => id + ': ' + fmText(byId(id))).join(' ; ') + (fmOldList.length ? (' || 旧计数法残留: ' + fmOldList.map(x => x.id).join(',')) : ''));
+  ok('cs_006（28-30 周）数胎动提示写明「从28周起」（共识推荐意见 2-1：妊娠 28 周开始自我监测胎动）',
+    !!c6 && Array.isArray(c6.preparation) && c6.preparation.some(t => typeof t === 'string' && /数胎动/.test(t) && /28\s*周/.test(t)),
+    c6 ? c6.preparation.join(' | ') : '缺 cs_006');
+}
+
+console.log('=== C. 接线（规则表 / 运行器）===');console.log('=== C. 接线（规则表 / 运行器）===');
 let picked = null;
 try {
   const { pick } = require('./rules');
@@ -2538,5 +2594,71 @@ badCase('周窗从 15-20 改成 25-20（start>end 且倒序）', (d) => { if (d[
     '未点名 cs_014 修复前形态');
 }
 
-console.log('\n==== 结果：' + pass + ' 通过 / ' + fail + ' 失败 ====');
+// R-FM. 数胎动计数法反例（《胎动管理专家共识（2025）》，2026-12-22）
+badCase('cs_006 写回「早中晚各1小时」旧计数法', (d) => {
+  const x = d.find(v => v.id === 'cs_006');
+  if (x) x.preparation = x.preparation.map(t => /数胎动/.test(t) ? '⚠️ 从28周起每天自数胎动（早中晚各1小时）' : t);
+});
+badCase('cs_007 写回「继续每天自数胎动（早中晚各1小时），产检时把胎动计数记录带给医生参考」', (d) => {
+  const x = d.find(v => v.id === 'cs_007');
+  if (x) x.preparation = x.preparation.map(t => /数胎动/.test(t) ? '继续每天自数胎动（早中晚各1小时），产检时把胎动计数记录带给医生参考' : t);
+});
+badCase('cs_012 写回「每天认真数胎动（早中晚各1小时）」', (d) => {
+  const x = d.find(v => v.id === 'cs_012');
+  if (x) x.preparation = x.preparation.map(t => /数胎动/.test(t) ? '每天认真数胎动（早中晚各1小时）' : t);
+});
+badCase('cs_006 数胎动写回旧下限「2 小时内≥6 次」', (d) => {
+  const x = d.find(v => v.id === 'cs_006');
+  if (x) x.preparation = x.preparation.map(t => /数胎动/.test(t) ? '⚠️ 从28周起每天自数胎动（左侧卧位连续数2小时，2 小时内≥6 次为正常下限）' : t);
+});
+badCase('cs_006 数胎动删掉「左侧卧位」', (d) => {
+  const x = d.find(v => v.id === 'cs_006');
+  if (x) x.preparation = x.preparation.map(t => /数胎动/.test(t) ? t.replace(/左侧卧位[、，]?/g, '') : t);
+});
+badCase('cs_007 数胎动删掉「2 小时」', (d) => {
+  const x = d.find(v => v.id === 'cs_007');
+  if (x) x.preparation = x.preparation.map(t => /数胎动/.test(t) ? '继续每天自数胎动（左侧卧位，≥10次为满意；不足10次需进一步评估，去医院做胎心监护（NST）或超声），产检时把胎动计数记录带给医生参考' : t);
+});
+badCase('cs_010 数胎动删掉「≥10 次」满意线', (d) => {
+  const x = d.find(v => v.id === 'cs_010');
+  if (x) x.preparation = x.preparation.map(t => /数胎动/.test(t) ? '每天认真数胎动（左侧卧位、专心连续数2小时；胎动明显减少或不足时，及时就医做胎心监护（NST）或超声评估）' : t);
+});
+badCase('cs_010 数胎动删掉「不足 10 次 / 异常」的评估去向', (d) => {
+  const x = d.find(v => v.id === 'cs_010');
+  if (x) x.preparation = x.preparation.map(t => /数胎动/.test(t) ? '每天认真数胎动（左侧卧位、专心连续数2小时，≥10次为满意）' : t);
+});
+badCase('cs_012 数胎动删掉「左侧卧位 + 2 小时」（只写「每天认真数胎动」空话）', (d) => {
+  const x = d.find(v => v.id === 'cs_012');
+  if (x) x.preparation = x.preparation.map(t => /数胎动/.test(t) ? '每天认真数胎动（≥10次为满意，及时就医做胎心监护（NST））' : t);
+});
+badCase('cs_006 删掉「从28周起」', (d) => {
+  const x = d.find(v => v.id === 'cs_006');
+  if (x) x.preparation = x.preparation.map(t => /数胎动/.test(t) ? t.replace('从28周起', '') : t);
+});
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_006');
+  if (x) x.preparation = x.preparation.map(t => /数胎动/.test(t) ? '⚠️ 从28周起每天自数胎动（早中晚各1小时）' : t);
+  ok('反例·cs_006 写回「早中晚各1小时」⇒ audit 点名「写「早中晚各1小时」仍是旧数胎动计数法」',
+    audit(copy).some(s => /cs_006 写「早中晚各1小时」仍是旧数胎动计数法/.test(s)),
+    '未点名 cs_006 旧计数法');
+}
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_006');
+  if (x) x.preparation = x.preparation.map(t => /数胎动/.test(t) ? t.replace(/左侧卧位[、，]?/g, '') : t);
+  ok('反例·cs_006 数胎动删掉「左侧卧位」⇒ audit 点名「数胎动提示未写「左侧卧位」」',
+    audit(copy).some(s => /cs_006 数胎动提示未写「左侧卧位」/.test(s)),
+    '未点名 cs_006 左侧卧位');
+}
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_012');
+  if (x) x.preparation = x.preparation.map(t => /数胎动/.test(t) ? '每天认真数胎动（早中晚各1小时）' : t);
+  ok('反例·cs_012 写回「早中晚各1小时」⇒ audit 点名「写「早中晚各1小时」仍是旧数胎动计数法」',
+    audit(copy).some(s => /cs_012 写「早中晚各1小时」仍是旧数胎动计数法/.test(s)),
+    '未点名 cs_012 旧计数法');
+}
+
+console.log('\n==== 结果：' + pass + ' 通过 / ' + fail + ' 失败 ====');console.log('\n==== 结果：' + pass + ' 通过 / ' + fail + ' 失败 ====');
 process.exitCode = fail ? 1 : 0;
