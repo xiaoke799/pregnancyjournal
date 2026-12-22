@@ -465,7 +465,7 @@ check('record-visibility.ts 能用 esbuild 打成 CJS 在 node 里执行（运�
 if (visMod) {
   try {
     const m = visMod.load();
-    const total = m.totalRecordTypeCount;
+    const total = m.totalRecordTypeCount.value;
     check(`默认全部显示（共 ${total} 项，≥ 29 类）`,
       total >= 29 && m.hiddenRecordTypeCount.value === 0 && m.isRecordTypeVisible('weight') === true
       && m.isRecordTypeVisible('no_such_type') === true);
@@ -531,6 +531,60 @@ if (visMod) {
       check('反例自检：假实现下「隐藏后不可见」确实会失败（本段断言不是安慰剂）',
         bmod.exports.isRecordTypeVisible('weight') === true && bmod.exports.hiddenRecordTypeCount.value === 1);
     }
+
+    // ---- 自定义记录条目（用户自建，id 形如 cr_xxxxxxxxxxxx）走同一份隐藏偏好 ----
+    m.showAllRecordTypes();
+    const baseTotal = m.totalRecordTypeCount.value;
+    m.registerCustomRecordTypeIds(['cr_aaa111', 'cr_bbb222']);
+    check('自定义条目登记：可选总数 += 自定义项数，默认全部显示',
+      m.totalRecordTypeCount.value === baseTotal + 2 && m.hiddenRecordTypeCount.value === 0
+      && m.isRecordTypeVisible('cr_aaa111') === true && m.visibleRecordTypeCount.value === baseTotal + 2);
+    m.setRecordTypeVisible('cr_aaa111', false);
+    check('隐藏一个自定义条目：它不可见（其它自定义项 / 内置项不受影响），计数 + 落盘',
+      m.isRecordTypeVisible('cr_aaa111') === false && m.isRecordTypeVisible('cr_bbb222') === true
+      && m.isRecordTypeVisible('weight') === true && m.hiddenRecordTypeCount.value === 1
+      && m.visibleRecordTypeCount.value === baseTotal + 1
+      && visStore.get(m.HIDDEN_RECORD_TYPES_KEY) === JSON.stringify(['cr_aaa111']),
+      '实际=' + visStore.get(m.HIDDEN_RECORD_TYPES_KEY));
+    m.setRecordTypeVisible('weight', false);
+    check('内置项与自定义项混着隐藏：落盘顺序稳定（先内置，再自定义登记顺序）',
+      visStore.get(m.HIDDEN_RECORD_TYPES_KEY) === JSON.stringify(['weight', 'cr_aaa111'])
+      && m.hiddenRecordTypeCount.value === 2,
+      '实际=' + visStore.get(m.HIDDEN_RECORD_TYPES_KEY));
+    // 未登记 / 形状不对的 id 写不进去
+    m.setRecordTypeVisible('cr_zzz999', false);
+    m.setRecordTypeVisible('cr_bad-id', false);
+    check('未登记的自定义 id / 形状不对的 cr id 写不进隐藏清单（脏 id 不污染偏好）',
+      visStore.get(m.HIDDEN_RECORD_TYPES_KEY) === JSON.stringify(['weight', 'cr_aaa111']),
+      '实际=' + visStore.get(m.HIDDEN_RECORD_TYPES_KEY));
+    // 删掉一个自定义定义后再登记：它的隐藏记录要跟着剪掉（不能永久占着隐藏计数）
+    m.registerCustomRecordTypeIds(['cr_bbb222']);
+    check('自定义定义删掉后再登记：已不存在的 cr id 从隐藏清单里剪掉并更新计数',
+      m.totalRecordTypeCount.value === baseTotal + 1 && m.hiddenRecordTypeCount.value === 1
+      && visStore.get(m.HIDDEN_RECORD_TYPES_KEY) === JSON.stringify(['weight'])
+      && m.isRecordTypeVisible('cr_aaa111') === true,
+      '实际=' + visStore.get(m.HIDDEN_RECORD_TYPES_KEY));
+    // 刷新页面：定义还没拉到时，隐藏清单里的自定义 id 不能丢；登记后归位并计入计数
+    visStore.set(m.HIDDEN_RECORD_TYPES_KEY, JSON.stringify(['weight', 'cr_bbb222', 'cr_gone999']));
+    const m6 = visMod.load();
+    check('刷新后定义未就绪：隐藏清单里的 cr id 先按形状保留（不会一刷新就把自定义项放出来）',
+      m6.isRecordTypeVisible('weight') === false && m6.isRecordTypeVisible('cr_bbb222') === false
+      && JSON.stringify(m6.hiddenRecordTypes.value) === JSON.stringify(['weight', 'cr_bbb222', 'cr_gone999'])
+      && m6.hiddenRecordTypeCount.value === 1,
+      JSON.stringify(m6.hiddenRecordTypes.value));
+    m6.registerCustomRecordTypeIds(['cr_bbb222']);
+    check('定义就绪后登记：已删除的 cr_gone999 被剪掉，cr_bbb222 计入隐藏数、总数含自定义项',
+      JSON.stringify(m6.hiddenRecordTypes.value) === JSON.stringify(['weight', 'cr_bbb222'])
+      && m6.hiddenRecordTypeCount.value === 2 && m6.totalRecordTypeCount.value === baseTotal + 1
+      && m6.isRecordTypeVisible('cr_bbb222') === false
+      && visStore.get(m6.HIDDEN_RECORD_TYPES_KEY) === JSON.stringify(['weight', 'cr_bbb222']),
+      JSON.stringify(m6.hiddenRecordTypes.value));
+    // 隐藏后「全部显示」也能把自定义项一起放出来
+    m6.showAllRecordTypes();
+    check('「全部显示」把隐藏的自定义条目一起恢复可见',
+      m6.isRecordTypeVisible('cr_bbb222') === true && m6.hiddenRecordTypeCount.value === 0
+      && visStore.get(m6.HIDDEN_RECORD_TYPES_KEY) === '[]');
+    visStore.set(m.HIDDEN_RECORD_TYPES_KEY, '[]');
   } finally {
     delete global.localStorage;
   }
@@ -1230,13 +1284,18 @@ out.push('【自定义记录条目】');
     && has('view', 'delete map[t.id]'));
   check('记录页：今日预览含自定义条目（有值才进、数值带单位）',
     has('view', 'for (const t of customRecordTypes.value)') && has('view', 'items.push({ type: t.id, icon: t.icon, label: t.name'));
-  check('记录列表：自定义条目进 displayCategories 且点条目走 add-type（弹窗里回填当天值）',
-    has('list', 'const custom = customRecordTypes.value.map(') && has('list', 'isCustomRecordTypeId(cat.type)')
+  check('记录列表：自定义条目进 displayCategories（同样按可见性过滤）且点条目走 add-type（弹窗里回填当天值）',
+    has('list', 'const custom = customRecordTypes.value') && has('list', '.filter(t => isRecordTypeVisible(t.id))')
+    && has('list', 'isCustomRecordTypeId(cat.type)')
     && has('list', 'hasData: hasDataForType(t.id)'));
-  check('统计面板：自定义条目出汇总卡（数值给最高/最低/最近，其它给分布），并计入 hasAnyCard',
+  check('统计面板：数值型自定义条目出趋势曲线卡（MetricCard：最新/平均/范围/变化 + 数据表）',
+    has('panel', 'const customCharts = computed(') && has('panel', 'v-for="cc in customCharts"')
+    && has('panel', ':values="cc.values"') && has('panel', ':table-data="cc.table"')
+    && has('panel', 'formatCustomRecordValue(t, v, 0)'));
+  check('统计面板：文本/选项型自定义条目出汇总卡（分布），两者都先判可见性并计入 hasAnyCard',
     has('panel', 'const customStats = computed(') && has('panel', 'v-for="cs in customStats"')
-    && has('panel', 'hint: `最高 ${fmt(max)} · 最低 ${fmt(min)} · 最近 ${fmt(last)}`')
-    && has('panel', '|| customStats.value.length > 0'));
+    && has('panel', "if (t.kind === 'number') continue")
+    && has('panel', '|| customCharts.value.length > 0 || customStats.value.length > 0'));
   check('SummaryCard 支持可选 hint（不传仍是原来的默认文案）',
     fs.readFileSync(`${ROOT}/frontend/src/views/StatsView/SummaryCard.vue`, 'utf-8').includes('{{ hint || `记了 ${days} 天（这类多为自由文字，不做取值分布）` }}'));
   check('daily_record.custom_records 进了导出白名单与 CSV 表头',
@@ -1264,6 +1323,28 @@ out.push('【自定义记录条目】');
     && has('view', 'v-for="opt in customOptionChoices"')
     && has('view', '!customOptionChoices.value.includes(customForm.value.text)'));
 
+  // ---- 第三轮深入完善（「深入完善一下相关的功能」）----
+  check('显示偏好纳入自定义条目：record-visibility 支持登记 cr_ 自定义 id（总数/计数随之变化、已删定义自动剪掉）',
+    has('vis', 'const CUSTOM_ID_RE = /^cr_[a-z0-9]+$/i')
+    && has('vis', 'export function registerCustomRecordTypeIds(ids: string[])')
+    && has('vis', 'export const totalRecordTypeCount = computed<number>')
+    && has('vis', 'export const visibleRecordTypeCount = computed<number>')
+    && has('vis', 'if (!isBuiltin(t) && !isRegisteredCustom(t)) continue')
+    && has('vis', 'hiddenTypes.value.filter((t) => known.has(t))'));
+  check('custom-record 拉到 / 增删自定义定义后调 registerCustomRecordTypeIds 登记（隐藏状态跟着定义走）',
+    customUtil.includes("import { registerCustomRecordTypeIds } from './record-visibility'")
+    && (customUtil.match(/registerCustomRecordTypeIds\(customRecordTypes\.value\.map\(/g) || []).length >= 3);
+  check('管理弹窗：自定义记录项这一行也有关闭显示的开关（n-switch + onToggle(t.id)）',
+    /v-for="t in customRecordTypes"[\s\S]*?<n-switch[\s\S]*?:value="isRecordTypeVisible\(t\.id\)"[\s\S]*?@update:value="\(v: boolean\) => onToggle\(t\.id, v\)"/.test(src.visDialog));
+  check('记录页「＋」快捷菜单：自定义条目同样按可见性过滤（隐藏后不出现在快捷菜单）',
+    has('view', 'customRecordTypes.value') && has('view', '.filter((t: CustomRecordType) => isRecordTypeVisible(t.id))')
+    && !has('view', 'visibleRecordTypeCount + customQuickTypes.length'));
+  check('统计面板：自定义趋势卡 / 汇总卡都先判可见性（隐藏的自定义项统计里不显示）',
+    count('panel', /if \(!isRecordTypeVisible\(t\.id\)\) continue/g) >= 2
+    && has('panel', "if (t.kind !== 'number') continue"));
+  check('首页「今日记录」兜底仍报自定义条目（首页不是统计 / 列表，内置其它项在首页也不按隐藏过滤，口径一致）',
+    has('dash', 'if (customRecordValue(r, t.id) !== undefined) items.push(t.name)'));
+
 // ---- 运行时：把 utils/custom-record.ts 打成 CJS，起一个 node 子进程真跑一遍 ----
   // （parse/value/format 是纯函数；load/create/update/delete 用假 API 验证响应式列表的增删改与错误分支。
   //   子进程是因为断言里要 await，而本脚本结尾是同步 process.exit，微任务排不到。）
@@ -1283,7 +1364,7 @@ out.push('【自定义记录条目】');
     const harnessSrc = [
       "const Module = require('module');",
       "const origLoad = Module._load;",
-      "Module._load = function (request) { if (request === 'vue') return { ref: (v) => ({ value: v }) }; if (request === '@/api/custom-record') return { customRecordApi: { list: (...a) => global.__CR_API_STUB__.list(...a), create: (...a) => global.__CR_API_STUB__.create(...a), update: (...a) => global.__CR_API_STUB__.update(...a), remove: (...a) => global.__CR_API_STUB__.remove(...a) } }; return origLoad.apply(this, arguments); };",
+      "Module._load = function (request) { if (request === 'vue') return { ref: (v) => ({ value: v }), computed: (fn) => ({ get value() { return fn() } }) }; if (request === '@/api/custom-record') return { customRecordApi: { list: (...a) => global.__CR_API_STUB__.list(...a), create: (...a) => global.__CR_API_STUB__.create(...a), update: (...a) => global.__CR_API_STUB__.update(...a), remove: (...a) => global.__CR_API_STUB__.remove(...a) } }; return origLoad.apply(this, arguments); };",
       "const m = require(process.argv[2]);",
       "const results = [];",
       "const ck = (name, cond, extra) => results.push({ name, ok: !!cond, extra: extra || '' });",

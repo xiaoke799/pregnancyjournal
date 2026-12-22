@@ -5,7 +5,8 @@
     已记录的数据不删，重新打开开关就回来。
     记录项涨到 42 个后平铺一长列不好找 ⇒ 按 recordTypeGroups 分组
     （基础体征 / 产检·B超 / 化验指标 / 日常记录），每组可「全显示 / 全隐藏」。
-    顶部「自定义记录项」：用户自己加的项目（不在分组里，也没有隐藏开关 —— 直接删掉 / 改掉即可）。
+    顶部「自定义记录项」：用户自己加的项目（不在分组里；同样有显示开关 —— 隐藏只是不显示，
+    数据不删；改掉 / 删掉则是改定义本身）。
   -->
   <n-modal
     :show="show"
@@ -17,7 +18,7 @@
   >
     <div class="rv-dialog">
       <div class="rv-tip">
-        只显示你关心的记录项。关闭后它不会出现在记录列表、添加入口和统计里；<b>已记录的数据不会删除</b>，随时可以重新打开。
+        只显示你关心的记录项（自定义的也在内）。关闭后它不会出现在记录列表、添加入口和统计里；<b>已记录的数据不会删除</b>，随时可以重新打开。
       </div>
       <div class="rv-toolbar">
         <span class="rv-count">已显示 {{ visibleRecordTypeCount }} / {{ totalRecordTypeCount }} 项</span>
@@ -115,6 +116,12 @@
             </span>
             <span class="rv-custom-name" :title="t.name">{{ t.name }}</span>
             <span class="rv-custom-meta">{{ customKindLabel(t.kind) }}{{ t.kind === 'number' && t.unit ? ' · ' + t.unit : '' }}</span>
+            <n-switch
+              :value="isRecordTypeVisible(t.id)"
+              size="small"
+              :aria-label="`显示${t.name}`"
+              @update:value="(v: boolean) => onToggle(t.id, v)"
+            />
             <button type="button" class="rv-custom-act" @click="beginEdit(t)">编辑</button>
             <button type="button" class="rv-custom-act danger" @click="askRemove(t)">删除</button>
           </div>
@@ -125,7 +132,7 @@
 
         <!-- 删除确认 -->
         <div v-if="removing" class="rv-cf-confirm">
-          <span>删除「{{ removing.name }}」？已记过的历史数据会保留，但不再显示。</span>
+          <span>删除「{{ removing.name }}」？已记过的历史数据会保留，但不再显示。只是暂时不想看到的话，关掉这一行的显示开关就行，不用删。</span>
           <div class="rv-cf-actions">
             <button type="button" class="rv-cf-btn" @click="removing = null">取消</button>
             <button type="button" class="rv-cf-btn danger" :disabled="savingCustom" @click="confirmRemove">删除</button>

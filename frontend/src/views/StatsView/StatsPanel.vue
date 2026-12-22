@@ -242,6 +242,11 @@
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('contraction_duration')"
         :table-data="tableData('contraction', 'contraction_duration', { extra: 'contraction_interval', extraLabel: '间隔(分)', noteField: 'contraction_pain' })" />
 
+      <!-- 自定义数值型记录条目（用户自建，2026-12-22）：趋势曲线卡（最新/平均/范围/变化 + 数据表） -->
+      <MetricCard v-for="cc in customCharts" :key="'custom-' + cc.id" :data-metric="'custom-' + cc.id"
+        :title="cc.name" :unit="cc.unit" :color="cc.color"
+        :dates="chartDates" :full-dates="chartFullDates" :values="cc.values" :table-data="cc.table" />
+
       <!-- ============ 文字 / 选项型记录的汇总卡 ============
            此前统计页只有 13 张「数值 + 曲线」卡，水肿 / 症状 / 分泌物 / 皮肤 / 排尿 / 便便 /
            饮食备注 / 营养补充 / 用药 / 好习惯 / 心情 / 计划 / 爱爱 这 13 类**在统计里完全不可见**
@@ -279,7 +284,7 @@
       <SummaryCard v-if="hasSummary('fetal_position')" title="胎位" :color="categoryColor('fetal_position')"
         :days="daysWith('fetal_position')" :rows="rowsOf('fetal_position')" />
 
-      <!-- 自定义记录条目（用户自建，2026-12-22）：数值型给「最高/最低/最近」，文本/选项型给取值分布 -->
+      <!-- 自定义记录条目（用户自建，2026-12-22）：文本 / 选项型给取值分布（数值型在上面出趋势曲线卡） -->
       <SummaryCard v-for="cs in customStats" :key="cs.id" :title="cs.name" :color="cs.color"
         :days="cs.days" :rows="cs.rows" :hint="cs.hint" />
 
@@ -306,7 +311,7 @@ import { sleepQualityLabel, MOOD_OPTIONS } from '@/utils/format'
 import { categoryColor } from '@/utils/record-types'
 import { isRecordTypeVisible, hiddenRecordTypeCount } from '@/utils/record-visibility'
 // 自定义记录条目（用户自建）：按原样读 daily_record.custom_records 里的值出汇总卡
-import { customRecordTypes, customRecordValue, loadCustomRecordTypes } from '@/utils/custom-record'
+import { customRecordTypes, customRecordValue, formatCustomRecordValue, loadCustomRecordTypes } from '@/utils/custom-record'
 import { REF_RANGES, judgeValue, type RefRange } from '@/utils/metric-ranges'
 import MetricCard from './MetricCard.vue'
 import SummaryCard from './SummaryCard.vue'
@@ -835,10 +840,47 @@ const SUMMARY_KINDS = [
 ]
 
 /**
- * 自定义记录条目（用户自建，2026-12-22）在所选时段里的汇总卡。
- *   · 数值型：用户自建项没有公认参考区间、也不画趋势线 ⇒ 给「最高 / 最低 / 最近」（按记录日期升序取最后一条）；
+ * 自定义数值型记录条目（用户自建，2026-12-22）在所选时段里的趋势曲线卡。
+ * 用户给自建项追数值（比如喝水打卡 ml、自测评分）就是为了看趋势 ⇒ 与内置数值指标同款 MetricCard：
+ * 最新 / 平均 / 范围 / 变化 + 数据表（共用同一份 chartDates，没值的日子留 null，不会错位）。
+ * 隐藏的自定义项不出卡；时段内没有有效数值（NaN / 空串）不出卡。
+ */
+const customCharts = computed(() => {
+  const out: Array<{
+    id: string
+    name: string
+    unit: string
+    color: string
+    values: (number | null)[]
+    table: TableCol[]
+  }> = []
+  for (const t of customRecordTypes.value) {
+    if (t.kind !== 'number') continue
+    if (!isRecordTypeVisible(t.id)) continue
+    const values = chartRecords.value.map((r: any) => {
+      const v = customRecordValue(r, t.id)
+      if (v === undefined || v === '') return null
+      const n = Number(v)
+      return isNaN(n) ? null : n
+    })
+    if (!values.some((v) => v != null)) continue
+    const table = tableData('custom_' + t.id, 'custom', {
+      filter: (r: any) => customRecordValue(r, t.id) !== undefined,
+      format: (r: any) => {
+        const v = customRecordValue(r, t.id)
+        return v === undefined ? '--' : formatCustomRecordValue(t, v, 0)
+      },
+    })
+    out.push({ id: t.id, name: t.name, unit: t.unit || '', color: t.color, values, table })
+  }
+  return out
+})
+
+/**
+ * 自定义记录条目（用户自建，2026-12-22）里「文本型 / 选项型」在所选时段里的汇总卡。
+ *   · 数值型不走这里 —— 上面 customCharts 出趋势曲线卡（MetricCard 自带 最新/平均/范围/变化 + 数据表）；
  *   · 文本型 / 选项型：取值分布（与内置的 rowsOf 同一套 toRows 口径，Top5）。
- * 时段内一条记录都没有的自定义项不出卡（与 hasSummary 同口径）。坏值（NaN / 空串）跳过，不影响其它项。
+ * 隐藏的自定义项不出卡；时段内一条记录都没有的自定义项不出卡（与 hasSummary 同口径）。坏值（空串）跳过。
  */
 const customStats = computed(() => {
   const out: Array<{
@@ -850,40 +892,28 @@ const customStats = computed(() => {
     hint: string
   }> = []
   for (const t of customRecordTypes.value) {
-    const vals: Array<{ v: string | number }> = []
+    if (t.kind === 'number') continue
+    if (!isRecordTypeVisible(t.id)) continue
+    const counts: Record<string, number> = {}
+    let days = 0
     for (const r of chartRecords.value as any[]) {
       const v = customRecordValue(r, t.id)
-      if (v !== undefined) vals.push({ v })
+      if (v === undefined) continue
+      const raw = String(v).trim()
+      if (!raw) continue
+      days++
+      const key = raw.length > 12 ? raw.slice(0, 12) + '…' : raw
+      counts[key] = (counts[key] || 0) + 1
     }
-    if (vals.length === 0) continue
-    if (t.kind === 'number') {
-      const nums = vals.map((x) => Number(x.v)).filter((n) => !isNaN(n))
-      if (nums.length === 0) continue
-      const unit = t.unit ? ' ' + t.unit : ''
-      const fmt = (n: number) => String(n) + unit
-      const max = Math.max(...nums)
-      const min = Math.min(...nums)
-      const last = nums[nums.length - 1]
-      out.push({
-        id: t.id, name: t.name, color: t.color, days: vals.length, rows: [],
-        hint: `最高 ${fmt(max)} · 最低 ${fmt(min)} · 最近 ${fmt(last)}`,
-      })
-    } else {
-      const counts: Record<string, number> = {}
-      for (const x of vals) {
-        const raw = String(x.v).trim()
-        if (!raw) continue
-        const key = raw.length > 12 ? raw.slice(0, 12) + '…' : raw
-        counts[key] = (counts[key] || 0) + 1
-      }
-      out.push({ id: t.id, name: t.name, color: t.color, days: vals.length, rows: toRows(counts), hint: '' })
-    }
+    if (days === 0) continue
+    out.push({ id: t.id, name: t.name, color: t.color, days, rows: toRows(counts), hint: '' })
   }
   return out
 })
 
 const hasAnyCard = computed(() =>
-  CARD_METRICS.some((m) => hasData(m)) || SUMMARY_KINDS.some((k) => hasSummary(k)) || customStats.value.length > 0,
+  CARD_METRICS.some((m) => hasData(m)) || SUMMARY_KINDS.some((k) => hasSummary(k))
+  || customCharts.value.length > 0 || customStats.value.length > 0,
 )
 
 /** 体重专属汇总：孕期第一条体重 → 最新一条体重的增减（与所选时段无关，是个孕期级事实） */

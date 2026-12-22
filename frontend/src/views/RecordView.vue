@@ -43,7 +43,7 @@
           </div>
         </div>
         <div class="type-menu-footer">
-          <span class="type-menu-count">{{ visibleQuickTypes.length + customQuickTypes.length }} / {{ totalRecordTypeCount + customQuickTypes.length }} 项</span>
+          <span class="type-menu-count">{{ visibleRecordTypeCount }} / {{ totalRecordTypeCount }} 项</span>
           <button type="button" class="type-menu-manage" @click="openVisibilityFromMenu">管理记录项</button>
         </div>
       </n-popover>
@@ -103,11 +103,11 @@
            关掉的项目同时从「＋」快捷菜单 / 添加记录弹窗 / 今日预览 / 统计面板里消失。 -->
       <div v-if="!recordsLoading && !recordsError" class="record-manage-bar">
         <span class="record-manage-count">
-          {{ visibleRecordTypeCount + customQuickTypes.length > 0 ? `显示 ${visibleRecordTypeCount + customQuickTypes.length} / ${totalRecordTypeCount + customQuickTypes.length} 个记录项` : '已隐藏全部记录项' }}
+          {{ visibleRecordTypeCount > 0 ? `显示 ${visibleRecordTypeCount} / ${totalRecordTypeCount} 个记录项` : '已隐藏全部记录项' }}
         </span>
         <button type="button" class="record-manage-link" @click="showVisibilityDialog = true">管理记录项</button>
       </div>
-      <div v-if="!recordsLoading && !recordsError && visibleRecordTypeCount + customQuickTypes.length === 0" class="record-manage-empty">
+      <div v-if="!recordsLoading && !recordsError && visibleRecordTypeCount === 0" class="record-manage-empty">
         点「管理记录项」把需要的项目重新打开即可（已记录的数据都还在）。
       </div>
       <RecordList
@@ -1323,9 +1323,11 @@ const quickTypes = [
 
 // 「＋」快捷菜单只列用户勾选保留的记录项（「管理记录项」里关掉的整项不出现）
 const visibleQuickTypes = computed(() => quickTypes.filter(t => isRecordTypeVisible(t.value)))
-// 自定义记录条目追加在快捷菜单末尾（不在 allCategories 里，不受隐藏开关影响）
+// 自定义记录条目追加在快捷菜单末尾（和内置项同一份可见性偏好：在「管理记录项」里关掉就不出现）
 const customQuickTypes = computed(() =>
-  customRecordTypes.value.map((t: CustomRecordType) => ({ value: t.id, icon: t.icon, label: t.name }))
+  customRecordTypes.value
+    .filter((t: CustomRecordType) => isRecordTypeVisible(t.id))
+    .map((t: CustomRecordType) => ({ value: t.id, icon: t.icon, label: t.name }))
 )
 
 // 快捷菜单底部的「管理记录项」：先收起菜单，再打开显示管理弹窗（避免两层浮层叠在一起）

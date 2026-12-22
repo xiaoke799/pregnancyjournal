@@ -264,7 +264,7 @@ function hasDataForType(type: string): boolean {
 }
 
 // 只显示用户勾选保留的记录项（「管理记录项」里关掉的整条不渲染；数据本身不删）
-// 自定义记录条目（用户自建）排在最后：不受隐藏开关影响（要控制就编辑 / 删除）
+// 自定义记录条目（用户自建）排在最后，和内置项走同一份可见性偏好（隐藏只是不显示，数据不删）
 const displayCategories = computed(() => {
   const builtIn = allCategories
     .filter(cat => isRecordTypeVisible(cat.type))
@@ -273,14 +273,16 @@ const displayCategories = computed(() => {
       hasData: hasDataForType(cat.type),
     }))
   // 显式标成与内置项同一类型：模板里会读 cat.badge / cat.badgeColor，不标会 TS2339
-  const custom = customRecordTypes.value.map((t): CategoryDef & { hasData: boolean } => ({
-    type: t.id,
-    icon: t.icon,
-    label: t.name,
-    color: t.color,
-    addable: true,
-    hasData: hasDataForType(t.id),
-  }))
+  const custom = customRecordTypes.value
+    .filter(t => isRecordTypeVisible(t.id))
+    .map((t): CategoryDef & { hasData: boolean } => ({
+      type: t.id,
+      icon: t.icon,
+      label: t.name,
+      color: t.color,
+      addable: true,
+      hasData: hasDataForType(t.id),
+    }))
   return [...builtIn, ...custom]
 })
 

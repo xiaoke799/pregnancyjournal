@@ -10,11 +10,13 @@
  *   ③ 展示文案：formatCustomRecordValue（数值带单位、文本截断）。
  *
  * ⚠️ 自定义记录项的 id 形如 `cr_xxxxxxxxxxxx`，不在 allCategories 里：
- *    · record-visibility 对未知类型一律「显示」⇒ 自定义项不受「隐藏记录项」影响，
- *      要控制显隐就在「管理记录项」里直接编辑 / 删除（删除不删历史数据，只是不再展示）。
+ *    · 定义拉到 / 增删成功后调 registerCustomRecordTypeIds 登记给 record-visibility ——
+ *      之后自定义项和内置项一样可以在「管理记录项」里隐藏（隐藏后记录列表 / 快捷菜单 /
+ *      今日预览 / 统计面板都不显示，数据不删）；删掉定义则隐藏记录随之清理。
  */
 import { ref } from 'vue'
 import { customRecordApi } from '@/api/custom-record'
+import { registerCustomRecordTypeIds } from './record-visibility'
 
 export type CustomRecordKind = 'number' | 'text' | 'option'
 
@@ -98,6 +100,7 @@ export function loadCustomRecordTypes(force = false): Promise<void> {
         const list = Array.isArray(raw) ? raw.map(normalizeType).filter(Boolean) : []
         customRecordTypes.value = list as CustomRecordType[]
         customRecordTypesLoaded.value = true
+        registerCustomRecordTypeIds(customRecordTypes.value.map((t) => t.id))
       }
     } catch (e) {
       // 取不到定义时保持现状（不把已有列表清空，也不阻断记录页其它功能）
@@ -122,6 +125,7 @@ export async function createCustomRecordType(input: CustomRecordTypeInput): Prom
     if (!t) return { ok: false, message: '保存失败：返回数据异常' }
     customRecordTypes.value = [...customRecordTypes.value, t]
     customRecordTypesLoaded.value = true
+    registerCustomRecordTypeIds(customRecordTypes.value.map((x) => x.id))
     return { ok: true, type: t }
   } catch (e: any) {
     return { ok: false, message: e?.response?.data?.message || e?.message || '网络异常，请稍后重试' }
@@ -146,6 +150,7 @@ export async function deleteCustomRecordType(id: string): Promise<CustomMutation
     const res: any = await customRecordApi.remove(id)
     if (!res || res.code !== 0) return { ok: false, message: (res && res.message) || '删除失败' }
     customRecordTypes.value = customRecordTypes.value.filter((x) => x.id !== id)
+    registerCustomRecordTypeIds(customRecordTypes.value.map((x) => x.id))
     return { ok: true }
   } catch (e: any) {
     return { ok: false, message: e?.response?.data?.message || e?.message || '网络异常，请稍后重试' }
