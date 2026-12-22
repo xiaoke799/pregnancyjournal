@@ -1,26 +1,69 @@
 <template>
   <div class="pp-view">
-    <!-- 没有孕期档案：月子页没有可依附的档案，直接指路设置页 -->
-    <div v-if="!pid && !loading" class="pp-empty">
-      <div class="pp-empty-icon">🌙</div>
-      <p>还没有孕期档案，月子记录暂时无处可放。</p>
-      <router-link class="pp-empty-link" to="/settings">去设置里建一份档案 ›</router-link>
-    </div>
+    <!-- 没有孕期档案：区分「真没档案」与「档案没拉到（网络/服务异常）」，别把加载失败说成没建档 -->
+    <StateBlock
+      v-if="!pid && !loading && !pregnancyStore.loadError"
+      state="empty"
+      icon="baby"
+      text="还没有孕期档案"
+      hint="建一份孕期档案后，月子记录才有地方放"
+    >
+      <template #action>
+        <router-link class="pp-empty-link" to="/settings">去设置里建一份档案 ›</router-link>
+      </template>
+    </StateBlock>
+    <StateBlock
+      v-else-if="!pid && !loading && pregnancyStore.loadError"
+      state="error"
+      icon="inbox"
+      text="孕期档案没能加载出来"
+      hint="网络或服务暂时不可用，请检查后重试"
+    >
+      <template #action>
+        <button class="pp-link" type="button" @click="retryLoad">重新加载</button>
+      </template>
+    </StateBlock>
+    <StateBlock v-else-if="loading && !summary" state="loading" text="正在读取月子数据…" />
+    <StateBlock
+      v-else-if="pageError && !summary"
+      state="error"
+      icon="inbox"
+      text="月子数据没能加载出来"
+      :hint="pageError"
+    >
+      <template #action>
+        <button class="pp-link" type="button" @click="retryLoad">重新加载</button>
+      </template>
+    </StateBlock>
 
     <template v-else>
+      <!-- 刷新失败但还留着上次的数据：顶部提示 + 重试，不把整页打成错误态 -->
+      <div v-if="pageError" class="pp-page-error" role="alert">
+        <span>{{ pageError }}</span>
+        <button class="pp-link" type="button" @click="retryLoad">重试</button>
+      </div>
       <!-- ================= 倒计时 ================= -->
       <section v-if="summary && summary.delivery_date" class="pp-hero">
         <div class="pp-hero-top">
           <div class="pp-day">
             产后第 <b>{{ summary.day_index }}</b> 天
           </div>
-          <div class="pp-left" v-if="summary.phase === 'confinement'">
+          <div v-if="summary.phase === 'confinement' && (summary.days_left ?? 0) > 0" class="pp-left">
             还有 {{ summary.days_left }} 天出月子
           </div>
-          <div class="pp-left is-done" v-else>已满 42 天</div>
+          <div v-else-if="summary.phase === 'confinement'" class="pp-left is-done">今天满 42 天</div>
+          <div v-else-if="summary.phase === 'before'" class="pp-left">还没到分娩日</div>
+          <div v-else class="pp-left is-done">已满 42 天</div>
         </div>
 
-        <div class="pp-bar">
+        <div
+          class="pp-bar"
+          role="progressbar"
+          :aria-valuenow="summary.progress_percent"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-label="月子进度"
+        >
           <div class="pp-bar-fill" :style="{ width: summary.progress_percent + '%' }"></div>
         </div>
         <div class="pp-bar-meta">
@@ -30,14 +73,24 @@
 
         <div class="pp-hero-foot">
           <span>{{ summary.delivery_date }} · {{ summary.delivery_type || '分娩' }}</span>
-          <button class="pp-link" type="button" @click="toggleProfileEdit">
+          <button
+            class="pp-link"
+            type="button"
+            :aria-expanded="showProfileEdit"
+            aria-controls="pp-profile-form"
+            @click="toggleProfileEdit"
+          >
             {{ showProfileEdit ? '收起' : '修改' }}
           </button>
         </div>
       </section>
 
       <!-- ================= 分娩信息（首次填写 / 修改） ================= -->
-      <section v-if="showProfileEdit || (summary && !summary.delivery_date)" class="pp-card pp-setup">
+      <section
+        v-if="showProfileEdit || (summary && !summary.delivery_date)"
+        id="pp-profile-form"
+        class="pp-card pp-setup"
+      >
         <h3 class="pp-card-title">{{ summary && summary.delivery_date ? '修改分娩信息' : '先记下宝宝哪天出生' }}</h3>
         <p class="pp-card-sub">月子从分娩当天算第 1 天，满 42 天出月子。日期只影响倒计时，随时可改。</p>
         <div class="pp-field">
@@ -51,26 +104,27 @@
           />
         </div>
         <div class="pp-field">
-          <label class="pp-label">分娩方式</label>
-          <div class="pp-seg">
+          <span class="pp-label">分娩方式</span>
+          <div class="pp-seg" role="group" aria-label="分娩方式">
             <button
               v-for="t in DELIVERY_TYPES"
               :key="t"
               type="button"
               class="pp-seg-btn"
               :class="{ active: profileForm.delivery_type === t }"
+              :aria-pressed="profileForm.delivery_type === t"
               @click="profileForm.delivery_type = profileForm.delivery_type === t ? '' : t"
             >{{ t }}</button>
           </div>
         </div>
-        <p v-if="error" class="pp-error">{{ error }}</p>
+        <p v-if="profileError" class="pp-error" role="alert">{{ profileError }}</p>
         <button class="pp-primary-btn" type="button" :disabled="savingProfile" @click="saveProfile">
           {{ savingProfile ? '保存中…' : '保存' }}
         </button>
       </section>
 
       <!-- ================= 今日恢复记录 ================= -->
-      <section v-if="summary && summary.delivery_date" class="pp-card">
+      <section v-if="summary && summary.delivery_date" class="pp-card" :aria-busy="recordLoading">
         <div class="pp-card-head">
           <h3 class="pp-card-title">{{ isToday ? '今天的恢复' : '补记 / 修改' }}</h3>
           <div class="pp-date-wrap">
@@ -91,62 +145,74 @@
           <span>{{ weekTip.text }}</span>
         </div>
 
-        <div v-if="recordLoading" class="pp-loading">读取中…</div>
+        <div v-if="recordLoading" class="pp-loading" role="status">读取中…</div>
 
+        <fieldset class="pp-form-fields" :disabled="recordLoading || saving || deleting">
         <div class="pp-field">
-          <label class="pp-label">恶露量</label>
-          <div class="pp-seg">
+          <span class="pp-label">恶露量</span>
+          <div class="pp-seg" role="group" aria-label="恶露量">
             <button
               v-for="v in LOCHIA_AMOUNTS"
               :key="v"
               type="button"
               class="pp-seg-btn"
               :class="{ active: form.lochia_amount === v }"
+              :aria-pressed="form.lochia_amount === v"
               @click="form.lochia_amount = form.lochia_amount === v ? '' : v"
             >{{ v }}</button>
           </div>
         </div>
 
         <div class="pp-field">
-          <label class="pp-label">恶露颜色</label>
-          <div class="pp-seg pp-seg-wrap">
+          <span class="pp-label">恶露颜色</span>
+          <div class="pp-seg pp-seg-wrap" role="group" aria-label="恶露颜色">
             <button
               v-for="v in LOCHIA_COLORS"
               :key="v"
               type="button"
               class="pp-seg-btn"
               :class="{ active: form.lochia_color === v }"
+              :aria-pressed="form.lochia_color === v"
               @click="form.lochia_color = form.lochia_color === v ? '' : v"
             >{{ v }}</button>
           </div>
         </div>
 
         <div class="pp-field">
-          <label class="pp-label" for="pp-pain">
-            伤口疼痛
-            <span class="pp-value">{{ form.wound_pain }} / 10</span>
+          <div class="pp-label">
+            <span>伤口疼痛</span>
+            <span class="pp-value">{{ painTouched ? form.wound_pain + ' / 10' : '未记录' }}</span>
+          </div>
+          <label class="pp-pain-toggle">
+            <input type="checkbox" :checked="painTouched" @change="onPainToggle" />
+            <span>记录今天的疼痛评分（0 不痛 · 10 很痛）</span>
           </label>
-          <input
-            id="pp-pain"
-            v-model.number="form.wound_pain"
-            class="pp-range"
-            type="range"
-            min="0"
-            max="10"
-            step="1"
-          />
-          <div class="pp-range-marks"><span>不痛</span><span>很痛</span></div>
+          <template v-if="painTouched">
+            <input
+              id="pp-pain"
+              v-model.number="form.wound_pain"
+              class="pp-range"
+              type="range"
+              min="0"
+              max="10"
+              step="1"
+              aria-label="伤口疼痛评分"
+              :aria-valuetext="form.wound_pain + ' 分（0 不痛，10 很痛）'"
+            />
+            <div class="pp-range-marks"><span>不痛</span><span>很痛</span></div>
+          </template>
         </div>
 
         <div class="pp-field">
-          <label class="pp-label">乳房情况</label>
-          <div class="pp-seg pp-seg-wrap">
+          <span class="pp-label">乳房情况</span>
+          <div class="pp-seg pp-seg-wrap" role="group" aria-label="乳房情况">
             <button
               v-for="v in BREAST_CONDITIONS"
               :key="v"
               type="button"
               class="pp-seg-btn"
               :class="{ active: form.breast_condition === v }"
+              :aria-pressed="form.breast_condition === v"
               @click="form.breast_condition = form.breast_condition === v ? '' : v"
             >{{ v }}</button>
           </div>
@@ -155,21 +221,24 @@
         <div class="pp-grid">
           <div class="pp-field">
             <label class="pp-label" for="pp-temp">体温（℃）</label>
-            <input id="pp-temp" v-model="form.body_temperature" class="pp-input" type="number" inputmode="decimal" step="0.1" placeholder="36.5" />
+            <input id="pp-temp" v-model="form.body_temperature" class="pp-input" type="number" inputmode="decimal" min="30" max="45" step="0.1" placeholder="36.5" />
           </div>
           <div class="pp-field">
             <label class="pp-label" for="pp-weight">体重（kg）</label>
-            <input id="pp-weight" v-model="form.weight" class="pp-input" type="number" inputmode="decimal" step="0.1" placeholder="—" />
+            <input id="pp-weight" v-model="form.weight" class="pp-input" type="number" inputmode="decimal" min="20" max="300" step="0.1" placeholder="如 60.5" />
           </div>
           <div class="pp-field">
             <label class="pp-label" for="pp-sleep">睡眠（小时）</label>
-            <input id="pp-sleep" v-model="form.sleep_hours" class="pp-input" type="number" inputmode="decimal" step="0.5" placeholder="—" />
+            <input id="pp-sleep" v-model="form.sleep_hours" class="pp-input" type="number" inputmode="decimal" min="0" max="24" step="0.5" placeholder="如 7" />
           </div>
         </div>
 
         <div class="pp-field">
-          <label class="pp-label">心情</label>
-          <div class="pp-moods">
+          <div class="pp-label">
+            <span>心情</span>
+            <span class="pp-value">{{ selectedMoodLabel || '未选' }}</span>
+          </div>
+          <div class="pp-moods" role="group" aria-label="今天的心情">
             <button
               v-for="m in MOOD_OPTIONS"
               :key="m.value"
@@ -177,13 +246,18 @@
               class="pp-mood-btn"
               :class="{ active: form.mood === m.value }"
               :title="m.label"
+              :aria-label="m.label"
+              :aria-pressed="form.mood === m.value"
               @click="form.mood = form.mood === m.value ? 0 : m.value"
             >{{ m.emoji }}</button>
           </div>
         </div>
 
         <div class="pp-field">
-          <label class="pp-label" for="pp-note">备注</label>
+          <label class="pp-label" for="pp-note">
+            <span>备注</span>
+            <span class="pp-value">{{ form.note.length }}/500</span>
+          </label>
           <textarea
             id="pp-note"
             v-model="form.note"
@@ -193,18 +267,19 @@
             placeholder="今天身体感觉、喂奶情况、需要家人帮忙的事…"
           ></textarea>
         </div>
+        </fieldset>
 
-        <p v-if="error" class="pp-error">{{ error }}</p>
+        <p v-if="formError" class="pp-error" role="alert">{{ formError }}</p>
         <div class="pp-save-row">
           <button
             v-if="currentRecord"
             class="pp-delete-btn"
             type="button"
-            :disabled="saving"
+            :disabled="saving || deleting || recordLoading"
             @click="removeCurrent"
-          >{{ confirmingDelete ? '再点一次确认删除' : '删除这天的记录' }}</button>
-          <span class="pp-saved" v-if="savedTip">{{ savedTip }}</span>
-          <button class="pp-primary-btn" type="button" :disabled="saving" @click="saveToday">
+          >{{ deleting ? '删除中…' : (confirmingDelete ? '再点一次确认删除' : '删除这天的记录') }}</button>
+          <span class="pp-saved" v-if="savedTip" role="status">{{ savedTip }}</span>
+          <button class="pp-primary-btn" type="button" :disabled="saving || deleting || recordLoading" @click="saveToday">
             {{ saving ? '保存中…' : (currentRecord ? (isToday ? '更新今天的记录' : '保存这天的记录') : (isToday ? '保存今天的记录' : '补记这天的记录')) }}
           </button>
         </div>
@@ -215,23 +290,33 @@
         <h3 class="pp-card-title">最近 7 条 · 点一条可补改</h3>
         <ul class="pp-list">
           <li
-            v-for="r in summary.recent"
+            v-for="r in recentRows"
             :key="r.id"
             class="pp-row"
             :class="{ 'is-active': r.record_date === selectedDate }"
+            role="button"
+            tabindex="0"
+            :aria-current="r.record_date === selectedDate ? 'date' : undefined"
+            :aria-label="'查看 ' + r.record_date + ' 第 ' + r.dayIndex + ' 天的记录'"
             @click="selectedDate = r.record_date"
+            @keydown.enter.prevent="selectedDate = r.record_date"
+            @keydown.space.prevent="selectedDate = r.record_date"
           >
             <div class="pp-row-head">
               <span class="pp-row-date">{{ r.record_date }}</span>
-              <span class="pp-row-day">第 {{ dayIndexOf(r.record_date) }} 天</span>
+              <span class="pp-row-day">第 {{ r.dayIndex }} 天</span>
             </div>
             <div class="pp-chips">
-              <span v-for="(c, i) in chipsOf(r)" :key="i" class="pp-chip">{{ c }}</span>
-              <span v-if="!chipsOf(r).length" class="pp-chip is-empty">只写了备注</span>
+              <span v-for="(c, i) in r.chips" :key="i" class="pp-chip">{{ c }}</span>
+              <span v-if="!r.chips.length" class="pp-chip is-empty">只写了备注</span>
             </div>
             <div v-if="r.note" class="pp-row-note">{{ r.note }}</div>
           </li>
         </ul>
+      </section>
+      <section v-else-if="summary && summary.delivery_date" class="pp-card">
+        <h3 class="pp-card-title">最近记录</h3>
+        <p class="pp-empty-hint">还没有月子记录，记下第一条后会出现在这里。</p>
       </section>
 
       <!-- ================= 提示 ================= -->
@@ -252,20 +337,27 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import dayjs from 'dayjs'
+import { useMessage } from 'naive-ui'
 import { postpartumApi, type PostpartumRecord, type PostpartumSummary } from '@/api/postpartum'
 import { usePregnancyStore } from '@/stores/pregnancy'
-import { MOOD_OPTIONS, getMoodEmoji } from '@/utils/format'
+import { MOOD_OPTIONS, getMoodEmoji, getMoodLabel } from '@/utils/format'
 import { postpartumDayIndex } from '@/utils/postpartum'
 import { postpartumWeekTip } from '@/data/postpartum-tips'
+import StateBlock from '@/components/common/StateBlock.vue'
 
 const pregnancyStore = usePregnancyStore()
+const message = useMessage()
 
 const pid = computed(() => pregnancyStore.currentPregnancy?.id || '')
 const loading = ref(true)
 const summary = ref<PostpartumSummary | null>(null)
-const error = ref('')
+/** 页面级错误（概览拉取失败）；与分娩信息 / 当日记录的表单错误分开，避免互相顶掉 */
+const pageError = ref('')
+const profileError = ref('')
+const formError = ref('')
 const savedTip = ref('')
 const saving = ref(false)
+const deleting = ref(false)
 const savingProfile = ref(false)
 const showProfileEdit = ref(false)
 
@@ -275,14 +367,15 @@ const selectedDate = ref('')
 const currentRecord = ref<PostpartumRecord | null>(null)
 const recordLoading = ref(false)
 const confirmingDelete = ref(false)
+/** 疼痛滑块默认 0 分：没勾「记录疼痛」时不写入 0，避免每条记录都凭空多出「疼痛 0/10」 */
+const painTouched = ref(false)
+
+/** 初始挂载完成前不让档案 watch 抢跑（否则首次拉档案会触发两次 load） */
+let ready = false
+/** 读单日记录的请求序号：切换日期/档案时旧回包不许回填到新日期 */
+let recordSeq = 0
 
 const isToday = computed(() => !!summary.value && selectedDate.value === summary.value.today)
-
-/** 按选中日期的产后天数给出分周提示；文案在 data/postpartum-tips.ts（首页共用） */
-const weekTip = computed(() => {
-  const idx = postpartumDayIndex(summary.value?.delivery_date, selectedDate.value)
-  return postpartumWeekTip(idx)
-})
 
 const LOCHIA_AMOUNTS = ['少', '中', '多']
 const LOCHIA_COLORS = ['鲜红', '暗红', '褐色', '淡黄', '白色']
@@ -310,6 +403,30 @@ const form = reactive({
   note: '',
 })
 
+const selectedMoodLabel = computed(() => getMoodLabel(form.mood))
+
+/** 按选中日期的产后天数给出分周提示；文案在 data/postpartum-tips.ts（首页共用）。
+ *  第三个参数传后端 today：日期缺失/清空时也不拿浏览器日期去猜。 */
+const weekTip = computed(() => {
+  const idx = postpartumDayIndex(summary.value?.delivery_date, selectedDate.value, summary.value?.today)
+  return postpartumWeekTip(idx)
+})
+
+const recentRows = computed(() =>
+  (summary.value?.recent || []).map((r) => ({
+    ...r,
+    dayIndex: dayIndexOf(r.record_date),
+    chips: chipsOf(r),
+  })),
+)
+
+function isValidRecordDate(d: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d || '')) return false
+  if (summary.value?.today && d > summary.value.today) return false
+  if (summary.value?.delivery_date && d < summary.value.delivery_date) return false
+  return true
+}
+
 function numOrNull(s: string): number | null {
   const t = String(s).trim()
   if (!t) return null
@@ -322,6 +439,31 @@ function str(v: string): string | null {
   return t ? t : null
 }
 
+/** 与后端 routes/postpartum.js 的 checkField 同口径的前置校验：明显越界不发请求，省得等一次失败往返 */
+function validateRecordInput(): string {
+  const t = String(form.body_temperature).trim()
+  if (t !== '') {
+    const n = Number(t)
+    if (!Number.isFinite(n) || n < 30 || n > 45) return '体温应在 30–45 ℃ 之间'
+  }
+  const w = String(form.weight).trim()
+  if (w !== '') {
+    const n = Number(w)
+    if (!Number.isFinite(n) || n < 20 || n > 300) return '体重应在 20–300 kg 之间'
+  }
+  const s = String(form.sleep_hours).trim()
+  if (s !== '') {
+    const n = Number(s)
+    if (!Number.isFinite(n) || n < 0 || n > 24) return '睡眠时长应在 0–24 小时之间'
+  }
+  if (painTouched.value) {
+    const p = Number(form.wound_pain)
+    if (!Number.isInteger(p) || p < 0 || p > 10) return '伤口疼痛应为 0–10 的整数'
+  }
+  if (form.note.trim().length > 500) return '备注最多 500 字'
+  return ''
+}
+
 function applyRecord(r: PostpartumRecord | null | undefined) {
   form.lochia_amount = r?.lochia_amount || ''
   form.lochia_color = r?.lochia_color || ''
@@ -332,17 +474,41 @@ function applyRecord(r: PostpartumRecord | null | undefined) {
   form.sleep_hours = r?.sleep_hours === null || r?.sleep_hours === undefined ? '' : String(r.sleep_hours)
   form.mood = r?.mood ?? 0
   form.note = r?.note || ''
+  painTouched.value = r?.wound_pain !== null && r?.wound_pain !== undefined
 }
 
-async function load() {
-  if (!pid.value) {
+function onPainToggle(e: Event) {
+  painTouched.value = !!(e.target as HTMLInputElement).checked
+}
+
+/** 切档案/重试/清态：概览、选中日期、表单、各类提示一起清，别把上一份档案的月子数据留在页面上 */
+function resetPageState() {
+  summary.value = null
+  pageError.value = ''
+  profileError.value = ''
+  formError.value = ''
+  savedTip.value = ''
+  showProfileEdit.value = false
+  confirmingDelete.value = false
+  recordLoading.value = false
+  currentRecord.value = null
+  selectedDate.value = ''
+  recordSeq++
+  applyRecord(null)
+}
+
+/** opts.skipRecord：调用方已知日期已切走、由 selectedDate 的 watch 负责读单日，避免重复请求 */
+async function load(opts?: { skipRecord?: boolean }) {
+  const id = pid.value
+  if (!id) {
     loading.value = false
     return
   }
   loading.value = true
-  error.value = ''
+  pageError.value = ''
   try {
-    const res = await postpartumApi.summary(pid.value)
+    const res = await postpartumApi.summary(id)
+    if (pid.value !== id) return
     if (res.code === 0 && res.data) {
       summary.value = res.data
       profileForm.delivery_date = res.data.delivery_date || ''
@@ -354,45 +520,66 @@ async function load() {
       if (!d || d > res.data.today || (res.data.delivery_date && d < res.data.delivery_date)) {
         selectedDate.value = res.data.today
       }
-      if (selectedDate.value === prev) await loadRecord(selectedDate.value)
+      if (!opts?.skipRecord && selectedDate.value === prev) await loadRecord(selectedDate.value)
     } else {
-      error.value = res.message || '月子数据加载失败'
+      summary.value = null
+      pageError.value = res.message || '月子数据加载失败'
     }
   } catch (e: any) {
-    error.value = e?.message || '月子数据加载失败'
+    if (pid.value !== id) return
+    summary.value = null
+    pageError.value = e?.message || '月子数据加载失败'
   } finally {
-    loading.value = false
+    if (pid.value === id) loading.value = false
   }
 }
 
-/** 读某一天的记录并回填表单；没记过就清空表单（补记入口）。 */
+/** 读某一天的记录并回填表单；没记过就清空表单（补记入口）。带请求序号，旧回包不覆盖新日期。 */
 async function loadRecord(date: string) {
-  if (!pid.value || !date) return
+  const id = pid.value
+  if (!id || !date) return
+  const seq = ++recordSeq
   recordLoading.value = true
+  formError.value = ''
   try {
-    const res = await postpartumApi.getRecord(date, pid.value)
+    const res = await postpartumApi.getRecord(date, id)
+    if (seq !== recordSeq || pid.value !== id) return
     if (res.code === 0) {
       currentRecord.value = res.data || null
       applyRecord(res.data)
     } else {
-      error.value = res.message || '读取记录失败'
+      formError.value = res.message || '读取记录失败'
     }
   } catch (e: any) {
-    error.value = e?.message || '读取记录失败'
+    if (seq !== recordSeq || pid.value !== id) return
+    formError.value = e?.message || '读取记录失败'
   } finally {
-    recordLoading.value = false
+    if (seq === recordSeq) recordLoading.value = false
   }
 }
 
-/** 切换日期：清掉上一天的提示与删除确认，再读回那天的数据 */
-watch(selectedDate, async (d) => {
+/** 切换日期：清掉上一天的提示、删除确认与旧表单，再读回那天的数据；清空/越界日期打回今天 */
+watch(selectedDate, async (raw) => {
   savedTip.value = ''
   confirmingDelete.value = false
-  if (d) await loadRecord(d)
+  formError.value = ''
+  if (!summary.value || !summary.value.delivery_date) return
+  const d = String(raw || '')
+  if (!isValidRecordDate(d)) {
+    message.warning('记录日期需要在分娩日到今天之间')
+    const fallback = summary.value.today || ''
+    if (fallback && d !== fallback) selectedDate.value = fallback
+    return
+  }
+  // 旧日期的记录与表单先清掉：避免「新日期还没读完就点了删除/保存」把上一天的数据写进新日期
+  currentRecord.value = null
+  applyRecord(null)
+  await loadRecord(d)
 })
 
 function toggleProfileEdit() {
   showProfileEdit.value = !showProfileEdit.value
+  profileError.value = ''
   if (showProfileEdit.value && summary.value) {
     profileForm.delivery_date = summary.value.delivery_date || ''
     profileForm.delivery_type = summary.value.delivery_type || ''
@@ -400,10 +587,14 @@ function toggleProfileEdit() {
 }
 
 async function saveProfile() {
-  if (!pid.value) return
-  error.value = ''
+  if (!pid.value || savingProfile.value) return
+  profileError.value = ''
   if (!profileForm.delivery_date) {
-    error.value = '请选择分娩日期'
+    profileError.value = '请选择分娩日期'
+    return
+  }
+  if (profileForm.delivery_date > (summary.value?.today || today)) {
+    profileError.value = '分娩日期不能晚于今天'
     return
   }
   savingProfile.value = true
@@ -415,31 +606,47 @@ async function saveProfile() {
     })
     if (res.code === 0) {
       showProfileEdit.value = false
-      // 重新拉一次：倒计时/今日记录都由后端算，前端不自己算第二遍
-      await pregnancyStore.fetchActivePregnancy()
+      // 同步 store 里的分娩字段：不再为刷新档案多打一次网络请求（那一步失败会把 currentPregnancy 清空，
+      // 页面会从「保存成功」直接翻成「还没有孕期档案」）。倒计时/今日记录仍由 load() 重新拉后端算。
+      if (pregnancyStore.currentPregnancy && res.data) {
+        pregnancyStore.currentPregnancy.delivery_date = res.data.delivery_date || null
+        pregnancyStore.currentPregnancy.delivery_type = res.data.delivery_type || null
+      }
       await load()
     } else {
-      error.value = res.message || '保存失败'
+      profileError.value = res.message || '保存失败'
     }
   } catch (e: any) {
-    error.value = e?.message || '保存失败'
+    profileError.value = e?.message || '保存失败'
   } finally {
     savingProfile.value = false
   }
 }
 
 async function saveToday() {
-  if (!pid.value || !summary.value) return
-  const date = selectedDate.value || summary.value.today
+  if (!pid.value || !summary.value || !summary.value.delivery_date) return
+  if (saving.value || deleting.value || recordLoading.value) return
+  const date = selectedDate.value
+  if (!isValidRecordDate(date)) {
+    formError.value = '记录日期需要在分娩日到今天之间'
+    return
+  }
+  const invalid = validateRecordInput()
+  if (invalid) {
+    formError.value = invalid
+    return
+  }
+  const id = pid.value
   saving.value = true
-  error.value = ''
+  formError.value = ''
   savedTip.value = ''
+  confirmingDelete.value = false
   try {
     const res = await postpartumApi.saveRecord(date, {
-      pregnancy_id: pid.value,
+      pregnancy_id: id,
       lochia_amount: str(form.lochia_amount),
       lochia_color: str(form.lochia_color),
-      wound_pain: form.wound_pain,
+      wound_pain: painTouched.value ? form.wound_pain : null,
       breast_condition: str(form.breast_condition),
       body_temperature: numOrNull(form.body_temperature),
       weight: numOrNull(form.weight),
@@ -449,14 +656,13 @@ async function saveToday() {
     })
     if (res.code === 0) {
       savedTip.value = `已保存 ${date} · ${dayjs().format('HH:mm')}`
-      // 重新拉 summary（最近 7 条/今日记录），再回读当前选中日
+      // load() 会重新拉 summary（最近 7 条/今日记录）并在日期未变时回读当前选中日，不再额外 loadRecord 一次
       await load()
-      await loadRecord(date)
     } else {
-      error.value = res.message || '保存失败'
+      formError.value = res.message || '保存失败'
     }
   } catch (e: any) {
-    error.value = e?.message || '保存失败'
+    formError.value = e?.message || '保存失败'
   } finally {
     saving.value = false
   }
@@ -465,44 +671,50 @@ async function saveToday() {
 /** 删除选中日期的记录：点第一次只变成「确认删除」，第二次才真删（防手滑）。 */
 async function removeCurrent() {
   if (!pid.value || !selectedDate.value || !currentRecord.value) return
+  if (recordLoading.value || saving.value || deleting.value) return
   if (!confirmingDelete.value) {
     confirmingDelete.value = true
     return
   }
-  saving.value = true
-  error.value = ''
+  const date = selectedDate.value
+  const id = pid.value
+  deleting.value = true
+  formError.value = ''
   try {
-    const res = await postpartumApi.removeRecord(selectedDate.value, pid.value)
+    const res = await postpartumApi.removeRecord(date, id)
     if (res.code === 0) {
       confirmingDelete.value = false
-      savedTip.value = ''
+      message.success(`已删除 ${date} 的记录`)
       // 删完停在一个空白的历史日期上会让人以为「没删掉」；回到今天更有交付感
       const todayStr = summary.value?.today || ''
       if (todayStr && selectedDate.value !== todayStr) {
         selectedDate.value = todayStr
+        await load({ skipRecord: true })
       } else {
         applyRecord(null)
+        currentRecord.value = null
+        await load()
       }
-      await load()
     } else {
-      error.value = res.message || '删除失败'
+      formError.value = res.message || '删除失败'
     }
   } catch (e: any) {
-    error.value = e?.message || '删除失败'
+    formError.value = e?.message || '删除失败'
   } finally {
-    saving.value = false
+    deleting.value = false
   }
 }
 
 /** 某条记录是产后第几天（分娩当天 = 1）。口径见 utils/postpartum.ts。 */
 function dayIndexOf(dateStr: string): number | string {
-  return postpartumDayIndex(summary.value?.delivery_date, dateStr) ?? '—'
+  return postpartumDayIndex(summary.value?.delivery_date, dateStr, summary.value?.today) ?? '—'
 }
 
 function chipsOf(r: PostpartumRecord): string[] {
   const arr: string[] = []
   if (r.lochia_amount) arr.push(`恶露 ${r.lochia_amount}`)
   if (r.lochia_color) arr.push(r.lochia_color)
+  if (r.breast_condition) arr.push(`乳房 ${r.breast_condition}`)
   if (r.wound_pain !== null && r.wound_pain !== undefined) arr.push(`疼痛 ${r.wound_pain}/10`)
   if (r.body_temperature !== null && r.body_temperature !== undefined) arr.push(`${r.body_temperature}℃`)
   if (r.weight !== null && r.weight !== undefined) arr.push(`${r.weight}kg`)
@@ -511,11 +723,38 @@ function chipsOf(r: PostpartumRecord): string[] {
   return arr
 }
 
+/** 档案没拉到 / 概览拉取失败时的重试入口：先补拉档案再拉概览 */
+async function retryLoad() {
+  pageError.value = ''
+  loading.value = true
+  const had = !!pregnancyStore.currentPregnancy
+  if (!had) await pregnancyStore.fetchActivePregnancy()
+  if (!pregnancyStore.currentPregnancy) {
+    loading.value = false
+    return
+  }
+  // 初始挂载之后，空 → 有档案的变化由下面的 watch 负责 reset + load，这里不重复打请求
+  if (!had && ready) return
+  await load()
+}
+
+/** 切换当前孕期档案：先清旧档案的月子数据再重载，别把 A 的倒计时/记录挂到 B 上 */
+watch(
+  () => pregnancyStore.currentPregnancy?.id,
+  async (n, o) => {
+    if (!ready || n === o) return
+    resetPageState()
+    if (n) await load()
+    else loading.value = false
+  },
+)
+
 onMounted(async () => {
   if (!pregnancyStore.currentPregnancy) {
     await pregnancyStore.fetchActivePregnancy()
   }
   await load()
+  ready = true
 })
 </script>
 
@@ -529,14 +768,20 @@ onMounted(async () => {
   gap: 14px;
 }
 
-/* ===== 空态 ===== */
-.pp-empty {
-  text-align: center;
-  padding: 64px 20px;
-  color: var(--text-secondary);
+/* ===== 空态 / 页面级错误 ===== */
+.pp-empty-link { color: var(--primary-color); text-decoration: none; font-weight: 600; padding: 4px 8px; border-radius: 8px; }
+.pp-page-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--error-color);
+  border-radius: 12px;
+  background: var(--bg-card);
+  color: var(--error-color);
+  font-size: 13px;
 }
-.pp-empty-icon { font-size: 42px; margin-bottom: 12px; }
-.pp-empty-link { color: var(--primary-color); text-decoration: none; font-weight: 600; }
 
 /* ===== 倒计时 ===== */
 .pp-hero {
@@ -560,7 +805,7 @@ onMounted(async () => {
 .pp-bar {
   height: 8px;
   border-radius: 999px;
-  background: rgba(196, 70, 128, 0.12);
+  background: var(--primary-100);
   margin-top: 14px;
   overflow: hidden;
 }
@@ -634,6 +879,25 @@ onMounted(async () => {
 .pp-week-tip strong { color: var(--text-color); font-size: 12px; }
 
 .pp-loading { margin-top: 10px; font-size: 12px; color: var(--text-hint); }
+
+/* 表单字段组：只用来在「读旧记录 / 保存 / 删除」途中整组禁用，去掉 fieldset 默认边框与内边距 */
+.pp-form-fields { border: 0; margin: 0; padding: 0; min-width: 0; }
+.pp-pain-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.pp-pain-toggle input { accent-color: var(--primary-color); width: 16px; height: 16px; }
+.pp-seg-btn:disabled,
+.pp-mood-btn:disabled,
+.pp-input:disabled,
+.pp-textarea:disabled,
+.pp-range:disabled,
+.pp-pain-toggle input:disabled { opacity: 0.6; cursor: not-allowed; }
 
 /* ===== 表单 ===== */
 .pp-field { margin-top: 14px; }
@@ -737,7 +1001,7 @@ onMounted(async () => {
   border-radius: 12px;
   padding: 11px 18px;
   background: var(--gradient-primary);
-  color: #fff;
+  color: var(--text-inverse, #fff);
   font-size: 14px;
   font-weight: 600;
   cursor: pointer;
@@ -756,6 +1020,7 @@ onMounted(async () => {
   padding: 4px 0;
 }
 .pp-delete-btn:hover { color: var(--error-color); }
+.pp-delete-btn:disabled { opacity: 0.5; cursor: default; color: var(--text-hint); }
 
 .pp-link {
   border: none;
@@ -808,6 +1073,19 @@ onMounted(async () => {
   color: var(--text-secondary);
   line-height: 1.5;
   white-space: pre-wrap;
+}
+.pp-empty-hint { margin: 8px 0 0; font-size: 12px; color: var(--text-hint); }
+
+/* 键盘焦点环：原生按钮/日期/历史行都要看得见焦点 */
+.pp-link:focus-visible,
+.pp-empty-link:focus-visible,
+.pp-primary-btn:focus-visible,
+.pp-delete-btn:focus-visible,
+.pp-seg-btn:focus-visible,
+.pp-mood-btn:focus-visible,
+.pp-row:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 2px;
 }
 
 /* ===== 提示 ===== */

@@ -427,6 +427,132 @@ function localDate(offsetDays = 0) {
     check('断言器对正确条件记通过', scratch.pass === 1, JSON.stringify(scratch));
   }
 
+// ========================================================================
+  console.log('\n########## L. 月子页交互 / 状态 / 无障碍（P3-107） ##########');
+  // ========================================================================
+  {
+    const FE = path.join(NODE_DIR, '../../../frontend/src');
+    const pageSrc = fs.readFileSync(path.join(FE, 'views/PostpartumView.vue'), 'utf-8');
+    const tpl = pageSrc.slice(pageSrc.indexOf('<template>'), pageSrc.indexOf('<script setup'));
+
+    // ---- 页面三态（加载 / 空 / 错）与档案拉取失败区分 ----
+    check('P3-107 月子页 import StateBlock', /import StateBlock from '@\/components\/common\/StateBlock\.vue'/.test(pageSrc));
+    check('P3-107 无档案空态改 StateBlock（去 emoji 🌙）',
+      /state="empty"[\s\S]{0,160}icon="baby"/.test(tpl) && /text="还没有孕期档案"/.test(tpl) && !/🌙/.test(pageSrc));
+    check('P3-107 模板区分「真没档案」与「档案没拉到」（pregnancyStore.loadError）', /pregnancyStore\.loadError/.test(tpl));
+    check('P3-107 档案拉取失败进错误态 + 重新加载按钮', /孕期档案没能加载出来/.test(tpl) && /@click="retryLoad"/.test(tpl));
+    check('P3-107 首屏加载态 StateBlock（不再空白等）', /v-else-if="loading && !summary" state="loading"/.test(tpl));
+    check('P3-107 概览失败错误态 StateBlock + 重试', /v-else-if="pageError && !summary"[\s\S]{0,180}state="error"/.test(tpl) && /月子数据没能加载出来/.test(tpl));
+    check('P3-107 已有数据时刷新失败走顶部提示条（role=alert）', /class="pp-page-error" role="alert"/.test(tpl));
+    check('P3-107 旧裸空态 .pp-empty 已移除', !/class="pp-empty"/.test(tpl) && !/pp-empty-icon/.test(pageSrc));
+    check('P3-107 三类错误分开：pageError / profileError / formError', /const pageError = ref\(''\)/.test(pageSrc) && /const profileError = ref\(''\)/.test(pageSrc) && /const formError = ref\(''\)/.test(pageSrc) && !/const error = ref/.test(pageSrc));
+
+    // ---- 重试 / 切档案 / 概览竞态 ----
+    check('P3-107 retryLoad 先补拉档案再 load', /async function retryLoad\(\)[\s\S]{0,520}fetchActivePregnancy\(\)[\s\S]{0,320}await load\(\)/.test(pageSrc));
+    check('P3-107 监听 currentPregnancy.id：切档案先 resetPageState 再重载',
+      /watch\(\s*\(\) => pregnancyStore\.currentPregnancy\?\.id/.test(pageSrc) && /resetPageState\(\)/.test(pageSrc));
+    check('P3-107 resetPageState 清 summary/选中日期/当日记录/表单',
+      /function resetPageState\(\)[\s\S]{0,560}summary\.value = null[\s\S]{0,560}selectedDate\.value = ''[\s\S]{0,160}applyRecord\(null\)/.test(pageSrc));
+    check('P3-107 load 捕获档案 id：回包时档案已切走则丢弃', /const id = pid\.value[\s\S]{0,240}if \(pid\.value !== id\) return/.test(pageSrc));
+    check('P3-107 概览失败清空 summary，不把旧档案倒计时留在页面', /summary\.value = null\s*\n\s*pageError\.value = res\.message/.test(pageSrc));
+
+    // ---- 日期选择 / 单日读取竞态 / 防误写 ----
+    check('P3-107 isValidRecordDate 拦空/越界（分娩日前、今天后）',
+      /function isValidRecordDate\(d: string\): boolean[\s\S]{0,360}d < summary\.value\.delivery_date/.test(pageSrc)
+      && /d > summary\.value\.today/.test(pageSrc));
+    check('P3-107 日期清空/越界打回今天并提示（不再停在旧表单）',
+      /if \(!isValidRecordDate\(d\)\) \{\s*\n\s*message\.warning\('记录日期需要在分娩日到今天之间'\)/.test(pageSrc));
+    check('P3-107 切日期先清旧 currentRecord 与表单再读新日期',
+      /currentRecord\.value = null\s*\n\s*applyRecord\(null\)\s*\n\s*await loadRecord\(d\)/.test(pageSrc));
+    check('P3-107 loadRecord 带请求序号 recordSeq（旧回包不覆盖新日期）',
+      /const seq = \+\+recordSeq/.test(pageSrc) && /if \(seq !== recordSeq \|\| pid\.value !== id\) return/.test(pageSrc)
+      && /if \(seq === recordSeq\) recordLoading\.value = false/.test(pageSrc));
+    check('P3-107 saveToday 入口拦在途（saving/deleting/recordLoading）',
+      /async function saveToday\(\)[\s\S]{0,260}if \(saving\.value \|\| deleting\.value \|\| recordLoading\.value\) return/.test(pageSrc));
+    check('P3-107 saveToday 不再把空日期回退成今天（旧 selectedDate || summary.today 已去掉）',
+      !/selectedDate\.value \|\| summary\.value\.today/.test(pageSrc) && /if \(!isValidRecordDate\(date\)\)/.test(pageSrc));
+    check('P3-107 保存后只 await load()（不再重复 loadRecord 一次）',
+      /await postpartumApi\.saveRecord\(date, \{[\s\S]{0,900}await load\(\)\s*\n\s*\} else \{/.test(pageSrc)
+      && !/await load\(\)\s*\n\s*await loadRecord\(date\)/.test(pageSrc));
+    check('P3-107 删除用独立 deleting 状态 + 文案「删除中…」',
+      /const deleting = ref\(false\)/.test(pageSrc) && /deleting \? '删除中…'/.test(tpl));
+    check('P3-107 删除后回今天走 load({ skipRecord: true })，不重复读同一天',
+      /selectedDate\.value = todayStr\s*\n\s*await load\(\{ skipRecord: true \}\)/.test(pageSrc));
+    check('P3-107 removeCurrent 在读记录/保存/删除途中拦重入',
+      /async function removeCurrent\(\)[\s\S]{0,280}if \(recordLoading\.value \|\| saving\.value \|\| deleting\.value\) return/.test(pageSrc));
+    check('P3-107 记录区 fieldset 在读取/保存/删除途中整组禁用',
+      /<fieldset class="pp-form-fields" :disabled="recordLoading \|\| saving \|\| deleting">/.test(tpl) && /\.pp-form-fields \{/.test(pageSrc));
+    check('P3-107 记录卡片 aria-busy + 读取中 role=status', /:aria-busy="recordLoading"/.test(tpl) && /class="pp-loading" role="status"/.test(tpl));
+    check('P3-107 保存成功提示 role=status；表单错误提示 role=alert',
+      /class="pp-saved" v-if="savedTip" role="status"/.test(tpl) && /class="pp-error" role="alert"/.test(tpl));
+
+    // ---- 分娩信息表单 ----
+    check('P3-107 saveProfile 拦连点 + 前端拦未来分娩日期',
+      /async function saveProfile\(\)[\s\S]{0,240}if \(!pid\.value \|\| savingProfile\.value\) return/.test(pageSrc)
+      && /profileForm\.delivery_date > \(summary\.value\?\.today \|\| today\)/.test(pageSrc));
+    const spBody = (pageSrc.match(/async function saveProfile\(\)[\s\S]*?\n}\n/) || [''])[0];
+    check('P3-107 保存分娩信息后直接同步 store 字段（不再多打一次 fetchActivePregnancy）',
+      /pregnancyStore\.currentPregnancy\.delivery_date = res\.data\.delivery_date/.test(spBody)
+      && /pregnancyStore\.currentPregnancy\.delivery_type = res\.data\.delivery_type/.test(spBody)
+      && !/fetchActivePregnancy/.test(spBody));
+    check('P3-107 分娩方式按钮 aria-pressed + 按钮组 role=group',
+      /role="group" aria-label="分娩方式"/.test(tpl) && /:aria-pressed="profileForm\.delivery_type === t"/.test(tpl));
+    check('P3-107 修改按钮带 aria-expanded / aria-controls',
+      /:aria-expanded="showProfileEdit"/.test(tpl) && /aria-controls="pp-profile-form"/.test(tpl) && /id="pp-profile-form"/.test(tpl));
+
+    // ---- 恢复表单字段 / 提交语义 / 校验 ----
+    check('P3-107 疼痛滑块默认不写入 0（painTouched 勾选才记）',
+      /const painTouched = ref\(false\)/.test(pageSrc) && /wound_pain: painTouched\.value \? form\.wound_pain : null/.test(pageSrc));
+    check('P3-107 回填记录时按 wound_pain 是否为 null 还原疼痛勾选态',
+      /painTouched\.value = r\?\.wound_pain !== null && r\?\.wound_pain !== undefined/.test(pageSrc));
+    check('P3-107 疼痛未记录显示「未记录」+ 勾选框 + aria-valuetext',
+      /painTouched \? form\.wound_pain \+ ' \/ 10' : '未记录'/.test(tpl) && /@change="onPainToggle"/.test(tpl)
+      && /:aria-valuetext="form\.wound_pain/.test(tpl));
+    check('P3-107 前置校验与后端同口径（体温 30–45 / 体重 20–300 / 睡眠 0–24）',
+      /function validateRecordInput\(\): string/.test(pageSrc) && /n < 30 \|\| n > 45/.test(pageSrc)
+      && /n < 20 \|\| n > 300/.test(pageSrc) && /n < 0 \|\| n > 24/.test(pageSrc) && /const invalid = validateRecordInput\(\)/.test(pageSrc));
+    check('P3-107 数字输入框补 min/max 与示例占位',
+      /id="pp-temp"[^>]*min="30" max="45"/.test(tpl) && /id="pp-weight"[^>]*min="20" max="300"/.test(tpl)
+      && /id="pp-sleep"[^>]*min="0" max="24"/.test(tpl) && /placeholder="如 60\.5"/.test(tpl) && /placeholder="如 7"/.test(tpl));
+    check('P3-107 恶露量/颜色/乳房情况/心情/分娩方式 五组按钮组语义齐全',
+      (tpl.match(/:aria-pressed="form\.(lochia_amount|lochia_color|breast_condition) === v"/g) || []).length === 3
+      && (tpl.match(/role="group" aria-label="(恶露量|恶露颜色|乳房情况|今天的心情|分娩方式)"/g) || []).length === 5);
+    check('P3-107 心情按钮补 aria-label/aria-pressed + 选中文案',
+      /:aria-label="m\.label"/.test(tpl) && /:aria-pressed="form\.mood === m\.value"/.test(tpl)
+      && /selectedMoodLabel/.test(tpl) && /getMoodLabel\(form\.mood\)/.test(pageSrc));
+    check('P3-107 备注显示字数计数 500 上限', /\{\{ form\.note\.length \}\}\/500/.test(tpl));
+
+    // ---- 最近记录 chips / 键盘 / 空态 ----
+    check('P3-107 最近记录 chips 补乳房情况（不再漏字段）',
+      /if \(r\.breast_condition\) arr\.push\(`乳房 \$\{r\.breast_condition\}`\)/.test(pageSrc));
+    check('P3-107 疼痛 0 分仍能显示（判空不用 truthy）', /r\.wound_pain !== null && r\.wound_pain !== undefined/.test(pageSrc));
+    check('P3-107 recentRows 预计算天数与 chips（模板不再每行调两次 chipsOf）',
+      /const recentRows = computed\(/.test(pageSrc) && /v-for="r in recentRows"/.test(tpl)
+      && /v-for="\(c, i\) in r\.chips"/.test(tpl) && !/chipsOf\(r\)/.test(tpl));
+    check('P3-107 历史行可键盘操作 + aria-current/aria-label',
+      /role="button"\s*\n\s*tabindex="0"\s*\n\s*:aria-current="r\.record_date === selectedDate \? 'date' : undefined"/.test(tpl)
+      && /@keydown\.enter\.prevent="selectedDate = r\.record_date"/.test(tpl)
+      && /@keydown\.space\.prevent="selectedDate = r\.record_date"/.test(tpl));
+    check('P3-107 无记录时显示「最近记录」空提示',
+      /还没有月子记录，记下第一条后会出现在这里/.test(tpl) && /class="pp-empty-hint"/.test(pageSrc));
+
+    // ---- 倒计时文案 / 进度条语义 / 时区兜底 / 主题令牌 ----
+    check('P3-107 第 42 天显示「今天满 42 天」（不再「还有 0 天出月子」）',
+      /summary\.phase === 'confinement' && \(summary\.days_left \?\? 0\) > 0/.test(tpl) && /今天满 42 天/.test(tpl) && /还没到分娩日/.test(tpl));
+    check('P3-107 进度条有 progressbar 语义（aria-valuenow/min/max）',
+      /role="progressbar"/.test(tpl) && /:aria-valuenow="summary\.progress_percent"/.test(tpl)
+      && /aria-valuemin="0"/.test(tpl) && /aria-valuemax="100"/.test(tpl));
+    check('P3-107 weekTip / dayIndexOf 传后端 today 作兜底（不拿浏览器日期猜）',
+      /postpartumDayIndex\(summary\.value\?\.delivery_date, selectedDate\.value, summary\.value\?\.today\)/.test(pageSrc)
+      && /postpartumDayIndex\(summary\.value\?\.delivery_date, dateStr, summary\.value\?\.today\)/.test(pageSrc));
+    check('P3-107 进度条底色与主按钮文字走主题令牌（去 rgba/#fff 硬写）',
+      /\.pp-bar \{[\s\S]{0,120}background: var\(--primary-100\)/.test(pageSrc)
+      && /var\(--text-inverse, #fff\)/.test(pageSrc) && !/rgba\(196, 70, 128/.test(pageSrc));
+    check('P3-107 禁用按钮样式 + 键盘焦点环 + 空提示样式',
+      /\.pp-delete-btn:disabled/.test(pageSrc) && /\.pp-row:focus-visible/.test(pageSrc)
+      && /\.pp-seg-btn:focus-visible/.test(pageSrc) && /\.pp-empty-hint/.test(pageSrc));
+  }
+
   check('服务日志无未捕获异常', !/Uncaught|UnhandledPromiseRejection/.test(srvLog),
     srvLog.slice(-600));
 
