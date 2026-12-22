@@ -116,14 +116,14 @@
             <!-- 备孕期 -->
             <n-collapse-item name="preconception" title="备孕期·为宝宝准备最好的土壤">
               <div class="dg-tip dg-tip-pink">
-                <span><strong>重点：</strong>孕前3-6个月开始调整饮食，叶酸是第一优先级。</span>
+                <span><strong>重点：</strong>孕前 3 个月开始调整饮食、每天补充叶酸 0.4mg（遵医嘱）；菠菜等天然食物中的叶酸吸收有限，不能替代补充剂。</span>
               </div>
 
               <div class="nutrient-grid">
-                <div class="nut-item"><strong>叶酸</strong><small>每日0.4-1mg，预防神经管畸形</small></div>
-                <div class="nut-item"><strong>铁</strong><small>每日15-20mg，动物肝脏/瘦肉</small></div>
+                <div class="nut-item"><strong>叶酸</strong><small>每天 0.4mg（遵医嘱），预防神经管缺陷</small></div>
+                <div class="nut-item"><strong>铁</strong><small>每天 20mg：红肉、动物血；动物肝每周≤50g</small></div>
                 <div class="nut-item"><strong>蛋白质</strong><small>鱼蛋奶瘦肉豆制品</small></div>
-                <div class="nut-item"><strong>黑豆</strong><small>植物雌激素，调节内分泌</small></div>
+                <div class="nut-item"><strong>黑豆</strong><small>优质植物蛋白，可替代部分红肉</small></div>
                 <div class="nut-item"><strong>酸奶</strong><small>调节肠道菌群</small></div>
                 <div class="nut-item"><strong>维生素C</strong><small>鲜枣猕猴桃，助铁吸收</small></div>
               </div>
@@ -131,25 +131,25 @@
               <h4 class="sec-title">女性推荐食物</h4>
               <div class="food-table">
                 <div class="ft-row ft-head"><span>类别</span><span>推荐</span><span>作用</span></div>
-                <div class="ft-row"><span>叶酸来源</span><span>动物肝脏、菠菜、芦笋、豆类、柑橘</span><span>预防神经管畸形</span></div>
-                <div class="ft-row"><span>补铁</span><span>猪肝、菠菜、胡萝卜、南瓜</span><span>预防贫血</span></div>
+                <div class="ft-row"><span>叶酸来源</span><span>绿叶菜、芦笋、豆类、柑橘；每天再服 0.4mg 补充剂</span><span>天然叶酸不能替代补充剂</span></div>
+                <div class="ft-row"><span>补铁</span><span>瘦红肉、动物血、动物肝（每周≤50g）</span><span>血红素铁吸收好</span></div>
                 <div class="ft-row"><span>蛋白质</span><span>鱼、蛋、奶、瘦肉、豆腐</span><span>调节激素</span></div>
-                <div class="ft-row"><span>植物雌激素</span><span>黑豆豆浆、黄豆</span><span>提高受孕率</span></div>
+                <div class="ft-row"><span>豆制品</span><span>黑豆、黄豆、豆腐</span><span>优质植物蛋白，正常吃即可</span></div>
               </div>
 
               <div class="dg-tip dg-tip-yellow">
-                <span>男性也需补叶酸——提高精子浓度和活力。戒烟戒酒，避免熬夜。</span>
+                <span>备孕男性同样要戒烟戒酒、控制体重、避免熬夜；均衡饮食即可，不必额外大剂量补叶酸。</span>
               </div>
             </n-collapse-item>
 
             <!-- 孕早期 -->
-            <n-collapse-item name="early" title="孕早期（1-12周）·安胎固本">
+            <n-collapse-item name="early" title="孕早期（1-12周）·少食多餐稳起步">
               <div class="dg-tip dg-tip-pink">
                 <span><strong>核心原则：</strong>不需要过度进补，正常均衡饮食即可。少食多餐应对孕吐。</span>
               </div>
 
               <div class="nutrient-grid">
-                <div class="nut-item"><strong>叶酸</strong><small>持续至孕3月</small></div>
+                <div class="nut-item"><strong>叶酸</strong><small>孕前3个月起至孕满3个月，每天0.4mg</small></div>
                 <div class="nut-item"><strong>DHA</strong><small>"脑黄金"，深海鱼核桃</small></div>
                 <div class="nut-item"><strong>碘</strong><small>海带紫菜促脑发育</small></div>
                 <div class="nut-item"><strong>碳水</strong><small>基础能量，缓解疲劳</small></div>
@@ -213,16 +213,16 @@
             <!-- 孕晚期 -->
             <n-collapse-item name="late" title="孕晚期（29-40周）·冲刺待产">
               <div class="dg-tip dg-tip-yellow">
-                <span>胎儿迅速增重，为分娩储备能量。控制盐分防水肿，多吃高锌食物助自然分娩。</span>
+                <span>胎儿迅速增重，为分娩储备能量。清淡少盐防水肿，主食粗细搭配，保证优质蛋白和蔬果；没有哪种食物能「助自然分娩」。</span>
               </div>
 
               <div class="nutrient-grid">
                 <div class="nut-item"><strong>钙</strong><small>牛奶最佳来源</small></div>
-                <div class="nut-item"><strong>维生素K</strong><small>绿叶蔬菜防产后出血</small></div>
-                <div class="nut-item"><strong>锌</strong><small>坚果瘦肉助力分娩</small></div>
-                <div class="nut-item"><strong>铜</strong><small>动物肝脏防早产</small></div>
+                <div class="nut-item"><strong>铁</strong><small>红肉、动物血；动物肝每周≤50g</small></div>
+                <div class="nut-item"><strong>锌</strong><small>瘦肉、坚果、海产品，正常吃即可</small></div>
+                <div class="nut-item"><strong>碘</strong><small>碘盐、海带紫菜；甲状腺疾病遵医嘱</small></div>
                 <div class="nut-item"><strong>纤维</strong><small>防便秘</small></div>
-                <div class="nut-item"><strong>亚油酸</strong><small>植物油坚果促脑发育</small></div>
+                <div class="nut-item"><strong>DHA</strong><small>每周2~3次低汞深海鱼（三文鱼、鳕鱼）</small></div>
               </div>
 
               <h4 class="sec-title">推荐食谱</h4>
@@ -235,40 +235,40 @@
               </div>
 
               <div class="dg-tip dg-tip-warn">
-                <span><strong>禁忌：</strong>高盐饮食（防水肿和高血压）、含咖啡因饮料、禁烟禁酒、暴饮暴食。</span>
+                <span><strong>少吃/避免：</strong>高盐腌制食品（每天食盐不超过 5g，防水肿和高血压）、含咖啡因饮料（每天咖啡因不超过 200mg）、烟酒、暴饮暴食。</span>
               </div>
             </n-collapse-item>
 
             <!-- 月子餐 -->
-            <n-collapse-item name="postpartum" title="月子餐·42天科学调理">
+            <n-collapse-item name="postpartum" title="月子餐·42天饮食安排（参考）">
               <div class="dg-tip dg-tip-blue">
-                <span>四阶段调理：<strong>排毒修复(1-7天)</strong> → 净化(8-14天) → 基础进补(15-30天) → 强化(30-42天)</span>
+                <span>传统月子餐分四段安排：<strong>产后1-7天</strong> → 8-14天 → 15-30天 → 30-42天。没有「排毒」食谱，核心是均衡、足量蛋白、蔬果和水分；哺乳期不用米酒、黄酒烹调。</span>
               </div>
 
               <n-collapse>
-                <n-collapse-item name="s1" title="第一阶段：1-7天 排毒与修复">
+                <n-collapse-item name="s1" title="第一阶段：产后1-7天 清淡易消化">
                   <div class="food-table">
                     <div class="ft-row ft-head"><span>时间</span><span>内容</span><span>说明</span></div>
-                    <div class="ft-row"><span>空腹</span><span>生化汤 50ml</span><span>子宫收缩排恶露</span></div>
+                    <div class="ft-row"><span>加餐</span><span>小米粥 / 烂面条 / 蒸蛋</span><span>清淡、易消化、少油</span></div>
                     <div class="ft-row"><span>早餐</span><span>红豆汤 + 海带粥/芝麻小米粥</span><span>利尿消肿养胃</span></div>
-                    <div class="ft-row"><span>午餐/晚餐</span><span>四神粥 + 四神猪肝/猪腰汤</span><span>健脾养胃补血</span></div>
-                    <div class="ft-row"><span>点心</span><span>养肝汤 + 生化汤</span><span>养肝解毒</span></div>
+                    <div class="ft-row"><span>午餐/晚餐</span><span>杂粮粥/软饭 + 瘦肉/鱼/蛋 + 焯水青菜</span><span>循序渐进，保证蛋白和蔬果</span></div>
+                    <div class="ft-row"><span>点心</span><span>温热水果 / 牛奶 / 小份汤</span><span>补水、少量多餐</span></div>
                   </div>
                   <div class="dg-tip dg-tip-yellow">
-                    <span>产前三天喝红枣养肝汤；产后米酒水代替普通水烹饪；老姜必须用胡麻油爆透至起皱皮。</span>
+                    <span>产后 1 周内饮食清淡、少量多餐；剖宫产排气后再从流食过渡到半流食。<strong>不要用米酒水/黄酒代替水</strong>——酒精会进入乳汁，哺乳期应避免。</span>
                   </div>
                 </n-collapse-item>
 
-                <n-collapse-item name="s2" title="第二阶段：8-14天 净化与调整">
+                <n-collapse-item name="s2" title="第二阶段：产后8-14天 增加蛋白">
                   <div class="food-table">
                     <div class="ft-row ft-head"><span>时间</span><span>内容</span><span>说明</span></div>
-                    <div class="ft-row"><span>早餐</span><span>麻油猪肝 + 薏仁米饭/黑白饭</span><span>补血养气</span></div>
+                    <div class="ft-row"><span>早餐</span><span>杂粮粥 + 鸡蛋 + 少量动物肝（每周≤50g）</span><span>补铁补蛋白</span></div>
                     <div class="ft-row"><span>午餐</span><span>海带汤/乌鸡汤 + 素菜 + 杂粮饭</span><span>加入高蛋白食材</span></div>
                     <div class="ft-row"><span>晚餐</span><span>腐竹山药百合瘦肉汤 + 素菜 + 杂粮饭</span><span>增加滋补汤品</span></div>
                     <div class="ft-row"><span>晚上</span><span>水果 + 热鲜牛奶</span><span>补充维C钙质</span></div>
                   </div>
                   <div class="dg-tip dg-tip-pink">
-                    <span>每餐配合生化汤吃杜仲粉一钱，有助于腰肾功能恢复。</span>
+                    <span>生化汤、杜仲等属中药方剂/药材，是否吃、吃多久要由中医师根据恶露、出血和哺乳情况决定，不要自行长期服用。</span>
                   </div>
                 </n-collapse-item>
 
@@ -281,14 +281,14 @@
                     <div class="ft-row"><span>点心</span><span>红豆汤 + 姜丝麻油煎蛋 + 红枣燕窝</span></div>
                   </div>
                   <div class="dg-tip dg-tip-green">
-                    <span>水果可吃哈密瓜、猕猴桃、葡萄。鸡汤可用黄芪当归党参等烹饪。</span>
+                    <span>水果每天 200~350g 都可以吃。黄芪、当归、党参等药材入膳前请咨询中医师，恶露未净或感冒发热时不要自行加药材。</span>
                   </div>
                 </n-collapse-item>
 
                 <n-collapse-item name="s4" title="第四阶段：30-42天 强化进补">
                   <p style="color:#888;font-size:13px;margin-bottom:10px;">与第三阶段基本相同，保持高营养高蛋白摄入，逐步过渡到正常饮食。</p>
                   <div class="dg-tip dg-tip-blue">
-                    <span><strong>月子餐总体原则：</strong>忌放盐酱油醋；忌韭菜辣椒大蒜胡椒凉水；绑缚带产后4-7天24小时绑。</span>
+                    <span><strong>月子餐总体原则：</strong>不必忌盐，每天食盐约 5g 即可；蔬菜水果、肉蛋奶豆都要吃，没有必须忌口的「寒性食物」。收腹带不推荐常规使用——不能瘦身、不能促恶露排出，剖宫产可遵医嘱短期固定伤口。</span>
                   </div>
                 </n-collapse-item>
               </n-collapse>
@@ -315,14 +315,14 @@
             <!-- 新生儿 -->
             <n-collapse-item name="b-newborn" title="新生儿（0-1月）·初乳与开奶">
               <div class="dg-tip dg-tip-blue">
-                <span><strong>初乳 = 液体黄金</strong> — 产后前3天的乳汁呈水样黄色，富含蛋白质和酶类，极大提高宝宝免疫能力！千万不要错过。</span>
+                <span><strong>初乳</strong> — 产后最初几天的乳汁量少、偏黄，富含免疫球蛋白和抗体，是宝宝的第一针「天然疫苗」，尽量让宝宝吃到。</span>
               </div>
 
               <h4 class="sec-title">开奶要点</h4>
               <ul class="plain-list">
-                <li><strong>产后30分钟内</strong>即可开奶，让新生儿尽早吸吮</li>
-                <li>同室同床，<strong>按需喂养</strong>原则哺乳</li>
-                <li>健康足月儿一般<strong>2-3小时喂一次</strong>，每天约<strong>10-12次</strong></li>
+                <li><strong>产后 1 小时内</strong>尽早开奶，让新生儿吸吮</li>
+                <li>母婴同室、<strong>不同床</strong>（宝宝睡自己的婴儿床更安全），<strong>按需喂养</strong></li>
+                <li>健康足月儿一般<strong>2-3小时喂一次</strong>，每天约<strong>8-12次</strong>，不必严格掐表</li>
                 <li>即使乳房不胀也要及早让宝宝吸吮</li>
               </ul>
 
@@ -336,11 +336,11 @@
               <h4 class="sec-title">判断母乳充足（五点法）</h4>
               <div class="food-table">
                 <div class="ft-row ft-head"><span>#</span><span>判断标准</span></div>
-                <div class="ft-row"><span>1</span><span>涨奶感 —— 妈妈要有涨奶的感觉</span></div>
+                <div class="ft-row"><span>1</span><span>吃奶表现 —— 能听到吞咽声，吃完安静满足；不靠「涨奶感」判断，供需平衡后不涨奶也正常</span></div>
                 <div class="ft-row"><span>2</span><span>吞咽声 —— 听到咕咚咕咚吞咽声</span></div>
-                <div class="ft-row"><span>3</span><span>睡眠时长 —— 吃饱能睡约2小时</span></div>
-                <div class="ft-row"><span>4</span><span>尿量 —— 一天5-6次纸尿裤，约300ml</span></div>
-                <div class="ft-row"><span>5</span><span>体重增长 —— 一周增150-250克</span></div>
+                <div class="ft-row"><span>3</span><span>精神状态 —— 吃奶有力、醒时精神好</span></div>
+                <div class="ft-row"><span>4</span><span>尿量 —— 出生 5 天后每天 ≥6 次小便，尿色清亮</span></div>
+                <div class="ft-row"><span>5</span><span>体重增长 —— 出生 3-4 天有生理性下降，7-10 天恢复出生体重；之后每周约增 150-200g</span></div>
               </div>
 
               <div class="dg-tip dg-tip-info">
@@ -367,27 +367,27 @@
                 </div>
                 <div class="col-box col-blue">
                   <strong>笑出来</strong>
-                  <ul><li>情绪直接影响乳汁质量和产量</li><li>压力焦虑抑郁会减少泌乳</li><li>适量运动提高乳糖和脂肪质量</li></ul>
+                  <ul><li>压力和焦虑会影响泌乳反射，放松心情有助泌乳</li><li>家人多分担，妈妈尽量补觉</li><li>适量运动有助恢复，不会让乳汁变少或「变酸」</li></ul>
                 </div>
               </div>
 
               <div class="dg-tip dg-tip-warn">
-                <span><strong>奶水不足信号：</strong>乳房空空、听不到连续吞咽声、睡不沉总哭闹找乳头、大小便次数少量少、体重不增。<strong>补救：</strong>24小时内喂12次以上，坚持3天见效。</span>
+                <span><strong>最可靠的判断：</strong>尿量（出生 5 天后每天 ≥6 次）和体重增长（满月增重不足 600g 要就医评估）。<strong>追奶：</strong>勤吸吮（每天 8-12 次）、含乳姿势正确、妈妈多休息；有疑问尽早找哺乳指导或儿科医生，别只靠喝汤。</span>
               </div>
             </n-collapse-item>
 
             <!-- 辅食初添 4-6月 -->
-            <n-collapse-item name="b-transition" title="4-6月·辅食初添">
+            <n-collapse-item name="b-transition" title="满6月龄·辅食初添">
               <div class="dg-tip dg-tip-blue">
-                <span><strong>添加信号：</strong>宝宝能靠坐、对大人吃饭感兴趣、推舌反射消失、体重达出生2倍以上（约6kg）。最早不早于4月，最晚不晚于6月。</span>
+                <span><strong>添加时机：</strong>满 6 月龄（出生满 180 天）开始添加辅食，早产儿按矫正月龄；不要早于 4 月龄。常见信号：能靠坐、对大人吃饭感兴趣、推舌反射消失。</span>
               </div>
 
               <h4 class="sec-title">辅食添加时间表</h4>
               <div class="food-table">
                 <div class="ft-row ft-head"><span>月龄</span><span>奶量</span><span>辅食</span></div>
-                <div class="ft-row"><span>4月</span><span>800-1000ml / 5-6次</span><span>初尝可选，稀糊状</span></div>
-                <div class="ft-row"><span>5月</span><span>800-1000ml / 5次</span><span>米粉/菜泥 1次/天</span></div>
                 <div class="ft-row"><span>6月</span><span>700-900ml / 4-5次</span><span>1-2次/天 泥糊状</span></div>
+                <div class="ft-row"><span>7月</span><span>600-800ml / 4次</span><span>2次/天 泥糊→碎末</span></div>
+                <div class="ft-row"><span>6月</span><span>700-900ml / 4-5次</span><span>1-2次/天 泥糊状，首选强化铁米粉</span></div>
               </div>
 
               <h4 class="sec-title">推荐辅食</h4>
@@ -413,7 +413,7 @@
                 <div class="ft-row"><span>8月</span><span>600-700ml / 3-4次</span><span>2-3次/天 碎末状</span></div>
               </div>
               <div class="dg-tip dg-tip-info">
-                <span>可开始添加<strong>蛋黄、鱼泥、肉泥、肝泥</strong>，质地从泥糊向碎末过渡。</span>
+                <span>满 6 月龄起就要<strong>优先补铁</strong>：强化铁米粉、红肉泥、肝泥（每周 1~2 次）都可以吃；7-8 月龄加蛋黄、鱼泥，质地从泥糊向碎末过渡。</span>
               </div>
 
               <h4 class="sec-title">推荐食谱</h4>
@@ -514,11 +514,11 @@
                 <div class="two-col-box">
                   <div class="col-box col-green">
                     <strong>宜食物品</strong>
-                    <ul><li>猪蹄、羊肉、鲫鱼、鲇鱼、虾子、泥鳅</li><li>鸡肉、牛乳、鸡蛋、猪瘦肉</li><li>花生、黑芝麻、豌豆、赤小豆、豆腐</li><li>茭白、莴苣、丝瓜、木瓜、桂圆、大枣</li><li>党参、黄芪、当归、通草</li></ul>
+                    <ul><li>真正的「催奶」是宝宝勤吸吮 + 正确含乳 + 妈妈多休息、多喝水</li><li>每天保证鱼禽肉蛋奶豆等优质蛋白</li><li>蔬菜水果、全谷物都要吃，不必忌口</li><li>黄芪、当归、党参、通草等药材需中医师指导，不自行添加</li><li>喝汤记得吃肉、撇去浮油</li></ul>
                   </div>
                   <div class="col-box col-red">
                     <strong>忌食物品</strong>
-                    <ul><li><strong>大麦芽</strong>：有回乳作用</li><li>韭菜、辣椒、桂皮、大蒜、花椒等刺激性食物</li><li>香烟、烈酒、咖啡、浓茶</li><li>冰镇冷饮、苦瓜、西瓜、生黄瓜</li><li>柿子、螃蟹、田螺等寒性食物</li></ul>
+                    <ul><li><strong>酒精</strong>：米酒、黄酒、酒酿都含酒精，哺乳期应避免</li><li><strong>咖啡因</strong>：每天不超过 200mg（约 1~2 杯咖啡），喝完隔 2 小时再喂</li><li>高汞鱼：鲨鱼、旗鱼、方头鱼等尽量不吃</li><li>大麦芽有回乳作用，想追奶时少吃</li><li>生冷蔬果、辣椒等无需刻意忌口，看宝宝和自己是否耐受</li></ul>
                   </div>
                 </div>
               </template>
@@ -682,7 +682,7 @@ const rawStageKey = (() => {
   // 复用 useGestationalAge 的逻辑
   try {
     const w = pregnancyStore.gestationalAge?.weeks ?? 20
-    if (w <= 0) return 'preparing'
+    if (w <= 0) return 'preconception'
     if (w <= 13) return 'early'
     if (w <= 27) return 'mid'
     if (w <= 42) return 'late'
@@ -693,11 +693,11 @@ const dietStageKey = ref(rawStageKey)
 
 const currentDietStage = computed(() => {
   const map:Record<string,{name:string;desc:string;nutrients:string[]}> = {
-    preconception: { name:'备孕期', desc:'为受孕和胎儿早期发育打下坚实基础', nutrients:['叶酸','铁','蛋白质','黑豆'] },
+    preconception: { name:'备孕期', desc:'为受孕和胎儿早期发育打下坚实基础', nutrients:['叶酸','铁','蛋白质','碘'] },
     early: { name:'孕早期（1-12周）', desc:'器官分化关键期，重点叶酸/DHA/碘', nutrients:['叶酸','DHA','碘','碳水'] },
     mid: { name:'孕中期（13-28周）', desc:'快速增长期，重点铁/钙/DHA/蛋白质', nutrients:['铁','钙','DHA','蛋白质','纤维'] },
-    late: { name:'孕晚期（29-40周）', desc:'冲刺待产，重点钙/铁/锌/维K', nutrients:['钙','铁','锌','维K','纤维'] },
-    postpartum: { name:'月子期', desc:'四阶段科学调理恢复身体', nutrients:['蛋白质','钙','铁','胶原蛋白'] },
+    late: { name:'孕晚期（29-40周）', desc:'冲刺待产，重点钙/铁/碘/DHA', nutrients:['钙','铁','碘','DHA','纤维'] },
+    postpartum: { name:'月子期', desc:'四阶段饮食参考，均衡恢复', nutrients:['蛋白质','钙','铁','纤维'] },
   }
   return map[dietStageKey.value] || map.mid
 })
@@ -706,13 +706,13 @@ const currentDietStage = computed(() => {
 interface SimpleRcp { emoji:string; name:string; tag:string; tagType?:'info'|'success'|'warning'|'error'|'default'; desc:string; ingredients?:string }
 
 const earlyRecipes:SimpleRcp[]=[
-  { emoji:'🥣', name:'猪肚大米粥', tag:'安胎养胃', desc:'补益气血，适合食欲不振的孕妈妈' },
+  { emoji:'🥣', name:'猪肚大米粥', tag:'养胃易消化', desc:'清淡易消化，适合食欲不振时吃' },
   { emoji:'🥬', name:'香菇油菜', tag:'增强免疫', desc:'清淡爽口，增强抵抗力' },
   { emoji:'🍜', name:'番茄鸡蛋打卤面', tag:'缓解疲劳', desc:'番茄VC+卵磷脂，面条易消化' },
   { emoji:'🥬', name:'韭菜炒绿豆芽', tag:'开胃助消', desc:'清淡爽口，缓解孕早期食欲不振' },
-  { emoji:'🌰', name:'板栗烧白菜', tag:'补DHA', desc:'板栗不饱和脂肪酸+白菜清爽' },
+  { emoji:'🌰', name:'板栗烧白菜', tag:'补充能量', desc:'板栗提供碳水和少量不饱和脂肪酸，配白菜清爽不腻' },
   { emoji:'🧈', name:'海带结烧豆腐', tag:'促进脑发育', desc:'海带补碘+豆腐植物蛋白' },
-  { emoji:'🐟', name:'鳕鱼豆腐羹', tag:'新陈代谢', desc:'低脂高蛋白易消化吸收' },
+  { emoji:'🐟', name:'鳕鱼豆腐羹', tag:'低脂高蛋白', desc:'鳕鱼低脂高蛋白、豆腐补钙，易消化吸收' },
   { emoji:'🍋', name:'柠檬蜂蜜水', tag:'缓解孕吐', tagType:'success', desc:'温水泡柠檬片加少量蜂蜜，晨起恶心时小口喝' },
   { emoji:'🥣', name:'小米南瓜粥', tag:'养胃止吐', desc:'小米养胃、南瓜温和，孕吐期最容易被接受的一碗粥' },
   { emoji:'🥚', name:'虾皮蒸蛋羹', tag:'补钙易消化', desc:'蛋液加1.5倍温水过筛蒸10分钟，撒虾皮补钙' },
@@ -725,7 +725,7 @@ const earlyRecipes:SimpleRcp[]=[
 
 const midRecipes:SimpleRcp[]=[
   { emoji:'🩸', name:'猪血炖豆腐', tag:'补铁补蛋白', tagType:'error', desc:'猪血含铁量高且吸收率好' },
-  { emoji:'🦐', name:'水晶虾仁', tag:'补DHA', tagType:'info', desc:'虾仁富含优质蛋白和DHA' },
+  { emoji:'🦐', name:'水晶虾仁', tag:'优质蛋白', tagType:'info', desc:'虾仁低脂高蛋白，含少量 DHA；务必彻底煮熟再吃' },
   { emoji:'🌽', name:'鲜奶玉米汤', tag:'补钙', tagType:'success', desc:'牛奶补钙+玉米膳食纤维' },
   { emoji:'🐔', name:'竹笋炒鸡丝', tag:'低脂高蛋白', desc:'鸡肉优质蛋白+竹笋清爽' },
   { emoji:'🫘', name:'芸豆卷+红烧冬瓜', tag:'利水消肿', desc:'芸豆健脾+冬瓜消肿' },
@@ -735,9 +735,9 @@ const midRecipes:SimpleRcp[]=[
   { emoji:'🥬', name:'油菜土豆粥', tag:'缓解便秘', desc:'富含膳食纤维促进肠道蠕动' },
   { emoji:'🍠', name:'红薯牛奶汁', tag:'润肠通便', desc:'红薯纤维+牛奶补钙' },
   { emoji:'🥣', name:'小米花生粥', tag:'补脑解压', desc:'小米安神+花生有益脂肪酸' },
-  { emoji:'🐟', name:'清炒鳝鱼', tag:'补DHA', desc:'鳝鱼富含DHA，胎儿脑发育优质食材' },
+  { emoji:'🐟', name:'清炒鳝鱼', tag:'优质蛋白', desc:'鳝鱼提供优质蛋白；务必炒熟炒透，DHA 主要靠低汞深海鱼' },
   { emoji:'🥩', name:'芦笋炒牛肉', tag:'补铁补叶酸', tagType:'error', ingredients:'牛里脊150g 芦笋200g', desc:'牛肉切薄片上浆快炒，芦笋焯水后同炒，铁+叶酸双补' },
-  { emoji:'🥬', name:'芝麻酱拌菠菜', tag:'补钙补铁', tagType:'success', desc:'菠菜焯水去草酸后拌芝麻酱，钙含量翻倍' },
+  { emoji:'🥬', name:'芝麻酱拌菠菜', tag:'补钙', tagType:'success', desc:'菠菜焯水去草酸后拌芝麻酱补钙；菠菜铁吸收率低，补铁还得靠红肉、动物血' },
   { emoji:'🍗', name:'香菇滑鸡', tag:'增强免疫', desc:'鸡腿肉嫩滑，香菇提鲜，蛋白质与多糖兼顾' },
   { emoji:'🐟', name:'豆腐鲫鱼汤', tag:'优质蛋白', desc:'鲫鱼煎后加开水煮至奶白，配豆腐，汤鲜不腻' },
   { emoji:'🎃', name:'南瓜蒸排骨', tag:'补钙补锌', desc:'排骨腌入味后与南瓜块同蒸40分钟，清淡不油腻' },
@@ -749,20 +749,20 @@ const midRecipes:SimpleRcp[]=[
 const lateRecipes:SimpleRcp[]=[
   { emoji:'🫘', name:'小米黄豆粥', tag:'缓解便秘', desc:'黄豆植物蛋白+纤维' },
   { emoji:'🥐', name:'葱香花卷', tag:'储备热量', desc:'为分娩储备能量' },
-  { emoji:'🧅', name:'洋葱炒鸡蛋', tag:'降血压', desc:'前列腺素A预防妊娠高血压' },
-  { emoji:'🥣', name:'海带黄豆粥', tag:'抑血压', desc:'海带碘钾+黄豆蛋白' },
-  { emoji:'🐟', name:'清炖鲫鱼', tag:'防早产', desc:'补虚+铜元素' },
-  { emoji:'🧈', name:'滑炒豆腐', tag:'清洁肠胃', desc:'嫩滑易消化+钙含量丰富' },
+  { emoji:'🧅', name:'洋葱炒鸡蛋', tag:'家常蛋白', desc:'鸡蛋提供优质蛋白；洋葱提味，但不能替代降压治疗，血压高请遵医嘱' },
+  { emoji:'🥣', name:'海带黄豆粥', tag:'补碘', desc:'海带补碘、黄豆补植物蛋白；甲亢或需限碘者遵医嘱' },
+  { emoji:'🐟', name:'清炖鲫鱼', tag:'优质蛋白', desc:'低脂高蛋白，炖烂后细心挑刺' },
+  { emoji:'🧈', name:'滑炒豆腐', tag:'补钙', desc:'嫩滑易消化，豆腐含钙和植物蛋白' },
   { emoji:'🎃', name:'南瓜牛奶大米粥', tag:'补钙', desc:'南瓜甜糯+牛奶温润' },
   { emoji:'🥩', name:'金针肥牛', tag:'补蛋白', desc:'肥牛铁蛋白+金针菇纤维' },
   { emoji:'🥬', name:'蒜蓉空心菜', tag:'调肠胃', desc:'清热通便+蒜蓉杀菌' },
   { emoji:'🍊', name:'金橘菠菜豆浆', tag:'补VC', desc:'金橘菠菜VC+豆浆植物蛋白' },
   { emoji:'🍤', name:'青菜虾仁粥', tag:'增免疫', desc:'清淡鲜美储备体力' },
   { emoji:'🥣', name:'莲子大米粥', tag:'静心安神', desc:'缓解产前焦虑帮助安眠' },
-  { emoji:'🫒', name:'冬瓜海带汤', tag:'消水肿', tagType:'info', ingredients:'冬瓜300g 海带结100g', desc:'冬瓜利水、海带补碘，少盐饮用对下肢水肿有缓解' },
-  { emoji:'🥬', name:'芹菜炒香干', tag:'控血压', tagType:'success', desc:'芹菜含钾与纤维，配香干补钙，适合血压偏高的孕妈' },
-  { emoji:'🐟', name:'红豆鲫鱼汤', tag:'利水催乳', desc:'赤小豆提前泡2小时，与鲫鱼同炖至豆烂，产后同样适用' },
-  { emoji:'🍠', name:'蒸南瓜山药', tag:'控糖主食', tagType:'success', desc:'两者都属低GI根茎类，蒸熟替代部分米饭有助控糖' },
+  { emoji:'🫒', name:'冬瓜海带汤', tag:'清淡补碘', tagType:'info', ingredients:'冬瓜300g 海带结100g', desc:'少放盐清淡喝，海带补碘；下肢水肿突然加重或伴头痛、眼花要尽快就医' },
+  { emoji:'🥬', name:'芹菜炒香干', tag:'补钙高纤', tagType:'success', desc:'芹菜含钾和膳食纤维，香干补钙；血压偏高仍要按医嘱监测，不能靠吃菜降压' },
+  { emoji:'🐟', name:'红豆鲫鱼汤', tag:'优质蛋白', desc:'赤小豆提前泡2小时，与鲫鱼同炖至豆烂；孕晚期、产后都可作为普通汤品' },
+  { emoji:'🍠', name:'蒸南瓜山药', tag:'适量当主食', tagType:'success', desc:'南瓜升糖较快，控糖时少吃几口并搭配蛋白质；山药可替代部分米饭，都不能替代控糖治疗' },
   { emoji:'🥗', name:'鸡胸肉沙拉', tag:'控体重', desc:'鸡胸肉煎熟切片配生菜番茄，油醋汁调味，控糖控重都合适' },
   { emoji:'🥣', name:'燕麦紫薯粥', tag:'通便', desc:'燕麦纤维+紫薯花青素，缓解孕晚期常见便秘' },
   { emoji:'🍐', name:'莲子百合甜汤', tag:'润肺助眠', desc:'莲子去芯与百合炖软，睡前一小时少量食用' },
@@ -770,41 +770,41 @@ const lateRecipes:SimpleRcp[]=[
 ]
 
 const postpartumRecipes:SimpleRcp[]=[
-  { emoji:'🍵', name:'生化汤', tag:'每日份', tagType:'warning', ingredients:'当归40g 川芎30g 桃仁25g 烤老姜25g 蜜甘草25g 米酒水1050ml', desc:'砂锅大火煮沸转小火60分钟，分六次餐前饮用。顺产连服7天。' },
-  { emoji:'🍵', name:'养肝汤', tag:'每日份', tagType:'warning', ingredients:'红枣7粒 热开水300ml（产后改米酒水）', desc:'红枣划口冲泡8小时后蒸1小时，汤汁当茶分数次喝完。' },
+  { emoji:'🍵', name:'生化汤', tag:'中药方剂·遵医嘱', tagType:'warning', ingredients:'当归 川芎 桃仁 炮姜 甘草（具体配伍遵医嘱）', desc:'属中药方剂，不是人人适用：恶露多、出血多、剖宫产或哺乳期用药前必须先咨询中医师，不要自行照方连服 7 天。' },
+  { emoji:'🍵', name:'红枣汤', tag:'家常饮品', tagType:'warning', ingredients:'红枣5颗 清水300ml', desc:'红枣划口加水煮软即可，不替代白水；不要用米酒水。' },
   { emoji:'🍚', name:'四神粥', tag:'月子基础', tagType:'success', ingredients:'薏仁100g 通心莲50g 茨实10g 山药50g', desc:'所有材料熬成粥，健脾养胃是月子餐的基础粥品。' },
-  { emoji:'🍡', name:'甜糯米粥', tag:'每日份', tagType:'default', ingredients:'糯米50g 米酒水1220ml 桂圆5粒 红糖30g', desc:'电饭锅煮40分钟熄火加红糖。糯米粘肠但难消化不可一次多食。' },
-  { emoji:'🫘', name:'红豆汤', tag:'每日份', tagType:'error', ingredients:'红豆70g 带皮老姜10g 米酒水1220ml 红糖30g', desc:'泡8小时后高压锅25-35分钟至开花，早10点和下午3点分两次吃。' },
-  { emoji:'🍖', name:'麻油猪肝', tag:'产后第1周', tagType:'success', ingredients:'猪肝100g 老姜5片 麻油2勺', desc:'猪肝切薄片焯去血水，麻油爆香姜片后快炒至变色，补铁首选，每周2-3次。' },
-  { emoji:'🌰', name:'麻油腰花', tag:'产后第1-2周', tagType:'default', ingredients:'猪腰1副 老姜5片 麻油2勺', desc:'猪腰切花刀去筋膜，用米酒水焯去腥后快炒，腰子要全熟但不要久炒。' },
-  { emoji:'🦴', name:'杜仲腰花汤', tag:'腰酸调理', tagType:'info', ingredients:'猪腰1副 杜仲10g 红枣5颗', desc:'杜仲先煮20分钟取汁，再下腰花煮至全熟，帮助缓解产后腰酸。' },
-  { emoji:'🐔', name:'麻油鸡', tag:'产后第2周起', tagType:'success', ingredients:'土鸡半只 老姜10片 麻油3勺', desc:'姜片爆香后下鸡块炒至微黄，加水焖煮40分钟；哺乳期可用高汤替代米酒水。' },
+  { emoji:'🍡', name:'甜糯米粥', tag:'少量吃', tagType:'default', ingredients:'糯米50g 水适量 桂圆5粒 红糖10g', desc:'煮软后少量吃；糯米难消化、红糖糖分高，血糖偏高者少吃。' },
+  { emoji:'🫘', name:'红豆汤', tag:'加餐', tagType:'error', ingredients:'红豆70g 带皮老姜10g 清水适量 红糖少许', desc:'泡8小时后高压锅25-35分钟至开花，当加餐喝，少放糖。' },
+  { emoji:'🍖', name:'麻油猪肝', tag:'每周1~2次', tagType:'success', ingredients:'猪肝30g 老姜5片 麻油1勺', desc:'猪肝焯去血水后快炒至全熟。维生素A含量高，每次 20~50g、每周 1~2 次即可，不要天天吃。' },
+  { emoji:'🌰', name:'麻油腰花', tag:'产后第1-2周', tagType:'default', ingredients:'猪腰1副 老姜5片 麻油2勺', desc:'猪腰切花刀去筋膜，用姜片清水焯去腥后快炒；腰子要全熟但不要久炒。' },
+  { emoji:'🦴', name:'杜仲腰花汤', tag:'药膳·遵医嘱', tagType:'info', ingredients:'猪腰1副 杜仲10g 红枣5颗', desc:'杜仲先煮20分钟取汁，再下腰花煮至全熟；属药膳，建议先咨询中医师。' },
+  { emoji:'🐔', name:'麻油鸡', tag:'产后第2周起', tagType:'success', ingredients:'土鸡半只 老姜10片 麻油3勺', desc:'姜片爆香后下鸡块炒至微黄，加开水焖煮40分钟；哺乳期不加米酒，用高汤或清水即可。' },
   { emoji:'🍜', name:'麻油面线', tag:'主食', tagType:'default', ingredients:'面线1把 麻油1勺 老姜2片 鸡蛋1个', desc:'面线煮软捞出，麻油煎蛋加姜丝拌入，是月子里的经典主食。' },
   { emoji:'🥣', name:'十全大补汤', tag:'气血双补', tagType:'warning', ingredients:'十全大补药包1份 鸡肉或排骨500g', desc:'药材与肉同炖1.5小时，恶露未净或感冒发热时暂不食用，服用前建议咨询医生。' },
-  { emoji:'🧄', name:'姜醋猪脚蛋', tag:'补钙下奶', tagType:'success', ingredients:'猪脚1只 甜醋500ml 老姜200g 鸡蛋4个', desc:'猪脚焯水后与姜、甜醋同煲2小时，鸡蛋煮熟去壳同泡；胃酸多者少吃。' },
-  { emoji:'🍲', name:'木瓜排骨汤', tag:'通乳', tagType:'success', ingredients:'青木瓜半个 排骨400g 花生30g', desc:'排骨焯水后与花生先炖1小时，再下木瓜块煮20分钟，清甜不油腻。' },
+  { emoji:'🧄', name:'姜醋猪脚蛋', tag:'高蛋白高脂 · 适量', tagType:'success', ingredients:'猪脚1只 甜醋500ml 老姜200g 鸡蛋4个', desc:'猪脚焯水后与姜、甜醋同煲2小时，鸡蛋煮熟去壳同泡；甜醋含糖高、猪脚脂肪多，少量吃，胃酸多、血糖偏高者少吃。' },
+  { emoji:'🍲', name:'木瓜排骨汤', tag:'蛋白汤品', tagType:'success', ingredients:'青木瓜半个 排骨400g 花生30g', desc:'排骨焯水后与花生先炖1小时，再下木瓜块煮20分钟，撇去浮油喝；没有「通乳」证据，奶量靠勤吸吮。' },
   { emoji:'🥕', name:'山药排骨汤', tag:'健脾养胃', tagType:'default', ingredients:'山药200g 排骨400g 枸杞10g', desc:'排骨炖40分钟后加山药再煮20分钟，产后脾胃虚弱者很适合。' },
-  { emoji:'🐟', name:'通草鲫鱼汤', tag:'通乳经典', tagType:'success', ingredients:'鲫鱼1条 通草6g 姜3片', desc:'鲫鱼煎至两面微黄后加开水，放通草煮至汤色奶白，少盐饮用。' },
+  { emoji:'🐟', name:'通草鲫鱼汤', tag:'含通草 · 遵医嘱', tagType:'success', ingredients:'鲫鱼1条 通草6g 姜3片', desc:'通草属中药材，哺乳期用前请咨询中医师；喝汤主要补水分和蛋白，记得吃鱼肉。' },
   { emoji:'🌿', name:'八珍汤', tag:'气血双补', tagType:'warning', ingredients:'八珍药包1份 乌鸡半只', desc:'药材与乌鸡炖1.5小时，属药膳，恶露异常或发热时停用并咨询医生。' },
   { emoji:'🍚', name:'黄豆糙米粥', tag:'每日主食', tagType:'default', ingredients:'黄豆30g 糙米60g 红枣3颗', desc:'黄豆提前泡4小时与糙米同煮至软烂，纤维丰富有助产后排便。' },
-  { emoji:'🥬', name:'菠菜猪肝汤', tag:'补铁', tagType:'error', ingredients:'菠菜150g 猪肝100g 姜2片', desc:'猪肝先焯水，菠菜焯水去草酸后同煮，每周2次补铁效果好。' },
-  { emoji:'🍵', name:'红枣桂圆小米粥', tag:'安神补气', tagType:'default', ingredients:'小米60g 红枣5颗 桂圆肉10g', desc:'小米先煮20分钟再加红枣桂圆煮10分钟；恶露多或上火时去掉桂圆。' },
-  { emoji:'🥛', name:'花生牛奶炖蛋', tag:'加餐', tagType:'info', ingredients:'牛奶250ml 鸡蛋2个 花生碎20g', desc:'蛋液与温牛奶按1:1.5调匀过筛，小火蒸10分钟，撒花生碎，补钙又下奶。' },
+  { emoji:'🥬', name:'菠菜猪肝汤', tag:'补铁 · 适量', tagType:'error', ingredients:'菠菜150g 猪肝30g 姜2片', desc:'猪肝先焯水，菠菜焯水去草酸后同煮；猪肝每次 20~50g、每周 1~2 次即可。' },
+  { emoji:'🍵', name:'红枣桂圆小米粥', tag:'加餐', tagType:'default', ingredients:'小米60g 红枣5颗 桂圆肉10g', desc:'小米先煮20分钟再加红枣桂圆煮10分钟；桂圆含糖高，血糖偏高者少放；恶露突然增多请及时就医。' },
+  { emoji:'🥛', name:'花生牛奶炖蛋', tag:'加餐', tagType:'info', ingredients:'牛奶250ml 鸡蛋2个 花生碎20g', desc:'蛋液与温牛奶按1:1.5调匀过筛，小火蒸10分钟，撒花生碎，补钙又补蛋白。' },
 ]
 
 // ─── 婴儿辅食数据 ───
 const transitionRecipes:SimpleRcp[]=[
   { emoji:'🍚', name:'米粉糊', tag:'第一口辅食', ingredients:'婴儿米粉1勺 温水适量', desc:'温水调成稀糊状，初次从1勺开始逐渐加量' },
-  { emoji:'🥕', name:'胡萝卜汁', tag:'补维A', ingredients:'胡萝卜1根', desc:'洗净切小块煮烂，纱布过滤取汁，加温水稀释' },
-  { emoji:'🍎', name:'苹果汁', tag:'', ingredients:'新鲜苹果半个', desc:'去皮去核切小块榨汁，1:1加温水稀释' },
-  { emoji:'🥬', name:'油菜水', tag:'', ingredients:'嫩油菜叶20g', desc:'切碎沸水煮2分钟滤出菜水温后喂食' },
-  { emoji:'🥔', name:'土豆泥', tag:'5M+', ingredients:'土豆半个', desc:'去皮切块蒸熟压成细腻泥状，加少量温水或母乳' },
-  { emoji:'🥚', name:'蛋黄泥', tag:'注意过敏', ingredients:'鸡蛋1个', desc:'煮熟取蛋黄碾碎调糊，初次只喂1/8个观察3天' },
+  { emoji:'🥕', name:'胡萝卜泥', tag:'6M+', ingredients:'胡萝卜1根', desc:'去皮切块蒸熟压成细泥，加少量温水或母乳调稀' },
+  { emoji:'🍎', name:'苹果泥', tag:'6M+', ingredients:'新鲜苹果半个', desc:'去皮去核蒸软或直接刮成泥；1 岁内不喝果汁' },
+  { emoji:'🥬', name:'油菜泥', tag:'6M+', ingredients:'嫩油菜叶20g', desc:'焯水后切碎压泥，拌入米粉糊；菜水营养少，不推荐' },
+  { emoji:'🥔', name:'土豆泥', tag:'6M+', ingredients:'土豆半个', desc:'去皮切块蒸熟压成细腻泥状，加少量温水或母乳' },
+  { emoji:'🥚', name:'蛋黄泥', tag:'6M+ 注意过敏', ingredients:'鸡蛋1个', desc:'煮熟取蛋黄碾碎调糊，初次只喂1/8个观察3天' },
   { emoji:'🎃', name:'南瓜泥', tag:'6M+', ingredients:'南瓜100g', desc:'蒸熟压成细腻泥状，天然甜味最容易接受' },
   { emoji:'🥦', name:'西兰花泥', tag:'6M+', ingredients:'西兰花嫩花球50g', desc:'蒸熟后压泥过筛，含叶酸与维生素C' },
   { emoji:'🍐', name:'梨泥', tag:'6M+ 润燥', ingredients:'雪梨半个', desc:'蒸熟后压泥，比生梨温和，适合刚开始加辅食的宝宝' },
   { emoji:'🍌', name:'香蕉泥', tag:'6M+', ingredients:'熟香蕉半根', desc:'用勺直接压泥即可，无需加热，注意选熟透的' },
-  { emoji:'🍚', name:'米油', tag:'第一口', ingredients:'大米30g 水500ml', desc:'大米久煮后取上层米汤，温和好吸收，适合刚满6个月' },
+  { emoji:'🥩', name:'猪肉泥', tag:'补铁优先', ingredients:'瘦猪肉20g', desc:'煮熟后剁成细泥拌入米粉糊；满 6 月龄起就可以吃红肉补铁' },
 ]
 
 const growingRecipes:SimpleRcp[]=[
@@ -840,47 +840,47 @@ const advancedRecipes:SimpleRcp[]=[
 const boostCat = ref('pig')
 
 const pigRecipes:SimpleRcp[]=[
-  { emoji:'🍖', name:'猪蹄黄豆汤', tag:'经典催乳', ingredients:'猪蹄1只 黄豆60g 黄花菜30g', desc:'共煮烂入油盐调味，2-3日一剂连服3剂' },
-  { emoji:'🥜', name:'花生猪蹄汤', tag:'补血下奶', ingredients:'花生200g 猪蹄2只', desc:'猪蹄净毛斩块加足水花生调料小火炖2小时至酥烂' },
-  { emoji:'🌿', name:'猪蹄通草汤', tag:'通乳下奶', ingredients:'猪蹄1只 通草10g 水1500ml', desc:'大火开后小火煮1-2小时，每天一次连服3-5天' },
-  { emoji:'🥬', name:'酸菜猪手煲', tag:'开胃催乳', ingredients:'猪手1只 川酸菜 花生', desc:'斩开焯水5分钟捞出，大火30分钟后小火慢炖1小时' },
-  { emoji:'🍄', name:'猪蹄香菇汤', tag:'催乳', ingredients:'猪蹄1只 干香菇8朵 姜3片', desc:'香菇泡发后与猪蹄同炖2小时，汤浓味鲜，撇去浮油后喝' },
-  { emoji:'🦴', name:'蹄筋花生汤', tag:'催乳补胶原', ingredients:'猪蹄筋200g 花生60g 姜3片', desc:'蹄筋焯水后与花生小火炖2小时至软糯' },
-  { emoji:'🥜', name:'猪骨通草汤', tag:'通乳', ingredients:'猪骨500g 通草6g 姜3片', desc:'猪骨焯水后加通草炖1.5小时，少盐喝汤吃骨边肉' },
-  { emoji:'🍈', name:'猪蹄木瓜汤', tag:'催乳', ingredients:'猪蹄1只 青木瓜半个', desc:'猪蹄炖1.5小时后加木瓜块再煮20分钟，清甜下奶' },
+  { emoji:'🍖', name:'猪蹄黄豆汤', tag:'蛋白汤品 · 撇油', ingredients:'猪蹄1只 黄豆60g 黄花菜30g', desc:'炖至软烂后少盐调味、撇去浮油；喝汤也吃肉，不必连续多日只喝这一道' },
+  { emoji:'🥜', name:'花生猪蹄汤', tag:'蛋白汤品 · 撇油', ingredients:'花生50g 猪蹄1只', desc:'猪蹄净毛斩块加足水与花生小火炖2小时至酥烂，撇油后喝' },
+  { emoji:'🌿', name:'猪蹄通草汤', tag:'含通草 · 遵医嘱', ingredients:'猪蹄1只 通草6g 水1500ml', desc:'通草属中药材，哺乳期使用前咨询中医师；喝汤撇去浮油，每天一次即可' },
+  { emoji:'🥬', name:'酸菜猪手煲', tag:'开胃 · 少盐', ingredients:'猪手1只 川酸菜 花生', desc:'酸菜含盐高，少放并泡去部分盐分；猪手焯水后大火30分钟转小火炖1小时，撇油喝' },
+  { emoji:'🍄', name:'猪蹄香菇汤', tag:'蛋白汤品', ingredients:'猪蹄1只 干香菇8朵 姜3片', desc:'香菇泡发后与猪蹄同炖2小时，汤浓味鲜，撇去浮油后喝' },
+  { emoji:'🦴', name:'蹄筋花生汤', tag:'蛋白汤品', ingredients:'猪蹄筋200g 花生60g 姜3片', desc:'蹄筋焯水后与花生小火炖2小时至软糯；吃胶原蛋白不会直接变成乳汁' },
+  { emoji:'🥜', name:'猪骨通草汤', tag:'含通草 · 遵医嘱', ingredients:'猪骨500g 通草6g 姜3片', desc:'通草属中药材，使用前请咨询中医师；猪骨焯水后加通草炖1.5小时，少盐喝汤吃骨边肉' },
+  { emoji:'🍈', name:'猪蹄木瓜汤', tag:'蛋白汤品', ingredients:'猪蹄1只 青木瓜半个', desc:'猪蹄炖1.5小时后加木瓜块再煮20分钟，撇油喝汤' },
 ]
 
 const fishRecipes:SimpleRcp[]=[
-  { emoji:'🐟', name:'鲫鱼炖木瓜', tag:'催乳圣品', ingredients:'鲫鱼1条 木瓜半颗 红枣10颗', desc:'鲫鱼略煎后另起锅加木瓜红枣料酒小火煲2小时' },
-  { emoji:'🥒', name:'丝瓜鲫鱼汤', tag:'清热通乳', ingredients:'活鲫鱼500g 丝瓜200g', desc:'鲫鱼略煎两面烹黄酒加姜葱小火焖炖20分钟加丝瓜旺火煮至乳白' },
-  { emoji:'🔴', name:'赤豆鲫鱼汤', tag:'产前安胎产后通乳', ingredients:'鲫鱼1条 赤小豆50g', desc:'赤豆浸泡2小时煮至七成熟加鲫鱼文火煮至烂熟' },
-  { emoji:'🐙', name:'乌鱼通草汤', tag:'通经下乳', ingredients:'乌鱼1条 通草3g', desc:'所有食材共炖熟，吃鱼喝汤每日一次' },
-  { emoji:'🥒', name:'冬瓜鲫鱼汤', tag:'利水通乳', ingredients:'鲫鱼1-2尾 冬瓜', desc:'冷水锅大火烧开改小火慢炖至汤汁奶白下冬瓜片调味' },
-  { emoji:'🐠', name:'鲈鱼通草汤', tag:'通乳少刺', ingredients:'鲈鱼1条 通草6g 姜3片', desc:'鲈鱼刺少肉嫩，与通草同煮至汤色转白，适合怕刺的妈妈' },
-  { emoji:'🧈', name:'鲫鱼豆腐汤', tag:'补钙通乳', ingredients:'鲫鱼1条 嫩豆腐200g 姜3片', desc:'鲫鱼煎至微黄加开水煮白，下豆腐块再煮10分钟' },
-  { emoji:'🐟', name:'带鱼木瓜汤', tag:'催乳', ingredients:'带鱼1条 青木瓜半个 姜3片', desc:'带鱼煎定型后加开水与木瓜同炖30分钟' },
-  { emoji:'🔴', name:'鲤鱼赤豆汤', tag:'利水通乳', ingredients:'鲤鱼1条 赤小豆80g', desc:'赤小豆泡2小时先煮至七成熟，再下鲤鱼文火炖烂' },
+  { emoji:'🐟', name:'鲫鱼炖木瓜', tag:'蛋白汤品', ingredients:'鲫鱼1条 木瓜半颗 红枣10颗', desc:'鲫鱼略煎后加木瓜红枣和开水小火煲1小时，不加料酒；没有哪一种汤能替代哺乳指导' },
+  { emoji:'🥒', name:'丝瓜鲫鱼汤', tag:'蛋白汤品', ingredients:'活鲫鱼500g 丝瓜200g', desc:'鲫鱼略煎两面加姜葱和开水小火炖20分钟，加丝瓜煮至乳白；哺乳期不加黄酒' },
+  { emoji:'🔴', name:'赤豆鲫鱼汤', tag:'蛋白汤品', ingredients:'鲫鱼1条 赤小豆50g', desc:'赤豆浸泡2小时煮至七成熟加鲫鱼文火煮至烂熟，喝汤吃鱼' },
+  { emoji:'🐙', name:'乌鱼通草汤', tag:'含通草 · 遵医嘱', ingredients:'乌鱼1条 通草3g', desc:'通草属中药材，使用前咨询中医师；吃鱼喝汤，每日一次即可' },
+  { emoji:'🥒', name:'冬瓜鲫鱼汤', tag:'蛋白汤品', ingredients:'鲫鱼1-2尾 冬瓜', desc:'大火烧开改小火慢炖至汤汁奶白，下冬瓜片煮熟少盐调味' },
+  { emoji:'🐠', name:'鲈鱼通草汤', tag:'含通草 · 遵医嘱', ingredients:'鲈鱼1条 通草6g 姜3片', desc:'鲈鱼刺少肉嫩；通草属中药材，使用前请咨询中医师' },
+  { emoji:'🧈', name:'鲫鱼豆腐汤', tag:'补钙蛋白', ingredients:'鲫鱼1条 嫩豆腐200g 姜3片', desc:'鲫鱼煎至微黄加开水煮白，下豆腐块再煮10分钟，少盐调味' },
+  { emoji:'🐟', name:'带鱼木瓜汤', tag:'蛋白汤品', ingredients:'带鱼1条 青木瓜半个 姜3片', desc:'带鱼煎定型后加开水与木瓜同炖30分钟，少盐调味' },
+  { emoji:'🔴', name:'鲤鱼赤豆汤', tag:'蛋白汤品', ingredients:'鲤鱼1条 赤小豆80g', desc:'赤小豆泡2小时先煮至七成熟，再下鲤鱼文火炖烂，喝汤吃鱼' },
 ]
 
 const chickenRecipes:SimpleRcp[]=[
-  { emoji:'🐔', name:'黄芪炖鸡汤', tag:'产后5-7天后', ingredients:'黄芪50g 枸杞15g 红枣10个 母鸡1只', desc:'药材放滤袋母鸡焯水切块小火炖焖1小时加盐米酒' },
-  { emoji:'🐓', name:'母鸡炖山药', tag:'脾胃虚弱少乳', ingredients:'母鸡1只 黄芪30g 党参15g 山药15g', desc:'药材置入鸡肚浇黄酒隔水蒸熟1-2天内吃完' },
-  { emoji:'🖤', name:'清炖乌骨鸡汤', tag:'产后虚弱', ingredients:'乌骨鸡肉1000g 党参15g 黄芪25g 枸杞15g', desc:'鸡肉切碎拌匀葱姜盐酒上铺药材隔水蒸20分钟' },
-  { emoji:'🐓', name:'公鸡汤', tag:'催乳', ingredients:'公鸡1只 姜3片 黄芪15g', desc:'传统认为公鸡偏于催乳、母鸡偏于补虚；去皮炖2小时更清爽' },
-  { emoji:'🍄', name:'香菇鸡汤', tag:'补气', ingredients:'土鸡半只 干香菇8朵 红枣5颗', desc:'香菇泡发后同炖1.5小时，鲜味足，少盐更利于下奶' },
-  { emoji:'🌿', name:'党参鸡汤', tag:'气血不足', ingredients:'母鸡半只 党参15g 红枣5颗', desc:'药材与鸡同炖1.5小时，属药膳，感冒发热时停用' },
-  { emoji:'🥔', name:'山药乌鸡汤', tag:'健脾催乳', ingredients:'乌鸡半只 山药200g 枸杞10g', desc:'乌鸡炖1小时后加山药再煮20分钟，温和不上火' },
+  { emoji:'🐔', name:'黄芪炖鸡汤', tag:'药膳 · 遵医嘱', ingredients:'黄芪15g 枸杞10g 红枣5颗 母鸡半只', desc:'药材放滤袋与鸡同炖1小时，加盐调味、不加米酒；黄芪等药材请先咨询中医师，恶露未净或发热时不吃' },
+  { emoji:'🐓', name:'母鸡炖山药', tag:'药膳 · 遵医嘱', ingredients:'母鸡1只 黄芪15g 党参10g 山药100g', desc:'药材需中医师指导；不加黄酒，隔水炖熟后 1-2 天内吃完' },
+  { emoji:'🖤', name:'清炖乌骨鸡汤', tag:'产后蛋白', ingredients:'乌骨鸡肉500g 党参10g 黄芪15g 枸杞10g', desc:'鸡肉切块加葱姜、少量盐和药材隔水炖熟；不加酒，药材请先咨询中医师' },
+  { emoji:'🐓', name:'公鸡汤', tag:'蛋白汤品', ingredients:'公鸡半只 姜3片', desc:'去皮炖2小时撇油喝汤吃肉；公母鸡催乳效果没有可靠证据' },
+  { emoji:'🍄', name:'香菇鸡汤', tag:'蛋白汤品', ingredients:'土鸡半只 干香菇8朵 红枣5颗', desc:'香菇泡发后同炖1.5小时，撇油少盐，喝汤也要吃肉' },
+  { emoji:'🌿', name:'党参鸡汤', tag:'药膳 · 遵医嘱', ingredients:'母鸡半只 党参15g 红枣5颗', desc:'药材与鸡同炖1.5小时，属药膳，请先咨询中医师；感冒发热时停用' },
+  { emoji:'🥔', name:'山药乌鸡汤', tag:'蛋白汤品', ingredients:'乌鸡半只 山药200g 枸杞10g', desc:'乌鸡炖1小时后加山药再煮20分钟，撇油少盐' },
 ]
 
 const vegRecipes:SimpleRcp[]=[
-  { emoji:'🥭', name:'木瓜花生大枣汤', tag:'显著增加乳汁', ingredients:'木瓜750g 花生150g 大枣5粒 片糖', desc:'木瓜去皮切块加8碗水加片糖文火煲2小时' },
-  { emoji:'⚫', name:'黑芝麻粥', tag:'补肝肾通乳', ingredients:'黑芝麻25g 大米适量', desc:'黑芝麻捻碎大米洗净加水煮成粥每日2-3次' },
-  { emoji:'🧈', name:'豆腐煮红糖', tag:'简单有效', ingredients:'豆腐120g 红糖30g 黄酒一小杯', desc:'加水一碗半文火煮成一碗加黄酒调服5-7次有效' },
-  { emoji:'🍶', name:'酒酿蛋花汤', tag:'益气活血', ingredients:'酒酿1块 鸡蛋1个', desc:'酒酿加水煮开打入鸡蛋煮成蛋花状趁热服用。⚠️ 酒酿含酒精，哺乳期建议充分煮沸久一点或减少酒酿用量，也可用少量米酒水替代。' },
-  { emoji:'🌼', name:'黄花菜瘦肉汤', tag:'通乳安神', ingredients:'干黄花菜30g 瘦肉150g 姜2片', desc:'黄花菜泡发洗净（务必泡透煮熟）与瘦肉同煮40分钟' },
-  { emoji:'🫛', name:'豌豆猪蹄汤', tag:'催乳', ingredients:'猪蹄1只 豌豆100g 姜3片', desc:'豌豆泡2小时后与猪蹄小火炖2小时至酥烂' },
-  { emoji:'🌾', name:'茭白通草汤', tag:'通乳', ingredients:'茭白2根 通草6g 瘦肉100g', desc:'茭白切滚刀块与通草、瘦肉同煮40分钟，清淡不腻' },
-  { emoji:'🥜', name:'花生红枣豆浆', tag:'加餐下奶', ingredients:'黄豆50g 花生20g 红枣5颗', desc:'全部泡发后打浆煮沸，早晚各一杯，植物蛋白与铁兼顾' },
+  { emoji:'🥭', name:'木瓜花生大枣汤', tag:'加餐 · 少糖', ingredients:'木瓜500g 花生50g 大枣5粒', desc:'木瓜去皮切块加清水煲1小时即可，少放或不放糖；「木瓜催奶」没有可靠证据' },
+  { emoji:'⚫', name:'黑芝麻粥', tag:'家常加餐', ingredients:'黑芝麻10g 大米50g', desc:'黑芝麻捻碎与大米同煮成粥；黑芝麻热量高，每天一小把即可' },
+  { emoji:'🧈', name:'红糖豆腐汤', tag:'加餐', ingredients:'豆腐120g 红糖少许 清水适量', desc:'豆腐加水煮开、放少许红糖调味即可；不加黄酒，也没有「催奶」功效' },
+  { emoji:'🍶', name:'酒酿蛋花汤', tag:'哺乳期不建议', ingredients:'酒酿1块 鸡蛋1个', desc:'⚠️ 酒酿含酒精，煮沸后仍可能有残留，酒精会进入乳汁，哺乳期不建议吃；想吃蛋花汤用清水或高汤煮即可。' },
+  { emoji:'🌼', name:'黄花菜瘦肉汤', tag:'蛋白汤品', ingredients:'干黄花菜30g 瘦肉150g 姜2片', desc:'黄花菜泡发洗净（务必泡透煮熟）与瘦肉同煮40分钟，少盐调味' },
+  { emoji:'🫛', name:'豌豆猪蹄汤', tag:'蛋白汤品 · 撇油', ingredients:'猪蹄1只 豌豆100g 姜3片', desc:'豌豆泡2小时后与猪蹄小火炖2小时至酥烂，撇去浮油后喝' },
+  { emoji:'🌾', name:'茭白通草汤', tag:'含通草 · 遵医嘱', ingredients:'茭白2根 通草6g 瘦肉100g', desc:'通草属中药材，使用前请咨询中医师；茭白与瘦肉同煮清淡不腻' },
+  { emoji:'🥜', name:'花生红枣豆浆', tag:'加餐', ingredients:'黄豆50g 花生20g 红枣5颗', desc:'全部泡发后打浆煮沸，早晚各一杯，补充植物蛋白' },
 ]
 </script>
 
