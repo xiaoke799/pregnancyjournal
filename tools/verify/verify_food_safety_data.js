@@ -16,7 +16,7 @@
 //   U 自洽：全库无重名；顶层 avoid 不得在孕期三阶段（early/mid/late）写 safe；
 //           顶层 safe 不得在孕期三阶段写 unsafe/avoid；顶层 limit 五阶段都得是 limit；
 //           recipes.json 里不得有菜谱直接用 avoid 食材（与 loadAvoidIngredients 过滤同口径）
-//   F 事实锚点：酒精 / 生食 / 高汞鱼 / 咖啡因 200mg / 巴氏奶与蓝纹奶酪 / 活血类药食同源 / 木瓜山楂桂圆薏米 early=unsafe
+//   F 事实锚点：酒精（含料酒不标 safe）/ 生食（含三文鱼须煮熟）/ 高汞鱼 / 咖啡因 200mg / 巴氏奶与蓝纹奶酪 / 活血类药食同源 / 木瓜山楂桂圆薏米 early=unsafe
 //   C 读取端耦合：diet.js 仍读该文件、avoid 过滤仍按 safety === 'avoid'、映射表 avoid→unsafe 分支、
 //                 /diet/food-safety 与 /search 路由、export.js 内置清单、build.ps1 静态数据清单、FoodSafetyCard 处理 unsafe
 //   R 反例：坏条目 / 坏元数据 / 重名 / 缺阶段 / 非法等级 / 锚点被改 / 计数漂移 / 顶层 safe 写 unsafe —— 每条都必须判红
@@ -180,6 +180,13 @@ function auditFacts(d) {
   }
   need('温泉蛋', (it) => it.safety === 'avoid' && pregAre(it, 'unsafe'), '必须 avoid 且孕期三阶段 unsafe（蛋黄半生）');
   need('溏心蛋', (it) => it.safety !== 'safe' && /全熟/.test(String(it.note || '')), '不得标 safe 且提示须写明「全熟」');
+  // ②-补 烹饪用酒与鱼类的「必须做熟」口径（P3-76）：
+  //   料酒是含酒精调味品（约 10%~15%），酒精加热不会完全挥发（USDA 营养素保留表：炖煮 15 分钟仍留约 40%、
+  //   1 小时约 25%、2.5 小时仍约 5%），而孕期禁酒、无安全剂量 ⇒ 不得标 safe，须 caution + 写明不会完全挥发；
+  //   三文鱼等低汞鱼是孕期推荐蛋白来源，但必须彻底煮熟（FDA / Mayo Clinic：不吃生鱼片、刺身、未熟海鲜）⇒
+  //   safe 的 note 必须写明务必彻底煮熟、不吃生食。
+  need('料酒', (it) => it.safety === 'caution' && /不会完全挥发/.test(String(it.note || '')), '必须 caution 且提示写明酒精不会完全挥发');
+  need('三文鱼', (it) => it.safety === 'safe' && /彻底煮熟/.test(String(it.note || '')), '必须 safe（熟食）且提示写明务必彻底煮熟、不吃生鱼片或刺身');
   // ③ 高汞鱼：鲨鱼 / 方头鱼 / 剑鱼 / 马林鱼 avoid；金枪鱼 limit（不得 safe）
   for (const n of ['鲨鱼', '方头鱼', '剑鱼', '马林鱼']) {
     need(n, (it) => it.safety === 'avoid' && pregAre(it, 'unsafe'), '必须 avoid 且孕期三阶段 unsafe（汞含量高）');
@@ -226,8 +233,8 @@ ok('S 结构全部合规（13 分类 / 条目字段齐全 / 五阶段齐全 / �
   }
   ok('总条数 1128 / 13 个分类（哨兵：去重「罐头肉」后的数量）', items.length === 1128 && real.data.categories.length === 13,
     items.length + ' 条 / ' + real.data.categories.length + ' 分类');
-  ok('等级分布哨兵：safe 683 / caution 239 / avoid 80 / limit 126',
-    cnt.safe === 683 && cnt.caution === 239 && cnt.avoid === 80 && cnt.limit === 126, JSON.stringify(cnt));
+  ok('等级分布哨兵：safe 682 / caution 240 / avoid 80 / limit 126',
+    cnt.safe === 682 && cnt.caution === 240 && cnt.avoid === 80 && cnt.limit === 126, JSON.stringify(cnt));
   ok('带口语别名的食材 119 个（与 metadata.note 一致）', alias === 119, String(alias));
   ok('safety_by_stage 里 unsafe 单元格 206 个（阶段分级是数据里真正在用的等级）', unsafeCells === 206, String(unsafeCells));
   const canned = [];
@@ -275,6 +282,9 @@ ok('F 事实锚点全部成立', fErrs.length === 0, fErrs.slice(0, 6).join(' | 
   ok('正向锚点·鲨鱼 avoid；金枪鱼 limit', it('鲨鱼').safety === 'avoid' && it('金枪鱼').safety === 'limit');
   ok('正向锚点·咖啡 caution 且提示写明 200mg', it('咖啡').safety === 'caution' && /200\s*mg/i.test(String(it('咖啡').note || '')));
   ok('正向锚点·蓝纹奶酪 avoid；巴氏奶 safe', it('蓝纹奶酪').safety === 'avoid' && it('巴氏奶').safety === 'safe');
+  ok('正向锚点·料酒 caution 且提示写明不会完全挥发；三文鱼 safe 且提示写明彻底煮熟',
+    it('料酒').safety === 'caution' && /不会完全挥发/.test(String(it('料酒').note || '')) &&
+    it('三文鱼').safety === 'safe' && /彻底煮熟/.test(String(it('三文鱼').note || '')));
 })();
 
 // ===== C. 读取端耦合 ====
@@ -379,6 +389,14 @@ console.log('=== R. 反例（每种坏数据都必须判红）===');
   // 17. 顶层 limit 的巧克力某阶段写 safe
   { const d = clone(); item(d, '巧克力').safety_by_stage.mid = 'safe';
     ok('反例·顶层 limit 但 mid 写 safe 应判红', auditConsistency(d).length > 0, '审计漏报'); }
+
+  // 18. 料酒标回 safe（原「烹饪用酒精挥发后无害」口径）
+  { const d = clone(); const it = item(d, '料酒'); it.safety = 'safe'; it.note = '烹饪用酒精挥发后无害'; for (const k of STAGES) it.safety_by_stage[k] = 'safe';
+    ok('反例·料酒改回 safe 应判红', auditFacts(d).length > 0, '审计漏报'); }
+
+  // 19. 三文鱼 note 去掉「彻底煮熟」
+  { const d = clone(); item(d, '三文鱼').note = '富含DHA和Omega-3，每周2次';
+    ok('反例·三文鱼 note 去掉彻底煮熟应判红', auditFacts(d).length > 0, '审计漏报'); }
 })();
 
 console.log('\n==== 结果：' + PASS + ' 通过 / ' + FAIL + ' 失败 ====');

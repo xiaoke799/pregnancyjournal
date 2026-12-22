@@ -6022,7 +6022,7 @@
         {
           "name": "三文鱼",
           "safety": "safe",
-          "note": "富含DHA和Omega-3，每周2次",
+          "note": "富含DHA和Omega-3，每周2次；务必彻底煮熟，不吃生鱼片或刺身",
           "safety_by_stage": {
             "preparing": "safe",
             "early": "safe",
@@ -10737,14 +10737,14 @@
         },
         {
           "name": "料酒",
-          "safety": "safe",
-          "note": "烹饪用酒精挥发后无害",
+          "safety": "caution",
+          "note": "含酒精，烹饪后仍有残留（不会完全挥发）；孕期及哺乳期建议少用或不用，可用葱姜、柠檬等去腥替代",
           "safety_by_stage": {
-            "preparing": "safe",
-            "early": "safe",
-            "mid": "safe",
-            "late": "safe",
-            "nursing": "safe"
+            "preparing": "caution",
+            "early": "caution",
+            "mid": "caution",
+            "late": "caution",
+            "nursing": "caution"
           },
           "aliases": [
             "黄酒",
