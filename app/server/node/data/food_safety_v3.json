@@ -1,7 +1,7 @@
 {
   "metadata": {
-    "version": "3.3",
-    "last_updated": "2026-09-25",
+    "version": "3.4",
+    "last_updated": "2026-12-22",
     "data_source": "基于以下权威指南综合整理",
     "references": [
       "中国营养学会. 中国备孕妇女膳食指南（2022）. 人民卫生出版社.",
@@ -14,10 +14,11 @@
       "safe": "可正常食用，注意适量和卫生",
       "caution": "需谨慎食用，建议控制频率或分量",
       "avoid": "不建议食用，存在明确风险",
-      "limit": "限制食用量，避免过量摄入"
+      "limit": "限制食用量，避免过量摄入",
+      "unsafe": "该阶段不建议食用（仅用于 safety_by_stage 的阶段分级，是比 avoid 更严格的阶段提示）"
     },
     "disclaimer": "本数据仅供参考，具体饮食请遵医嘱。个体差异较大，过敏体质者需特别注意。",
-    "note": "本次扩充后共 1129 条，覆盖 13 个分类；其中 118 个食材带口语别名"
+    "note": "共 1128 条，覆盖 13 个分类；其中 119 个食材带口语别名"
   },
   "categories": [
     {
@@ -5027,18 +5028,6 @@
           "name": "烟熏肉",
           "safety": "caution",
           "note": "可能含致癌物，孕期慎食",
-          "safety_by_stage": {
-            "preparing": "caution",
-            "early": "caution",
-            "mid": "caution",
-            "late": "caution",
-            "nursing": "caution"
-          }
-        },
-        {
-          "name": "罐头肉",
-          "safety": "caution",
-          "note": "添加剂多，新鲜肉更佳",
           "safety_by_stage": {
             "preparing": "caution",
             "early": "caution",

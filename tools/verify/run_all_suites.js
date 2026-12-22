@@ -91,6 +91,9 @@ const SUITES = [
   // 首页「宝宝成长曲线」依赖的逐周发育数据：文件曾在 v0.0.10 删 Python 后端时一起丢掉，
   // 页面照样 200、接口全 code:0，只是整段静默不显示（2026-12-09 真机抓到）。
   [path.join(UP, 'verify_fetal_dev_data.js'), '胎儿逐周发育数据', '约 1 秒'],
+  // 食材安全库（2026-12-22，P3-63）：food_safety_v3.json 13 分类 1128 条驱动「能不能吃」卡片 / 食材搜索 /
+  // 食谱 avoid 过滤，此前没有任何数据口径套件；本套守结构 / 元数据等级定义 / 计数 / 自洽 / 事实锚点 / 读取端耦合。
+  [path.join(UP, 'verify_food_safety_data.js'), '食材安全库数据口径', '约 1 秒'],
   // 视图挂载不许写业务数据（2026-12-08 真机抓到「点开宫缩计时就多一条空会话」）
   [path.join(UP, 'verify_view_no_side_effect.js'), '视图挂载无副作用', ''],
   [path.join(UP, 'e2e_video_backup.js'), '相册视频备份', ''],

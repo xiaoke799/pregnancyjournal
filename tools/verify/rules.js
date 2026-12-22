@@ -301,6 +301,15 @@ const RULES = [
     why: '逐周发育数据文件在包内且 40 周齐全：缺了首页成长曲线/本周大小整段静默消失（不报错、code:0）',
   },
   {
+    // 2026-12-22（P3-63）：食材安全库 food_safety_v3.json（13 分类 1128 条）驱动饮食页「能不能吃」卡片、
+    // 食材搜索与食谱 avoid 过滤，此前没有任何数据口径套件；同天发现元数据未定义实际在用的 unsafe 等级、
+    // note 计数漂移（1129/118）与「罐头肉」重名，已修并由此套守住。
+    id: 'food-safety-data',
+    match: /(app\/server\/node\/data\/food_safety_v3\.json|app\/server\/node\/routes\/diet\.js)$/i,
+    suites: ['verify_food_safety_data'],
+    why: '食材安全库数据口径：结构/等级枚举、元数据等级定义覆盖实际用到的等级（含 unsafe）、note 计数与实际一致、无重名/自洽、酒精/生食/高汞鱼/咖啡因/药材等事实锚点、diet.js 读取端耦合',
+  },
+  {
     id: 'frontend-types',
     match: /^frontend\/src\/.*\.(ts|tsx|js|vue)$/i,
     suites: ['verify_frontend_types', 'verify_template_vars'],
