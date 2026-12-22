@@ -234,6 +234,10 @@ router.post('/app-config/setup', (req, res) => serialize(async () => {
           updates.push('last_period_date = ?'); params.push(derived.lmp);
           updates.push('due_date = ?'); params.push(derived.due);
         }
+        // 改的是可同步表（sync-tables 的 upsert 表）：必须碰 updated_at。
+        // 手机端按 updated_at >= since 增量拉取 —— 不碰的话向导里改的预产期/小名永远拉不到；
+        // 且手机之后拿旧 base_updated_at 推回旧值，会被服务端当成「这一版没改过」直接覆盖。
+        updates.push("updated_at = datetime('now')");
         params.push(existingPregnancy.id);
         await db.run(`UPDATE pregnancy SET ${updates.join(', ')} WHERE id = ?`, params);
       } else {

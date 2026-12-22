@@ -835,6 +835,26 @@ async function waitUp(base) {
     const diaryRow = (pull1.body.data.tables.diary_entry || []).find((r) => r.id === diaryId);
     ok('新建的日记能拉到', !!diaryRow, null);
 
+    // ---------- 网页端「初始化向导」改已有孕期档案也必须碰 updated_at（增量同步才拉得到）----------
+    // POST /app-config/setup 在库里已有 pregnancy 行时走 UPDATE 分支（原实现只推 baby_name/
+    // last_period_date/due_date，漏了 updated_at）。手机端按 updated_at >= since 增量拉取，
+    // 不碰 updated_at 时这次改档案永远拉不到；更糟的是手机随后拿旧的 base_updated_at 推回
+    // 旧预产期，服务端看「行没改过」直接接受 ⇒ 把网页端的修改静默覆盖回去。
+    const pregBeforeSetup = (await dev(port, 'GET', '/sync/pull?since=1970-01-01%2000:00:00&tables=pregnancy', null, token))
+      .body.data.tables.pregnancy.find((r) => r.id === pregId);
+    await new Promise((r) => setTimeout(r, 1100)); // updated_at 是秒级精度，跨一秒才分得出新旧
+    const setupRes = await gw(BASE, 'POST', '/api/v1/app-config/setup', {
+      stage: 'pregnancy', baby_name: '同步改名', due_date: '2027-05-20',
+    });
+    ok('向导接口（已有档案时走 UPDATE）提交成功', setupRes.body && setupRes.body.code === 0, setupRes.body);
+    const pullAfterSetup = await dev(port, 'GET',
+      `/sync/pull?since=${encodeURIComponent(pregBeforeSetup.updated_at)}&tables=pregnancy`, null, token);
+    const pregAfterSetup = (pullAfterSetup.body.data.tables.pregnancy || []).find((r) => r.id === pregId);
+    ok('向导改过的孕期档案能按旧游标增量拉到（updated_at 被碰过）',
+      !!pregAfterSetup && pregAfterSetup.updated_at > pregBeforeSetup.updated_at
+      && pregAfterSetup.baby_name === '同步改名' && pregAfterSetup.due_date === '2027-05-20',
+      { before: pregBeforeSetup, after: pregAfterSetup });
+
     const st = await dev(port, 'GET', '/sync/state', null, token);
     ok('state 声明支持删除同步', st.body && st.body.data.supports_delete === true
       && st.body.data.tombstone_keep_days > 0, st.body && st.body.data);
