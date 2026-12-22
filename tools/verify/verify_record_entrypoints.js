@@ -1345,6 +1345,25 @@ out.push('【自定义记录条目】');
   check('首页「今日记录」兜底仍报自定义条目（首页不是统计 / 列表，内置其它项在首页也不按隐藏过滤，口径一致）',
     has('dash', 'if (customRecordValue(r, t.id) !== undefined) items.push(t.name)'));
 
+  // ---- 第四轮完善（2026-12-22「继续完善」）：自定义条目置顶 + custom_records 落库归一 ----
+  const dailyRecSrc = fs.readFileSync(`${ROOT}/app/server/node/routes/daily-record.js`, 'utf-8');
+  check('自定义条目置顶：记录列表 / 快捷菜单 / 今日预览都把自建项排在内置项前面（不再埋在 42 项末尾，预览 6 张也挤不掉）',
+    has('list', 'return [...custom, ...builtIn]')
+    && src.view.indexOf('v-for="t in customQuickTypes"') > -1
+    && src.view.indexOf('v-for="t in customQuickTypes"') < src.view.indexOf('v-for="t in visibleQuickTypes"')
+    && src.view.indexOf('for (const t of customRecordTypes.value)') > -1
+    && src.view.indexOf('for (const t of customRecordTypes.value)') < src.view.indexOf('if (r.weight) items.push'));
+  check('记录页：合并保存自定义取值时读不到当天旧值就中止（整列覆盖写，不能拿空对象抹掉当天其它自定义项）',
+    has('view', 'Promise<Record<string, string | number> | null>')
+    && has('view', "if (res && res.code === 1001 && /不存在/.test(String(res.message || ''))) return {}")
+    && count('view', /if \(map === null\) \{ message\.warning\(/g) >= 2);
+  check('daily-record：custom_records 落库前走 sanitizeCustomRecords（POST 更新 / POST 插入 / PUT 三处全接，不再原样入库）',
+    /function sanitizeCustomRecords\(raw\)/.test(dailyRecSrc)
+    && /const CUSTOM_RECORDS_MAX_KEYS = 60/.test(dailyRecSrc)
+    && (dailyRecSrc.match(/field === 'custom_records' \? sanitizeCustomRecords\(req\.body\[field\]\)/g) || []).length === 2
+    && /sanitizeCustomRecords\(req\.body\.custom_records\),/.test(dailyRecSrc)
+    && !/req\.body\.custom_records \|\| null/.test(dailyRecSrc));
+
 // ---- 运行时：把 utils/custom-record.ts 打成 CJS，起一个 node 子进程真跑一遍 ----
   // （parse/value/format 是纯函数；load/create/update/delete 用假 API 验证响应式列表的增删改与错误分支。
   //   子进程是因为断言里要 await，而本脚本结尾是同步 process.exit，微任务排不到。）

@@ -213,7 +213,9 @@ function killTree(pid) {
     // D 改（PUT）
     if (id) {
       const firstKey = Object.keys(t.write).find((k) => k !== 'note');
-      const newVal = t.numeric.includes(firstKey) ? Number(t.write[firstKey]) + 1 : 'changed_value';
+      // custom_records 落库前会归一成 JSON 对象字符串（2026-12-22），所以这里用合法 JSON 对象作新值
+      const newVal = t.numeric.includes(firstKey) ? Number(t.write[firstKey]) + 1
+        : (firstKey === 'custom_records' ? JSON.stringify({ cr_put: 'changed_value' }) : 'changed_value');
       const put = await req('PUT', `${API}/daily-records/${id}`, { [firstKey]: newVal });
       got = (await getByDate(date)).data || {};
       const okD = put.json && put.json.code === 0 && String(got[firstKey]) === String(newVal);
@@ -499,6 +501,39 @@ function killTree(pid) {
     check('自定义记录项：同日再存别的内置字段（不带 custom_records）不会抹掉自定义取值',
       !!(cMap2 && cMap2[numType.id] === 1500 && cMap2[textType.id] === '小红帽'),
       `读回 ${JSON.stringify(cg.custom_records)}`);
+
+    // custom_records 落库前归一（2026-12-22 完善）：只收合法对象，空值/对象/布尔/超长文本/怪键名/坏 JSON 不进库
+    const dirtyDay = dstr(-1291);
+    const dirtyBody = {
+      cr_ok: 12.5, cr_numzero: 0, cr_trim: '  胎动日记  ', cr_empty: '', cr_space: '   ',
+      cr_long: 'x'.repeat(501), cr_obj: { a: 1 }, cr_bool: true, cr_nan: null, 'bad key!': 1,
+    };
+    await req('POST', `${API}/daily-records`, { pregnancy_id: pid, record_date: dirtyDay, custom_records: JSON.stringify(dirtyBody) });
+    let dg = (await getByDate(dirtyDay)).data || {};
+    let dMap = null; try { dMap = JSON.parse(dg.custom_records); } catch (e) { /* */ }
+    check('自定义记录项：custom_records 落库前归一（保留合法数值/去空白字符串，丢掉空值/对象/布尔/超长文本/非法键）',
+      !!(dMap && dMap.cr_ok === 12.5 && dMap.cr_numzero === 0 && dMap.cr_trim === '胎动日记'
+        && Object.keys(dMap).length === 3
+        && !('cr_empty' in dMap) && !('cr_space' in dMap) && !('cr_long' in dMap) && !('cr_obj' in dMap) && !('cr_bool' in dMap) && !('bad key!' in dMap)),
+      `读回 ${JSON.stringify(dg.custom_records)}`);
+    const dirtyDay2 = dstr(-1292);
+    await req('POST', `${API}/daily-records`, { pregnancy_id: pid, record_date: dirtyDay2, weight: 60.1, custom_records: '{not-json' });
+    let dg2 = (await getByDate(dirtyDay2)).data || {};
+    const raw2 = dg2.custom_records;
+    const empty2 = raw2 == null || raw2 === '' || raw2 === 'null';
+    await req('POST', `${API}/daily-records`, { pregnancy_id: pid, record_date: dirtyDay2, custom_records: '[1,2]' });
+    let dg3 = (await getByDate(dirtyDay2)).data || {};
+    const raw3 = dg3.custom_records;
+    const empty3 = raw3 == null || raw3 === '' || raw3 === 'null';
+    check('自定义记录项：坏 JSON / 数组形状的 custom_records 不落库（归一为 NULL，同天其它字段照常保存）',
+      !!(empty2 && empty3 && Number(dg3.weight) === 60.1),
+      `坏JSON→${JSON.stringify(raw2)} 数组→${JSON.stringify(raw3)} weight=${dg3.weight}`);
+    const putDirty = await req('PUT', `${API}/daily-records/${dg3.id}`, { custom_records: JSON.stringify({ cr_put: 7, cr_bad: '', cr_obj2: [] }) });
+    let dg4 = (await getByDate(dirtyDay2)).data || {};
+    let dPut = null; try { dPut = JSON.parse(dg4.custom_records); } catch (e) { /* */ }
+    check('自定义记录项：PUT 改单条记录同样走 custom_records 归一（只留合法键值）',
+      !!(putDirty.json && putDirty.json.code === 0 && dPut && dPut.cr_put === 7 && Object.keys(dPut).length === 1),
+      `读回 ${JSON.stringify(dg4.custom_records)}`);
 
     // CSV 导出：custom_records 必须翻成「名称：值」可读文本，而不是原始 JSON（2026-12-22 完善）
     const csvRes = await req('GET', `${API}/export/csv?pregnancy_id=${pid}`);

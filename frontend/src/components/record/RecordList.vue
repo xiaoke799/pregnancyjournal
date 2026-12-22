@@ -264,7 +264,8 @@ function hasDataForType(type: string): boolean {
 }
 
 // 只显示用户勾选保留的记录项（「管理记录项」里关掉的整条不渲染；数据本身不删）
-// 自定义记录条目（用户自建）排在最后，和内置项走同一份可见性偏好（隐藏只是不显示，数据不删）
+// 自定义记录条目（用户自建）排在最前面（自己建的记录项不能埋在 42 项末尾），
+// 和内置项走同一份可见性偏好（隐藏只是不显示，数据不删）
 const displayCategories = computed(() => {
   const builtIn = allCategories
     .filter(cat => isRecordTypeVisible(cat.type))
@@ -283,7 +284,7 @@ const displayCategories = computed(() => {
       addable: true,
       hasData: hasDataForType(t.id),
     }))
-  return [...builtIn, ...custom]
+  return [...custom, ...builtIn]
 })
 
 function getPreview(type: string): string {

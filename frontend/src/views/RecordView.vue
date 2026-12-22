@@ -22,8 +22,9 @@
         <!-- 记录项已有 42 个：两列 + 限高滚动（CSS .type-menu），不再竖着铺 1500px 撑爆屏幕。
              底部「管理记录项」就地跳到显示管理弹窗（先收起菜单再开弹窗，两层浮层不叠） -->
         <div class="type-menu">
+          <!-- 自定义记录条目（用户自建，2026-12-22）：排在最前面，自己建的一眼就能找到 -->
           <div
-            v-for="t in visibleQuickTypes"
+            v-for="t in customQuickTypes"
             :key="t.value"
             class="type-menu-item"
             @click="openQuickAdd(t.value)"
@@ -31,9 +32,8 @@
             <span class="type-menu-icon"><AppIcon :name="t.icon" :size="18" /></span>
             <span class="type-menu-label">{{ t.label }}</span>
           </div>
-          <!-- 自定义记录条目（用户自建）：排在 42 个内置项后面 -->
           <div
-            v-for="t in customQuickTypes"
+            v-for="t in visibleQuickTypes"
             :key="t.value"
             class="type-menu-item"
             @click="openQuickAdd(t.value)"
@@ -1323,7 +1323,7 @@ const quickTypes = [
 
 // 「＋」快捷菜单只列用户勾选保留的记录项（「管理记录项」里关掉的整项不出现）
 const visibleQuickTypes = computed(() => quickTypes.filter(t => isRecordTypeVisible(t.value)))
-// 自定义记录条目追加在快捷菜单末尾（和内置项同一份可见性偏好：在「管理记录项」里关掉就不出现）
+// 自定义记录条目排在快捷菜单最前面（和内置项同一份可见性偏好：在「管理记录项」里关掉就不出现）
 const customQuickTypes = computed(() =>
   customRecordTypes.value
     .filter((t: CustomRecordType) => isRecordTypeVisible(t.id))
@@ -1348,6 +1348,14 @@ interface PreviewItem {
 const previewItems = computed<PreviewItem[]>(() => {
   const r = currentRecords.value.length > 0 ? currentRecords.value[0] : {}
   const items: PreviewItem[] = []
+
+  // 自定义记录条目（用户自建）：当天有值就进预览，排在内置项前面（预览最多 6 张，不能被挤掉）
+  for (const t of customRecordTypes.value) {
+    const v = customRecordValue(r, t.id)
+    if (v !== undefined) {
+      items.push({ type: t.id, icon: t.icon, label: t.name, value: formatCustomRecordValue(t, v, 18), color: t.color })
+    }
+  }
 
   if (r.weight) items.push({ type: 'weight', icon: 'weight', label: '体重', value: r.weight + ' kg', color: '#a78bfa' })
   if (r.blood_pressure_systolic || r.blood_pressure_diastolic) {
@@ -1411,14 +1419,6 @@ const previewItems = computed<PreviewItem[]>(() => {
   if (r.vitamin_d) items.push({ type: 'vitamin_d', icon: '☀️', label: '维生素D', value: r.vitamin_d + ' ng/mL', color: '#eab308' })
   if (r.hba1c) items.push({ type: 'hba1c', icon: '🍬', label: '糖化血红蛋白', value: r.hba1c + ' %', color: '#f43f5e' })
   if (r.bile_acid) items.push({ type: 'bile_acid', icon: '🧪', label: '总胆汁酸', value: r.bile_acid + ' μmol/L', color: '#a855f7' })
-
-  // 自定义记录条目（用户自建）：当天有值就进预览（数值带单位）
-  for (const t of customRecordTypes.value) {
-    const v = customRecordValue(r, t.id)
-    if (v !== undefined) {
-      items.push({ type: t.id, icon: t.icon, label: t.name, value: formatCustomRecordValue(t, v, 18), color: t.color })
-    }
-  }
 
   // 隐藏的记录项不进今日预览（「管理记录项」里关掉的整项不显示）
   return items.filter(i => isRecordTypeVisible(i.type)).slice(0, 6) // 最多显示6个预览项
@@ -1943,15 +1943,24 @@ function openCustomRecordModal(id: string) {
  *    所以保存一项前必须先读回当天旧的映射再合并 —— 否则会把同一天其它自定义项的值抹掉。
  *    改到别的日期时不能拿当前选中那天的记录凑数，要单独取一次那天的记录。
  */
-async function customRecordsOfDate(date: string): Promise<Record<string, string | number>> {
+/**
+ * 读某天已有的自定义取值（用于合并后整列写回 daily_record.custom_records）。
+ * 返回 null = 读不到（网络 / 服务异常）⇒ 调用方必须中止保存：
+ * 这一列是整列覆盖写，拿 {} 去写会把当天其它自定义项一起抹掉。
+ * 「这天还没记录」是正常情况，返回 {}（后端 GET /daily-records/:date 找不到时回 code=1001 + 「记录不存在」）。
+ */
+async function customRecordsOfDate(date: string): Promise<Record<string, string | number> | null> {
   if (date === selectedDate.value) return parseCustomRecords((currentRecords.value[0] || {}).custom_records)
   const pid = pregnancyStore.currentPregnancy?.id
   if (!pid) return {}
   try {
     const res: any = await dailyRecordApi.getByDate(pid, date)
-    if (res && res.code === 0 && res.data) return parseCustomRecords(res.data.custom_records)
-  } catch (e) { /* 取不到旧值就只存这一项（宁可少合并，也不把别的值盲写） */ }
-  return {}
+    if (res && res.code === 0) return parseCustomRecords(res.data && res.data.custom_records)
+    if (res && res.code === 1001 && /不存在/.test(String(res.message || ''))) return {}
+    return null
+  } catch (e) {
+    return null
+  }
 }
 
 async function saveCustom() {
@@ -1973,6 +1982,7 @@ async function saveCustom() {
   }
   const date = isValidDateStr(customForm.value.date) ? customForm.value.date : defaultDate()
   const map = await customRecordsOfDate(date)
+  if (map === null) { message.warning('读取当天已有记录失败，请稍后重试（避免覆盖当天其它自定义记录）'); return }
   map[t.id] = value
   const ok = await doUpsert({
     record_date: date,
@@ -1986,6 +1996,7 @@ async function clearCustomValue() {
   if (!t) return
   const date = isValidDateStr(customForm.value.date) ? customForm.value.date : defaultDate()
   const map = await customRecordsOfDate(date)
+  if (map === null) { message.warning('读取当天已有记录失败，请稍后重试（避免覆盖当天其它自定义记录）'); return }
   delete map[t.id]
   const ok = await doUpsert({
     record_date: date,

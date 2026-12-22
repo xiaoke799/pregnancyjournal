@@ -70,6 +70,39 @@ function shapeList(records) {
   return Array.isArray(records) ? records.map(r => normalizeNumericFields(r)) : [];
 }
 
+/**
+ * 自定义记录条目取值（daily_record.custom_records，TEXT JSON）落库前的归一（2026-12-22）：
+ *   · 只收「对象」：{ <记录项id>: 有限数值 | 非空字符串 }；数组 / 标量 / 坏 JSON 一律当没有（存 NULL）；
+ *   · 键名只认 [A-Za-z0-9_]{1,40}（正常是 cr_xxxxxxxxxxxx），最多 CUSTOM_RECORDS_MAX_KEYS 个；
+ *   · 字符串取值去首尾空白、最长 CUSTOM_RECORDS_TEXT_MAX 字；空串 / null / 布尔 / NaN 丢掉；
+ *   · 归完是空对象 ⇒ 存 NULL（而不是 '{}' 占着列）。
+ * 为什么在写入口做：这一列会跟着导出 CSV / 备份 / 统计 / 纪念册一起读 ——
+ * 脏客户端塞进来的巨型 JSON 或非对象形状不能落库。
+ */
+const CUSTOM_RECORDS_MAX_KEYS = 60;
+const CUSTOM_RECORDS_TEXT_MAX = 500;
+const CUSTOM_RECORDS_KEY_RE = /^[A-Za-z0-9_]{1,40}$/;
+function sanitizeCustomRecords(raw) {
+  if (raw == null || raw === '') return null;
+  let obj = raw;
+  if (typeof raw === 'string') {
+    try { obj = JSON.parse(raw); } catch (e) { return null; }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+  const out = {};
+  let n = 0;
+  for (const [k, v] of Object.entries(obj)) {
+    if (n >= CUSTOM_RECORDS_MAX_KEYS) break;
+    if (!CUSTOM_RECORDS_KEY_RE.test(k)) continue;
+    if (typeof v === 'number' && isFinite(v)) { out[k] = v; n++; }
+    else if (typeof v === 'string') {
+      const s = v.trim();
+      if (s && s.length <= CUSTOM_RECORDS_TEXT_MAX) { out[k] = s; n++; }
+    }
+  }
+  return n > 0 ? JSON.stringify(out) : null;
+}
+
 const DIARY_BASE = path.join(config.PHOTOS_DIR, 'diary');
 
 // 上传临时目录（CS-25 #8）：**所有**上传先落 `.upload-tmp`，校验/转码后再 rename 到最终目录。
@@ -299,7 +332,7 @@ router.post('/daily-records', (req, res) => {
       for (const field of fields) {
         if (req.body[field] !== undefined) {
           updates.push(`${field} = ?`);
-          params.push(req.body[field]);
+          params.push(field === 'custom_records' ? sanitizeCustomRecords(req.body[field]) : req.body[field]);
         }
       }
  
@@ -375,7 +408,7 @@ router.post('/daily-records', (req, res) => {
       req.body.contraction_count ?? null, req.body.contraction_interval ?? null, req.body.contraction_duration ?? null, req.body.contraction_pain || null,
       req.body.fetal_movement_count ?? null, req.body.fetal_movement_duration ?? null,
       req.body.intimacy_record || null,
-      req.body.custom_records || null,
+      sanitizeCustomRecords(req.body.custom_records),
     ];
     // 自检：列数与参数个数不一致时立刻抛错（暴露问题），而不是发出非法 SQL 静默失败
     if (INSERT_COLUMNS.length !== insertParams.length) {
@@ -575,7 +608,7 @@ router.put('/daily-records/:record_id', (req, res) => {
     for (const field of fields) {
       if (req.body[field] !== undefined) {
         updates.push(`${field} = ?`);
-        params.push(req.body[field]);
+        params.push(field === 'custom_records' ? sanitizeCustomRecords(req.body[field]) : req.body[field]);
       }
     }
 
