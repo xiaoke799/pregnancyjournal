@@ -1464,6 +1464,143 @@ out.push('【自定义记录条目】');
     for (const r of crResults) check(r.name, r.ok, r.extra);
   }
 }
+// =====================================================================
+// D. AddRecordDialog 表单提示医学口径（P3-102，2026-12-23 打磨轮）
+// ---------------------------------------------------------------------
+// 背景：AddRecordDialog 是「添加/编辑记录」的大弹窗，40 个记录类型的
+// form-hint 是用户在家自测/自填时唯一看到的「这个数怎么读」口径。旧文案
+// 里的问题不是笔误而是口径错：饮水 1500-2000ml 与膳食指南（2022）的
+// 孕早期 1500~1700 / 孕中晚期 1700 不符；体温把 36.5-37.2℃ 写死成正常
+// 范围；尿酸直接套非孕女性 155-357；血压/血糖/胎动/宫缩 4 个最关键的自测
+// 项完全没有提示；羊水指数、宫颈长度、S/D、铁蛋白、维生素D 等缺关键
+// 界值或适用孕周。提示写错比不写更糟（假安心）——本段把它们锁死。
+//
+// 阈值唯一真源：utils/metric-ranges.ts（血压 ≥140/90；血糖管理目标
+// 空腹 ＜5.3 / 餐后1h ＜7.8 / 餐后2h ＜6.7；胎心 110~160）；
+// 胎动口径：《胎动管理专家共识（2025）》（28 周起、左侧卧位、连续 2h、≥10 次）；
+// 饮水口径：《中国居民膳食指南（2022）》（孕早期 1500~1700 ml、孕中晚期 1700 ml）。
+// =====================================================================
+out.push('\n【D. AddRecordDialog 表单提示医学口径（P3-102）】');
+{
+  const DIALOG_REQUIRED = {
+    weight: ['孕早期体重变化通常不大', '孕前 BMI', '咨询医生'],
+    waist: ['只填其中一两项也可以', '晨起空腹'],
+    edema: ['单侧下肢肿胀', '静脉血栓', '头痛、视物模糊'],
+    discharge: ['胎膜早破', '清亮液体'],
+    skin: ['无皮疹的全身瘙痒', '胆汁淤积'],
+    urination: ['尿路感染', '不要自行用药'],
+    blood_pressure: ['≥140/90', '≥160/110', '头痛、视物模糊'],
+    blood_glucose: ['＜5.3', '＜7.8', '＜6.7', 'mmol/L', '日常自测口径'],
+    fetal_movement: ['28 周起', '左侧卧位', '2 小时', '≥10 次', 'NST'],
+    contraction: ['假性宫缩', '5~6 分钟', '30 秒', '阴道流液'],
+    symptoms: ['剧烈腹痛', '阴道出血', '立即就医'],
+    medication: ['咨询医生或药师', '不要自行停药或减量'],
+    diet: ['生熟分开', '避免饮酒', '巴氏消毒'],
+    exercise: ['150 分钟', '中等强度', '停止运动'],
+    sleep: ['侧卧', '避免长时间仰卧'],
+    water: ['1500~1700 ml', '1700 ml', '中国居民膳食指南（2022）'],
+    stool: ['膳食纤维', '便血'],
+    temperature: ['0.3~0.5℃', '37.3℃', '38℃'],
+    hcg: ['8~10 周达到峰值', '检验报告单为准'],
+    progesterone: ['参考范围因孕周和检测方法不同而异'],
+    estradiol: ['参考范围因孕周和检测方法不同而异'],
+    lh: ['孕期检测多用于辅助判断'],
+    fundal_height: ['耻骨联合上缘'],
+    abdominal_girth: ['经肚脐绕腹一周'],
+    fetal_position: ['30 周前臀位多可自行转为头位', '是否入盆'],
+    cervical_length: ['16~24 周', '≥25mm', '早产风险'],
+    amniotic_fluid_index: ['8~24cm', '≤5cm', '≥25cm'],
+    umbilical_sd: ['30 周后', '＜3.0', '医生解读为准'],
+    fetal_weight_est: ['±10%~15%', '医生评估'],
+    hemoglobin: ['低于 110 g/L', '妊娠期贫血', '缺铁性贫血'],
+    tsh: ['以检验报告单为准'],
+    ferritin: ['低于 20 ng/mL', '铁缺乏'],
+    vitamin_d: ['低于 20 ng/mL', '缺乏'],
+    hba1c: ['2~3 个月', 'OGTT'],
+    bile_acid: ['ICP', '手足心'],
+    uric_acid: ['非孕期', '150~360', '随孕周变化', '检验报告单为准'],
+    supplement: ['燕窝', '鱼胶', '均衡饮食优先'],
+    intimacy: ['前置胎盘', '胎膜早破', '遵医嘱'],
+    mood: ['情绪低落', '产科医生'],
+    fetal_heart_rate: ['110~160 bpm', '休息后复测', '及时就医'],
+  };
+  const DIALOG_FORBIDDEN = [
+    '孕期建议每日饮水1500-2000ml',
+    '36.5-37.2',
+    '孕8-10周达到峰值',
+    '偏低可能是贫血',
+    '孕期偏低常见，是否补铁请遵医嘱',
+    '是否补充及剂量请遵医嘱',
+    '孕期控制目标请遵医嘱',
+    '孕晚期筛查胆汁淤积',
+    '女性正常范围155-357',
+    '孕期一般 ≥25mm',
+    '孕晚期一般 8-25cm',
+    '孕晚期一般 <3.0',
+    '正常孕期可适当同房',
+    '正常胎心范围：110-160 bpm',
+    '±10%~15% 误差',
+  ];
+  function splitDialogHints(dialogSrc) {
+    const tpl = dialogSrc.split('<script')[0];
+    const blocks = {};
+    const re = /<template v-if="selectedType === '([a-z0-9_]+)'">([\s\S]*?)<\/template>/g;
+    let m;
+    while ((m = re.exec(tpl))) blocks[m[1]] = m[2];
+    const hintOf = (type) => {
+      const b = blocks[type] || '';
+      const hs = b.match(/<div class="form-hint">([\s\S]*?)<\/div>/g) || [];
+      return hs.map((s) => s.replace(/<[^>]+>/g, '')).join(' ');
+    };
+    return { tpl, blocks, hintOf };
+  }
+  function auditDialogHints(dialogSrc) {
+    const errs = [];
+    const { tpl, blocks, hintOf } = splitDialogHints(dialogSrc);
+    for (const [type, anchors] of Object.entries(DIALOG_REQUIRED)) {
+      if (!blocks[type]) { errs.push(`[${type}] 表单块缺失`); continue; }
+      const h = hintOf(type);
+      if (!h) { errs.push(`[${type}] 缺 form-hint`); continue; }
+      for (const a of anchors) if (!h.includes(a)) errs.push(`[${type}] 提示缺「${a}」`);
+    }
+    for (const s of DIALOG_FORBIDDEN) if (tpl.includes(s)) errs.push(`[forbidden] 旧口径残留「${s}」`);
+    return errs;
+  }
+  const anchorCount = Object.values(DIALOG_REQUIRED).reduce((n, a) => n + a.length, 0);
+  const errs = auditDialogHints(src.dialog);
+  check(`AddRecordDialog 40 个记录类型 form-hint 医学口径全部达标（${Object.keys(DIALOG_REQUIRED).length} 类 / ${anchorCount} 条锚点 / ${DIALOG_FORBIDDEN.length} 条旧口径清零）`, errs.length === 0, errs.slice(0, 8).join('；'));
+  check('AddRecordDialog 40 个 selectedType 表单块都能被切出（审计正则未漏块）', Object.keys(DIALOG_REQUIRED).every((k) => !!splitDialogHints(src.dialog).blocks[k]));
+  const dlgTpl = splitDialogHints(src.dialog).tpl;
+  const dlgHint = (t) => splitDialogHints(src.dialog).hintOf(t);
+  check('阈值提示与唯一真源 metric-ranges 对齐：血压 ≥140/90、≥160/110；血糖目标 ＜5.3 / ＜7.8 / ＜6.7；胎心 110~160 bpm',
+    dlgHint('blood_pressure').includes('≥140/90') && dlgHint('blood_pressure').includes('≥160/110')
+    && dlgHint('blood_glucose').includes('＜5.3') && dlgHint('blood_glucose').includes('＜7.8') && dlgHint('blood_glucose').includes('＜6.7')
+    && dlgHint('fetal_heart_rate').includes('110~160 bpm'));
+  check('数胎动提示对齐《胎动管理专家共识（2025）》：28 周起 + 左侧卧位 + 连续 2 小时 + ≥10 次 + NST / 超声',
+    ['28 周起', '左侧卧位', '2 小时', '≥10 次', 'NST'].every((a) => dlgHint('fetal_movement').includes(a)));
+  check('饮水提示对齐《中国居民膳食指南（2022）》：孕早期 1500~1700 ml、孕中晚期 1700 ml（不再写 1500-2000ml）',
+    dlgHint('water').includes('1500~1700 ml') && dlgHint('water').includes('1700 ml') && !dlgTpl.includes('1500-2000ml'));
+  check('体温 / 尿酸旧口径清零：不再把 36.5-37.2℃ 写成正常范围、不再套用非孕女性 155-357 μmol/L',
+    !dlgTpl.includes('36.5-37.2') && !dlgTpl.includes('155-357') && dlgHint('temperature').includes('37.3℃') && dlgHint('uric_acid').includes('非孕期'));
+  // 反例（写回旧口径 / 删关键锚点，auditDialogHints 必须判红）
+  const badEdema = src.dialog.replace('；若出现单侧下肢肿胀、疼痛，需警惕静脉血栓，请及时就诊', '');
+  check('反例：水肿提示删掉单侧下肢肿痛 / 静脉血栓 → audit 判红 edema', auditDialogHints(badEdema).some((e) => e.includes('[edema]')));
+  const badWater = src.dialog.replace('孕期每日饮水建议：孕早期约 1500~1700 ml，孕中晚期约 1700 ml（《中国居民膳食指南（2022）》）；出汗多或天热可适当增加', '孕期建议每日饮水1500-2000ml');
+  check('反例：饮水提示写回 1500-2000ml → audit 判红（缺锚点 + 旧口径残留）', auditDialogHints(badWater).filter((e) => e.includes('[water]') || e.includes('[forbidden]')).length >= 2);
+  const badTemp = src.dialog.replace('孕期基础体温可较平时略高（约 0.3~0.5℃）；腋温 ≥37.3℃ 建议复测，≥38℃ 或伴寒战、咽痛等不适请及时就医', '孕期正常体温略高，36.5-37.2℃为正常范围');
+  check('反例：体温提示写回 36.5-37.2℃ 正常范围 → audit 判红 temperature + forbidden', auditDialogHints(badTemp).some((e) => e.includes('[temperature]')) && auditDialogHints(badTemp).some((e) => e.includes('[forbidden]')));
+  const badUric = src.dialog.replace('非孕期女性约 150~360 μmol/L；孕期血尿酸随孕周变化（孕早期偏低、孕晚期逐渐回升），参考范围以检验报告单为准，明显升高请咨询医生', '女性正常范围155-357 μmol/L');
+  check('反例：尿酸提示写回女性正常范围 155-357 → audit 判红 uric_acid + forbidden', auditDialogHints(badUric).some((e) => e.includes('[uric_acid]')) && auditDialogHints(badUric).some((e) => e.includes('[forbidden]')));
+  const badMove = src.dialog.replace('取左侧卧位（不要仰卧），', '');
+  check('反例：胎动提示删掉左侧卧位 → audit 判红 fetal_movement', auditDialogHints(badMove).some((e) => e.includes('[fetal_movement]')));
+  const badBp = src.dialog.replace(/\s*<div class="form-hint">孕期血压 ≥140\/90[^<]*<\/div>/, '');
+  check('反例：整块删掉血压提示 → audit 判红 blood_pressure（缺 form-hint）', auditDialogHints(badBp).some((e) => e.includes('[blood_pressure]')));
+  const badGlucose = src.dialog.replace('餐后1小时 ＜7.8', '餐后1小时 ＜8.5');
+  check('反例：血糖提示把 ＜7.8 改成 OGTT 诊断界值 ＜8.5 → audit 判红 blood_glucose', auditDialogHints(badGlucose).some((e) => e.includes('[blood_glucose]')));
+  const badFerritin = src.dialog.replace('低于 20 ng/mL 提示铁缺乏，是否补铁及剂量请遵医嘱', '孕期偏低常见，是否补铁请遵医嘱');
+  check('反例：铁蛋白提示删掉 20 ng/mL 界值 → audit 判红 ferritin + forbidden', auditDialogHints(badFerritin).some((e) => e.includes('[ferritin]')) && auditDialogHints(badFerritin).some((e) => e.includes('[forbidden]')));
+  check('干净断言：未改动的 dialog 源码 auditDialogHints 返回空数组', auditDialogHints(src.dialog).length === 0);
+}
 console.log(out.join('\n'));
 console.log(`\n合计: ${pass} 通过 / ${fail} 失败`);
 process.exit(fail === 0 ? 0 : 1);

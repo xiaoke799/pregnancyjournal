@@ -23,6 +23,7 @@
             <label>体重 (kg)</label>
             <n-input-number v-model:value="formData.weight" :min="30" :max="200" :step="0.1" placeholder="请输入体重" style="width: 100%" />
           </div>
+          <div class="form-hint">孕早期体重变化通常不大，整个孕期增重范围因孕前 BMI 而异（可参考统计页增重参考）；短期明显增重或下降请咨询医生</div>
         </template>
 
         <!-- 三围（胸围 / 腰围 / 臀围）—— 类型键仍是 waist，老数据不受影响 -->
@@ -53,7 +54,7 @@
               <n-radio-button value="severe">重度</n-radio-button>
             </n-radio-group>
           </div>
-          <div class="form-hint">孕晚期轻微水肿较常见，可抬高下肢、少盐饮食；若短期内明显加重，或伴头痛、视物模糊、血压升高，请立即就医</div>
+          <div class="form-hint">孕晚期轻微水肿较常见，可抬高下肢、少盐饮食；若短期内明显加重，或伴头痛、视物模糊、血压升高，请立即就医；若出现单侧下肢肿胀、疼痛，需警惕静脉血栓，请及时就诊</div>
         </template>
 
         <!-- 阴道分泌物 -->
@@ -66,7 +67,7 @@
               <n-radio-button value="abnormal">异常</n-radio-button>
             </n-radio-group>
           </div>
-          <div class="form-hint">孕期分泌物增多多为正常；若出现异味、颜色异常、豆腐渣样，或伴瘙痒灼痛，请就医检查</div>
+          <div class="form-hint">孕期分泌物增多多为正常；若出现异味、颜色异常、豆腐渣样，或伴瘙痒灼痛，请就医检查；若阴道持续流出清亮液体、像流水一样止不住，需警惕胎膜早破，请立即就医</div>
         </template>
 
         <!-- 皮肤状况 -->
@@ -80,7 +81,7 @@
               <n-radio-button value="melasma">色素沉着</n-radio-button>
             </n-radio-group>
           </div>
-          <div class="form-hint">妊娠纹多出现在腹部与大腿，控制体重增速有帮助；若全身瘙痒（尤其手心脚心）请尽快就医排查胆汁淤积</div>
+          <div class="form-hint">妊娠纹多出现在腹部与大腿，控制体重增速有帮助；若出现无皮疹的全身瘙痒（尤其手心脚心），请尽快就医排查胆汁淤积</div>
         </template>
 
         <!-- 排尿情况 -->
@@ -93,7 +94,7 @@
               <n-radio-button value="painful">尿痛</n-radio-button>
             </n-radio-group>
           </div>
-          <div class="form-hint">孕早期与孕晚期尿频多为正常（子宫压迫膀胱）；若伴尿痛、尿急或发热，可能是尿路感染，需就医</div>
+          <div class="form-hint">孕早期与孕晚期尿频多为正常（子宫压迫膀胱）；若伴尿痛、尿急或发热，可能是尿路感染，需尽早就医，不要自行用药</div>
         </template>
 
         <!-- 血压 -->
@@ -108,6 +109,7 @@
               <n-input-number v-model:value="formData.bpDiastolic" :min="40" :max="140" placeholder="舒张压" style="width: 100%" />
             </div>
           </div>
+          <div class="form-hint">孕期血压 ≥140/90 mmHg 提示偏高，需警惕妊娠期高血压；≥160/110 mmHg 或伴头痛、视物模糊、上腹不适，请立即就医</div>
         </template>
 
         <!-- 血糖 -->
@@ -124,6 +126,7 @@
             <label>血糖值 (mmol/L)</label>
             <n-input-number v-model:value="formData.glucoseValue" :min="0" :max="30" :step="0.1" placeholder="血糖值" style="width: 100%" />
           </div>
+          <div class="form-hint">妊娠期血糖管理目标通常为：空腹 ＜5.3、餐后1小时 ＜7.8、餐后2小时 ＜6.7 mmol/L（日常自测口径）；具体目标请遵医嘱</div>
         </template>
 
         <!-- 胎动 -->
@@ -138,6 +141,7 @@
               <n-input-number v-model:value="formData.fetalMovementDuration" :min="0" :max="120" placeholder="分钟" style="width: 100%" />
             </div>
           </div>
+          <div class="form-hint">孕 28 周起可每天自数胎动：取左侧卧位（不要仰卧），专心连续数 2 小时，≥10 次为满意；不足 10 次或胎动明显减少，请及时就医做胎心监护（NST）或超声评估</div>
         </template>
 
         <!-- 宫缩 -->
@@ -167,6 +171,7 @@
               ]" placeholder="选择疼痛程度" style="width: 100%" />
             </div>
           </div>
+          <div class="form-hint">孕晚期偶发、不规律、无痛的发紧多为假性宫缩；若宫缩规律（如每 5~6 分钟一次、每次持续 30 秒以上），或伴腹痛加重、见红、阴道流液，请立即就医</div>
         </template>
 
         <!-- 症状 -->
@@ -182,6 +187,7 @@
               {{ s }}
             </span>
           </div>
+          <div class="form-hint">如出现剧烈腹痛、阴道出血、持续头痛或视物模糊、胎动明显减少等情况，请立即就医；记录可带给产检医生参考</div>
         </template>
 
         <!-- 用药（临时补记：长期按医嘱吃的请去 /dose-plan 建计划，会到点提醒 + 打卡） -->
@@ -203,6 +209,7 @@
               <n-input v-model:value="formData.medFrequency" placeholder="如 一日三次" />
             </div>
           </div>
+          <div class="form-hint">孕期用药前请先咨询医生或药师；已确诊疾病需长期服药的，不要自行停药或减量</div>
         </template>
 
         <!-- 饮食（三餐+加餐列表） -->
@@ -222,6 +229,7 @@
             </div>
             <n-button dashed block @click="addDietMeal" style="margin-top: 8px">+ 添加一餐</n-button>
           </div>
+          <div class="form-hint">孕期饮食注意生熟分开、肉蛋奶煮熟，避免饮酒和未巴氏消毒的奶制品；记录大致吃了什么即可</div>
         </template>
 
         <!-- 好习惯 -->
@@ -249,6 +257,7 @@
               <n-radio-button v-for="o in exerciseIntensityOptions" :key="o.value" :value="o.value">{{ o.label }}</n-radio-button>
             </n-radio-group>
           </div>
+          <div class="form-hint">无禁忌时孕期一般建议每周至少 150 分钟中等强度运动（如快走、游泳、孕期瑜伽）；如出现出血、腹痛、阴道流液或明显不适，请停止运动并及时就医</div>
         </template>
 
         <!-- 睡眠 -->
@@ -275,6 +284,7 @@
               >{{ sq.label }}</button>
             </div>
           </div>
+          <div class="form-hint">孕晚期建议侧卧（左右均可），避免长时间仰卧</div>
         </template>
 
         <!-- 饮水 -->
@@ -283,7 +293,7 @@
             <label>饮水量 (ml)</label>
             <n-input-number v-model:value="formData.waterIntake" :min="0" :max="5000" :step="100" placeholder="如：1500" style="width: 100%" />
           </div>
-          <div class="form-hint">孕期建议每日饮水1500-2000ml</div>
+          <div class="form-hint">孕期每日饮水建议：孕早期约 1500~1700 ml，孕中晚期约 1700 ml（《中国居民膳食指南（2022）》）；出汗多或天热可适当增加</div>
         </template>
 
         <!-- 排便 -->
@@ -310,6 +320,7 @@
               <n-radio-button value="yellow">黄色</n-radio-button>
             </n-radio-group>
           </div>
+          <div class="form-hint">孕期便秘较常见：多喝水、增加膳食纤维、适量活动有帮助；若便血、黑便或持续腹泻，请就医</div>
         </template>
 
         <!-- 体温 -->
@@ -318,7 +329,7 @@
             <label>体温 (℃)</label>
             <n-input-number v-model:value="formData.bodyTemperature" :min="35" :max="42" :step="0.1" placeholder="如：36.5" style="width: 100%" />
           </div>
-          <div class="form-hint">孕期正常体温略高，36.5-37.2℃为正常范围</div>
+          <div class="form-hint">孕期基础体温可较平时略高（约 0.3~0.5℃）；腋温 ≥37.3℃ 建议复测，≥38℃ 或伴寒战、咽痛等不适请及时就医</div>
         </template>
 
         <!-- HCG -->
@@ -331,7 +342,7 @@
             <label>孕周</label>
             <n-input-number v-model:value="formData.hcgWeeks" :min="0" :max="42" :step="0.1" placeholder="如：6.5" style="width: 100%" />
           </div>
-          <div class="form-hint">孕8-10周达到峰值，之后逐渐下降</div>
+          <div class="form-hint">孕早期约 8~10 周达到峰值，之后逐渐下降；参考范围因孕周和检测方法不同而异，请以检验报告单为准</div>
         </template>
 
         <!-- 孕酮 -->
@@ -390,7 +401,7 @@
               <n-radio-button value="斜位">斜位</n-radio-button>
             </n-radio-group>
           </div>
-          <div class="form-hint">产检四步触诊或 B 超所见，孕 28 周后每次产检记录；是否入盆等医生说明可写进备注</div>
+          <div class="form-hint">产检四步触诊或 B 超所见，孕 28 周后每次产检记录；孕 30 周前臀位多可自行转为头位，30 周后仍为臀位是否矫正请遵医嘱；是否入盆等医生说明可写进备注</div>
         </template>
 
         <!-- 宫颈长度 -->
@@ -399,7 +410,7 @@
             <label>宫颈长度 (mm)</label>
             <n-input-number v-model:value="formData.cervical_length" :min="0" :max="100" :step="0.1" placeholder="如：35" style="width: 100%" />
           </div>
-          <div class="form-hint">经阴道超声测量（mm）；孕期一般 ≥25mm，偏短请遵医嘱复查</div>
+          <div class="form-hint">经阴道超声测量（mm）；孕中期（尤其 16~24 周）一般 ≥25mm，偏短提示早产风险，请遵医嘱随访</div>
         </template>
 
         <!-- 羊水指数 -->
@@ -408,7 +419,7 @@
             <label>羊水指数 (cm)</label>
             <n-input-number v-model:value="formData.amniotic_fluid_index" :min="0" :max="50" :step="0.1" placeholder="如：12.5" style="width: 100%" />
           </div>
-          <div class="form-hint">B 超四项羊水暗区之和（AFI，cm），孕晚期一般 8-25cm；以 B 超报告和医生解读为准</div>
+          <div class="form-hint">B 超四项羊水暗区之和（AFI，cm），孕中晚期一般 8~24cm；≤5cm 或 ≥25cm 需医生评估，以 B 超报告和医生解读为准</div>
         </template>
 
         <!-- 脐动脉S/D -->
@@ -417,7 +428,7 @@
             <label>脐动脉S/D 比值</label>
             <n-input-number v-model:value="formData.umbilical_sd" :min="0" :max="10" :step="0.01" placeholder="如：2.5" style="width: 100%" />
           </div>
-          <div class="form-hint">B 超脐动脉血流 S/D 比值，孕晚期一般 <3.0（随孕周下降）；以 B 超报告为准</div>
+          <div class="form-hint">B 超脐动脉血流 S/D 比值，孕 30 周后一般 ＜3.0（随孕周下降）；孕周较小或数值偏高，请以 B 超报告和医生解读为准</div>
         </template>
 
         <!-- 胎儿估重 -->
@@ -426,7 +437,7 @@
             <label>胎儿估重 (g)</label>
             <n-input-number v-model:value="formData.fetal_weight_est" :min="0" :max="6000" :step="10" placeholder="如：2500" style="width: 100%" />
           </div>
-          <div class="form-hint">B 超估算胎儿体重（g），本身有 ±10%~15% 误差，看趋势即可，以 B 超报告为准</div>
+          <div class="form-hint">B 超估算胎儿体重（g），存在约 ±10%~15% 的估算误差，看趋势即可，以 B 超报告和医生评估为准</div>
         </template>
 
         <!-- 血红蛋白 -->
@@ -435,7 +446,7 @@
             <label>血红蛋白 (g/L)</label>
             <n-input-number v-model:value="formData.hemoglobin" :min="0" :max="250" :step="1" placeholder="如：118" style="width: 100%" />
           </div>
-          <div class="form-hint">血常规里的血红蛋白（Hb，g/L）；孕期通常 ≥110 为正常，偏低可能是贫血，请遵医嘱</div>
+          <div class="form-hint">血常规里的血红蛋白（Hb，g/L）；孕期低于 110 g/L 提示妊娠期贫血（缺铁性贫血最常见），请遵医嘱进一步评估</div>
         </template>
 
         <!-- 促甲状腺激素 -->
@@ -453,7 +464,7 @@
             <label>铁蛋白 (ng/mL)</label>
             <n-input-number v-model:value="formData.ferritin" :min="0" :max="1000" :step="1" placeholder="如：45" style="width: 100%" />
           </div>
-          <div class="form-hint">血清铁蛋白（ng/mL），反映体内铁储备；孕期偏低常见，是否补铁请遵医嘱</div>
+          <div class="form-hint">血清铁蛋白（ng/mL），反映体内铁储备；低于 20 ng/mL 提示铁缺乏，是否补铁及剂量请遵医嘱</div>
         </template>
 
         <!-- 维生素D -->
@@ -462,7 +473,7 @@
             <label>维生素D (ng/mL)</label>
             <n-input-number v-model:value="formData.vitamin_d" :min="0" :max="200" :step="0.1" placeholder="如：28" style="width: 100%" />
           </div>
-          <div class="form-hint">25-羟维生素D（ng/mL）；是否补充及剂量请遵医嘱</div>
+          <div class="form-hint">25-羟维生素D（ng/mL）；低于 20 ng/mL 常视为缺乏，是否需要补充及剂量请遵医嘱</div>
         </template>
 
         <!-- 糖化血红蛋白 -->
@@ -471,7 +482,7 @@
             <label>糖化血红蛋白 (%)</label>
             <n-input-number v-model:value="formData.hba1c" :min="0" :max="20" :step="0.1" placeholder="如：5.2" style="width: 100%" />
           </div>
-          <div class="form-hint">糖化血红蛋白（HbA1c，%），反映近 2-3 个月平均血糖；孕期控制目标请遵医嘱</div>
+          <div class="form-hint">糖化血红蛋白（HbA1c，%），反映近 2~3 个月平均血糖；孕期不能替代 OGTT 糖耐检查，控制目标请遵医嘱</div>
         </template>
 
         <!-- 总胆汁酸 -->
@@ -480,7 +491,7 @@
             <label>总胆汁酸 (μmol/L)</label>
             <n-input-number v-model:value="formData.bile_acid" :min="0" :max="500" :step="0.1" placeholder="如：3.5" style="width: 100%" />
           </div>
-          <div class="form-hint">总胆汁酸（TBA，μmol/L），孕晚期筛查胆汁淤积；升高或伴皮肤瘙痒请及时就医</div>
+          <div class="form-hint">总胆汁酸（TBA，μmol/L），孕中晚期筛查妊娠期肝内胆汁淤积症（ICP）；升高或伴皮肤瘙痒（尤其手足心）请及时就医</div>
         </template>
 
         <!-- 尿酸 -->
@@ -497,7 +508,7 @@
               { label: '随机', value: '随机' },
             ]" placeholder="选择时段" style="width: 100%" />
           </div>
-          <div class="form-hint">女性正常范围155-357 μmol/L</div>
+          <div class="form-hint">非孕期女性约 150~360 μmol/L；孕期血尿酸随孕周变化（孕早期偏低、孕晚期逐渐回升），参考范围以检验报告单为准，明显升高请咨询医生</div>
         </template>
 
         <!-- 营养补充（临时补记：同上） -->
@@ -513,6 +524,7 @@
                 @click="toggleSupplement(s)">{{ s }}</span>
             </div>
           </div>
+          <div class="form-hint">补充剂种类和剂量请遵医嘱；燕窝、鱼胶等滋补品并无明确的孕期功效证据，均衡饮食优先</div>
         </template>
 
         <!-- 爱爱 -->
@@ -536,7 +548,7 @@
             <label>备注（可选）</label>
             <n-input v-model:value="formData.intimacyNote" type="textarea" :rows="2" placeholder="如：正常、有轻微不适等" />
           </div>
-          <div class="form-hint">正常孕期可适当同房，如有出血、腹痛请避免并咨询医生</div>
+          <div class="form-hint">无产科高危因素（如前置胎盘、胎膜早破、先兆早产、不明原因出血等）时，孕期可适当同房；如有出血、腹痛或医生建议避免，请遵医嘱</div>
         </template>
 
         <!-- 心情 -->
@@ -555,6 +567,7 @@
             <label>心情备注（可选）</label>
             <n-input v-model:value="formData.moodNote" type="textarea" :rows="2" placeholder="记录一下今天的心情..." />
           </div>
+          <div class="form-hint">孕期情绪波动较常见；若持续情绪低落、焦虑明显或影响睡眠和生活，请及时向家人或产科医生求助</div>
         </template>
 
         <!-- 测胎心 -->
@@ -563,7 +576,7 @@
             <label>胎心率（bpm）</label>
             <n-input-number v-model:value="formData.fetalHeartRate" :min="60" :max="200" placeholder="110-160" style="width: 100%" />
           </div>
-          <div class="form-hint">正常胎心范围：110-160 bpm，低于110或高于160需关注</div>
+          <div class="form-hint">正常胎心基线 110~160 bpm；单次听诊短暂偏离可休息后复测，持续低于 110 或高于 160 请及时就医</div>
         </template>
 
         <!-- 计划 -->
