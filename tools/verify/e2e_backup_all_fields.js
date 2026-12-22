@@ -113,6 +113,8 @@ const REC = {
   intimacy_record: JSON.stringify({ count: 1, has_protection: 'yes', protection_type: 'condom' }),
   contraction_count: 2, contraction_interval: 8, contraction_duration: 45, contraction_pain: '明显',
   fetal_movement_count: 12, fetal_movement_duration: 20,
+  // 自定义记录条目每天的取值（2026-12-22 用户需求）：JSON 对象一整列
+  custom_records: JSON.stringify({ cr_demo: 12.5, cr_text: `胎教故事${STAMP}` }),
 };
 // 这些列不参与"值相等"比对（由服务端维护）
 const SKIP = new Set(['id', 'pregnancy_id', 'record_date', 'created_at', 'updated_at']);

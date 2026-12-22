@@ -31,9 +31,19 @@
             <span class="type-menu-icon"><AppIcon :name="t.icon" :size="18" /></span>
             <span class="type-menu-label">{{ t.label }}</span>
           </div>
+          <!-- 自定义记录条目（用户自建）：排在 42 个内置项后面 -->
+          <div
+            v-for="t in customQuickTypes"
+            :key="t.value"
+            class="type-menu-item"
+            @click="openQuickAdd(t.value)"
+          >
+            <span class="type-menu-icon"><AppIcon :name="t.icon" :size="18" /></span>
+            <span class="type-menu-label">{{ t.label }}</span>
+          </div>
         </div>
         <div class="type-menu-footer">
-          <span class="type-menu-count">{{ visibleQuickTypes.length }} / {{ totalRecordTypeCount }} 项</span>
+          <span class="type-menu-count">{{ visibleQuickTypes.length + customQuickTypes.length }} / {{ totalRecordTypeCount + customQuickTypes.length }} 项</span>
           <button type="button" class="type-menu-manage" @click="openVisibilityFromMenu">管理记录项</button>
         </div>
       </n-popover>
@@ -93,11 +103,11 @@
            关掉的项目同时从「＋」快捷菜单 / 添加记录弹窗 / 今日预览 / 统计面板里消失。 -->
       <div v-if="!recordsLoading && !recordsError" class="record-manage-bar">
         <span class="record-manage-count">
-          {{ visibleRecordTypeCount > 0 ? `显示 ${visibleRecordTypeCount} / ${totalRecordTypeCount} 个记录项` : '已隐藏全部记录项' }}
+          {{ visibleRecordTypeCount + customQuickTypes.length > 0 ? `显示 ${visibleRecordTypeCount + customQuickTypes.length} / ${totalRecordTypeCount + customQuickTypes.length} 个记录项` : '已隐藏全部记录项' }}
         </span>
         <button type="button" class="record-manage-link" @click="showVisibilityDialog = true">管理记录项</button>
       </div>
-      <div v-if="!recordsLoading && !recordsError && visibleRecordTypeCount === 0" class="record-manage-empty">
+      <div v-if="!recordsLoading && !recordsError && visibleRecordTypeCount + customQuickTypes.length === 0" class="record-manage-empty">
         点「管理记录项」把需要的项目重新打开即可（已记录的数据都还在）。
       </div>
       <RecordList
@@ -930,6 +940,37 @@
          openQuickAdd 的 default 分支保留为兜底（将来新增类型漏接小弹窗时仍能录进去）。 -->
     <AddRecordDialog :show="showAddDialog" :date="selectedDate" :pregnancy-id="pregnancyStore.currentPregnancy?.id" :default-type="addDialogType" :edit-record="addDialogRecord" @update:show="showAddDialog = $event" @saved="onRecordSaved" />
 
+    <!-- 自定义记录条目弹窗（用户自建：数值 / 文本 / 选项） -->
+    <n-modal v-model:show="showCustomModal" preset="card" :title="customModalTitle" style="max-width:440px;width:94vw;" :mask-closable="true" @after-leave="resetCustomForm">
+      <div class="quick-form" v-if="customTarget">
+        <div class="qf-group"><label>日期</label><n-date-picker v-model:formatted-value="customForm.date" type="date" value-format="yyyy-MM-dd" style="width:100%" /></div>
+        <div class="qf-group" v-if="customTarget.kind === 'number'">
+          <label>{{ customTarget.name }}{{ customTarget.unit ? ' (' + customTarget.unit + ')' : '' }}</label>
+          <n-input-number v-model:value="customForm.num" placeholder="请输入数值" style="width:100%" />
+        </div>
+        <div class="qf-group" v-else-if="customTarget.kind === 'option'">
+          <label>{{ customTarget.name }}</label>
+          <div class="symptom-tag-grid">
+            <span
+              v-for="opt in customTarget.options" :key="opt"
+              class="symptom-chip" :class="{ selected: customForm.text === opt }"
+              @click="customForm.text = opt"
+            >{{ opt }}</span>
+          </div>
+        </div>
+        <div class="qf-group" v-else>
+          <label>{{ customTarget.name }}</label>
+          <n-input v-model:value="customForm.text" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" :maxlength="500" placeholder="请输入内容" />
+        </div>
+        <div class="form-hint-text">这是自定义记录条目，可在「管理记录项」里修改名称或删除</div>
+      </div>
+      <template #action>
+        <n-button v-if="customHasSaved" quaternary size="small" @click="clearCustomValue">清除本项</n-button>
+        <n-button @click="showCustomModal = false">取消</n-button>
+        <n-button type="primary" :loading="saving" @click="saveCustom">保存</n-button>
+      </template>
+    </n-modal>
+
     <!-- 记录项显示管理弹窗（隐藏不关心的记录项） -->
     <RecordVisibilityDialog v-model:show="showVisibilityDialog" />
   </div>
@@ -954,6 +995,17 @@ import AddRecordDialog from '@/components/record/AddRecordDialog.vue'
 import QuickLogDialog from '@/components/record/QuickLogDialog.vue'
 import RecordVisibilityDialog from '@/components/record/RecordVisibilityDialog.vue'
 import { isRecordTypeVisible, visibleRecordTypeCount, totalRecordTypeCount } from '@/utils/record-visibility'
+// 自定义记录条目（用户自建）：定义 reactive 共享，取值在 daily_record.custom_records
+import {
+  customRecordTypes,
+  loadCustomRecordTypes,
+  isCustomRecordTypeId,
+  customRecordTypeById,
+  customRecordValue,
+  parseCustomRecords,
+  formatCustomRecordValue,
+  type CustomRecordType,
+} from '@/utils/custom-record'
 import SessionDetailDialog from '@/components/record/SessionDetailDialog.vue'
 import { getMoodEmoji as moodEmojiOf, MOOD_OPTIONS as moodOptions, SLEEP_QUALITY_OPTIONS as sleepQualityOptions, EXERCISE_INTENSITY_OPTIONS as exerciseIntensityOptions, SYMPTOM_OPTIONS, type SleepQuality, type ExerciseIntensity, isValidDateStr } from '@/utils/format'
 import { scrollPageToTop } from '@/utils/scroll'
@@ -1270,6 +1322,10 @@ const quickTypes = [
 
 // 「＋」快捷菜单只列用户勾选保留的记录项（「管理记录项」里关掉的整项不出现）
 const visibleQuickTypes = computed(() => quickTypes.filter(t => isRecordTypeVisible(t.value)))
+// 自定义记录条目追加在快捷菜单末尾（不在 allCategories 里，不受隐藏开关影响）
+const customQuickTypes = computed(() =>
+  customRecordTypes.value.map((t: CustomRecordType) => ({ value: t.id, icon: t.icon, label: t.name }))
+)
 
 // 快捷菜单底部的「管理记录项」：先收起菜单，再打开显示管理弹窗（避免两层浮层叠在一起）
 function openVisibilityFromMenu(): void {
@@ -1353,6 +1409,14 @@ const previewItems = computed<PreviewItem[]>(() => {
   if (r.hba1c) items.push({ type: 'hba1c', icon: '🍬', label: '糖化血红蛋白', value: r.hba1c + ' %', color: '#f43f5e' })
   if (r.bile_acid) items.push({ type: 'bile_acid', icon: '🧪', label: '总胆汁酸', value: r.bile_acid + ' μmol/L', color: '#a855f7' })
 
+  // 自定义记录条目（用户自建）：当天有值就进预览（数值带单位）
+  for (const t of customRecordTypes.value) {
+    const v = customRecordValue(r, t.id)
+    if (v !== undefined) {
+      items.push({ type: t.id, icon: t.icon, label: t.name, value: formatCustomRecordValue(t, v, 18), color: t.color })
+    }
+  }
+
   // 隐藏的记录项不进今日预览（「管理记录项」里关掉的整项不显示）
   return items.filter(i => isRecordTypeVisible(i.type)).slice(0, 6) // 最多显示6个预览项
 })
@@ -1392,7 +1456,7 @@ async function fetchRecords() {
 }
 
 watch([() => selectedDate.value, () => pregnancyStore.currentPregnancy?.id], ([date, pid]) => {
-  if (date && pid) { fetchRecords(); loadPlans() }
+  if (date && pid) { fetchRecords(); loadPlans(); loadCustomRecordTypes() }
 }, { immediate: true })
 
 onMounted(() => window.addEventListener('record-added', fetchRecords))
@@ -1438,6 +1502,8 @@ const NOTE_FORMS: Record<string, any> = {
 // ====== 快捷添加：根据类型打开对应小弹窗 ======
 function openQuickAdd(type: string) {
   const d = defaultDate()
+  // 自定义记录条目（用户自建）：走自定义弹窗（打开时回填当天已记的值）
+  if (isCustomRecordTypeId(type)) { openCustomRecordModal(type); return }
   switch (type) {
     case 'weight': resetWeightForm(); weightForm.value.date = d; showWeightModal.value = true; break
     case 'blood_pressure': resetBpForm(); bpForm.value.date = d; showBpModal.value = true; break
@@ -1825,6 +1891,91 @@ function resetEdemaForm() { edemaForm.value = { date: '', level: 'none', note: '
 function resetDischargeForm() { dischargeForm.value = { date: '', value: 'normal', note: '' } }
 function resetSkinForm() { skinForm.value = { date: '', value: 'normal', note: '' } }
 function resetUrinationForm() { urinationForm.value = { date: '', value: 'normal', note: '' } }
+
+// ====== 自定义记录条目（用户自建：数值 / 文本 / 选项） ======
+const showCustomModal = ref(false)
+const customTargetId = ref('')
+const customForm = ref({ date: '', num: null as number | null, text: '' })
+const customTarget = computed<CustomRecordType | null>(() => customRecordTypeById(customTargetId.value) || null)
+const customModalTitle = computed(() => (customTarget.value ? `记录${customTarget.value.name}` : '自定义记录'))
+/** 当前选中日期这一天是否已经记过这一项（决定要不要给「清除本项」按钮） */
+const customHasSaved = computed(() => {
+  if (!customTarget.value) return false
+  return customRecordValue(currentRecords.value[0], customTargetId.value) !== undefined
+})
+function resetCustomForm() { customForm.value = { date: '', num: null, text: '' } }
+
+function openCustomRecordModal(id: string) {
+  const t = customRecordTypeById(id)
+  if (!t) { message.warning('这个自定义记录项已经不存在了'); return }
+  resetCustomForm()
+  customForm.value.date = defaultDate()
+  // 回填当天已记的值（点「有数据」的条目进来就是编辑）
+  const saved = customRecordValue(currentRecords.value[0], t.id)
+  if (saved !== undefined) {
+    if (t.kind === 'number') customForm.value.num = Number(saved)
+    else customForm.value.text = String(saved)
+  }
+  customTargetId.value = id
+  showCustomModal.value = true
+}
+
+/**
+ * 取「目标日期」当天已存的 custom_records。
+ * ⚠️ custom_records 是**一列 JSON**（一天里所有自定义项共用一个格子，整列覆盖写），
+ *    所以保存一项前必须先读回当天旧的映射再合并 —— 否则会把同一天其它自定义项的值抹掉。
+ *    改到别的日期时不能拿当前选中那天的记录凑数，要单独取一次那天的记录。
+ */
+async function customRecordsOfDate(date: string): Promise<Record<string, string | number>> {
+  if (date === selectedDate.value) return parseCustomRecords((currentRecords.value[0] || {}).custom_records)
+  const pid = pregnancyStore.currentPregnancy?.id
+  if (!pid) return {}
+  try {
+    const res: any = await dailyRecordApi.getByDate(pid, date)
+    if (res && res.code === 0 && res.data) return parseCustomRecords(res.data.custom_records)
+  } catch (e) { /* 取不到旧值就只存这一项（宁可少合并，也不把别的值盲写） */ }
+  return {}
+}
+
+async function saveCustom() {
+  const t = customTarget.value
+  if (!t) { message.warning('这个自定义记录项已经不存在了'); return }
+  let value: number | string
+  if (t.kind === 'number') {
+    const n = customForm.value.num
+    if (n == null || (n as any) === '') { message.warning('请输入数值'); return }
+    value = Number(n)
+    if (!isFinite(value)) { message.warning('请输入有效数值'); return }
+  } else if (t.kind === 'option') {
+    if (!customForm.value.text || !t.options.includes(customForm.value.text)) { message.warning('请选择一个选项'); return }
+    value = customForm.value.text
+  } else {
+    const text = String(customForm.value.text || '').trim()
+    if (!text) { message.warning('请输入内容'); return }
+    value = text.slice(0, 500)
+  }
+  const date = isValidDateStr(customForm.value.date) ? customForm.value.date : defaultDate()
+  const map = await customRecordsOfDate(date)
+  map[t.id] = value
+  const ok = await doUpsert({
+    record_date: date,
+    custom_records: JSON.stringify(map),
+  })
+  if (ok) showCustomModal.value = false
+}
+
+async function clearCustomValue() {
+  const t = customTarget.value
+  if (!t) return
+  const date = isValidDateStr(customForm.value.date) ? customForm.value.date : defaultDate()
+  const map = await customRecordsOfDate(date)
+  delete map[t.id]
+  const ok = await doUpsert({
+    record_date: date,
+    custom_records: JSON.stringify(map),
+  })
+  if (ok) showCustomModal.value = false
+}
 
 async function saveHcg() {
   if (!hcgForm.value.value) { message.warning('请输入HCG值'); return }

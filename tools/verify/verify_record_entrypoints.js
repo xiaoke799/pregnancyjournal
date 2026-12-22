@@ -1186,6 +1186,64 @@ check('"均在参考区间内"按实际测过的项拼名字，不再硬写三�
 check('数据列表会滤掉数值全空的行（血压表不再出现 --/--）',
   has('panel', 'const noNum') && has('panel', 'return !!(row.extra || row.note)'));
 
+// ============ 自定义记录条目（2026-12-22 用户需求）============
+// 【背景】记录项涨到 42 个后用户提出「增加一下自定义记录条目」：自己定义记录项（名称 / 数值·文本·选项 /
+// 单位 / 选项 / 图标），在记录页录入，进记录列表 / 今日预览 / 统计面板，每天的取值随 daily_record 走导出备份。
+// 这条链路最容易断在「定义读到了但保存没合并 JSON」「删定义把历史取值也删了」这类静默处 —— 逐段钉住。
+out.push('');
+out.push('【自定义记录条目】');
+{
+  const customUtil = fs.readFileSync(`${ROOT}/frontend/src/utils/custom-record.ts`, 'utf-8');
+  const customApi = fs.readFileSync(`${ROOT}/frontend/src/api/custom-record.ts`, 'utf-8');
+  const customRoute = fs.readFileSync(`${ROOT}/app/server/node/routes/custom-record.js`, 'utf-8');
+  check('自定义记录条目：前端真源 utils/custom-record.ts 导出定义/解析/取值/格式化',
+    /export const customRecordTypes = ref</.test(customUtil)
+    && /export function loadCustomRecordTypes/.test(customUtil)
+    && /export function parseCustomRecords/.test(customUtil)
+    && /export function customRecordValue/.test(customUtil)
+    && /export function formatCustomRecordValue/.test(customUtil)
+    && /export async function createCustomRecordType/.test(customUtil)
+    && /export async function updateCustomRecordType/.test(customUtil)
+    && /export async function deleteCustomRecordType/.test(customUtil));
+  check('自定义记录条目：API 走 /custom-record-types 四个动作（list/create/update/remove）',
+    /'\/custom-record-types'/.test(customApi) && /`\/custom-record-types\/\$\{id\}`/.test(customApi)
+    && /customRecordApi\.list\(\)/.test(customUtil) && /customRecordApi\.create\(/.test(customUtil)
+    && /customRecordApi\.update\(/.test(customUtil) && /customRecordApi\.remove\(/.test(customUtil));
+  check('自定义记录条目：后端路由 CRUD 齐全且定义存 app_config，删除只删定义（走写队列 serialize）',
+    /router\.get\('\/custom-record-types'/.test(customRoute)
+    && /router\.post\('\/custom-record-types'/.test(customRoute)
+    && /router\.put\('\/custom-record-types\/:id'/.test(customRoute)
+    && /router\.delete\('\/custom-record-types\/:id'/.test(customRoute)
+    && /CONFIG_KEY = 'custom_record_types'/.test(customRoute)
+    && /serialize\(/.test(customRoute));
+  check('自定义记录条目：server.js 注册 ./routes/custom-record',
+    fs.readFileSync(`${ROOT}/app/server/node/server.js`, 'utf-8').includes("'./routes/custom-record'"));
+  check('管理记录项弹窗里有「自定义记录项」区（新建/编辑/删除），内置分组保持不动',
+    has('visDialog', '自定义记录项') && has('visDialog', 'beginCreate') && has('visDialog', 'beginEdit(t)')
+    && has('visDialog', 'askRemove(t)') && has('visDialog', 'v-for="g in groups"'));
+  check('记录页：「＋」快捷菜单追加自定义条目（不改 visibleQuickTypes 的隐藏过滤）',
+    has('view', 'v-for="t in customQuickTypes"') && has('view', 'const customQuickTypes = computed(')
+    && has('view', 'openCustomRecordModal(type)') && has('view', 'loadCustomRecordTypes()'));
+  check('记录页：自定义取值保存前按日期读旧 custom_records 再合并（不抹掉同一天其它自定义项）',
+    has('view', 'async function customRecordsOfDate') && has('view', 'const map = await customRecordsOfDate(date)')
+    && has('view', 'map[t.id] = value') && has('view', 'custom_records: JSON.stringify(map)')
+    && has('view', 'delete map[t.id]'));
+  check('记录页：今日预览含自定义条目（有值才进、数值带单位）',
+    has('view', 'for (const t of customRecordTypes.value)') && has('view', 'items.push({ type: t.id, icon: t.icon, label: t.name'));
+  check('记录列表：自定义条目进 displayCategories 且点条目走 add-type（弹窗里回填当天值）',
+    has('list', 'const custom = customRecordTypes.value.map(') && has('list', 'isCustomRecordTypeId(cat.type)')
+    && has('list', 'hasData: hasDataForType(t.id)'));
+  check('统计面板：自定义条目出汇总卡（数值给最高/最低/最近，其它给分布），并计入 hasAnyCard',
+    has('panel', 'const customStats = computed(') && has('panel', 'v-for="cs in customStats"')
+    && has('panel', 'hint: `最高 ${fmt(max)} · 最低 ${fmt(min)} · 最近 ${fmt(last)}`')
+    && has('panel', '|| customStats.value.length > 0'));
+  check('SummaryCard 支持可选 hint（不传仍是原来的默认文案）',
+    fs.readFileSync(`${ROOT}/frontend/src/views/StatsView/SummaryCard.vue`, 'utf-8').includes('{{ hint || `记了 ${days} 天（这类多为自由文字，不做取值分布）` }}'));
+  check('daily_record.custom_records 进了导出白名单与 CSV 表头',
+    /daily_record: \[[^\]]*'intimacy_record','custom_records','created_at'/.test(fs.readFileSync(`${ROOT}/app/server/node/routes/export.js`, 'utf-8'))
+    && /\{ key: 'custom_records', label: '自定义记录' \}/.test(fs.readFileSync(`${ROOT}/app/server/node/routes/export.js`, 'utf-8')));
+}
+
 console.log(out.join('\n'));
 console.log(`\n合计: ${pass} 通过 / ${fail} 失败`);
 process.exit(fail === 0 ? 0 : 1);

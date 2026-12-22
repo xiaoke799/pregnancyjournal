@@ -49,6 +49,15 @@ import {
 import AppIcon from '@/components/common/AppIcon.vue'
 import { allCategories, type CategoryDef } from '@/utils/record-types'
 import { isRecordTypeVisible } from '@/utils/record-visibility'
+// 自定义记录条目（用户自建）：定义在同包里响应式共享，取值在 daily_record.custom_records
+import {
+  customRecordTypes,
+  loadCustomRecordTypes,
+  isCustomRecordTypeId,
+  customRecordTypeById,
+  customRecordValue,
+  formatCustomRecordValue,
+} from '@/utils/custom-record'
 // 血压 / 血糖 / 胎心的**界值**只允许有一处出处（utils/metric-ranges，
 // 统计页的参考带与"越界几次"用的是同一份）。列表这里只负责把结果翻成三档颜色，
 // 不再自己写 140 / 5.1 / 110 这些数字 —— 否则同一笔记录在列表和统计里会给出两种判断。
@@ -132,7 +141,7 @@ async function fetchSessionCounts() {
 }
 
 watch([() => props.date, () => pregnancyStore.currentPregnancy?.id], ([date, pid]) => {
-  if (date && pid) { fetchRecords(); fetchSessionCounts() }
+  if (date && pid) { fetchRecords(); fetchSessionCounts(); loadCustomRecordTypes() }
 }, { immediate: true })
 
 onMounted(() => {
@@ -164,6 +173,13 @@ function onCategoryClick(cat: DisplayCategory) {
   //    没有明细可看，落进弹窗就是空框，且编辑入口被堵死 —— 此时必须继续往下走编辑分支。
   if (isSessionType(cat.type) && hasSessions(cat.type)) {
     emit('detail', cat.type)
+    return
+  }
+
+  // 自定义记录条目：点条目（不管有没有数据）一律走自定义小弹窗，
+  // 弹窗打开时会回填当天已记的值 —— 点「有数据」的条目自然就是编辑
+  if (isCustomRecordTypeId(cat.type)) {
+    emit('add-type', cat.type)
     return
   }
 
@@ -243,18 +259,29 @@ function hasDataForType(type: string): boolean {
     case 'intimacy': return !!(r.intimacy_record || r.intimacy_note)
     // 计划现在存在「待办」表里（见 dayPlans）；历史数据仍可能在当天记录的 plan_text 里
   case 'plan': return !!r.plan_text || dayPlans.value.length > 0
-    default: return false
+    default: return isCustomRecordTypeId(type) && customRecordValue(record.value, type) !== undefined
   }
 }
 
 // 只显示用户勾选保留的记录项（「管理记录项」里关掉的整条不渲染；数据本身不删）
+// 自定义记录条目（用户自建）排在最后：不受隐藏开关影响（要控制就编辑 / 删除）
 const displayCategories = computed(() => {
-  return allCategories
+  const builtIn = allCategories
     .filter(cat => isRecordTypeVisible(cat.type))
     .map(cat => ({
       ...cat,
       hasData: hasDataForType(cat.type),
     }))
+  // 显式标成与内置项同一类型：模板里会读 cat.badge / cat.badgeColor，不标会 TS2339
+  const custom = customRecordTypes.value.map((t): CategoryDef & { hasData: boolean } => ({
+    type: t.id,
+    icon: t.icon,
+    label: t.name,
+    color: t.color,
+    addable: true,
+    hasData: hasDataForType(t.id),
+  }))
+  return [...builtIn, ...custom]
 })
 
 function getPreview(type: string): string {
@@ -397,8 +424,13 @@ function getPreview(type: string): string {
       // 历史数据：计划曾写在当天记录的 plan_text 里
       return r.plan_text ? r.plan_text.slice(0, 30) + (r.plan_text.length > 30 ? '…' : '') : ''
     }
-    default:
+    default: {
+      if (isCustomRecordTypeId(type)) {
+        const t = customRecordTypeById(type)
+        return formatCustomRecordValue(t, customRecordValue(r, type))
+      }
       return ''
+    }
   }
 }
 

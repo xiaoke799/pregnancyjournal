@@ -279,6 +279,10 @@
       <SummaryCard v-if="hasSummary('fetal_position')" title="胎位" :color="categoryColor('fetal_position')"
         :days="daysWith('fetal_position')" :rows="rowsOf('fetal_position')" />
 
+      <!-- 自定义记录条目（用户自建，2026-12-22）：数值型给「最高/最低/最近」，文本/选项型给取值分布 -->
+      <SummaryCard v-for="cs in customStats" :key="cs.id" :title="cs.name" :color="cs.color"
+        :days="cs.days" :rows="cs.rows" :hint="cs.hint" />
+
       <!-- 有记录、但一张卡都出不来（隐藏了记录项 / 所选时段只有被隐藏的项）：
            给一句明说 + 管理入口，而不是留一片空白让人以为统计坏了 -->
       <div v-if="!hasAnyCard" class="stats-all-hidden">
@@ -301,6 +305,8 @@ import dayjs from 'dayjs'
 import { sleepQualityLabel, MOOD_OPTIONS } from '@/utils/format'
 import { categoryColor } from '@/utils/record-types'
 import { isRecordTypeVisible, hiddenRecordTypeCount } from '@/utils/record-visibility'
+// 自定义记录条目（用户自建）：按原样读 daily_record.custom_records 里的值出汇总卡
+import { customRecordTypes, customRecordValue, loadCustomRecordTypes } from '@/utils/custom-record'
 import { REF_RANGES, judgeValue, type RefRange } from '@/utils/metric-ranges'
 import MetricCard from './MetricCard.vue'
 import SummaryCard from './SummaryCard.vue'
@@ -473,7 +479,7 @@ function switchPeriod(p: Period) {
 // 紧接着 onMounted 又跑一次 —— 同一个 pid、同一个 `page_size: 1000` 的列表请求
 // 每次进统计页都打两遍（记录页和独立统计页都挂了这个组件，两个入口都中招）。
 // 去掉 immediate 后：首次加载交给 onMounted，id 后续变化（切换孕期）交给 watch，各一次。
-onMounted(() => loadData())
+onMounted(() => { loadData(); loadCustomRecordTypes() })
 watch(() => pregnancyStore.currentPregnancy?.id, (id) => { if (id) loadData() })
 
 // ====== 图表数据提取 ======
@@ -827,8 +833,57 @@ const SUMMARY_KINDS = [
   'edema', 'symptoms', 'discharge', 'skin', 'urination', 'stool', 'diet',
   'supplement', 'medication', 'habit', 'mood', 'plan', 'intimacy', 'fetal_position',
 ]
+
+/**
+ * 自定义记录条目（用户自建，2026-12-22）在所选时段里的汇总卡。
+ *   · 数值型：用户自建项没有公认参考区间、也不画趋势线 ⇒ 给「最高 / 最低 / 最近」（按记录日期升序取最后一条）；
+ *   · 文本型 / 选项型：取值分布（与内置的 rowsOf 同一套 toRows 口径，Top5）。
+ * 时段内一条记录都没有的自定义项不出卡（与 hasSummary 同口径）。坏值（NaN / 空串）跳过，不影响其它项。
+ */
+const customStats = computed(() => {
+  const out: Array<{
+    id: string
+    name: string
+    color: string
+    days: number
+    rows: { label: string; count: number; percent: number }[]
+    hint: string
+  }> = []
+  for (const t of customRecordTypes.value) {
+    const vals: Array<{ v: string | number }> = []
+    for (const r of chartRecords.value as any[]) {
+      const v = customRecordValue(r, t.id)
+      if (v !== undefined) vals.push({ v })
+    }
+    if (vals.length === 0) continue
+    if (t.kind === 'number') {
+      const nums = vals.map((x) => Number(x.v)).filter((n) => !isNaN(n))
+      if (nums.length === 0) continue
+      const unit = t.unit ? ' ' + t.unit : ''
+      const fmt = (n: number) => String(n) + unit
+      const max = Math.max(...nums)
+      const min = Math.min(...nums)
+      const last = nums[nums.length - 1]
+      out.push({
+        id: t.id, name: t.name, color: t.color, days: vals.length, rows: [],
+        hint: `最高 ${fmt(max)} · 最低 ${fmt(min)} · 最近 ${fmt(last)}`,
+      })
+    } else {
+      const counts: Record<string, number> = {}
+      for (const x of vals) {
+        const raw = String(x.v).trim()
+        if (!raw) continue
+        const key = raw.length > 12 ? raw.slice(0, 12) + '…' : raw
+        counts[key] = (counts[key] || 0) + 1
+      }
+      out.push({ id: t.id, name: t.name, color: t.color, days: vals.length, rows: toRows(counts), hint: '' })
+    }
+  }
+  return out
+})
+
 const hasAnyCard = computed(() =>
-  CARD_METRICS.some((m) => hasData(m)) || SUMMARY_KINDS.some((k) => hasSummary(k)),
+  CARD_METRICS.some((m) => hasData(m)) || SUMMARY_KINDS.some((k) => hasSummary(k)) || customStats.value.length > 0,
 )
 
 /** 体重专属汇总：孕期第一条体重 → 最新一条体重的增减（与所选时段无关，是个孕期级事实） */

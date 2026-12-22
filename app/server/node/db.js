@@ -241,6 +241,8 @@ CREATE TABLE IF NOT EXISTS daily_record (
   fetal_movement_count INTEGER,
   fetal_movement_duration INTEGER,
   intimacy_record TEXT,
+  -- 自定义记录条目每天的取值（2026-12-22 用户需求）：JSON 对象 { <自定义记录项id>: 数值或字符串 }
+  custom_records TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   FOREIGN KEY (pregnancy_id) REFERENCES pregnancy(id) ON DELETE CASCADE
@@ -808,6 +810,8 @@ function migrateDb() {
       vitamin_d: null,             // 维生素D ng/mL
       hba1c: null,                 // 糖化血红蛋白 %
       bile_acid: null,             // 总胆汁酸 μmol/L
+      // 自定义记录条目每天的取值（2026-12-22 用户需求）：JSON 对象，键是自定义记录项 id
+      custom_records: null,
     },
     push_log: {
       payload: null,               // 推送正文（重试时原样重发，v0.0.28 新增）

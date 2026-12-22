@@ -294,7 +294,7 @@ router.post('/daily-records', (req, res) => {
                       'hcg_value', 'hcg_weeks', 'progesterone', 'estradiol', 'lh', 'fundal_height', 'abdominal_girth', 'fetal_position', 'cervical_length', 'amniotic_fluid_index', 'umbilical_sd', 'fetal_weight_est', 'hemoglobin', 'tsh', 'ferritin', 'vitamin_d', 'hba1c', 'bile_acid', 'uric_acid', 'uric_acid_period', 'supplement_record', 'intimacy_note', 'intimacy_record',
                       'plan_text', 'plan_date', 'is_plan_done', 'water_intake', 'habit_text',
                       'contraction_count', 'contraction_interval', 'contraction_duration', 'contraction_pain',
-                      'fetal_movement_count', 'fetal_movement_duration'];
+                      'fetal_movement_count', 'fetal_movement_duration', 'custom_records'];
  
       for (const field of fields) {
         if (req.body[field] !== undefined) {
@@ -349,6 +349,7 @@ router.post('/daily-records', (req, res) => {
       'contraction_count', 'contraction_interval', 'contraction_duration', 'contraction_pain',
       'fetal_movement_count', 'fetal_movement_duration',
       'intimacy_record',
+      'custom_records',
     ];
     const insertParams = [
       id, pregnancy_id, record_date,
@@ -374,6 +375,7 @@ router.post('/daily-records', (req, res) => {
       req.body.contraction_count ?? null, req.body.contraction_interval ?? null, req.body.contraction_duration ?? null, req.body.contraction_pain || null,
       req.body.fetal_movement_count ?? null, req.body.fetal_movement_duration ?? null,
       req.body.intimacy_record || null,
+      req.body.custom_records || null,
     ];
     // 自检：列数与参数个数不一致时立刻抛错（暴露问题），而不是发出非法 SQL 静默失败
     if (INSERT_COLUMNS.length !== insertParams.length) {
@@ -568,7 +570,7 @@ router.put('/daily-records/:record_id', (req, res) => {
                     'hcg_value', 'hcg_weeks', 'progesterone', 'estradiol', 'lh', 'fundal_height', 'abdominal_girth', 'fetal_position', 'cervical_length', 'amniotic_fluid_index', 'umbilical_sd', 'fetal_weight_est', 'hemoglobin', 'tsh', 'ferritin', 'vitamin_d', 'hba1c', 'bile_acid', 'uric_acid', 'uric_acid_period', 'supplement_record', 'intimacy_note', 'intimacy_record',
                     'plan_text', 'plan_date', 'is_plan_done', 'water_intake', 'habit_text',
                     'contraction_count', 'contraction_interval', 'contraction_duration', 'contraction_pain',
-                    'fetal_movement_count', 'fetal_movement_duration'];
+                    'fetal_movement_count', 'fetal_movement_duration', 'custom_records'];
 
     for (const field of fields) {
       if (req.body[field] !== undefined) {

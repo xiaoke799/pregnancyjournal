@@ -125,6 +125,8 @@ const TYPES = [
   { key: '糖化血红蛋白', write: { hba1c: 5.2 }, numeric: ['hba1c'], str: [] },
   { key: '总胆汁酸', write: { bile_acid: 3.5 }, numeric: ['bile_acid'], str: [] },
   { key: '尿酸', write: { uric_acid: 350, uric_acid_period: '空腹' }, numeric: ['uric_acid'], str: ['uric_acid_period'] },
+  // 自定义记录条目每天的取值（2026-12-22 用户需求）：一天所有自定义项共用这一列 JSON
+  { key: '自定义记录', write: { custom_records: JSON.stringify({ cr_demo: 12.5, cr_text: '胎教故事' }) }, numeric: [], str: ['custom_records'] },
 ];
 
 const dstr = (off) => {
@@ -376,7 +378,7 @@ function killTree(pid) {
   //    **加/删 daily_record 的列时必须同步改这里**（2026-09-30 加 exercise_intensity：50 → 51；
   //    2026-12-22 加 progesterone / estradiol / lh：51 → 54；
   //    同日第二弹补 产检/B超 7 项 + 孕检化验 6 项：54 → 67）。
-  const EXPECTED_COLS = 67;
+  const EXPECTED_COLS = 68;
   check(`解析出 ${cols.length} 个列（期望 ${EXPECTED_COLS}）`, cols.length === EXPECTED_COLS, `实得 ${cols.length}`);
   const numeric = quoted(mNumeric), insertCols = quoted(mInsert), updateCols = quoted(mFields);
 
@@ -430,6 +432,93 @@ function killTree(pid) {
   check('统计空态在失败时不显示', /v-if="!loading && !loadError && records\.length === 0"/.test(statsSrc));
   check('统计面板失败时给出提示 + 重试', /v-if="loadError"/.test(statsSrc) && /@click="loadData">重试</.test(statsSrc));
   check('[反例] 统计面板的 catch 不再只打 console', !/catch \(e\) \{\s*\n\s*console\.error\('\[Stats\] load error:', e\)\s*\n\s*\}/.test(statsSrc));
+
+  // ---- 自定义记录条目（2026-12-22 用户需求）：定义 CRUD + 每天取值存 custom_records ----
+  console.log(`\n===== 自定义记录条目：定义 CRUD + 当天取值 =====`);
+  {
+    const list0 = await req('GET', `${API}/custom-record-types`);
+    const items0 = (list0.json && list0.json.data && list0.json.data.items) || [];
+    check('自定义记录项：列表接口可用（初始为空数组）',
+      list0.json && list0.json.code === 0 && Array.isArray(items0), `code=${list0.json && list0.json.code}`);
+
+    const badName = await req('POST', `${API}/custom-record-types`, { name: ' ', kind: 'text' });
+    check('自定义记录项：名称为空被拒（不静默收下一条无名项）', !!(badName.json && badName.json.code !== 0), `code=${badName.json && badName.json.code}`);
+
+    const badKind = await req('POST', `${API}/custom-record-types`, { name: '奇怪类型', kind: 'banana' });
+    check('自定义记录项：类型只能是 数值/文本/选项', !!(badKind.json && badKind.json.code !== 0), `code=${badKind.json && badKind.json.code}`);
+
+    const badOpt = await req('POST', `${API}/custom-record-types`, { name: '空选项', kind: 'option', options: [] });
+    check('自定义记录项：选项类型至少要 1 个选项', !!(badOpt.json && badOpt.json.code !== 0), `code=${badOpt.json && badOpt.json.code}`);
+
+    const cNum = await req('POST', `${API}/custom-record-types`, { name: '喝水打卡', kind: 'number', unit: 'ml', icon: '💧' });
+    const numType = cNum.json && cNum.json.data;
+    check('自定义记录项：新建数值型成功（id 形如 cr_…、带单位/图标/颜色）',
+      !!(cNum.json && cNum.json.code === 0 && numType && /^cr_/.test(numType.id) && numType.unit === 'ml' && numType.icon === '💧' && /^#/.test(numType.color || '')),
+      JSON.stringify(cNum.json && cNum.json.message));
+
+    const cOpt = await req('POST', `${API}/custom-record-types`, { name: '胎教方式', kind: 'option', options: '讲故事，听音乐、讲故事' });
+    const optType = cOpt.json && cOpt.json.data;
+    check('自定义记录项：新建选项型成功（选项去重）',
+      !!(cOpt.json && cOpt.json.code === 0 && optType && Array.isArray(optType.options) && optType.options.length === 2),
+      JSON.stringify(optType && optType.options));
+
+    const cText = await req('POST', `${API}/custom-record-types`, { name: '胎教故事', kind: 'text' });
+    const textType = cText.json && cText.json.data;
+    check('自定义记录项：新建文本型成功', !!(cText.json && cText.json.code === 0 && textType && textType.kind === 'text'));
+
+    const dup = await req('POST', `${API}/custom-record-types`, { name: '胎教故事', kind: 'text' });
+    check('自定义记录项：同名项被拒（避免列表里出现两个同名项）', !!(dup.json && dup.json.code !== 0), `code=${dup.json && dup.json.code}`);
+
+    const list1 = await req('GET', `${API}/custom-record-types`);
+    const items1 = (list1.json && list1.json.data && list1.json.data.items) || [];
+    check('自定义记录项：列表能读回 3 项（定义存 app_config，重启不丢）',
+      list1.json && list1.json.code === 0 && items1.length === items0.length + 3, `实得 ${items1.length}`);
+
+    const ren = await req('PUT', `${API}/custom-record-types/${textType.id}`, { name: '胎教小故事', kind: 'text' });
+    check('自定义记录项：改名成功（id 不变）',
+      !!(ren.json && ren.json.code === 0 && ren.json.data && ren.json.data.id === textType.id && ren.json.data.name === '胎教小故事'));
+    const changeKind = await req('PUT', `${API}/custom-record-types/${textType.id}`, { name: '胎教小故事', kind: 'number' });
+    check('自定义记录项：已有项不能改类型（旧值形状对不上 ⇒ 明确拒绝而不是悄悄改）',
+      !!(changeKind.json && changeKind.json.code !== 0), `code=${changeKind.json && changeKind.json.code}`);
+
+    // 当天取值：跟 daily_record.custom_records 一起存/读回
+    const cDay = dstr(-1290);
+    const cw = await req('POST', `${API}/daily-records`, {
+      pregnancy_id: pid, record_date: cDay, weight: 60.2,
+      custom_records: JSON.stringify({ [numType.id]: 1500, [textType.id]: '小红帽' }),
+    });
+    let cg = (await getByDate(cDay)).data || {};
+    let cMap = null; try { cMap = JSON.parse(cg.custom_records); } catch (e) { /* 非 JSON */ }
+    check('自定义记录项：当天取值能存进 daily_record.custom_records 并读回',
+      !!(cw.json && cw.json.code === 0 && cMap && cMap[numType.id] === 1500 && cMap[textType.id] === '小红帽'),
+      `读回 ${JSON.stringify(cg.custom_records)}`);
+    // 只改体重（不带 custom_records）：已有自定义取值不能被抹掉
+    await req('POST', `${API}/daily-records`, { pregnancy_id: pid, record_date: cDay, weight: 60.8 });
+    cg = (await getByDate(cDay)).data || {};
+    let cMap2 = null; try { cMap2 = JSON.parse(cg.custom_records); } catch (e) { /* */ }
+    check('自定义记录项：同日再存别的内置字段（不带 custom_records）不会抹掉自定义取值',
+      !!(cMap2 && cMap2[numType.id] === 1500 && cMap2[textType.id] === '小红帽'),
+      `读回 ${JSON.stringify(cg.custom_records)}`);
+
+    // 删定义：列表里没了，但历史取值仍在（与「隐藏记录项」同口径：数据不删，只是不展示）
+    const del = await req('DELETE', `${API}/custom-record-types/${textType.id}`);
+    const delAgain = await req('DELETE', `${API}/custom-record-types/${textType.id}`);
+    const list2 = await req('GET', `${API}/custom-record-types`);
+    const items2 = (list2.json && list2.json.data && list2.json.data.items) || [];
+    cg = (await getByDate(cDay)).data || {};
+    let cMap3 = null; try { cMap3 = JSON.parse(cg.custom_records); } catch (e) { /* */ }
+    check('自定义记录项：删除定义成功且再删报错；历史取值保留（不删数据）',
+      !!(del.json && del.json.code === 0 && delAgain.json && delAgain.json.code !== 0
+        && !items2.some((t) => t.id === textType.id) && cMap3 && cMap3[textType.id] === '小红帽'),
+      `items=${items2.length} custom_records=${JSON.stringify(cg.custom_records)}`);
+
+    // 清理：把本轮建的另两项也删掉，避免临时库跨次运行越攒越多
+    await req('DELETE', `${API}/custom-record-types/${numType.id}`);
+    await req('DELETE', `${API}/custom-record-types/${optType.id}`);
+    const list3 = await req('GET', `${API}/custom-record-types`);
+    const items3 = (list3.json && list3.json.data && list3.json.data.items) || [];
+    check('自定义记录项：删完回到初始数量（临时库不残留）', items3.length === items0.length, `实得 ${items3.length}`);
+  }
 
   console.log(`\n合计: ${pass} 通过 / ${fail} 失败`);
   fs.writeFileSync(path.join(OUT, 'report.json'), JSON.stringify({ pass, fail, findings }, null, 2), 'utf-8');

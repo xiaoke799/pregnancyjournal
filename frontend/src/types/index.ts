@@ -93,6 +93,8 @@ export interface DailyRecord {
   fetal_movement_count: number | null
   fetal_movement_duration: number | null
   intimacy_record: string | null
+  /** 自定义记录条目每天的取值（2026-12-22 新增）：JSON 对象 { <记录项id>: 数值或字符串 } */
+  custom_records: string | null
   created_at: string
   updated_at: string
 }

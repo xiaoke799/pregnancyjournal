@@ -531,6 +531,8 @@ async function start() {
     './routes/pregnancy',
     './routes/checkup',
     './routes/daily-record',
+    // 自定义记录条目（2026-12-22 用户需求）：定义存 app_config，每天的取值存 daily_record.custom_records
+    './routes/custom-record',
     './routes/postpartum',
     './routes/contraction',
     './routes/photo',

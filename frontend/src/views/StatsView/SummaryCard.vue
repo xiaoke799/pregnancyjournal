@@ -18,7 +18,7 @@
       </div>
     </div>
     <div v-else class="sm-hint">
-      记了 {{ days }} 天（这类多为自由文字，不做取值分布）
+      {{ hint || `记了 ${days} 天（这类多为自由文字，不做取值分布）` }}
     </div>
   </div>
 </template>
@@ -43,6 +43,8 @@ defineProps<{
   days: number
   /** 取值分布（已算好百分比、已排序）；空数组表示这类没有可枚举取值 */
   rows: { label: string; count: number; percent: number }[]
+  /** 没有分布行时的提示文案（可选；不传沿用默认的「记了 N 天…」） */
+  hint?: string
 }>()
 </script>
 
