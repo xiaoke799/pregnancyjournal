@@ -37,25 +37,67 @@ router.get('/app-config/setup_status', async (req, res) => {
   }
 });
 
+// TRIM_DATA_SHARE_PATHS 的两种形态，/app-config/paths 与 /app-config/check-path 共用这一份解析：
+//   · 分隔符清单（真机 fnOS 官方注入的是纯路径串，不是 JSON）
+//   · JSON 数组：[{ path, label }] 或 ["/路径", …]（旧版 / 自测脚本注入）
+// 分隔符必须用 path.delimiter：写死 ':' 会把 Windows 盘符 C:\… 从冒号处切碎（P3-60 同款）。
+// 返回 [{ path, label }]；path 保留原始写法供展示，做越界判断前调用方再 path.resolve。
+function _sharePathEntries(raw) {
+  const s = String(raw == null ? '' : raw).trim();
+  const out = [];
+  const push = (p, label) => {
+    if (typeof p !== 'string') return;
+    const t = p.trim();
+    if (!t) return;
+    const lb = typeof label === 'string' ? label.trim() : '';
+    out.push({ path: t, label: lb || path.basename(t) || t });
+  };
+  if (!s) return out;
+  let parsed;
+  let isJson = false;
+  try { parsed = JSON.parse(s); isJson = true; } catch (e) { /* 不是 JSON：按分隔符清单解析 */ }
+  if (Array.isArray(parsed)) {
+    for (const p of parsed) {
+      if (typeof p === 'string') push(p);
+      else if (p && typeof p === 'object') push(p.path, p.label);
+    }
+    return out;
+  }
+  if (isJson) {
+    // 单条 {"path":…,"label":…} 也接受；JSON 字符串/数字/null 不算清单，别按分隔符乱切
+    if (parsed && typeof parsed === 'object') push(parsed.path, parsed.label);
+    return out;
+  }
+  for (const p of s.split(path.delimiter)) push(p);
+  return out;
+}
+
+// is_writable 的判据是「存在 + 是目录 + 有写权限」。原来这里直接写 fs.existsSync：
+// 指向普通文件（或只读目录）的条目也报 is_writable: true，名不副实。
+function _dirWritable(p) {
+  try {
+    if (!fs.statSync(p).isDirectory()) return false;
+    fs.accessSync(p, fs.constants.W_OK);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
 router.get('/app-config/paths', (req, res) => {
   try {
-    const pathsStr = config.TRIM_DATA_SHARE_PATHS || '[]';
-    let paths = [];
-    try {
-      paths = JSON.parse(pathsStr);
-    } catch (e) {
-      paths = [];
-    }
-
-    const availablePaths = paths.map(p => ({
-      path: p.path || p,
-      label: p.label || path.basename(p.path || p),
-      is_writable: fs.existsSync(p.path || p)
+    const raw = process.env.TRIM_DATA_SHARE_PATHS || config.TRIM_DATA_SHARE_PATHS || '';
+    const availablePaths = _sharePathEntries(raw).map((e) => ({
+      path: e.path,
+      label: e.label,
+      is_writable: _dirWritable(e.path)
     }));
 
     res.json({ code: 0, data: { paths: availablePaths }, message: 'success' });
   } catch (error) {
-    res.json({ code: 1001, data: null, message: error.message });
+    // 原始异常可能带服务端绝对路径：只进日志，不回前端
+    logger.warn('配置', `/app-config/paths 读取失败: ${error.message}`);
+    res.json({ code: 1001, data: null, message: '读取共享目录清单失败' });
   }
 });
 
@@ -253,24 +295,11 @@ router.post('/app-config/setup', (req, res) => serialize(async () => {
 }));
 
 // /app-config/check-path 的允许根目录（设置向导「测试目录是否可写」用）。
-// 与其它 NAS 路径接口同一口径：TRIM_DATA_SHARE_PATHS 支持 JSON 数组（[{path,label}]）或
-// path.delimiter 分隔的清单。分隔符必须用 path.delimiter —— 写死 ':' 会把 Windows 盘符
-// C:\... 从冒号处切成两段（P3-54 同款），本机回归里连授权目录自己都过不了闸门。
+// 清单解析与 /app-config/paths 共用 _sharePathEntries（JSON 数组 / path.delimiter 分隔清单两种形态），
+// 两个接口不再各写一份迟早走偏。
 function _checkPathRoots() {
-  const roots = [];
-  const raw = process.env.TRIM_DATA_SHARE_PATHS || '';
-  if (raw) {
-    let parsedList = null;
-    try {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) parsedList = parsed;
-    } catch (e) { /* 不是 JSON：按分隔符清单解析 */ }
-    if (parsedList) {
-      for (const p of parsedList) roots.push(typeof p === 'string' ? p : (p && p.path) || '');
-    } else {
-      for (const p of raw.split(path.delimiter)) roots.push(p.trim());
-    }
-  }
+  const raw = process.env.TRIM_DATA_SHARE_PATHS || config.TRIM_DATA_SHARE_PATHS || '';
+  const roots = _sharePathEntries(raw).map((e) => e.path);
   roots.push(path.join(process.cwd(), 'data'));
   return roots.filter(Boolean).map((p) => path.resolve(p));
 }

@@ -44,15 +44,19 @@ const env = {
   LOG_DIR: path.join(T, 'logs'),
   STATIC_DIR: path.join(ROOT, 'app/ui'),
   TRIM_DATA_ACCESSIBLE_PATHS: AUTH_DIR,
-  // /app-config/check-path 读的是 TRIM_DATA_SHARE_PATHS（JSON 数组形态，与 /app-config/paths 同款）
-  TRIM_DATA_SHARE_PATHS: JSON.stringify([{ path: AUTH_DIR, label: '授权目录' }]),
+  // /app-config/check-path 与 /app-config/paths 共用同一份 TRIM_DATA_SHARE_PATHS 解析（P3-63）：
+  // 主实例用 JSON 数组形态，另带一条「指向普通文件」的条目验证 is_writable 不是 existsSync
+  TRIM_DATA_SHARE_PATHS: JSON.stringify([
+    { path: AUTH_DIR, label: '授权目录' },
+    { path: path.join(T, 'share-not-a-dir.txt'), label: '普通文件' },
+  ]),
 };
 
-function req(method, urlPath, body = null) {
+function req(method, urlPath, body = null, port = PORT) {
   return new Promise((resolve, reject) => {
     const payload = body ? JSON.stringify(body) : null;
     const r = http.request({
-      host: '127.0.0.1', port: PORT, path: urlPath, method,
+      host: '127.0.0.1', port, path: urlPath, method,
       headers: payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {},
     }, (res) => {
       let d = '';
@@ -356,6 +360,72 @@ function why(r) {
       !!(rCpArr.json && rCpArr.json.code === 1001 && rCpArr.json.message === 'path 参数必须是非空字符串')
         && !/paths\[0\]|must be of type string/.test(cpArrMsg),
       why(rCpArr));
+
+    // —— /app-config/paths 与 check-path 共用同一份 TRIM_DATA_SHARE_PATHS 解析（P3-63）——
+    // 真机 fnOS 注入的是冒号分隔的纯路径清单（不是 JSON）。旧实现 /app-config/paths 直接
+    // JSON.parse 失败即回 []，授权目录一个都列不出来；is_writable 又只是 fs.existsSync，
+    // 指向普通文件的条目也报「可写」。这里对两种清单形态分别起实例真打。
+    console.log('\n########## 2c. /app-config/paths（共享目录清单）##########');
+    fs.writeFileSync(path.join(T, 'share-not-a-dir.txt'), 'x');
+    const rAp = await req('GET', '/api/v1/app-config/paths');
+    const apList = (rAp.json && rAp.json.data && rAp.json.data.paths) || [];
+    check('JSON 清单：/app-config/paths 列出授权目录（code 0，path / label 原样保留）',
+      !!(rAp.json && rAp.json.code === 0 && apList.length === 2
+        && apList[0].path === AUTH_DIR && apList[0].label === '授权目录'),
+      why(rAp));
+    check('is_writable 是真实可写判定：授权目录 true，指向普通文件的条目 false（不再拿 existsSync 冒充）',
+      !!(apList[0] && apList[0].is_writable === true
+        && apList[1] && apList[1].path === path.join(T, 'share-not-a-dir.txt') && apList[1].is_writable === false),
+      JSON.stringify(apList));
+
+    // 分隔符清单形态（真机 fnOS 官方注入）：另起一个实例（独立端口 / 数据目录）验证同一解析器
+    const shareDir2 = path.join(T, 'share-list-2');
+    fs.mkdirSync(shareDir2, { recursive: true });
+    const T2 = path.join(T, 'srv2');
+    fs.mkdirSync(T2, { recursive: true });
+    const PORT2 = PORT + 101;
+    const env2 = {
+      ...env,
+      PJ_TCP_PORT: String(PORT2),
+      STORAGE_DIR: T2,
+      DATABASE_PATH: path.join(T2, 'pj.db'),
+      PHOTOS_DIR: path.join(T2, 'photos'),
+      MEDIA_DIR: path.join(T2, 'media'),
+      BACKUPS_DIR: path.join(T2, 'backups'),
+      DATA_DIR: T2,
+      LOG_DIR: path.join(T2, 'logs'),
+      FNOS_SOCKET_PATH: path.join(T2, 'a.sock'),
+      TRIM_DATA_SHARE_PATHS: AUTH_DIR + path.delimiter + shareDir2,
+    };
+    const srvLog2 = [];
+    const child2 = spawn(process.execPath, ['-r', SHIM, path.join(NODE_DIR, 'server.js')], { cwd: NODE_DIR, env: env2 });
+    child2.stdout.on('data', (d) => srvLog2.push(String(d)));
+    child2.stderr.on('data', (d) => srvLog2.push(String(d)));
+    try {
+      let up2 = false;
+      for (let i = 0; i < 40; i++) {
+        try { const h = await req('GET', '/api/health', null, PORT2); if (h.json && h.json.status === 'ok') { up2 = true; break; } } catch {}
+        await sleep(500);
+      }
+      check('分隔符清单实例启动成功', up2, up2 ? '' : srvLog2.join('').slice(-300));
+      if (up2) {
+        const rAp2 = await req('GET', '/api/v1/app-config/paths', null, PORT2);
+        const ap2 = (rAp2.json && rAp2.json.data && rAp2.json.data.paths) || [];
+        check('分隔符清单（fnOS 官方形态）：/app-config/paths 解析出两条且可写，不再 JSON 解析失败回 []',
+          !!(rAp2.json && rAp2.json.code === 0 && ap2.length === 2
+            && ap2[0].path === AUTH_DIR && ap2[1].path === shareDir2
+            && ap2[0].is_writable === true && ap2[1].is_writable === true),
+          why(rAp2));
+        const rCp2 = await req('POST', '/api/v1/app-config/check-path', { path: shareDir2 }, PORT2);
+        check('分隔符清单：check-path 认可清单内目录并真实测写（与 /app-config/paths 同一解析器）',
+          !!(rCp2.json && rCp2.json.code === 0 && rCp2.json.data && rCp2.json.data.is_writable === true), why(rCp2));
+        const rCp2Out = await req('POST', '/api/v1/app-config/check-path', { path: outsideDir }, PORT2);
+        check('分隔符清单：清单外目录仍被 check-path 拒绝（授权范围没被放宽）',
+          !!(rCp2Out.json && rCp2Out.json.code === 1001), why(rCp2Out));
+      }
+    } finally {
+      child2.kill('SIGKILL');
+    }
 
     console.log('\n########## 3. /export/download-dir（导出产物下载）##########');
     for (const d of [outsideDir, '/etc', T]) {
