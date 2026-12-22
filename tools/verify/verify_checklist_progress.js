@@ -284,6 +284,124 @@ const num = (v) => (v === null || v === undefined || v === '' ? null : Number(v)
       /import \{[^}]*NButton[^}]*\} from 'naive-ui'/.test(viewSrc));
   }
 
+// ========================================================================
+  console.log('\n########## E3. 清单页交互/文案/缺陷修复（P3-104）##########');
+  // ========================================================================
+  // 2026-12-23 打磨轮：ChecklistView.vue 25 个打磨点（交互 15 + 文案/图标/无障碍 6 + 死代码/状态 4）。
+  // 全是前端源码静态断言；Red Check 对修前文件应大面积转红。
+  {
+    const viewRaw = fs.readFileSync(path.join(env.REPO, 'frontend/src/views/ChecklistView.vue'), 'utf-8');
+    const src = viewRaw.replace(/\r\n/g, '\n');
+    const iconSrc = fs.readFileSync(path.join(env.REPO, 'frontend/src/components/common/AppIcon.vue'), 'utf-8');
+
+    // --- A. 新分类输入流 ---
+    check('新分类哨兵裸值 __new__（不再把 👩 妈妈 塞进 value）',
+      /<option value="__new__">新分类<\/option>/.test(src) && !/__new__:👩 妈妈/.test(src));
+    check('新分类模式下输入框由 newItemCats !== "__new__" 决定（打字不切回下拉框）',
+      /v-if="newItemCats\[cl\.id\] !== '__new__'"/.test(src) &&
+      /@input="\(e: any\) => \{ newItemCustomCat\[cl\.id\] = e\.target\.value \}"/.test(src) &&
+      !/__custom__:/.test(src));
+    check('addCustomItem 取用户输入的新分类名（不拼前缀）；空名提示且不提交',
+      /if \(cat === '__new__'\) \{\s*\n\s*cat = \(newItemCustomCat\[cl\.id\] \|\| ''\)\.trim\(\)\s*\n\s*if \(!cat\) \{ message\.warning\('请填写新分类名'\); return \}/.test(src));
+    check('新分类模式可退回下拉选择（cancelNewCategory 按钮）',
+      /@click="cancelNewCategory\(cl\)">返回选分类<\/button>/.test(src) &&
+      /function cancelNewCategory\(cl: any\) \{\s*\n\s*newItemCats\[cl\.id\] = ''\s*\n\s*newItemCustomCat\[cl\.id\] = ''\s*\n\}/.test(src));
+
+    // --- B. 添加栏激活/聚焦 / 防重复提交 ---
+    check('focus 不再走 toggle（activateAddItem 只激活，不再把 activeAddChecklistId 清空）',
+      /@focus="activateAddItem\(cl\)"/.test(src) &&
+      /function activateAddItem\(cl: any\) \{\s*\n\s*activeAddChecklistId\.value = cl\.id/.test(src) &&
+      !/function showAddItemFor/.test(src) &&
+      !/if \(activeAddChecklistId\.value === cl\.id\)/.test(src));
+    check('「+ 添加物品」走 focusAddItem（再次点击不收起、不清输入）',
+      /<button class="quick-add-btn" @click\.stop="focusAddItem\(cl\)" @keydown\.stop/.test(src) &&
+      /function focusAddItem\(cl: any\) \{\s*\n\s*activateAddItem\(cl\)/.test(src));
+    check('添加条目有在途保护（addingCustom）：双击/连按回车不重复插入',
+      /if \(!name \|\| addingCustom\[cl\.id\]\) return/.test(src) &&
+      /addingCustom\[cl\.id\] = true/.test(src) &&
+      /finally \{ addingCustom\[cl\.id\] = false \}/.test(src) &&
+      /:disabled="!newItemNames\[cl\.id\]\?\.trim\(\) \|\| !!addingCustom\[cl\.id\]"/.test(src));
+
+    // --- C. 搜索 / 筛选 / 空态 ---
+    check('搜索词按 trim 后小写匹配（首尾空格不再搜不到）',
+      /const query = f\.search\.trim\(\)\.toLowerCase\(\)/.test(src));
+    check('筛选/搜索后组头计数与百分比按命中结果重算（visibleGroups）',
+      /function visibleGroups\(checklistId: string\): Record<string, ItemGroup>/.test(src) &&
+      /v-for="\(group, catName\) in visibleGroups\(cl\.id\)"/.test(src) &&
+      /v-for="item in group\.items"/.test(src) &&
+      !/v-for="item in filterItems\(group\.items, cl\.id\)"/.test(src));
+    check('筛选无命中时显示「没有符合条件的条目」（不再只剩一排组头）',
+      /\{\{ hasActiveFilter\(cl\.id\) \? '没有符合条件的条目' : '暂无条目' \}\}/.test(src));
+    check('加载失败时不再同时显示「暂无清单数据」空态',
+      /v-else-if="checklists\.length === 0 && !loadError"/.test(src));
+
+    // --- D. 加载 / 切换档案 / 展开态 ---
+    check('ensureDefaults code!==0 不再被吞（1004 文案留给空列表时展示）',
+      /let initError = ''/.test(src) &&
+      /if \(ensureRes && ensureRes\.code !== 0\) \{\s*\n\s*initError = ensureRes\.message \|\| '清单初始化失败'/.test(src) &&
+      /if \(initError && checklists\.value\.length === 0\) loadError\.value = initError/.test(src));
+    check('ensureDefaults 网络异常不阻断 list 只读加载',
+      /\} catch \(e\) \{\s*\n\s*console\.warn\('\[Checklist\] ensureDefaults failed:', e\)\s*\n\s*\}\s*\n\s*const res: any = await checklistApi\.list/.test(src));
+    check('切换/清空孕期档案时重置清单页状态（watch 处理 pid 变空）',
+      /if \(pid === oldPid\) return\s*\n\s*resetChecklistState\(\)\s*\n\s*if \(pid\) loadChecklists\(\)/.test(src) &&
+      /function resetChecklistState\(\) \{\s*\n\s*checklists\.value = \[\]\s*\n\s*expandedLists\.value = new Set\(\)\s*\n\s*expandedGroups\.value = \{\}/.test(src) &&
+      /for \(const k of Object\.keys\(perChecklistFilter\)\) delete perChecklistFilter\[k\]/.test(src) &&
+      /activeAddChecklistId\.value = null\s*\n\s*loadError\.value = ''\s*\n\s*loading\.value = false\s*\n\}/.test(src));
+    check('展开态只在首次见到清单/分组时初始化（syncExpandedState + knownGroups）',
+      /function syncExpandedState\(\) \{/.test(src) &&
+      /if \(!initializedLists\.has\(cl\.id\)\) \{/.test(src) &&
+      /if \(!knownGroups\[cl\.id\]\.has\(catName\)\) \{/.test(src) &&
+      /syncExpandedState\(\)\s*\n\s*if \(initError/.test(src) &&
+      !/for \(const cl of checklists\.value\) \{\s*\n\s*expandedLists\.value\.add\(cl\.id\)/.test(src));
+
+    // --- E. 勾选 / 刷新 / 删除 ---
+    check('勾选条目乐观更新 + 在途忽略 + 失败回滚（itemBusy）',
+      /if \(itemBusy\[item\.id\]\) return\s*\n\s*itemBusy\[item\.id\] = true\s*\n\s*const prev = item\.is_checked === 1 \? 1 : 0\s*\n\s*const next = prev === 1 \? 0 : 1\s*\n\s*item\.is_checked = next/.test(src) &&
+      /item\.is_checked = prev\s*\n\s*message\.error\('更新失败，已恢复原状态'\)\s*\n\s*\} finally \{\s*\n\s*itemBusy\[item\.id\] = false/.test(src));
+    check('刷新默认清单走二次确认（useDialog.warning，说明会重置勾选/保留自定义）',
+      /import \{[^}]*useDialog[^}]*\} from 'naive-ui'/.test(src) &&
+      /const dialog = useDialog\(\)/.test(src) &&
+      /function confirmRefreshDefaults\(\) \{[\s\S]{0,420}dialog\.warning\(\{[\s\S]{0,260}title: '刷新默认清单？'[\s\S]{0,360}onPositiveClick: \(\) => \{ refreshAllDefaults\(\) \}/.test(src) &&
+      /@click="confirmRefreshDefaults"/.test(src));
+    check('刷新按钮空清单时不显示；文案写明重置勾选/保留自定义（去掉旧「含必备标签」）',
+      /<div class="refresh-section" v-if="checklists\.length > 0">/.test(src) &&
+      /刷新默认清单（重置默认条目勾选，保留自定义物品）/.test(src) &&
+      !/刷新默认清单（含必备标签）/.test(src));
+    check('刷新中途失败计数并重新 loadChecklists（界面不能停在旧数据）',
+      /let failed = 0/.test(src) &&
+      /if \(r && r\.code !== 0\) failed\+\+/.test(src) &&
+      /finally \{\s*\n\s*refreshing\.value = false[\s\S]{0,160}await loadChecklists\(\)[\s\S]{0,160}if \(failed > 0\) message\.error\(`有 \$\{failed\} 套清单刷新失败，已重新加载当前数据`\)/.test(src));
+    check('删除自定义物品先二次确认（trash 图标 + confirmDeleteItem）',
+      /@click\.prevent="confirmDeleteItem\(item\)"/.test(src) &&
+      /<AppIcon name="trash" :size="13" \/>/.test(src) &&
+      /function confirmDeleteItem\(item: any\) \{[\s\S]{0,300}title: '删除这个自定义物品？'[\s\S]{0,200}onPositiveClick: \(\) => \{ deleteItem\(item\) \}/.test(src));
+
+    // --- F. 文案 / 图标 / 无障碍 / 死代码 ---
+    check('未分类分组显示「未分类」而不是内部占位符 _none_',
+      /\{\{ catName === '_none_' \? '未分类' : catName \}\}/.test(src));
+    check('三张清单说明文案规范（分娩/待产及住院/产褥期，去掉「及」病句与旧词）',
+      /delivery_room: '分娩时产房用品'/.test(src) &&
+      /hospital: '待产及住院期间用品'/.test(src) &&
+      /confinement: '产褥期（坐月子）用品'/.test(src) &&
+      !/生产时产房用品/.test(src) && !/待产用品、及生产完住院用品/.test(src) && !/坐月子用品'/.test(src));
+    check('卡片图标改用 AppIcon 线性图标（bed/hospital/baby/clipboard），getChecklistIcon 不再返回 emoji',
+      /function getChecklistIcon\(type: string\): string \{[\s\S]{0,420}delivery_room: 'bed',[\s\S]{0,120}hospital: 'hospital',[\s\S]{0,120}confinement: 'baby',[\s\S]{0,160}return map\[type\] \|\| 'clipboard'/.test(src) &&
+      /<span class="card-icon"><AppIcon :name="getChecklistIcon\(cl\.type\)" :size="18" \/><\/span>/.test(src) &&
+      !/🛏️|🏥|🤱/.test(src));
+    check('AppIcon 字典新增 bed / hospital / baby 三枚线性图标',
+      /bed: \[\s*\n\s*'M3 20V9',\s*\n\s*'M3 14h18v6',\s*\n\s*'M21 14v-2a2 2 0 0 0-2-2h-8v4',/.test(iconSrc) &&
+      /hospital: \[\s*\n\s*'M5 21V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16',/.test(iconSrc) &&
+      /baby: \[\s*\n\s*'M12 21a8 8 0 1 0 0-16 8 8 0 0 0 0 16z',/.test(iconSrc));
+    check('卡片头/分组头可键盘操作（role=button + tabindex + Enter/Space + aria-expanded）',
+      /class="card-header"\s*\n\s*role="button"\s*\n\s*tabindex="0"\s*\n\s*:aria-expanded="expandedLists\.has\(cl\.id\)"/.test(src) &&
+      /@keydown\.enter\.prevent="toggleExpand\(cl\.id\)"/.test(src) &&
+      /@keydown\.space\.prevent="toggleExpand\(cl\.id\)"/.test(src) &&
+      /class="group-header"\s*\n\s*role="button"\s*\n\s*tabindex="0"/.test(src) &&
+      /@keydown\.enter\.prevent="toggleGroup\(cl\.id, catName\)"/.test(src));
+    check('死代码清理：searchQuery / filterStatus / 模板 ref=addInputRefs 已删',
+      !/const searchQuery = ref/.test(src) && !/const filterStatus = ref/.test(src) && !/ref="addInputRefs"/.test(src));
+  }
+
   // ========================================================================
   console.log('\n########## F. 护栏反例：断言器本身不许永远绿 ##########');
   // ========================================================================
