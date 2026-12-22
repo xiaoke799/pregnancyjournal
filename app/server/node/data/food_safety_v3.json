@@ -4035,7 +4035,7 @@
           "note": "炖汤润肺，含钾与纤维",
           "safety_by_stage": {
             "preparing": "safe",
-            "early": "safe",
+            "early": "caution",
             "mid": "safe",
             "late": "safe",
             "nursing": "safe"
@@ -4047,7 +4047,7 @@
           "note": "清热润燥，脾胃虚寒者不宜多吃",
           "safety_by_stage": {
             "preparing": "safe",
-            "early": "safe",
+            "early": "caution",
             "mid": "safe",
             "late": "safe",
             "nursing": "safe"
@@ -4226,11 +4226,11 @@
           "safety": "caution",
           "note": "含菠萝蛋白酶，口腔易发麻，过敏体质慎食，用盐水泡后少量",
           "safety_by_stage": {
-            "preparing": "safe",
+            "preparing": "caution",
             "early": "caution",
             "mid": "caution",
             "late": "caution",
-            "nursing": "safe"
+            "nursing": "caution"
           }
         },
         {
@@ -6847,11 +6847,11 @@
           "safety": "caution",
           "note": "需吐沙干净并煮至全熟，孕期少量",
           "safety_by_stage": {
-            "preparing": "safe",
+            "preparing": "caution",
             "early": "caution",
             "mid": "caution",
             "late": "caution",
-            "nursing": "safe"
+            "nursing": "caution"
           }
         },
         {
@@ -10747,7 +10747,6 @@
             "nursing": "caution"
           },
           "aliases": [
-            "黄酒",
             "烹饪酒"
           ]
         },
@@ -12209,11 +12208,11 @@
           "safety": "caution",
           "note": "含糖、植脂末与咖啡因，孕期尽量少喝",
           "safety_by_stage": {
-            "preparing": "safe",
+            "preparing": "caution",
             "early": "caution",
             "mid": "caution",
             "late": "caution",
-            "nursing": "safe"
+            "nursing": "caution"
           }
         },
         {

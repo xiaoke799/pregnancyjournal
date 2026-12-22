@@ -16,8 +16,9 @@
 //   U 自洽：全库无重名；顶层 avoid 不得在孕期三阶段（early/mid/late）写 safe；
 //           顶层 safe 不得在孕期三阶段写 unsafe/avoid；顶层 limit 五阶段都得是 limit；
 //           note 明确写某阶段「慎用 / 不宜 / 避免 / 禁食 / 少吃」等强警示时，该阶段不得是 safe（P3-78）；
+//           别名撞另一独立条目的正名（如 梨 的别名「雪梨」），两套 safety / 五阶段分级必须一致（同物双条目不得给出两套阶段建议，P3-81）；
 //           recipes.json 里不得有菜谱直接用 avoid 食材（与 loadAvoidIngredients 过滤同口径）
-//   F 事实锚点：酒精（含料酒不标 safe）/ 生食（含三文鱼须煮熟）/ 高汞鱼 / 咖啡因 200mg / 巴氏奶与蓝纹奶酪 / 活血类药食同源 / 木瓜山楂桂圆薏米 early=unsafe / 猪肝限量口径（每周 1~2 次、每次 20~50g，P3-79）
+//   F 事实锚点：酒精（含料酒不标 safe）/ 生食（含三文鱼须煮熟）/ 高汞鱼 / 咖啡因 200mg / 巴氏奶与蓝纹奶酪 / 活血类药食同源 / 木瓜山楂桂圆薏米 early=unsafe / 猪肝限量口径（每周 1~2 次、每次 20~50g，P3-79）/ 别名撞正名同物一致（雪梨·鸭梨 early caution、凤梨·蚬子·珍珠奶茶 五阶段 caution、料酒 别名无「黄酒」，P3-81）
 //   C 读取端耦合：diet.js 仍读该文件、avoid 过滤仍按 safety === 'avoid'、映射表 avoid→unsafe 分支、
 //                 /diet/food-safety 与 /search 路由、export.js 内置清单、build.ps1 静态数据清单、FoodSafetyCard 处理 unsafe
 //   R 反例：坏条目 / 坏元数据 / 重名 / 缺阶段 / 非法等级 / 锚点被改 / 计数漂移 / 顶层 safe 写 unsafe —— 每条都必须判红
@@ -136,6 +137,8 @@ function auditMeta(d) {
 function auditConsistency(d) {
   const errs = [];
   const seen = new Map();
+  const byName = new Map();
+  for (const { it } of flatten(d)) if (it && it.name && !byName.has(it.name)) byName.set(it.name, it);
   for (const { cat, it } of flatten(d)) {
     if (!it || !it.name) continue;
     if (seen.has(it.name)) errs.push('重名: 「' + it.name + '」在 ' + seen.get(it.name) + ' 与 ' + cat + ' 各有一条');
@@ -157,6 +160,20 @@ function auditConsistency(d) {
       if (!m) continue;
       const win = note.slice(m.index, m.index + 12);
       if (NOTE_WARN_RE.test(win) && s[st] === 'safe') errs.push(it.name + ' 的 note 写「' + win + '」但 ' + st + ' 写 safe');
+    }
+    // P3-81：别名撞另一独立条目的正名（梨 的别名「雪梨」/ 菠萝 的别名「凤梨」/ 料酒 的别名「黄酒」……）
+    //   搜这个词时两条都会冒出来（正名 100 分 + 别名 90 分）—— 同一种食材不许给出两套分级：
+    //   safety 与五阶段必须逐项一致；做不到一致（如 料酒 caution vs 黄酒 avoid）就不能挂这个别名。
+    if (Array.isArray(it.aliases)) {
+      for (const a of it.aliases) {
+        const other = byName.get(a);
+        if (!other || other === it) continue;
+        const os = other.safety_by_stage || {};
+        const diff = [];
+        if (other.safety !== it.safety) diff.push('顶层 ' + it.safety + '≠' + other.safety);
+        for (const k of STAGES) if ((s[k] || '') !== (os[k] || '')) diff.push(k + ' ' + (s[k] || '∅') + '≠' + (os[k] || '∅'));
+        if (diff.length) errs.push('「' + it.name + '」的别名「' + a + '」是另一独立条目，两套分级不一致（' + diff.join('，') + '）');
+      }
     }
   }
   return errs;
@@ -228,6 +245,18 @@ function auditFacts(d) {
   need('猪肝', (it) => it.safety === 'limit' && /每周\s*1\s*[~～\-–—]\s*2\s*次/.test(String(it.note || '')) &&
     /20\s*[~～\-–—]\s*50\s*g/.test(String(it.note || '')) && !/每周不超过\s*50\s*g/.test(String(it.note || '')),
     '必须 limit 且 note 写「每周 1~2 次、每次 20~50g」限量口径（与 recipes.json 菠菜猪肝汤一致）');
+  // ⑩ 别名撞正名 · 同物双条目分级一致（P3-81）：同一种食材的「正名条目」与「别名条目」不得给出两套阶段建议 ——
+  //   统一取两者中更严的一档（只收紧、不放松）：梨 early caution ⇒ 雪梨 / 鸭梨 early 也 caution；
+  //   菠萝 五阶段 caution ⇒ 凤梨 五阶段 caution；蛤蜊 ⇒ 蚬子；奶茶 ⇒ 珍珠奶茶 同理。
+  //   料酒 的别名「黄酒」必须去掉：黄酒是独立 avoid 条目（孕期三阶段 + 哺乳期 unsafe），
+  //   挂成料酒别名会让搜「黄酒」同时出现「适量吃」的料酒卡片（score 90），与黄酒自身「不建议」相反。
+  need('雪梨', (it) => (it.safety_by_stage || {}).early === 'caution', '别名撞正名：与「梨」保持一致，early 必须 caution');
+  need('鸭梨', (it) => (it.safety_by_stage || {}).early === 'caution', '别名撞正名：与「梨」保持一致，early 必须 caution');
+  for (const n of ['凤梨', '蚬子', '珍珠奶茶']) {
+    need(n, (it) => STAGES.every((k) => (it.safety_by_stage || {})[k] === 'caution'), '别名撞正名：与主条目保持一致，五阶段必须都是 caution');
+  }
+  need('料酒', (it) => Array.isArray(it.aliases) && it.aliases.includes('烹饪酒') && !it.aliases.includes('黄酒'),
+    '别名不得含「黄酒」（黄酒是独立 avoid 条目，分级无法与料酒一致）');
   return errs;
 }
 
@@ -279,7 +308,7 @@ ok('M 元数据全部合规（等级定义覆盖实际用到的等级 / note 计
 // ===== U. 口径自洽 + 食谱侧交叉 ====
 console.log('=== U. 口径自洽 ===');
 const cErrs = real.data ? auditConsistency(real.data) : ['无数据'];
-ok('U 自洽全部成立（无重名 / avoid 孕期三阶段不写 safe / safe 不写 unsafe·avoid / limit 五阶段 limit）', cErrs.length === 0, cErrs.slice(0, 5).join(' | '));
+ok('U 自洽全部成立（无重名 / avoid 孕期三阶段不写 safe / safe 不写 unsafe·avoid / limit 五阶段 limit / 别名撞正名分级一致）', cErrs.length === 0, cErrs.slice(0, 5).join(' | '));
 (function () {
   let rj = null;
   try { rj = JSON.parse(fs.readFileSync(RECIPES, 'utf8')); } catch (e) { rj = null; }
@@ -311,6 +340,10 @@ ok('F 事实锚点全部成立', fErrs.length === 0, fErrs.slice(0, 6).join(' | 
     (it('马齿苋').safety_by_stage || {}).early === 'caution' && (it('辣椒叶').safety_by_stage || {}).late === 'caution');
   ok('正向锚点·猪肝 limit 且 note 写「每周 1~2 次、每次 20~50g」限量口径',
     it('猪肝').safety === 'limit' && /每周\s*1\s*[~～\-–—]\s*2\s*次/.test(String(it('猪肝').note || '')) && /20\s*[~～\-–—]\s*50\s*g/.test(String(it('猪肝').note || '')));
+  ok('正向锚点·别名撞正名同物一致：雪梨 / 鸭梨 early caution；凤梨 / 蚬子 / 珍珠奶茶 五阶段 caution；料酒 别名无「黄酒」有「烹饪酒」',
+    (it('雪梨').safety_by_stage || {}).early === 'caution' && (it('鸭梨').safety_by_stage || {}).early === 'caution' &&
+    ['凤梨', '蚬子', '珍珠奶茶'].every((n) => STAGES.every((k) => (it(n).safety_by_stage || {})[k] === 'caution')) &&
+    Array.isArray(it('料酒').aliases) && it('料酒').aliases.includes('烹饪酒') && !it('料酒').aliases.includes('黄酒'));
 })();
 
 // ===== C. 读取端耦合 ====
@@ -435,6 +468,18 @@ console.log('=== R. 反例（每种坏数据都必须判红）===');
   // 22. 猪肝 note 写回「每周不超过50g」（与食谱 recipe_004「每周 1~2 次、每次 20~50g」打架的修前文案）
   { const d = clone(); item(d, '猪肝').note = '富铁富叶酸但维生素A极高，每周不超过50g';
     ok('反例·猪肝 note 写回「每周不超过50g」应判红', auditFacts(d).length > 0, '审计漏报'); }
+
+  // 23. 凤梨 preparing 改回 safe（与「菠萝」五阶段 caution 打架：别名撞正名两套分级）
+  { const d = clone(); item(d, '凤梨').safety_by_stage.preparing = 'safe';
+    ok('反例·凤梨 preparing 改回 safe（别名撞正名分级不一致）应判红', auditConsistency(d).length > 0 && auditFacts(d).length > 0, '审计漏报'); }
+
+  // 24. 料酒 aliases 加回「黄酒」（黄酒是独立 avoid 条目，分级相反）
+  { const d = clone(); item(d, '料酒').aliases = ['黄酒', '烹饪酒'];
+    ok('反例·料酒 别名加回「黄酒」应判红', auditConsistency(d).length > 0 && auditFacts(d).length > 0, '审计漏报'); }
+
+  // 25. 雪梨 early 改回 safe（与「梨」early caution 打架：别名撞正名两套分级）
+  { const d = clone(); item(d, '雪梨').safety_by_stage.early = 'safe';
+    ok('反例·雪梨 early 改回 safe（别名撞正名分级不一致）应判红', auditConsistency(d).length > 0 && auditFacts(d).length > 0, '审计漏报'); }
 })();
 
 console.log('\n==== 结果：' + PASS + ' 通过 / ' + FAIL + ' 失败 ====');
