@@ -380,11 +380,11 @@
     },
     "health_benefits": [
       "红豆利水消肿，缓解孕期水肿",
-      "薏米健脾祛湿",
+      "小米健脾和胃，温和易消化",
       "B族维生素促进能量代谢",
-      "红糖补充铁质，温补气血"
+      "口感软糯，适合早餐或晚餐"
     ],
-    "contraindications": "孕早期和体质虚寒者慎用薏米",
+    "contraindications": "粥类升糖较快，血糖偏高者注意控制分量",
     "image": "/images/recipe/red_bean_barley_porridge.jpg",
     "description": "红豆健脾、小米养胃，全孕期安神的温和主食",
     "meals": [
@@ -2305,7 +2305,7 @@
       "补气",
       "易消化"
     ],
-    "special_notes": "含桂圆，孕期不宜；恶露多或上火时去掉桂圆",
+    "special_notes": "红枣去核同煮更细腻；红枣含糖，血糖偏高者少放",
     "image": "",
     "description": "红枣补气血、小米易消化，温和养胃",
     "meals": [
@@ -2718,7 +2718,7 @@
       "传统祛湿",
       "热量低"
     ],
-    "special_notes": "薏米孕期不宜，本款仅供备孕与产后；孕期请改用赤小豆+茯苓",
+    "special_notes": "红豆提前浸泡 2 小时更易煮开花；煮豆水含少量淀粉，血糖偏高者适量",
     "image": "",
     "description": "红豆利水消肿，温和去水肿的饮品",
     "meals": [
@@ -2854,11 +2854,11 @@
     },
     "daily_value_ref": "基于《中国居民膳食营养素参考摄入量》（DRIs 2023）孕中晚期标准",
     "health_benefits": [
-      "传统催乳方",
+      "雪梨润肺润燥",
       "补钙",
       "口感清甜"
     ],
-    "special_notes": "木瓜孕期不宜，本款为产后哺乳期食谱",
+    "special_notes": "冰糖用量可减；乳糖不耐受可换无乳糖牛奶",
     "image": "",
     "description": "雪梨润肺、牛奶补钙，清甜温润的甜品",
     "meals": [
@@ -3043,7 +3043,7 @@
       "豆浆提供植物蛋白",
       "经典中式早餐"
     ],
-    "special_notes": "油条为高温油炸且可能含铝添加剂，孕期建议少吃；可把油条换成全麦馒头或鸡蛋饼",
+    "special_notes": "豆浆要彻底煮沸；饺子选瘦肉蔬菜馅并蒸至熟透",
     "image": "",
     "description": "豆浆配蒸饺，植物蛋白加碳水的经典早餐",
     "meals": [
@@ -3460,7 +3460,7 @@
       "面粉",
       "全麦"
     ],
-    "nutrition": "全麦低GI，饱腹不升糖",
+    "nutrition": "膳食纤维、碳水",
     "nutrition_details": {
       "calories": 0,
       "protein_g": 0,
@@ -3474,11 +3474,13 @@
     },
     "daily_value_ref": "基于《中国居民膳食营养素参考摄入量》（DRIs 2023）孕中晚期标准",
     "health_benefits": [
-      "全麦低GI，饱腹不升糖"
+      "膳食纤维高于白馒头",
+      "饱腹感更强",
+      "仍属主食，升糖并不低，需控制分量"
     ],
     "special_notes": "",
     "image": null,
-    "description": "全麦低GI，饱腹不升糖",
+    "description": "全麦粉占比高一些的馒头，膳食纤维比白馒头多",
     "meals": [
       "早餐"
     ]

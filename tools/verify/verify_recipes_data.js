@@ -1,0 +1,431 @@
+// 推荐食谱数据口径（饮食页「孕期食谱」三餐推荐 / GET /diet/recipes / POST /diet/spin）—— 2026-12-22（P3-66）
+//
+// 数据源：app/server/node/data/recipes.json（110 道：recipe_001..recipe_073 + add_* 37 道）。
+// 它驱动三处：
+//   ① 饮食页三餐推荐：DietView.vue 用 getAllRecipes()（GET /diet/recipes?all=true）拿全量，再按 suitable_stage 过滤组餐；
+//   ② GET /diet/recipes?week=N 与 POST /diet/spin?week=N：routes/diet.js 按 suitable_weeks 周窗 + _weekToStage(week) 过滤；
+//   ③ routes/diet.js 的 loadRecipes() 再用 food_safety_v3.json 里的 avoid 食材过一遍（verify_food_safety_data 同口径）。
+// 此前这份数据没有任何数据口径套件。2026-12-22 发现一批「食材清洗」后没跟着改的残留文案：
+//   recipe_009 红豆小米粥（前身「红豆薏米粥」）的 health_benefits 还在讲「薏米」「红糖」，contraindications 写「慎用薏米」；
+//   recipe_052 红枣小米粥 special_notes 写「含桂圆，孕期不宜」；recipe_061 红豆水写「薏米孕期不宜…改用赤小豆+茯苓」；
+//   recipe_064 牛奶炖雪梨写「木瓜孕期不宜…产后哺乳期食谱」、health_benefits 写「传统催乳方」；
+//   recipe_068 豆浆蒸饺 special_notes 写「油条…」——配料表里根本没有这些食材，而菜谱 suitable_stage 还标着全孕期适宜；
+//   另有 add_b05 全麦馒头写「全麦低GI，饱腹不升糖」：馒头是精制/半精制主食，升糖不低，「不升糖」是错误承诺。
+//
+// 本套守六件事：
+//   S 结构：合法 JSON 数组、110 道、id 唯一且格式合法、菜名唯一、分类/阶段/餐别枚举合法、
+//           suitable_weeks 两个整数且 0 ≤ w0 ≤ w1 ≤ 42、配料/描述/营养/health_benefits 非空、nutrition_details.calories 为数字
+//   W 阶段可达：每道菜在 suitable_weeks 周窗内至少能命中一个列出的阶段（不出现「怎么过滤都推荐不出来」的死条目）
+//   T 文案自洽：description / nutrition / health_benefits / special_notes / contraindications 不得提到配料表里没有的
+//               孕期慎用食材（薏米/桂圆/木瓜/红糖/油条/山楂/螃蟹…），也不得写「不升糖 / 降血糖 / 防癌」这类承诺
+//   F 事实锚点：上面 6 道菜的修后文案；猪肝两道菜提示维生素A / 通草鲫鱼汤提示咨询医生 / 三文鱼·白切鸡提示全熟 /
+//               四季豆炒熟 / 豆浆煮沸 / 溏心类不做
+//   C 读取端耦合：diet.js 仍读 recipes.json 并按 suitable_weeks + suitable_stage 过滤、_weekToStage 四档边界、
+//                 avoid 过滤仍在、/diet/recipes 与 /diet/spin 路由、DietView 仍按 suitable_stage 取菜、build.ps1 静态数据清单
+//   R 反例：写回旧文案、写回「不升糖」、重名、重 id、非法分类/阶段、周窗倒序/越界、空配料、阶段不可达、avoid 食材… 都必须判红
+const path = require('path');
+const fs = require('fs');
+
+const ENV = require('./_env');
+const REPO = ENV.REPO;
+const APP = path.join(REPO, 'app', 'server', 'node');
+const RECIPES = path.join(APP, 'data', 'recipes.json');
+const FOOD = path.join(APP, 'data', 'food_safety_v3.json');
+const DIET = path.join(APP, 'routes', 'diet.js');
+const DIET_VIEW = path.join(REPO, 'frontend', 'src', 'views', 'DietView.vue');
+const BUILD_PS1 = path.join(REPO, 'build.ps1');
+
+let PASS = 0;
+let FAIL = 0;
+
+function ok(name, cond, detail) {
+  if (cond) { PASS++; console.log('  ✓ ' + name); }
+  else { FAIL++; console.log('  ✗ ' + name + (detail ? '  → ' + detail : '')); }
+}
+
+const STAGES = ['preparing', 'early', 'mid', 'late', 'nursing'];
+const CATS = ['荤菜', '主食', '汤品', '早餐', '素菜', '甜品', '饮品'];
+const MEALS = ['早餐', '午餐', '晚餐'];
+
+// 文案里不该出现（除非配料表里真的有）的孕期慎用 / 易混淆食材
+const SENSITIVE_TERMS = ['薏米', '薏仁', '桂圆', '龙眼', '木瓜', '山楂', '螃蟹', '甲鱼', '油条', '红糖',
+  '藏红花', '当归', '桃仁', '马兜铃', '白果', '银杏', '苦杏仁', '木薯', '鱼腥草', '马齿苋', '芦荟',
+  '蜂王浆', '胎盘', '雪蛤', '料酒', '白酒', '米酒', '生鱼片', '刺身'];
+// 食谱文案不得做的医疗/控糖承诺
+const BANNED_CLAIMS = ['不升糖', '降血糖', '降血压', '降血脂', '根治', '防癌', '抗癌', '治疗'];
+
+// 与 diet.js 的 _weekToStage(week) 及 DietView.vue 的 currentStage 同一口径：
+//   w<=0 preparing / <=13 early / <=27 mid / <=42 late / 其余 nursing
+function stageOfWeek(w) {
+  if (w <= 0) return 'preparing';
+  if (w <= 13) return 'early';
+  if (w <= 27) return 'mid';
+  if (w <= 42) return 'late';
+  return 'nursing';
+}
+
+// 会展示给用户 / 进接口的文案字段（字符串或字符串数组）
+function textFieldsOf(r) {
+  const out = [];
+  const push = (k, v) => { if (typeof v === 'string' && v.trim()) out.push([k, v]); };
+  push('description', r.description);
+  push('nutrition', r.nutrition);
+  (Array.isArray(r.health_benefits) ? r.health_benefits : []).forEach((x, i) => push('health_benefits[' + i + ']', x));
+  push('special_notes', r.special_notes);
+  push('contraindications', r.contraindications);
+  return out;
+}
+
+// ===== 审计函数（纯函数，反例直接喂坏数据，不走真实文件）=====
+function auditStructure(list) {
+  const errs = [];
+  if (!Array.isArray(list)) return ['顶层不是数组'];
+  if (list.length !== 110) errs.push('食谱数 ' + list.length + ' ≠ 110');
+  const idSeen = new Set();
+  const nameSeen = new Set();
+  for (const r of list) {
+    if (!r || typeof r !== 'object') { errs.push('条目不是对象'); continue; }
+    const tag = r.id || '?';
+    if (typeof r.id !== 'string' || !/^(recipe_\d{3}|add_[bsmvtpd]\d{2})$/.test(r.id)) errs.push(tag + ' id 格式非法');
+    else if (idSeen.has(r.id)) errs.push('id 重复: ' + r.id);
+    else idSeen.add(r.id);
+    if (typeof r.name !== 'string' || !r.name.trim()) errs.push(tag + ' name 为空');
+    else if (nameSeen.has(r.name)) errs.push('菜名重复: ' + r.name);
+    else nameSeen.add(r.name);
+    if (!CATS.includes(r.category)) errs.push(tag + ' category 非法: ' + r.category);
+    if (!Array.isArray(r.suitable_weeks) || r.suitable_weeks.length !== 2 || !r.suitable_weeks.every(Number.isInteger)) {
+      errs.push(tag + ' suitable_weeks 不是两个整数');
+    } else {
+      const a = r.suitable_weeks[0], b = r.suitable_weeks[1];
+      if (a < 0 || b > 42 || a > b) errs.push(tag + ' suitable_weeks 越界或倒序: ' + JSON.stringify(r.suitable_weeks));
+    }
+    if (!Array.isArray(r.suitable_stage) || !r.suitable_stage.length) {
+      errs.push(tag + ' suitable_stage 为空');
+    } else {
+      if (new Set(r.suitable_stage).size !== r.suitable_stage.length) errs.push(tag + ' suitable_stage 有重复项');
+      for (const s of r.suitable_stage) if (!STAGES.includes(s)) errs.push(tag + ' suitable_stage 非法: ' + s);
+    }
+    if (!Array.isArray(r.ingredients) || !r.ingredients.length || !r.ingredients.every((x) => typeof x === 'string' && x.trim())) {
+      errs.push(tag + ' ingredients 为空或含非字符串');
+    }
+    if (typeof r.description !== 'string' || !r.description.trim()) errs.push(tag + ' description 为空');
+    if (typeof r.nutrition !== 'string' || !r.nutrition.trim()) errs.push(tag + ' nutrition 为空');
+    if (!Array.isArray(r.meals) || !r.meals.length || !r.meals.every((m) => MEALS.includes(m))) errs.push(tag + ' meals 非法: ' + JSON.stringify(r.meals));
+    if (!Array.isArray(r.health_benefits) || !r.health_benefits.length || !r.health_benefits.every((x) => typeof x === 'string' && x.trim())) {
+      errs.push(tag + ' health_benefits 为空或含非字符串');
+    }
+    if (r.special_notes !== undefined && typeof r.special_notes !== 'string') errs.push(tag + ' special_notes 不是字符串');
+    if (r.contraindications !== undefined && typeof r.contraindications !== 'string') errs.push(tag + ' contraindications 不是字符串');
+    if (r.image !== undefined && r.image !== null && typeof r.image !== 'string') errs.push(tag + ' image 既不是字符串也不是 null');
+    if (r.nutrition_details !== undefined) {
+      if (!r.nutrition_details || typeof r.nutrition_details !== 'object' || Array.isArray(r.nutrition_details)) {
+        errs.push(tag + ' nutrition_details 不是对象');
+      } else if (!Number.isFinite(r.nutrition_details.calories) || r.nutrition_details.calories < 0) {
+        errs.push(tag + ' nutrition_details.calories 非数字');
+      }
+    }
+  }
+  return errs;
+}
+
+// W：周窗 × 阶段必须能对上。餐别筛选是「week ∈ suitable_weeks 且 stageOfWeek(week) ∈ suitable_stage」同时成立；
+//    若一道菜在它自己的周窗里一个列出的阶段都命中不了，那它永远推荐不出来（死条目）。
+//    注：nursing 只在 week>42 命中，而 suitable_weeks 上限是 42 —— 带 nursing 的多为「产后也能吃」的标记
+//    （95 道），由前端/接口的相邻阶段扩展或产后场景消费，这里不强制 nursing 必须在周窗内可达。
+function auditReach(list) {
+  const errs = [];
+  for (const r of list) {
+    if (!r || !Array.isArray(r.suitable_weeks) || r.suitable_weeks.length !== 2) continue;
+    if (!Array.isArray(r.suitable_stage)) continue;
+    const a = r.suitable_weeks[0], b = r.suitable_weeks[1];
+    if (!Number.isInteger(a) || !Number.isInteger(b) || a > b) continue;
+    const reach = new Set();
+    for (let w = a; w <= b; w++) reach.add(stageOfWeek(w));
+    const preg = r.suitable_stage.filter((s) => s !== 'nursing');
+    if (r.suitable_stage.length && preg.length === 0 && !reach.has('nursing')) {
+      errs.push((r.name || r.id) + ' 只标了 nursing，但周窗 ' + JSON.stringify(r.suitable_weeks) + ' 命不中 nursing');
+    } else if (preg.length && !preg.some((s) => reach.has(s))) {
+      errs.push((r.name || r.id) + ' 周窗 ' + JSON.stringify(r.suitable_weeks) + ' 内命不中任何列出阶段 ' + JSON.stringify(r.suitable_stage));
+    }
+  }
+  return errs;
+}
+
+// T：文案里提到的孕期慎用食材必须在配料表（或菜名）里真的存在；不得写医疗/控糖承诺
+function auditText(list) {
+  const errs = [];
+  for (const r of list) {
+    if (!r || typeof r !== 'object') continue;
+    const ing = (Array.isArray(r.ingredients) ? r.ingredients : []).join('');
+    const nm = typeof r.name === 'string' ? r.name : '';
+    for (const [k, v] of textFieldsOf(r)) {
+      for (const t of SENSITIVE_TERMS) {
+        if (v.includes(t) && !ing.includes(t) && !nm.includes(t)) {
+          errs.push((r.name || r.id) + ' 的 ' + k + ' 提到「' + t + '」但配料表里没有');
+        }
+      }
+      for (const c of BANNED_CLAIMS) {
+        if (v.includes(c)) errs.push((r.name || r.id) + ' 的 ' + k + ' 写了承诺词「' + c + '」');
+      }
+    }
+  }
+  return errs;
+}
+
+// F：修后文案 + 孕期饮食安全的硬提示（保守、有出处：食材安全库 food_safety_v3.json 的 limit/avoid 与「全熟」口径）
+function auditFacts(list) {
+  const errs = [];
+  const by = new Map(list.map((r) => [r && r.id, r]));
+  const hbText = (r) => (Array.isArray(r.health_benefits) ? r.health_benefits.join('；') : '');
+  const sn = (r) => String((r && r.special_notes) || '');
+  const ci = (r) => String((r && r.contraindications) || '');
+  const need = (id, cond, why) => {
+    const r = by.get(id);
+    if (!r) { errs.push('缺锚点 ' + id + '：' + why); return; }
+    if (!cond(r)) errs.push(id + ' ' + (r.name || '') + '：' + why);
+  };
+  need('recipe_009', (r) => { const t = hbText(r) + ' ' + ci(r); return !/薏米|薏仁|红糖/.test(t) && /血糖/.test(ci(r)); },
+    'health_benefits / contraindications 不得再提薏米、红糖，且 contraindications 须提示血糖偏高者控量');
+  need('recipe_052', (r) => !/桂圆|龙眼/.test(sn(r)) && /红枣|血糖/.test(sn(r)), 'special_notes 不得再提桂圆');
+  need('recipe_061', (r) => !/薏米|薏仁|茯苓|赤小豆/.test(sn(r)) && /浸泡/.test(sn(r)), 'special_notes 不得再提薏米 / 赤小豆 / 茯苓');
+  need('recipe_064', (r) => !/木瓜/.test(sn(r)) && !/催乳|催奶|通乳/.test(hbText(r)), '不得再提木瓜，health_benefits 不得写催乳');
+  need('recipe_068', (r) => !/油条/.test(sn(r)) && /煮沸/.test(sn(r)), 'special_notes 不得再提油条，须提示豆浆煮沸');
+  need('add_b05', (r) => !/不升糖/.test([r.description, r.nutrition, hbText(r)].join(' ')) && /控制分量/.test(hbText(r)),
+    '全麦馒头不得写「不升糖」，须提示控制分量');
+  // 孕期硬提示锚点
+  need('recipe_004', (r) => /维生素A/.test(ci(r)), '菠菜猪肝汤（含猪肝）contraindications 须提示维生素A');
+  need('recipe_048', (r) => /维生素A/.test(sn(r)), '麻油猪肝（含猪肝）special_notes 须提示维生素A');
+  need('recipe_050', (r) => /咨询医生/.test(sn(r)), '通草鲫鱼汤（含通草，中药材）special_notes 须提示咨询医生');
+  need('recipe_033', (r) => /全熟/.test(sn(r)), '三文鱼炒饭 special_notes 须提示煎至全熟');
+  need('recipe_029', (r) => /熟透|全熟/.test(sn(r)), '白切鸡 special_notes 须提示煮到完全熟透');
+  need('recipe_071', (r) => /炒熟/.test(sn(r)), '干煸四季豆 special_notes 须提示彻底炒熟');
+  need('recipe_059', (r) => /煮沸/.test(sn(r)), '豆浆 special_notes 须提示彻底煮沸');
+  // 通用：配料含猪肝的菜必须提示维生素A；含四季豆的必须提示炒熟
+  for (const r of list) {
+    const ing = Array.isArray(r.ingredients) ? r.ingredients : [];
+    const all = textFieldsOf(r).map((x) => x[1]).join(' ');
+    if (ing.includes('猪肝') && !/维生素A/.test(all)) errs.push((r.name || r.id) + ' 含猪肝但文案没提示维生素A');
+    if (ing.includes('四季豆') && !/熟/.test(all)) errs.push((r.name || r.id) + ' 含四季豆但文案没提示炒熟');
+  }
+  return errs;
+}
+
+// U：配料里不得直接出现食材安全库的 avoid 食材（与 diet.js loadAvoidIngredients 过滤同口径）
+function auditAvoid(list, avoidSet) {
+  const errs = [];
+  if (!avoidSet) return errs;
+  for (const r of list) {
+    for (const ing of (Array.isArray(r.ingredients) ? r.ingredients : [])) {
+      if (avoidSet.has(ing)) errs.push((r.name || r.id) + ' 直接用 avoid 食材: ' + ing);
+    }
+  }
+  return errs;
+}
+
+// ===== S. 真实数据文件结构 ====
+console.log('=== S. 真实数据文件结构 ===');
+ok('data/recipes.json 存在', fs.existsSync(RECIPES), RECIPES);
+const raw = fs.existsSync(RECIPES) ? fs.readFileSync(RECIPES, 'utf8') : '';
+ok('数据文件换行统一（CRLF，无裸 LF）', raw.length > 0 && !/(^|[^\r])\n/.test(raw),
+  'CRLF 数=' + (raw.match(/\r\n/g) || []).length + '，裸 LF=' + ((raw.match(/(^|[^\r])\n/g) || []).length));
+let real = { data: null, parseErr: '' };
+try { real.data = JSON.parse(raw); } catch (e) { real.parseErr = e.message; }
+ok('是合法 JSON 数组（110 道）', Array.isArray(real.data) && real.data.length === 110 && !real.parseErr,
+  real.parseErr || ('length=' + (real.data ? real.data.length : 'null')));
+
+const sErrs = real.data ? auditStructure(real.data) : ['无数据'];
+ok('S 结构全部合规（110 道 / id 与菜名唯一 / 分类·阶段·餐别枚举合法 / 周窗 0≤w0≤w1≤42 / 配料·文案非空）',
+  sErrs.length === 0, sErrs.slice(0, 5).join(' | '));
+
+(function () {
+  if (!real.data) return;
+  const cnt = {};
+  const sc = {};
+  let recipeN = 0, addN = 0;
+  for (const r of real.data) {
+    cnt[r.category] = (cnt[r.category] || 0) + 1;
+    for (const s of (r.suitable_stage || [])) sc[s] = (sc[s] || 0) + 1;
+    if (/^recipe_/.test(r.id || '')) recipeN++;
+    if (/^add_/.test(r.id || '')) addN++;
+  }
+  ok('哨兵：id 前缀分布 recipe_ 73 道 / add_ 37 道', recipeN === 73 && addN === 37, recipeN + ' / ' + addN);
+  ok('哨兵：7 个分类（荤菜 20 / 主食 18 / 汤品 20 / 早餐 12 / 素菜 16 / 甜品 12 / 饮品 12）',
+    Object.keys(cnt).length === 7 && cnt['荤菜'] === 20 && cnt['主食'] === 18 && cnt['汤品'] === 20 &&
+    cnt['早餐'] === 12 && cnt['素菜'] === 16 && cnt['甜品'] === 12 && cnt['饮品'] === 12, JSON.stringify(cnt));
+  ok('哨兵：阶段覆盖（late 110 道全量 / mid 106 / nursing 95 / early 88 / preparing 76）',
+    sc.late === 110 && sc.mid === 106 && sc.nursing === 95 && sc.early === 88 && sc.preparing === 76, JSON.stringify(sc));
+})();
+
+// ===== W. 阶段可达 ====
+console.log('=== W. 阶段可达（周窗 × 阶段能对上）===');
+const wErrs = real.data ? auditReach(real.data) : ['无数据'];
+ok('W 阶段可达（每道菜在自己的 suitable_weeks 周窗内至少命中一个列出的阶段，无死条目）', wErrs.length === 0, wErrs.slice(0, 5).join(' | '));
+ok('stageOfWeek 口径与本文件头注一致（0→preparing / 13→early / 14→mid / 27→mid / 28→late / 42→late / 43→nursing）',
+  stageOfWeek(0) === 'preparing' && stageOfWeek(13) === 'early' && stageOfWeek(14) === 'mid' &&
+  stageOfWeek(27) === 'mid' && stageOfWeek(28) === 'late' && stageOfWeek(42) === 'late' && stageOfWeek(43) === 'nursing');
+
+// ===== T. 文案自洽 ====
+console.log('=== T. 文案自洽（文案不得提到配料表里没有的孕期慎用食材 / 不得做承诺）===');
+const tErrs = real.data ? auditText(real.data) : ['无数据'];
+ok('T 文案自洽（description / nutrition / health_benefits / special_notes / contraindications 无「配料外食材」残留、无承诺词）',
+  tErrs.length === 0, tErrs.slice(0, 5).join(' | '));
+
+// ===== F. 事实锚点 ====
+console.log('=== F. 事实锚点 ===');
+const fErrs = real.data ? auditFacts(real.data) : ['无数据'];
+ok('F 事实锚点全部成立（6 道修后文案 + 猪肝·通草·三文鱼·白切鸡·四季豆·豆浆硬提示）', fErrs.length === 0, fErrs.slice(0, 6).join(' | '));
+
+// ===== U. 食材安全库交叉 ====
+console.log('=== U. 食材安全库交叉 ===');
+(function () {
+  let fj = null;
+  try { fj = JSON.parse(fs.readFileSync(FOOD, 'utf8')); } catch (e) { fj = null; }
+  const avoidSet = new Set();
+  if (fj) for (const c of (fj.categories || [])) for (const it of (c.items || [])) if (it && it.safety === 'avoid') avoidSet.add(it.name);
+  ok('food_safety_v3.json 可读且能建出 avoid 集合', avoidSet.size > 0, 'avoid=' + avoidSet.size);
+  const aErrs = real.data ? auditAvoid(real.data, avoidSet) : ['无数据'];
+  ok('U 没有菜谱直接用 avoid 食材（与 diet.js loadAvoidIngredients 同口径）', aErrs.length === 0, aErrs.slice(0, 5).join(' | '));
+})();
+
+// ===== C. 读取端耦合 ====
+console.log('=== C. 读取端耦合 ===');
+const dietSrc = fs.existsSync(DIET) ? fs.readFileSync(DIET, 'utf8') : '';
+const viewSrc = fs.existsSync(DIET_VIEW) ? fs.readFileSync(DIET_VIEW, 'utf8') : '';
+const buildSrc = fs.existsSync(BUILD_PS1) ? fs.readFileSync(BUILD_PS1, 'utf8') : '';
+ok('diet.js 读取 recipes.json（loadRecipes）', /recipes\.json/.test(dietSrc) && /function loadRecipes\s*\(/.test(dietSrc));
+ok('diet.js 仍按 suitable_weeks + suitable_stage 双过滤（/diet/recipes 与 /diet/spin 各一处）',
+  (dietSrc.match(/suitable_weeks/g) || []).length >= 2 && (dietSrc.match(/suitable_stage/g) || []).length >= 2,
+  'suitable_weeks 命中 ' + (dietSrc.match(/suitable_weeks/g) || []).length + ' / suitable_stage 命中 ' + (dietSrc.match(/suitable_stage/g) || []).length);
+ok('diet.js 的 _weekToStage 四档边界不变（≤0 preparing / ≤13 early / ≤27 mid / ≤42 late / 其余 nursing）',
+  /if \(week <= 0\) return 'preparing'/.test(dietSrc) && /if \(week <= 13\) return 'early'/.test(dietSrc) &&
+  /if \(week <= 27\) return 'mid'/.test(dietSrc) && /if \(week <= 42\) return 'late'/.test(dietSrc) &&
+  /return 'nursing'/.test(dietSrc));
+ok('diet.js 仍有 /diet/recipes 与 /diet/spin 两个路由', dietSrc.includes("'/diet/recipes'") && dietSrc.includes("'/diet/spin'"));
+ok('diet.js loadRecipes 仍有 avoid 食材过滤（.some(i => avoid.has(i))）', /\.some\(i => avoid\.has\(i\)\)/.test(dietSrc));
+ok('DietView.vue 仍用 getAllRecipes 全量取菜并按 suitable_stage 过滤、阶段口径同 _weekToStage',
+  /getAllRecipes/.test(viewSrc) && /suitable_stage/.test(viewSrc) && /if\(w<=13\)return 'early'/.test(viewSrc) && /if\(w<=42\)return 'late'/.test(viewSrc));
+ok('build.ps1 静态数据清单仍含 recipes.json', buildSrc.includes('recipes.json'));
+
+// ===== R. 反例（每条都必须判红）=====
+console.log('=== R. 反例（每种坏数据都必须判红）===');
+(function () {
+  let avoidSet = null;
+  try {
+    const fj = JSON.parse(fs.readFileSync(FOOD, 'utf8'));
+    avoidSet = new Set();
+    for (const c of (fj.categories || [])) for (const it of (c.items || [])) if (it && it.safety === 'avoid') avoidSet.add(it.name);
+  } catch (e) { avoidSet = null; }
+  const clone = () => JSON.parse(JSON.stringify(real.data));
+  const byId = (d, id) => d.find((r) => r.id === id);
+  const anyErr = (d) => auditStructure(d).length + auditReach(d).length + auditText(d).length + auditFacts(d).length + auditAvoid(d, avoidSet).length;
+
+  // 0. 干净克隆必须全绿（证明审计函数不是恒红/恒绿）
+  ok('R0 干净克隆五项审计合计 0 问题（不是恒红）', anyErr(clone()) === 0);
+
+  // 1. recipe_009 health_benefits 写回「薏米健脾祛湿」
+  { const d = clone(); byId(d, 'recipe_009').health_benefits[1] = '薏米健脾祛湿';
+    ok('反例·红豆小米粥 hb 写回「薏米健脾祛湿」应判红', auditText(d).length > 0 && auditFacts(d).length > 0, '审计漏报'); }
+
+  // 2. recipe_009 health_benefits 写回「红糖补充铁质，温补气血」
+  { const d = clone(); byId(d, 'recipe_009').health_benefits[3] = '红糖补充铁质，温补气血';
+    ok('反例·红豆小米粥 hb 写回「红糖…」应判红', auditText(d).length > 0, '审计漏报'); }
+
+  // 3. recipe_009 contraindications 写回「孕早期和体质虚寒者慎用薏米」
+  { const d = clone(); byId(d, 'recipe_009').contraindications = '孕早期和体质虚寒者慎用薏米';
+    ok('反例·红豆小米粥 contraindications 写回「慎用薏米」应判红', auditText(d).length > 0 && auditFacts(d).length > 0, '审计漏报'); }
+
+  // 4. recipe_052 special_notes 写回「含桂圆，孕期不宜…」
+  { const d = clone(); byId(d, 'recipe_052').special_notes = '含桂圆，孕期不宜；恶露多或上火时去掉桂圆';
+    ok('反例·红枣小米粥 special_notes 写回「含桂圆」应判红', auditText(d).length > 0 && auditFacts(d).length > 0, '审计漏报'); }
+
+  // 5. recipe_061 special_notes 写回「薏米孕期不宜…」
+  { const d = clone(); byId(d, 'recipe_061').special_notes = '薏米孕期不宜，本款仅供备孕与产后；孕期请改用赤小豆+茯苓';
+    ok('反例·红豆水 special_notes 写回「薏米孕期不宜」应判红', auditText(d).length > 0 && auditFacts(d).length > 0, '审计漏报'); }
+
+  // 6. recipe_064 special_notes 写回「木瓜孕期不宜…」
+  { const d = clone(); byId(d, 'recipe_064').special_notes = '木瓜孕期不宜，本款为产后哺乳期食谱';
+    ok('反例·牛奶炖雪梨 special_notes 写回「木瓜孕期不宜」应判红', auditText(d).length > 0 && auditFacts(d).length > 0, '审计漏报'); }
+
+  // 7. recipe_064 health_benefits 写回「传统催乳方」
+  { const d = clone(); byId(d, 'recipe_064').health_benefits[0] = '传统催乳方';
+    ok('反例·牛奶炖雪梨 hb 写回「传统催乳方」应判红', auditFacts(d).length > 0, '审计漏报'); }
+
+  // 8. recipe_068 special_notes 写回「油条…」
+  { const d = clone(); byId(d, 'recipe_068').special_notes = '油条为高温油炸且可能含铝添加剂，孕期建议少吃；可把油条换成全麦馒头或鸡蛋饼';
+    ok('反例·豆浆蒸饺 special_notes 写回「油条…」应判红', auditText(d).length > 0 && auditFacts(d).length > 0, '审计漏报'); }
+
+  // 9. add_b05 写回「全麦低GI，饱腹不升糖」
+  { const d = clone(); const r = byId(d, 'add_b05'); r.description = '全麦低GI，饱腹不升糖'; r.nutrition = '全麦低GI，饱腹不升糖'; r.health_benefits = ['全麦低GI，饱腹不升糖'];
+    ok('反例·全麦馒头写回「饱腹不升糖」应判红', auditText(d).length > 0 && auditFacts(d).length > 0, '审计漏报'); }
+
+  // 10. 文案写「降血糖」承诺
+  { const d = clone(); byId(d, 'recipe_022').special_notes = '能降血糖，妊娠糖尿病孕妈多吃';
+    ok('反例·文案写「降血糖」承诺应判红', auditText(d).length > 0, '审计漏报'); }
+
+  // 11. id 重复
+  { const d = clone(); byId(d, 'recipe_002').id = 'recipe_001';
+    ok('反例·id 重复应判红', auditStructure(d).length > 0, '审计漏报'); }
+
+  // 12. 菜名重复
+  { const d = clone(); byId(d, 'recipe_002').name = '西兰花炒虾仁';
+    ok('反例·菜名重复应判红', auditStructure(d).length > 0, '审计漏报'); }
+
+  // 13. category 非法
+  { const d = clone(); byId(d, 'recipe_002').category = '夜宵';
+    ok('反例·category 写成非法值应判红', auditStructure(d).length > 0, '审计漏报'); }
+
+  // 14. suitable_stage 非法值
+  { const d = clone(); byId(d, 'recipe_002').suitable_stage = ['early', 'mid', 'late', 'nursing', 'postpartum'];
+    ok('反例·suitable_stage 写成非法阶段应判红', auditStructure(d).length > 0, '审计漏报'); }
+
+  // 15. suitable_weeks 倒序
+  { const d = clone(); byId(d, 'recipe_002').suitable_weeks = [40, 4];
+    ok('反例·suitable_weeks 倒序 [40,4] 应判红', auditStructure(d).length > 0, '审计漏报'); }
+
+  // 16. suitable_weeks 越界
+  { const d = clone(); byId(d, 'recipe_002').suitable_weeks = [0, 50];
+    ok('反例·suitable_weeks 越界 [0,50] 应判红', auditStructure(d).length > 0, '审计漏报'); }
+
+  // 17. ingredients 为空
+  { const d = clone(); byId(d, 'recipe_002').ingredients = [];
+    ok('反例·ingredients 为空应判红', auditStructure(d).length > 0, '审计漏报'); }
+
+  // 18. meals 为空
+  { const d = clone(); byId(d, 'recipe_002').meals = [];
+    ok('反例·meals 为空应判红', auditStructure(d).length > 0, '审计漏报'); }
+
+  // 19. health_benefits 不是数组
+  { const d = clone(); byId(d, 'recipe_002').health_benefits = '补气养血';
+    ok('反例·health_benefits 写成字符串应判红', auditStructure(d).length > 0, '审计漏报'); }
+
+  // 20. 删掉一道菜（109 ≠ 110）
+  { const d = clone(); d.splice(1, 1);
+    ok('反例·删掉一道菜（109 道）应判红', auditStructure(d).length > 0, '审计漏报'); }
+
+  // 21. 阶段在周窗内完全不可达（清蒸鲈鱼 [8,40] 只标 preparing + nursing）
+  { const d = clone(); byId(d, 'recipe_003').suitable_stage = ['preparing', 'nursing'];
+    ok('反例·阶段在周窗内完全不可达应判红', auditReach(d).length > 0, '审计漏报'); }
+
+  // 22. 配料里直接放 avoid 食材（螃蟹）
+  { const d = clone(); byId(d, 'recipe_002').ingredients.push('螃蟹');
+    ok('反例·配料里放 avoid 食材「螃蟹」应判红', auditAvoid(d, avoidSet).length > 0, '审计漏报'); }
+
+  // 23. 通草鲫鱼汤 special_notes 去掉「咨询医生」
+  { const d = clone(); byId(d, 'recipe_050').special_notes = '下奶经典方，少盐即可';
+    ok('反例·通草鲫鱼汤提示去掉「咨询医生」应判红', auditFacts(d).length > 0, '审计漏报'); }
+
+  // 24. 三文鱼炒饭 special_notes 去掉「全熟」
+  { const d = clone(); byId(d, 'recipe_033').special_notes = '三文鱼煎香即可，注意火候';
+    ok('反例·三文鱼炒饭提示去掉「全熟」应判红', auditFacts(d).length > 0, '审计漏报'); }
+
+  // 25. 麻油猪肝 special_notes 去掉「维生素A」
+  { const d = clone(); byId(d, 'recipe_048').special_notes = '产后每周 2-3 次即可，孕期不宜多吃';
+    ok('反例·麻油猪肝提示去掉「维生素A」应判红', auditFacts(d).length > 0, '审计漏报'); }
+
+  // 26. 配料里加猪肝但文案不提维生素A（通用规则）
+  { const d = clone(); byId(d, 'recipe_002').ingredients.push('猪肝');
+    ok('反例·配料加猪肝而文案不提维生素A应判红', auditFacts(d).length > 0, '审计漏报'); }
+})();
+
+console.log('\n==== 结果：' + PASS + ' 通过 / ' + FAIL + ' 失败 ====');
+process.exitCode = FAIL ? 1 : 0;

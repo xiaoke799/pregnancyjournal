@@ -310,6 +310,16 @@ const RULES = [
     why: '食材安全库数据口径：结构/等级枚举、元数据等级定义覆盖实际用到的等级（含 unsafe）、note 计数与实际一致、无重名/自洽、酒精/生食/高汞鱼/咖啡因/药材等事实锚点、diet.js 读取端耦合',
   },
   {
+    // 2026-12-22（P3-66）：推荐食谱 recipes.json（110 道）驱动饮食页三餐推荐（/diet/recipes、/diet/spin 与
+    // DietView 的 suitable_stage 过滤），此前没有任何数据口径套件；当天发现 5 道菜「食材清洗」后文案没跟着改
+    // （配料已无薏米/桂圆/木瓜/红糖/油条，health_benefits / special_notes / contraindications 还在讲它们，
+    // 菜谱却标着全孕期适宜），另有「全麦馒头」写「饱腹不升糖」。已修并由此套守住。
+    id: 'recipes-data',
+    match: /(app\/server\/node\/data\/recipes\.json|app\/server\/node\/routes\/diet\.js)$/i,
+    suites: ['verify_recipes_data'],
+    why: '推荐食谱数据口径：结构/唯一 id 与菜名、周窗×阶段可达、文案不得提到配料表里没有的孕期慎用食材（薏米/桂圆/木瓜/红糖/油条等）也不得写「不升糖」等承诺、猪肝/通草/全熟硬提示锚点、diet.js 与 DietView 读取端耦合',
+  },
+  {
     id: 'frontend-types',
     match: /^frontend\/src\/.*\.(ts|tsx|js|vue)$/i,
     suites: ['verify_frontend_types', 'verify_template_vars'],

@@ -94,6 +94,9 @@ const SUITES = [
   // 食材安全库（2026-12-22，P3-63）：food_safety_v3.json 13 分类 1128 条驱动「能不能吃」卡片 / 食材搜索 /
   // 食谱 avoid 过滤，此前没有任何数据口径套件；本套守结构 / 元数据等级定义 / 计数 / 自洽 / 事实锚点 / 读取端耦合。
   [path.join(UP, 'verify_food_safety_data.js'), '食材安全库数据口径', '约 1 秒'],
+  // 推荐食谱（2026-12-22，P3-66）：recipes.json 110 道驱动饮食页三餐推荐与 /diet/recipes、/diet/spin 的阶段过滤，
+  // 此前没有任何数据口径套件；本套守结构 / 周窗×阶段可达 / 文案不得提到配料表里没有的孕期慎用食材 / 事实锚点 / 读取端耦合。
+  [path.join(UP, 'verify_recipes_data.js'), '推荐食谱数据口径', '约 1 秒'],
   // 视图挂载不许写业务数据（2026-12-08 真机抓到「点开宫缩计时就多一条空会话」）
   [path.join(UP, 'verify_view_no_side_effect.js'), '视图挂载无副作用', ''],
   [path.join(UP, 'e2e_video_backup.js'), '相册视频备份', ''],
