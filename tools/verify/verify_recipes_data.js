@@ -27,7 +27,18 @@
 //   （产后专用，孕期候选池不再出现）；suitable_weeks 改 [0,42] 占位（周窗只描述孕期 0~42 周，nursing 匹配不套周窗，
 //   写 [38,42] 会被读成「孕 38–42 周可吃」）。产后 week≥43 仍是 95 道、含这 4 道；孕 38–42 各周命中数减 4。
 //
-// 本套守八件事：
+// 2026-12-22（P3-71）：routes/diet.js 的 defaultRecipes 38 道内置兜底菜（recipes.json 缺失时 topUp 顶上）与主库
+//   recipes.json 全部重名（正常不生效），但口径各自为政、从未审过：玉米排骨汤 category 写成「主食」（deriveMeals 会给它
+//   派到早餐）、清炖鸽子汤写成「荤菜」；清蒸鲈鱼/冬瓜排骨汤/莲藕花生汤/燕麦牛奶粥等标错阶段与周窗（如「全孕期」却漏
+//   preparing/nursing、清蒸鲈鱼全五阶段）；干煸四季豆没写「必须炒熟」（food_safety 四季豆 caution：含皂素须彻底煮熟）、
+//   清炒菠菜没写「先焯水」、豆浆蒸饺只写「经典安全早餐」没写豆浆煮沸；10 道带「低GI，稳定血糖 / 补钙佳品 / 健脑益智 /
+//   预防贫血 / 利尿消肿 / 补血养颜 / 润肺养颜 / 低糖饱腹 / 经典安全早餐 / 滋补气血」这类功效承诺（共 13 处）；兜底条目
+//   也没有 meals / special_notes（真实 server 临时 ASSETS_DIR 无 recipes.json 实测：all=true 38 道、week=0 32 道 /
+//   week=13 36 道 / week=40 38 道 / week=43 30 道，与主库同名 38 道的周窗口径对不上）。修法：38 道兜底的 分类 / 周窗 /
+//   阶段 / 配料 / 文案 / 餐别 / 注意事项 与主库同名菜逐字段对齐（按主库分类分组重排，id 仍 def_01..def_38），
+//   「兜底 = 主库的镜像」由 G 段守。
+//
+// 本套守九件事：
 //   S 结构：合法 JSON 数组、110 道、id 唯一且格式合法、菜名唯一、分类/阶段/餐别枚举合法、
 //           suitable_weeks 两个整数且 0 ≤ w0 ≤ w1 ≤ 42、配料/描述/营养/health_benefits 非空、nutrition_details.calories 为数字
 //   W 阶段可达：每道菜在 suitable_weeks 周窗内至少能命中一个列出的（孕期）阶段（不出现「怎么过滤都推荐不出来」的死条目）；
@@ -43,6 +54,9 @@
 //   C 读取端耦合：diet.js 读 recipes.json 并从 services/diet-filter 取 weekToStage + matchesWeekStage（两路由各一处、
 //                 无内联副本）；diet-filter.js 的 _weekToStage 四档边界、nursing 分支在周窗之前 return true；
 //                 avoid 过滤仍在、/diet/recipes 与 /diet/spin 路由、DietView 仍按 suitable_stage 取菜、build.ps1 静态数据清单
+//   G 内置兜底：routes/diet.js 源码里的 defaultRecipes 38 道（def_01..def_38，recipes.json 缺失时顶上）必须与主库同名菜
+//                逐字段一致（分类/周窗/阶段/配料/文案/餐别/注意事项）、不含旧兜底功效承诺词、孕期硬提示（四季豆炒熟 /
+//                菠菜焯水 / 豆浆煮沸 / 白切鸡熟透 / 蛋羹凝固）随主库一起带上；38 道菜名全部与主库重名（正常 topUp=0）
 //   R 反例：写回旧文案、写回「不升糖」、重名、重 id、非法分类/阶段、周窗倒序/越界、空配料、阶段不可达、avoid 食材… 都必须判红
 const path = require('path');
 const fs = require('fs');
@@ -313,6 +327,58 @@ function auditAvoid(list, avoidSet) {
   return errs;
 }
 
+// G：内置兜底菜谱（routes/diet.js 的 defaultRecipes，recipes.json 缺失时 topUp 顶上）必须与主库同名菜同口径（P3-71）。
+//   修前这 38 道兜底菜：玉米排骨汤/清炖鸽子汤 分类写错（主食/荤菜）、清蒸鲈鱼全五阶段、冬瓜排骨汤写「全孕期」却漏
+//   preparing... 干煸四季豆没写炒熟、清炒菠菜没写焯水、10 道带旧功效承诺词、没有 meals / special_notes。
+//   兜底 = 主库的镜像：逐字段一致 + 不含旧功效承诺词 + 孕期硬提示随主库带上。
+const FALLBACK_BANNED = ['低GI', '稳定血糖', '补钙佳品', '健脑益智', '预防贫血', '利尿消肿', '补血养颜',
+  '低糖饱腹', '经典安全早餐', '滋补气血', '润肺养颜'];
+
+function auditFallback(fb, mainList) {
+  const errs = [];
+  if (!Array.isArray(fb)) return ['defaultRecipes 解析失败（不是数组）'];
+  if (fb.length !== 38) errs.push('兜底菜数 ' + fb.length + ' ≠ 38');
+  const idSeen = new Set();
+  const nameSeen = new Set();
+  const mainByName = new Map((mainList || []).map((r) => [r && r.name, r]));
+  for (const r of fb) {
+    if (!r || typeof r !== 'object') { errs.push('兜底条目不是对象'); continue; }
+    const tag = r.id || '?';
+    if (typeof r.id !== 'string' || !/^def_\d{2}$/.test(r.id)) errs.push(tag + ' id 不是 def_NN');
+    else if (idSeen.has(r.id)) errs.push('兜底 id 重复: ' + r.id);
+    else idSeen.add(r.id);
+    if (typeof r.name !== 'string' || !r.name.trim()) errs.push(tag + ' name 为空');
+    else if (nameSeen.has(r.name)) errs.push('兜底菜名重复: ' + r.name);
+    else nameSeen.add(r.name);
+    if (!CATS.includes(r.category)) errs.push(tag + ' category 非法: ' + r.category);
+    if (!Array.isArray(r.suitable_weeks) || r.suitable_weeks.length !== 2 || !r.suitable_weeks.every(Number.isInteger) ||
+        r.suitable_weeks[0] < 0 || r.suitable_weeks[1] > 42 || r.suitable_weeks[0] > r.suitable_weeks[1]) {
+      errs.push(tag + ' suitable_weeks 非法: ' + JSON.stringify(r.suitable_weeks));
+    }
+    if (!Array.isArray(r.suitable_stage) || !r.suitable_stage.length || !r.suitable_stage.every((s) => STAGES.includes(s))) {
+      errs.push(tag + ' suitable_stage 非法: ' + JSON.stringify(r.suitable_stage));
+    }
+    if (!Array.isArray(r.meals) || !r.meals.length || !r.meals.every((m) => MEALS.includes(m))) {
+      errs.push(tag + ' meals 非法: ' + JSON.stringify(r.meals));
+    }
+    if (!Array.isArray(r.ingredients) || !r.ingredients.length) errs.push(tag + ' ingredients 为空');
+    if (typeof r.description !== 'string' || !r.description.trim()) errs.push(tag + ' description 为空');
+    if (typeof r.nutrition !== 'string' || !r.nutrition.trim()) errs.push(tag + ' nutrition 为空');
+    const text = [r.description, r.nutrition, r.special_notes || ''].join(' ');
+    for (const c of FALLBACK_BANNED) {
+      if (text.includes(c)) errs.push(tag + ' ' + (r.name || '') + ' 文案含旧兜底功效承诺词「' + c + '」');
+    }
+    const m = mainByName.get(r.name);
+    if (!m) { errs.push(tag + ' ' + r.name + ' 在主库 recipes.json 里没有同名菜（无法核对口径）'); continue; }
+    for (const f of ['category', 'suitable_weeks', 'suitable_stage', 'ingredients', 'description', 'nutrition', 'meals', 'special_notes']) {
+      if (JSON.stringify(r[f]) !== JSON.stringify(m[f])) {
+        errs.push(tag + ' ' + r.name + ' 的 ' + f + ' 与主库不一致：兜底=' + JSON.stringify(r[f]) + ' 主库=' + JSON.stringify(m[f]));
+      }
+    }
+  }
+  return errs;
+}
+
 // ===== S. 真实数据文件结构 ====
 console.log('=== S. 真实数据文件结构 ===');
 ok('data/recipes.json 存在', fs.existsSync(RECIPES), RECIPES);
@@ -406,6 +472,45 @@ ok('diet.js loadRecipes 仍有 avoid 食材过滤（.some(i => avoid.has(i))）'
 ok('DietView.vue 仍用 getAllRecipes 全量取菜并按 suitable_stage 过滤、阶段口径同 weekToStage',
   /getAllRecipes/.test(viewSrc) && /suitable_stage/.test(viewSrc) && /if\(w<=13\)return 'early'/.test(viewSrc) && /if\(w<=42\)return 'late'/.test(viewSrc));
 ok('build.ps1 静态数据清单仍含 recipes.json', buildSrc.includes('recipes.json'));
+
+// ===== G. 内置兜底菜谱（routes/diet.js 的 defaultRecipes：recipes.json 缺失时 topUp 顶上）与主库同口径（P3-71）=====
+console.log('=== G. 内置兜底菜谱（defaultRecipes）与主库同口径 ===');
+let fallbackList = null;
+(function () {
+  const fm = dietSrc.match(/const defaultRecipes = (\[[\s\S]*?\r?\n\s*\]);/);
+  try { fallbackList = fm ? new Function('return ' + fm[1])() : null; } catch (e) { fallbackList = null; }
+  ok('diet.js 的 defaultRecipes 数组可解析且是 38 道（def_01..def_38，id 唯一）',
+    Array.isArray(fallbackList) && fallbackList.length === 38 && fallbackList[0] && fallbackList[0].id === 'def_01' &&
+    fallbackList[37] && fallbackList[37].id === 'def_38' && new Set(fallbackList.map((r) => r.id)).size === 38,
+    Array.isArray(fallbackList) ? ('length=' + fallbackList.length + ' first=' + (fallbackList[0] && fallbackList[0].id) + ' last=' + (fallbackList[37] && fallbackList[37].id)) : '解析失败');
+  if (!Array.isArray(fallbackList)) return;
+  const fbErrs = real.data ? auditFallback(fallbackList, real.data) : ['无数据'];
+  ok('G 兜底菜与主库同口径（分类 / 周窗 / 阶段 / 配料 / 文案 / 餐别 / 注意事项 逐字段一致；无旧功效承诺词；38 道在主库都有同名菜）',
+    fbErrs.length === 0, fbErrs.slice(0, 6).join(' | '));
+  const mainNames = new Set((real.data || []).map((r) => r.name));
+  ok('哨兵：38 道兜底菜名全部与主库 recipes.json 重名（正常 topUp=0，只在数据文件缺失时兜底）',
+    fallbackList.every((r) => r && mainNames.has(r.name)));
+  const fbByName = new Map(fallbackList.map((r) => [r.name, r]));
+  const fbText = (name) => { const r = fbByName.get(name); return r ? [r.description, r.nutrition, r.special_notes || ''].join(' ') : ''; };
+  ok('兜底锚点：干煸四季豆提示炒熟 / 清炒菠菜提示焯水 / 豆浆蒸饺提示豆浆煮沸 / 白切鸡提示熟透 / 虾仁蒸蛋提示凝固',
+    /熟/.test(fbText('干煸四季豆')) && /焯水/.test(fbText('清炒菠菜')) && /煮沸/.test(fbText('豆浆蒸饺')) &&
+    /熟透|全熟/.test(fbText('白切鸡')) && /凝固/.test(fbText('虾仁蒸蛋')),
+    ['干煸四季豆', '清炒菠菜', '豆浆蒸饺', '白切鸡', '虾仁蒸蛋'].map((n) => n + '=' + fbText(n)).join(' | '));
+  ok('兜底哨兵：玉米排骨汤 · 清炖鸽子汤 分类均为「汤品」（修前为主食 / 荤菜）；38 道分类分布 主食5·早餐4·荤菜5·素菜6·汤品8·饮品6·甜品4',
+    !!fbByName.get('玉米排骨汤') && fbByName.get('玉米排骨汤').category === '汤品' &&
+    !!fbByName.get('清炖鸽子汤') && fbByName.get('清炖鸽子汤').category === '汤品' &&
+    ['主食', '早餐', '荤菜', '素菜', '汤品', '饮品', '甜品'].map((c) => fallbackList.filter((r) => r.category === c).length).join(',') === '5,4,5,6,8,6,4',
+    ['主食', '早餐', '荤菜', '素菜', '汤品', '饮品', '甜品'].map((c) => c + '=' + fallbackList.filter((r) => r.category === c).length).join(' '));
+  // 行为级：兜底池喂 services/diet-filter.js 的匹配函数（修前真 server 实测：week=0→32 / 13→36 / 40→38 / 43→30）
+  let mod = null;
+  try { mod = require(FILTER); } catch (e) { mod = null; }
+  if (mod) {
+    const cnt = (w) => fallbackList.filter((r) => mod.matchesWeekStage(r, w)).length;
+    ok('G 行为（require services/diet-filter.js）：兜底池按周命中 week=0→27 / 4→31 / 13→32 / 40→38 / 41→35 / 43→31（修前实测 week=0→32 / 13→36 / 40→38 / 43→30）',
+      cnt(0) === 27 && cnt(4) === 31 && cnt(13) === 32 && cnt(40) === 38 && cnt(41) === 35 && cnt(43) === 31,
+      'w0=' + cnt(0) + ' w4=' + cnt(4) + ' w13=' + cnt(13) + ' w40=' + cnt(40) + ' w41=' + cnt(41) + ' w43=' + cnt(43));
+  }
+})();
 
 // ===== N. 产后（nursing）阶段可达 —— 行为级：require services/diet-filter.js 真跑 =====
 console.log('=== N. 产后阶段可达（行为级：require services/diet-filter.js）===');
@@ -627,6 +732,33 @@ console.log('=== R. 反例（每种坏数据都必须判红）===');
   // 34. 对照（不误报）：混合菜 鸡汤（文案「适合孕中晚期和产后恢复」）保留 mid+late+nursing 时 P 审计不报
   { const d = clone();
     ok('对照·混合菜 recipe_011 鸡汤（孕中晚期 + 产后）保留 mid+late+nursing 时 P 审计 0 问题', auditPostpartumPlacement([byId(d, 'recipe_011')]).length === 0, '误报'); }
+
+  // ===== P3-71 内置兜底 defaultRecipes（routes/diet.js）=====
+  const cloneFb = () => JSON.parse(JSON.stringify(fallbackList));
+  const fbByNameOf = (d, name) => d.find((r) => r.name === name);
+  // 35. 兜底 玉米排骨汤 category 写回「主食」（修前口径）
+  { const d = cloneFb(); fbByNameOf(d, '玉米排骨汤').category = '主食';
+    ok('反例·兜底 玉米排骨汤 分类写回「主食」应判红', auditFallback(d, real.data).length > 0, '审计漏报'); }
+  // 36. 兜底 清炒菠菜 文案写回「补铁明星食材」（丢焯水提示）
+  { const d = cloneFb(); fbByNameOf(d, '清炒菠菜').description = '补铁明星食材';
+    ok('反例·兜底 清炒菠菜 文案写回「补铁明星食材」（丢焯水）应判红', auditFallback(d, real.data).length > 0, '审计漏报'); }
+  // 37. 兜底 干煸四季豆 文案写回「口感独特，下饭」（丢炒熟提示）
+  { const d = cloneFb(); fbByNameOf(d, '干煸四季豆').description = '口感独特，下饭'; fbByNameOf(d, '干煸四季豆').special_notes = '';
+    ok('反例·兜底 干煸四季豆 文案写回「口感独特，下饭」（丢炒熟）应判红', auditFallback(d, real.data).length > 0, '审计漏报'); }
+  // 38. 兜底 杂粮饭 文案写回「低GI，稳定血糖」
+  { const d = cloneFb(); fbByNameOf(d, '杂粮饭').description = '低GI，稳定血糖';
+    ok('反例·兜底 杂粮饭 文案写回「低GI，稳定血糖」应判红', auditFallback(d, real.data).length > 0, '审计漏报'); }
+  // 39. 兜底 清蒸鲈鱼 suitable_stage 写回全五阶段（修前口径）
+  { const d = cloneFb(); fbByNameOf(d, '清蒸鲈鱼').suitable_stage = ['preparing', 'early', 'mid', 'late', 'nursing'];
+    ok('反例·兜底 清蒸鲈鱼 suitable_stage 写回全五阶段应判红', auditFallback(d, real.data).length > 0, '审计漏报'); }
+  // 40. 兜底 玉米排骨汤 meals 写回 ['早餐','午餐','晚餐']（修前主食分类 deriveMeals 的推导结果）
+  { const d = cloneFb(); fbByNameOf(d, '玉米排骨汤').meals = ['早餐', '午餐', '晚餐'];
+    ok('反例·兜底 玉米排骨汤 meals 写回三餐（修前主食推导的餐别）应判红', auditFallback(d, real.data).length > 0, '审计漏报'); }
+  // 41. 兜底删掉一道（37 道）
+  { const d = cloneFb(); d.pop();
+    ok('反例·兜底删掉一道（37 道）应判红', auditFallback(d, real.data).length > 0, '审计漏报'); }
+  // 42. 对照：干净兜底克隆 auditFallback 0 问题（不是恒红）
+  { ok('对照·干净兜底克隆 auditFallback 0 问题（不是恒红）', auditFallback(cloneFb(), real.data).length === 0, '误报'); }
 })();
 
 console.log('\n==== 结果：' + PASS + ' 通过 / ' + FAIL + ' 失败 ====');
