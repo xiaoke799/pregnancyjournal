@@ -77,6 +77,9 @@
             <li v-for="(tip, i) in eatingTips(currentSafetyLevel)" :key="i">{{ tip }}</li>
           </ul>
         </div>
+
+        <!-- 免责声明 -->
+        <p class="detail-disclaimer">以上为一般饮食参考，不能替代产科医生或营养师的个体化建议；有妊娠合并症（如妊娠期糖尿病、高血压）、过敏史或正在服药时，请先咨询医生。</p>
       </div>
     </transition>
   </div>
@@ -102,12 +105,13 @@ const props = defineProps<{
 
 const expanded = ref(false)
 
-/** 阶段列表 */
+/** 阶段列表（与饮食页 currentStage 的孕周切分、产科分期口径一致：
+ *  孕早期 0~13+6 周、孕中期 14~27+6 周、孕晚期 28 周起（含 40 周以后）。） */
 const stageList = [
   { key: 'preparing', label: '备孕期', shortLabel: '备' },
-  { key: 'early', label: '孕早期(0-12周)', shortLabel: '早' },
-  { key: 'mid', label: '孕中期(13-27周)', shortLabel: '中' },
-  { key: 'late', label: '孕晚期(28-40周)', shortLabel: '晚' },
+  { key: 'early', label: '孕早期(0-13+6周)', shortLabel: '早' },
+  { key: 'mid', label: '孕中期(14-27+6周)', shortLabel: '中' },
+  { key: 'late', label: '孕晚期(28周起)', shortLabel: '晚' },
   { key: 'nursing', label: '哺乳期', shortLabel: '哺' },
 ]
 
@@ -117,8 +121,9 @@ const otherStages = computed(() => stageList.filter(s => s.key !== props.current
 /** 当前安全等级 */
 const currentSafetyLevel = computed(() => getSafety(props.currentStage))
 
+/** 数据缺某个阶段时不能默认按「适量吃」放行，显式落到 unknown（待确认）。 */
 function getSafety(stage: string): string {
-  return props.item.safety_by_stage?.[stage] || 'caution'
+  return props.item.safety_by_stage?.[stage] || 'unknown'
 }
 
 function stageLabel(key: string): string {
@@ -130,19 +135,21 @@ function safetyText(level: string): string {
   switch (level) {
     case 'safe': return '可以吃'
     case 'caution': return '适量吃'
-    case 'unsafe': return '不建议'
     case 'limit': return '少吃'
-    default: return '谨慎'
+    case 'avoid': return '避免'
+    case 'unsafe': return '不建议'
+    default: return '待确认'
   }
 }
 
 function safetyVerdict(level: string): string {
   switch (level) {
-    case 'safe': return '✅ 可以放心食用'
-    case 'caution': return '⚠️ 可以适量食用，注意控制量'
-    case 'unsafe': return '❌ 建议避免食用'
-    case 'limit': return '🔶 偶尔少量可以，不宜多吃'
-    default: return '⚠️ 请咨询医生'
+    case 'safe': return '✅ 可以吃，注意适量与卫生'
+    case 'caution': return '⚠️ 可以适量吃，留意备注里的注意点'
+    case 'limit': return '🔶 需要限制食用量，按备注提示控制频次与分量'
+    case 'avoid': return '🚫 建议避免食用'
+    case 'unsafe': return '🚫 该阶段不建议食用'
+    default: return '❓ 暂无明确结论，请咨询医生'
   }
 }
 
@@ -150,8 +157,9 @@ function miniIcon(level: string): string {
   switch (level) {
     case 'safe': return '●'
     case 'caution': return '◐'
-    case 'unsafe': return '✕'
     case 'limit': return '◑'
+    case 'avoid': return '✕'
+    case 'unsafe': return '✕'
     default: return '?'
   }
 }
@@ -160,80 +168,66 @@ function mainIcon(level: string): string {
   switch (level) {
     case 'safe': return '✅'
     case 'caution': return '⚠️'
-    case 'unsafe': return '🚫'
     case 'limit': return '🔶'
+    case 'avoid': return '🚫'
+    case 'unsafe': return '🚫'
     default: return '❓'
   }
 }
 
-/** 根据阶段和安全等级给出具体建议 */
-function stageAdvice(stage: string, level: string): string {
-  const name = props.item.name
-  if (level === 'safe') {
-    const advices: Record<string, string> = {
-      preparing: `${name}营养丰富，备孕期间可正常食用。`,
-      early: `孕早期${name}是很好的营养来源，有助于补充叶酸和维生素。`,
-      mid: `孕中期${name}能提供优质营养，建议每周食用2-3次。`,
-      late: `孕晚期${name}有助于胎儿发育和母体健康，可放心食用。`,
-      nursing: `哺乳期${name}富含营养，对产后恢复和母乳质量都有帮助。`,
-    }
-    return advices[stage] || `${name}此阶段可以正常食用。`
+/**
+ * 按安全等级给出中性的阶段建议。
+ *
+ * 只说明「这个阶段能不能吃、要不要限量」；不按阶段编造功效（补叶酸 / 助发育 / 母乳质量）、
+ * 自造食用频率或后果（影响分娩 / 引发宫缩）——
+ * 具体到某条食材吃什么、吃多少、怎么处理，以数据里的 note（备注）为准。
+ */
+function stageAdvice(_stage: string, level: string): string {
+  switch (level) {
+    case 'safe': return '可按日常习惯适量食用，注意食材多样与卫生。'
+    case 'caution': return '可以少量吃，具体注意点见下方备注。'
+    case 'limit': return '需要限制食用量，具体限量与频次以备注为准。'
+    case 'avoid': return '此阶段建议避免食用，具体原因见备注。'
+    case 'unsafe': return '此阶段不建议食用，具体风险见备注。'
+    default: return '资料未给出该阶段的明确结论，请咨询医生。'
   }
-  if (level === 'caution') {
-    const advices: Record<string, string> = {
-      preparing: `备孕期间${name}可少量食用，不必完全避免。`,
-      early: `孕早期建议减少${name}的摄入量，或选择替代食物。`,
-      mid: `孕中期${name}可以吃，但注意不要过量，每周1-2次为宜。`,
-      late: `孕晚期${name}要控制摄入量，避免影响分娩。`,
-      nursing: `哺乳期${name}基本无碍，但要注意观察宝宝反应。`,
-    }
-    return advices[stage] || `${name}此阶段需谨慎，建议咨询医生后决定。`
-  }
-  if (level === 'unsafe') {
-    const advices: Record<string, string> = {
-      preparing: `备孕期间尽量避免${name}，选择更安全的替代品。`,
-      early: `⛔ 孕早期${name}可能影响胚胎发育，强烈建议避免！`,
-      mid: `孕中期${name}风险较高，建议用其他食物替代。`,
-      late: `孕晚期${name}可能引发宫缩或其他问题，请勿食用。`,
-      nursing: `哺乳期${name}可能通过母乳影响宝宝，建议暂停食用。`,
-    }
-    return advices[stage] || `${name}此阶段不建议食用，请遵医嘱。`
-  }
-  // limit
-  const advices: Record<string, string> = {
-    preparing: `备孕期间${name}偶尔少量即可，不要经常吃。`,
-    early: `孕早期${name}每月不超过1-2次，每次少量。`,
-    mid: `孕中期${name}每周最多1次，注意分量控制。`,
-    late: `孕晚期尽量不吃${name}，如需食用务必极少。`,
-    nursing: `哺乳期${name}应严格限制摄入量。`,
-  }
-  return advices[stage] || `${name}此阶段需要限制摄入量。`
 }
 
-/** 食用建议 */
+/** 食用建议：同样不编造限量数字，只给可执行的原则 + 引导看备注 */
 function eatingTips(level: string): string[] {
-  const name = props.item.name
   if (level === 'caution') {
     return [
-      `每次食用${name}控制在合理份量内`,
-      `如有不适（腹痛、过敏等）立即停止`,
-      `优先选择新鲜、卫生的${name}`,
-      `烹饪时充分加热，避免生食`,
-    ]
-  }
-  if (level === 'unsafe') {
-    return [
-      `当前阶段请完全避免${name}`,
-      `可以用以下替代：根据个人情况选择同类安全食材`,
-      `如果误食无需过度紧张，观察身体反应`,
-      `有疑问请及时咨询产科医生`,
+      '先看备注里这条的具体提醒（限量、处理方式、哪些人少吃）',
+      '每次少量，不因为「适量」就放开吃',
+      '优先选新鲜、卫生的食材；备注要求熟食或焯水的，按备注处理',
+      '吃完如有不适（腹痛、过敏等）停止食用，持续不适应就医',
     ]
   }
   if (level === 'limit') {
     return [
-      `${name}虽好但不可贪多`,
-      `控制频率：每两周最多一次`,
-      `搭配其他均衡饮食一起食用`,
+      '按备注提示控制频次与分量，别连续多日大量吃',
+      '搭配其他食材轮换，不替代正餐与均衡饮食',
+      '有妊娠期糖尿病、高血压等合并症时，先问过医生再吃',
+    ]
+  }
+  if (level === 'avoid') {
+    return [
+      '当前阶段请避免食用',
+      '可在同类中选择等级为「可以吃」的食材替代',
+      '已误食不必恐慌，留意身体反应；有不适及时咨询产科医生',
+    ]
+  }
+  if (level === 'unsafe') {
+    return [
+      '当前阶段请避免食用',
+      '可在同类中选择等级为「可以吃」的食材替代',
+      '如已误食且出现不适，请及时就医并告知医生',
+    ]
+  }
+  if (level === 'unknown') {
+    return [
+      '资料未给出该阶段的明确结论',
+      '请咨询产科医生或营养师后再决定是否食用',
     ]
   }
   return []
@@ -254,6 +248,8 @@ function eatingTips(level: string): string[] {
 .food-safety-card.level-caution { border-left-color: #FAAD14; }
 .food-safety-card.level-unsafe { border-left-color: #FF4D4F; }
 .food-safety-card.level-limit { border-left-color: #FF9800; }
+.food-safety-card.level-avoid { border-left-color: #CF1322; }
+.food-safety-card.level-unknown { border-left-color: #94A3B8; }
 
 /* 主行 */
 .card-main {
@@ -274,6 +270,8 @@ function eatingTips(level: string): string[] {
 .badge-caution { background: var(--bg-tint-cream, #FFFBE6); color: #FAAD14; }
 .badge-unsafe { background: var(--bg-tint-danger, #FFF2F0); color: #FF4D4F; }
 .badge-limit { background: var(--bg-tint-cream, #FFF7E6); color: #FF9800; }
+.badge-avoid { background: var(--bg-tint-danger, #FFF2F0); color: #CF1322; }
+.badge-unknown { background: var(--bg-color-2, #f8fafc); color: #64748b; }
 
 /* 右侧小标签 */
 .stage-mini-list { display: flex; gap: 3px; flex-wrap: wrap; justify-content: flex-end; }
@@ -285,6 +283,8 @@ function eatingTips(level: string): string[] {
 .mini-caution { background: var(--bg-tint-cream, #FFFBE6); color: #D48806; }
 .mini-unsafe { background: var(--bg-tint-danger, #FFF2F0); color: #FF4D4F; }
 .mini-limit { background: var(--bg-tint-cream, #FFF7E6); color: #FF9800; }
+.mini-avoid { background: var(--bg-tint-danger, #FFF2F0); color: #CF1322; }
+.mini-unknown { background: var(--bg-color-2, #f8fafc); color: #64748b; }
 
 .expand-icon { font-size: 10px; color: #94a3b8; margin-left: 4px; flex-shrink: 0; }
 
@@ -299,6 +299,8 @@ function eatingTips(level: string): string[] {
 .bg-caution { background: linear-gradient(135deg, var(--bg-tint-cream, #FFFBE6), var(--bg-tint-cream, #FFF1B8)); }
 .bg-unsafe { background: linear-gradient(135deg, var(--bg-tint-danger, #FFF2F0), #FFCCC7); }
 .bg-limit { background: linear-gradient(135deg, var(--bg-tint-cream, #FFF7E6), var(--bg-tint-cream, #FFE7BA)); }
+.bg-avoid { background: linear-gradient(135deg, var(--bg-tint-danger, #FFF2F0), #FFCCC7); }
+.bg-unknown { background: linear-gradient(135deg, var(--bg-color-2, #f8fafc), #E2E8F0); }
 
 .detail-current-header { display: flex; align-items: center; gap: 12px; }
 .detail-current-icon { font-size: 32px; flex-shrink: 0; }
@@ -327,6 +329,8 @@ function eatingTips(level: string): string[] {
 .status-caution { background: var(--bg-tint-cream, #FFFBE6); color: #D48806; }
 .status-unsafe { background: var(--bg-tint-danger, #FFF2F0); color: #FF4D4F; }
 .status-limit { background: var(--bg-tint-cream, #FFF7E6); color: #FF9800; }
+.status-avoid { background: var(--bg-tint-danger, #FFF2F0); color: #CF1322; }
+.status-unknown { background: var(--bg-color-2, #f8fafc); color: #64748b; }
 .cell-advice { font-size: 11.5px; color: var(--text-secondary, #64748b); line-height: 1.6; margin: 0; }
 
 /* 备注 */
@@ -339,6 +343,9 @@ function eatingTips(level: string): string[] {
 .tips-title { font-size: 12px; font-weight: 700; color: var(--info-ink, #0369A1); display: block; margin-bottom: 6px; }
 .tips-list { margin: 0; padding-left: 18px; }
 .tips-list li { font-size: 12px; color: var(--text-secondary, #475569); line-height: 1.8; }
+
+/* 免责声明 */
+.detail-disclaimer { font-size: 11px; color: var(--text-hint, #94a3b8); line-height: 1.6; margin: 10px 0 0; }
 
 /* 动画 */
 .slide-enter-active, .slide-leave-active { transition: max-height .25s ease, opacity .25s ease, margin-bottom .25s ease, padding-bottom .25s ease, padding-top .25s ease; overflow: hidden; }

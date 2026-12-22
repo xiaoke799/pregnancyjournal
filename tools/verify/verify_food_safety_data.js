@@ -22,6 +22,9 @@
 //   C 读取端耦合：diet.js 仍读该文件、avoid 过滤仍按 safety === 'avoid'、映射表 avoid→unsafe 分支、
 //                 /diet/food-safety 与 /search 路由、export.js 内置清单、build.ps1 静态数据清单、FoodSafetyCard 处理 unsafe
 //   R 反例：坏条目 / 坏元数据 / 重名 / 缺阶段 / 非法等级 / 锚点被改 / 计数漂移 / 顶层 safe 写 unsafe —— 每条都必须判红
+//   D 卡片文案口径（P3-99）：FoodSafetyCard.vue 的 stageAdvice / eatingTips / safetyVerdict 不得按阶段编造功效、
+//             自造食用频率或后果；avoid 等级必须独立处理（不得落进 limit 分支）、缺阶段键回退 unknown（不得默认 caution）；
+//             阶段标签与产科分期 / 饮食页 currentStage 一致；展开区带免责声明；并配反例
 const path = require('path');
 const fs = require('fs');
 
@@ -480,6 +483,96 @@ console.log('=== R. 反例（每种坏数据都必须判红）===');
   // 25. 雪梨 early 改回 safe（与「梨」early caution 打架：别名撞正名两套分级）
   { const d = clone(); item(d, '雪梨').safety_by_stage.early = 'safe';
     ok('反例·雪梨 early 改回 safe（别名撞正名分级不一致）应判红', auditConsistency(d).length > 0 && auditFacts(d).length > 0, '审计漏报'); }
+})();
+
+// ===== D. FoodSafetyCard 文案口径（P3-99）=====
+console.log('=== D. FoodSafetyCard 文案口径 ===');
+
+// 修前「按阶段编造的功效 / 频率 / 后果」与等级错位文案：一律禁止回流
+const CARD_FORBIDDEN = [
+  '是很好的营养来源，有助于补充叶酸和维生素',
+  '能提供优质营养，建议每周食用2-3次',
+  '有助于胎儿发育和母体健康，可放心食用',
+  '富含营养，对产后恢复和母乳质量都有帮助',
+  '营养丰富，备孕期间可正常食用',
+  '每周1-2次为宜',
+  '避免影响分娩',
+  '基本无碍，但要注意观察宝宝反应',
+  '可能影响胚胎发育，强烈建议避免',
+  '可能引发宫缩或其他问题',
+  '可能通过母乳影响宝宝',
+  '每月不超过1-2次',
+  '每周最多1次',
+  '每两周最多一次',
+  '可以用以下替代：',
+  '烹饪时充分加热，避免生食',
+  '可以放心食用',
+  '偶尔少量即可',
+];
+
+// 中性口径与数据驱动锚点：缺一即判红
+const CARD_REQUIRED = [
+  "case 'avoid':",
+  "case 'unsafe':",
+  "|| 'unknown'",
+  '可按日常习惯适量食用，注意食材多样与卫生。',
+  '可以少量吃，具体注意点见下方备注。',
+  '需要限制食用量，具体限量与频次以备注为准。',
+  '此阶段建议避免食用，具体原因见备注。',
+  '此阶段不建议食用，具体风险见备注。',
+  '资料未给出该阶段的明确结论，请咨询医生。',
+  '先看备注里这条的具体提醒',
+  '不能替代产科医生或营养师的个体化建议',
+  '孕早期(0-13+6周)',
+  '孕中期(14-27+6周)',
+  '孕晚期(28周起)',
+  '.level-avoid',
+  '.badge-avoid',
+  '.bg-avoid',
+  '.status-avoid',
+];
+
+function auditFoodCard(src) {
+  const problems = [];
+  if (!src) return ['FoodSafetyCard.vue 缺失或为空'];
+  for (const s of CARD_FORBIDDEN) if (src.includes(s)) problems.push('修前文案仍在：' + s);
+  for (const s of CARD_REQUIRED) if (!src.includes(s)) problems.push('缺少中性锚点：' + s);
+  if ((src.match(/case 'avoid'/g) || []).length < 5) problems.push("case 'avoid' 分支不足 5 处（safetyText/verdict/miniIcon/mainIcon/stageAdvice）");
+  if ((src.match(/case 'unsafe'/g) || []).length < 4) problems.push("case 'unsafe' 分支不足 4 处");
+  // 自造频率 / 功效正则兜底（防止换个说法把限量数字写回来）
+  const fab = [
+    [/每周\s*(?:最多\s*)?[0-9]+\s*[-~～至]\s*[0-9]+\s*次/, '每周 N 次式自造频率'],
+    [/每月不超过\s*[0-9]/, '每月不超过 N 次式自造频率'],
+    [/每两周最多一次/, '每两周最多一次式自造频率'],
+    [/对产后恢复和母乳质量/, '母乳质量功效承诺'],
+  ];
+  for (const [re, label] of fab) if (re.test(src)) problems.push('自造文案回流：' + label);
+  if (!/case 'avoid': return '🚫 建议避免食用'/.test(src)) problems.push('avoid 未给出「建议避免食用」结论');
+  return problems;
+}
+
+const cardProblems = auditFoodCard(cardSrc);
+ok('D1 FoodSafetyCard 文案审计 0 问题（无修前功效/频率/后果文案，avoid/unknown 分支齐全）', cardProblems.length === 0, cardProblems.slice(0, 6).join(' | '));
+ok('D2 数据里确有 avoid 阶段值（蕨菜/黄花菜/金针菜），卡片必须处理 avoid', real.data.categories.some((c) => (c.items || []).some((it) => Object.values(it.safety_by_stage || {}).includes('avoid'))));
+ok("D3 卡片 getSafety 缺阶段键时返回 'unknown'（不再默认 caution 放行）", /safety_by_stage\?\.\[stage\]\s*\|\|\s*'unknown'/.test(cardSrc));
+ok('D4 safe 结论不再写「可以放心食用」', !cardSrc.includes('可以放心食用') && cardSrc.includes('可以吃，注意适量与卫生'));
+ok('D5 阶段标签与饮食页 currentStage / 产科分期一致：0-13+6 / 14-27+6 / 28周起', /孕早期\(0-13\+6周\)/.test(cardSrc) && /孕中期\(14-27\+6周\)/.test(cardSrc) && /孕晚期\(28周起\)/.test(cardSrc) && !/0-12周|13-27周|28-40周/.test(cardSrc));
+ok('D6 展开区有免责声明（一般参考，不替代个体化医嘱）', /detail-disclaimer/.test(cardSrc) && cardSrc.includes('不能替代产科医生或营养师的个体化建议'));
+ok('D7 avoid 等级有完整样式（level-/badge-/mini-/bg-/status- 五组）', ['.level-avoid', '.badge-avoid', '.mini-avoid', '.bg-avoid', '.status-avoid'].every((s) => cardSrc.includes(s)));
+ok('D8 unknown 等级有兜底样式（level-/badge-/mini-/bg-/status- 五组）', ['.level-unknown', '.badge-unknown', '.mini-unknown', '.bg-unknown', '.status-unknown'].every((s) => cardSrc.includes(s)));
+
+// 反例：把修前文案写回副本 / 删掉 avoid 分支，审计必须判红
+(function () {
+  const pre = cardSrc.replace('可按日常习惯适量食用，注意食材多样与卫生。', '孕早期${name}是很好的营养来源，有助于补充叶酸和维生素。');
+  ok('反例·把「有助于补充叶酸和维生素」写回应判红', auditFoodCard(pre).length > 0);
+  const noAvoid = cardSrc.replace(/case 'avoid':/g, "case 'avoid_x':");
+  ok('反例·删掉 avoid 分支应判红（≥2 条）', auditFoodCard(noAvoid).length >= 2, '命中 ' + auditFoodCard(noAvoid).length + ' 条');
+  const freq = cardSrc.replace('可按日常习惯适量食用，注意食材多样与卫生。', '孕中期能提供优质营养，建议每周食用2-3次。');
+  ok('反例·自造「每周食用2-3次」应判红', auditFoodCard(freq).length > 0);
+  const caut = cardSrc.replace('先看备注里这条的具体提醒', '烹饪时充分加热，避免生食');
+  ok('反例·caution 食用建议写回「烹饪时充分加热，避免生食」应判红', auditFoodCard(caut).length > 0);
+  const unknown = cardSrc.replace("|| 'unknown'", "|| 'caution'");
+  ok('反例·缺阶段键回退改回 caution 应判红', auditFoodCard(unknown).length > 0);
 })();
 
 console.log('\n==== 结果：' + PASS + ' 通过 / ' + FAIL + ' 失败 ====');
