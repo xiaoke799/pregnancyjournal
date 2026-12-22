@@ -427,6 +427,28 @@ function why(r) {
       child2.kill('SIGKILL');
     }
 
+    // —— config.SHARE_DIR 与 /app-config/paths、check-path 共用同一份清单解析（P3-77）——
+    // 旧实现 config.js 自己写死 split(':')：JSON 清单形态下 SHARE_DIR 是整串 JSON（不存在的怪目录），
+    // Windows 盘符 C:\… 又从冒号处切碎 → export.js 的备份落点 / _backupAllowedRoots 允许根跟着偏。
+    console.log('\n########## 2d. config.SHARE_DIR 解析（与 /app-config/paths 同一解析器）##########');
+    const { execFileSync } = require('child_process');
+    const cfgOf = (val) => {
+      const code = "const c=require('./config.js');process.stdout.write(JSON.stringify({dir:c.SHARE_DIR,entries:c.sharePathEntries?c.sharePathEntries(process.env.TRIM_DATA_SHARE_PATHS):null}))";
+      const out = execFileSync(process.execPath, ['-e', code], { cwd: NODE_DIR, env: { ...process.env, TRIM_DATA_SHARE_PATHS: val }, encoding: 'utf8' });
+      return JSON.parse(out);
+    };
+    const jsonCfg = cfgOf(JSON.stringify([{ path: AUTH_DIR, label: '授权目录' }, { path: shareDir2 }]));
+    check('JSON 清单：SHARE_DIR 取第一条 path（不是整串 JSON），entries 与 /app-config/paths 同形',
+      jsonCfg.dir === AUTH_DIR && !!jsonCfg.entries && jsonCfg.entries.length === 2 && jsonCfg.entries[1].path === shareDir2
+        && jsonCfg.entries[1].label === path.basename(shareDir2),
+      JSON.stringify(jsonCfg).slice(0, 200));
+    const delimCfg = cfgOf(AUTH_DIR + path.delimiter + shareDir2);
+    check('分隔符清单：SHARE_DIR 取第一条；含盘符冒号的路径不被切碎（path.delimiter）',
+      delimCfg.dir === AUTH_DIR && !!delimCfg.entries && delimCfg.entries.length === 2
+        && delimCfg.entries[0].path === AUTH_DIR && delimCfg.entries[1].path === shareDir2,
+      JSON.stringify(delimCfg).slice(0, 200));
+    const emptyCfg = cfgOf('');
+    check('未注入清单：SHARE_DIR 为空串（不造怪目录）', emptyCfg.dir === '' && !!emptyCfg.entries && emptyCfg.entries.length === 0, JSON.stringify(emptyCfg));
     console.log('\n########## 3. /export/download-dir（导出产物下载）##########');
     for (const d of [outsideDir, '/etc', T]) {
       const r = await req('GET', '/api/v1/export/download-dir?dir=' + encodeURIComponent(d));

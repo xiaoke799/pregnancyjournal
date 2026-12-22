@@ -48,12 +48,50 @@ const STORAGE_DIR = process.env.STORAGE_DIR || path.join(process.cwd(), 'data');
 // 用 __dirname 解析，避免依赖 cwd（服务可能被以任意工作目录拉起）。
 const ASSETS_DIR = process.env.ASSETS_DIR || path.join(__dirname, 'data');
 
+// TRIM_DATA_SHARE_PATHS 的两种形态，/app-config/paths、/app-config/check-path 与下面的 SHARE_DIR
+// 共用这一份解析（单一真源）：
+//   · 分隔符清单（真机 fnOS 官方注入的是纯路径串，按 path.delimiter 分隔）
+//   · JSON 数组：[{ path, label }] 或 ["/路径", …]（旧版 / 自测脚本注入）
+// 分隔符必须用 path.delimiter：写死 ':' 会把 Windows 盘符 C:\… 从冒号处切碎（P3-60 同款）。
+// JSON 形态下写死 split(':') 会把整串 JSON 当成一个路径：SHARE_DIR 成了不存在的怪目录，
+// export.js 的备份落点与 _backupAllowedRoots 允许根跟着偏（P3-77）。
+// 返回 [{ path, label }]；path 保留原始写法供展示，做越界判断前调用方再 path.resolve。
+function sharePathEntries(raw) {
+  const s = String(raw == null ? '' : raw).trim();
+  const out = [];
+  const push = (p, label) => {
+    if (typeof p !== 'string') return;
+    const t = p.trim();
+    if (!t) return;
+    const lb = typeof label === 'string' ? label.trim() : '';
+    out.push({ path: t, label: lb || path.basename(t) || t });
+  };
+  if (!s) return out;
+  let parsed;
+  let isJson = false;
+  try { parsed = JSON.parse(s); isJson = true; } catch (e) { /* 不是 JSON：按分隔符清单解析 */ }
+  if (Array.isArray(parsed)) {
+    for (const p of parsed) {
+      if (typeof p === 'string') push(p);
+      else if (p && typeof p === 'object') push(p.path, p.label);
+    }
+    return out;
+  }
+  if (isJson) {
+    // 单条 {"path":…,"label":…} 也接受；JSON 字符串/数字/null 不算清单，别按分隔符乱切
+    if (parsed && typeof parsed === 'object') push(parsed.path, parsed.label);
+    return out;
+  }
+  for (const p of s.split(path.delimiter)) push(p);
+  return out;
+}
+
 // 应用共享目录（data-share，用户可在文件管理器中看到并手动取走备份/导出）
-const SHARE_DIR = (process.env.TRIM_DATA_SHARE_PATHS || '')
-  .split(':').map(s => s.trim()).filter(Boolean)[0] || '';
+const SHARE_DIR = (sharePathEntries(process.env.TRIM_DATA_SHARE_PATHS)[0] || {}).path || '';
 
 const config = {
   SHARE_DIR,
+  sharePathEntries,
   STORAGE_DIR,
   // 内置只读知识库目录（菜谱/食材安全/待产清单/产检计划…）——只读，勿写入
   ASSETS_DIR,

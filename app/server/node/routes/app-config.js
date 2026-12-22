@@ -37,40 +37,9 @@ router.get('/app-config/setup_status', async (req, res) => {
   }
 });
 
-// TRIM_DATA_SHARE_PATHS 的两种形态，/app-config/paths 与 /app-config/check-path 共用这一份解析：
-//   · 分隔符清单（真机 fnOS 官方注入的是纯路径串，不是 JSON）
-//   · JSON 数组：[{ path, label }] 或 ["/路径", …]（旧版 / 自测脚本注入）
-// 分隔符必须用 path.delimiter：写死 ':' 会把 Windows 盘符 C:\… 从冒号处切碎（P3-60 同款）。
-// 返回 [{ path, label }]；path 保留原始写法供展示，做越界判断前调用方再 path.resolve。
-function _sharePathEntries(raw) {
-  const s = String(raw == null ? '' : raw).trim();
-  const out = [];
-  const push = (p, label) => {
-    if (typeof p !== 'string') return;
-    const t = p.trim();
-    if (!t) return;
-    const lb = typeof label === 'string' ? label.trim() : '';
-    out.push({ path: t, label: lb || path.basename(t) || t });
-  };
-  if (!s) return out;
-  let parsed;
-  let isJson = false;
-  try { parsed = JSON.parse(s); isJson = true; } catch (e) { /* 不是 JSON：按分隔符清单解析 */ }
-  if (Array.isArray(parsed)) {
-    for (const p of parsed) {
-      if (typeof p === 'string') push(p);
-      else if (p && typeof p === 'object') push(p.path, p.label);
-    }
-    return out;
-  }
-  if (isJson) {
-    // 单条 {"path":…,"label":…} 也接受；JSON 字符串/数字/null 不算清单，别按分隔符乱切
-    if (parsed && typeof parsed === 'object') push(parsed.path, parsed.label);
-    return out;
-  }
-  for (const p of s.split(path.delimiter)) push(p);
-  return out;
-}
+// TRIM_DATA_SHARE_PATHS 的两种形态解析（JSON 数组 / path.delimiter 分隔清单）统一在 config.js 的
+// sharePathEntries（单一真源）：/app-config/paths、/app-config/check-path 与 config.SHARE_DIR 共用。
+const _sharePathEntries = config.sharePathEntries;
 
 // is_writable 的判据是「存在 + 是目录 + 有写权限」。原来这里直接写 fs.existsSync：
 // 指向普通文件（或只读目录）的条目也报 is_writable: true，名不副实。
