@@ -10,14 +10,14 @@
             { "name": "身份证", "mandatory": true },
             { "name": "医保卡", "mandatory": true },
             { "name": "产检病历", "mandatory": true },
-            { "name": "准生证", "mandatory": true }
+            { "name": "准生证", "description": "多地已改为「生育登记」，可在当地政务服务平台网上办理；是否需纸质证明以医院要求为准" }
           ]
         },
         {
           "category": "能量补给",
           "items": [
             { "name": "巧克力", "mandatory": true, "description": "产程中快速补充能量" },
-            { "name": "红牛/功能饮料", "mandatory": true },
+            { "name": "红牛/功能饮料", "description": "产程中可按意愿进食饮水；功能饮料含咖啡因，并非必需，可改备运动饮料或温水（妊娠期糖尿病请遵医嘱）" },
             { "name": "吸管杯", "mandatory": true, "description": "躺着也能喝水" }
           ]
         },

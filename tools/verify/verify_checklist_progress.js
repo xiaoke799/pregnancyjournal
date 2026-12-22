@@ -5,7 +5,7 @@
  * **零引用**（2026-12-09 用 `Select-String` 在 tools/verify/*.js 里查过），
  * 而这两条正是第 9 个页面（待产清单）的**全部交互**：
  *   · 初始化三套默认清单（住院 / 产房 / 坐月子）
- *   · 逐项勾选、勾选后进度条与「必带 64 项」分母同步
+ *   · 逐项勾选、勾选后进度条与「必带 55 项」分母同步
  *   · 自己加一条「自定义」条目、勾上、再删掉
  *   · 删掉整套清单时条目要跟着走（不能留孤儿条目污染进度分母）
  *
@@ -15,7 +15,9 @@
  * ⚠️ 三条口径必须钉死：
  *   ① `ensure-defaults` **幂等**：重复调用不得重复插条目（否则分母越点越大、进度永远上不去）
  *   ② 勾选**幂等**：同一项连点两次 true，checked 只能是 1
- *   ③ 百分比是**四舍五入**，不是截断：1/64 ⇒ 2%（截断会得 1%），1/89 ⇒ 1%
+ *   ③ 百分比是**四舍五入**，不是截断：1/55 ⇒ 2%（截断会得 1%），1/89 ⇒ 1%
+ *   ④ 默认清单必带口径与官方指南一致（G 段）：准生证→生育登记、奶粉/奶瓶/吸奶器非必带、
+ *      红牛/功能饮料非必带、手套与收腹带写明提示（必带 64 → 55）
  *
  * 用法：node verify_checklist_progress.js
  */
@@ -129,7 +131,7 @@ const num = (v) => (v === null || v === undefined || v === '' ? null : Number(v)
   const totalItems = lists.reduce((s, l) => s + (l.items || []).length, 0);
   const totalMand = lists.reduce((s, l) => s + (l.items || []).filter((i) => num(i.is_mandatory) === 1).length, 0);
   check('条目总数 89', totalItems === 89, `实际 ${totalItems}`);
-  check('必带项 64', totalMand === 64, `实际 ${totalMand}`);
+  check('必带项 55', totalMand === 55, `实际 ${totalMand}`);
 
   const orderOk = lists.every((l) => {
     const so = (l.items || []).map((i) => num(i.sort_order));
@@ -150,7 +152,7 @@ const num = (v) => (v === null || v === undefined || v === '' ? null : Number(v)
   let prog = await progress();
   check('初始进度 0/89', num(prog.checked) === 0 && num(prog.total) === 89,
     JSON.stringify({ total: prog.total, checked: prog.checked }));
-  check('初始必带进度 0/64', num(prog.mandatory_checked) === 0 && num(prog.mandatory_total) === 64,
+  check('初始必带进度 0/55', num(prog.mandatory_checked) === 0 && num(prog.mandatory_total) === 55,
     JSON.stringify({ m_total: prog.mandatory_total, m_checked: prog.mandatory_checked }));
 
   // ========================================================================
@@ -167,7 +169,7 @@ const num = (v) => (v === null || v === undefined || v === '' ? null : Number(v)
   prog = await progress();
   check('进度 checked=1', num(prog.checked) === 1, String(prog.checked));
   check('百分比 1/89 → 1%', num(prog.percentage) === 1, String(prog.percentage));
-  check('必带 checked=1 且百分比 1/64 → 2%（四舍五入，不是截断）',
+  check('必带 checked=1 且百分比 1/55 → 2%（四舍五入，不是截断）',
     num(prog.mandatory_checked) === 1 && num(prog.mandatory_percentage) === 2,
     JSON.stringify({ checked: prog.mandatory_checked, pct: prog.mandatory_percentage }));
 
@@ -293,6 +295,95 @@ const num = (v) => (v === null || v === undefined || v === '' ? null : Number(v)
       JSON.stringify(scratch));
     fake(true);
     check('断言器对正确条件记通过', scratch.pass === 1, JSON.stringify(scratch));
+  }
+
+  // ========================================================================
+  console.log('\n########## G. 默认清单业务口径（默认模板静态审计 + 反例自检）##########');
+  // ========================================================================
+  // 口径出处（2026-12-22 校对，只做记录不是诊断）：
+  //   ① 国卫办人口发〔2021〕21号《关于完善生育登记制度的指导意见》：夫妻生育子女实行生育登记，
+  //      可网上办、掌上办、一次办 → 「准生证」已不是人人必带，提示改办「生育登记」。
+  //   ② 国家卫健委《促进成功母乳喂养十项措施》第 6 / 9 条（除母乳外禁止给新生儿喂任何食物或饮料，
+  //      除非有医学指征；不要给母乳喂养的婴儿吸橡皮奶头）；《母乳喂养促进行动计划（2021-2025年）》：
+  //      出生后前 6 个月倡导纯母乳喂养，婴幼儿配方奶仅是无法纯母乳喂养时的替代选择 → 「奶粉」「奶瓶」非必带。
+  //   ③ 四川省卫健委科普：吸奶器只有发生母婴分离等客观困难时才建议使用 → 「吸奶器」非必带。
+  //   ④ 《正常分娩指南》（2020）2-18 / 2-19：全麻低风险的孕妇产程中可按意愿进食饮水，
+  //      饮品按孕妇需求选择 → 「红牛/功能饮料」非必带（描述提示含咖啡因）。
+  //   ⑤ 上海市卫健委《束腹带是产后必备品吗?》：顺产不必需，不能瘦身 / 促恶露 / 防脱垂，长期紧绷有害
+  //      → 「收腹带」不标必带，描述写清「不推荐常规使用、剖宫产遵医嘱短期用」。
+  //   ⑥ 人民网健康 / 漯河市中心医院科普：不建议长期给新生儿戴手套（限制触觉发育、线头缠绕风险）
+  //      → 「手套」不标必带，描述写清提示。
+  {
+    const loadTpl = (f) => JSON.parse(fs.readFileSync(path.join(NODE_DIR, 'data', f), 'utf-8'));
+    const flat = (doc) => {
+      const out = [];
+      for (const g of (doc.groups || [])) for (const c of (g.categories || [])) for (const it of (c.items || [])) out.push(it);
+      return out;
+    };
+    const tpl = {
+      delivery_room: flat(loadTpl('default_checklist_delivery_room.json')),
+      hospital: flat(loadTpl('default_checklist_hospital.json')),
+      confinement: flat(loadTpl('default_checklist_confinement.json')),
+    };
+
+    // 纯函数口径审计：返回问题列表（空 = 合规），既能审真实数据，也能喂反例
+    const auditChecklistFacts = (byType) => {
+      const errs = [];
+      const need = (type, name, fn, msg) => {
+        const it = (byType[type] || []).find((i) => i.name === name);
+        if (!it) { errs.push(`${type}/${name} 缺失`); return; }
+        if (!fn(it)) errs.push(`${type}/${name} ${msg}`);
+      };
+      const notMand = (it) => it.mandatory !== true;
+      const descHas = (kw) => (it) => typeof it.description === 'string' && it.description.includes(kw);
+      for (const type of ['hospital', 'delivery_room']) {
+        need(type, '准生证', notMand, '不应标必带（已改生育登记）');
+        need(type, '准生证', descHas('生育登记'), '描述未写明「生育登记」');
+      }
+      for (const type of ['hospital', 'confinement']) {
+        need(type, '奶粉', notMand, '不应标必带（倡导纯母乳喂养）');
+        need(type, '奶粉', descHas('纯母乳喂养'), '描述未写明「纯母乳喂养」');
+        need(type, '奶瓶', notMand, '不应标必带（纯母乳亲喂不必需）');
+        need(type, '奶瓶', descHas('纯母乳'), '描述未写明纯母乳喂养口径');
+        need(type, '吸奶器', notMand, '不应标必带（仅母婴分离等情况才用）');
+        need(type, '吸奶器', descHas('母婴分离'), '描述未写明适用情况');
+        need(type, '手套', descHas('不建议'), '描述未写明「不建议长期戴手套」');
+        need(type, '手套', descHas('线头'), '描述未写明线头缠绕风险');
+      }
+      need('delivery_room', '红牛/功能饮料', notMand, '不应标必带（产程按意愿饮水）');
+      need('delivery_room', '红牛/功能饮料', descHas('咖啡因'), '描述未写明咖啡因');
+      need('confinement', '收腹带', notMand, '不应标必带');
+      need('confinement', '收腹带', descHas('不推荐'), '描述未写明「不推荐常规使用」');
+      need('confinement', '收腹带', descHas('遵医嘱'), '描述未写明医嘱条件');
+      return errs;
+    };
+
+    const realErrs = auditChecklistFacts(tpl);
+    check('真实默认清单口径审计 0 问题', realErrs.length === 0, JSON.stringify(realErrs));
+    const mandTotal = Object.values(tpl).reduce((s, arr) => s + arr.filter((i) => i.mandatory === true).length, 0);
+    check('默认模板必带项合计 55（共 89 项）', mandTotal === 55, `实际 ${mandTotal}`);
+    const dupOk = Object.keys(tpl).every((t) => {
+      const ns = tpl[t].map((i) => i.name);
+      return new Set(ns).size === ns.length;
+    });
+    check('每套默认清单条目名不重复（_syncMandatoryFlags 按 name 认条目）', dupOk);
+
+    // 反例：把旧口径塞回去，审计必须判红（审计器本身不许永远绿）
+    const clone = () => JSON.parse(JSON.stringify(tpl));
+    const cases = [
+      ['准生证标回必带', (t) => { t.hospital.find((i) => i.name === '准生证').mandatory = true; }],
+      ['奶粉标回必带', (t) => { t.confinement.find((i) => i.name === '奶粉').mandatory = true; }],
+      ['奶瓶标回必带', (t) => { t.hospital.find((i) => i.name === '奶瓶').mandatory = true; }],
+      ['吸奶器标回必带', (t) => { t.hospital.find((i) => i.name === '吸奶器').mandatory = true; }],
+      ['红牛/功能饮料标回必带', (t) => { t.delivery_room.find((i) => i.name === '红牛/功能饮料').mandatory = true; }],
+      ['收腹带描述缺失', (t) => { delete t.confinement.find((i) => i.name === '收腹带').description; }],
+      ['手套描述缺失', (t) => { delete t.hospital.find((i) => i.name === '手套').description; }],
+    ];
+    for (const [label, mutate] of cases) {
+      const bad = clone(); mutate(bad);
+      const e = auditChecklistFacts(bad);
+      check(`反例·${label} 必须判红`, e.length > 0, '审计漏报');
+    }
   }
 
   console.log('\n【逐条结果】');

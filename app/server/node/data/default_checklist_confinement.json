@@ -25,7 +25,7 @@
         {
           "category": "喂养用品",
           "items": [
-            { "name": "吸奶器", "mandatory": true },
+            { "name": "吸奶器", "description": "并非人人必需：母婴分离、乳头皲裂或需要背奶时再准备，按需亲喂通常用不上" },
             { "name": "防溢乳垫", "mandatory": true },
             { "name": "乳头膏", "mandatory": true },
             { "name": "储奶袋" }
@@ -43,7 +43,7 @@
         {
           "category": "生活用品",
           "items": [
-            { "name": "收腹带" },
+            { "name": "收腹带", "description": "不推荐产后常规使用：不能瘦身、不能促恶露排出；剖宫产后可遵医嘱短期固定伤口，睡觉时取下" },
             { "name": "牙刷", "mandatory": true },
             { "name": "毛巾", "mandatory": true }
           ]
@@ -61,15 +61,15 @@
             { "name": "蝴蝶衣" },
             { "name": "帽子", "mandatory": true },
             { "name": "袜子", "mandatory": true },
-            { "name": "手套" }
+            { "name": "手套", "description": "不建议给新生儿长期戴手套：会限制手部触觉探索，松脱线头还可能缠绕手指；怕抓脸勤剪指甲即可" }
           ]
         },
         {
           "category": "喂养用品",
           "items": [
-            { "name": "奶瓶", "mandatory": true },
+            { "name": "奶瓶", "description": "纯母乳亲喂时不必需；爱婴医院提倡不给母乳喂养的新生儿用奶嘴，需喂挤出的母乳或遵医嘱加奶时再备" },
             { "name": "奶嘴" },
-            { "name": "奶粉", "mandatory": true },
+            { "name": "奶粉", "description": "倡导6个月内纯母乳喂养，配方奶仅是无法纯母乳喂养时的替代选择；如需备用，小罐即可并先咨询医护人员" },
             { "name": "奶瓶刷" }
           ]
         },

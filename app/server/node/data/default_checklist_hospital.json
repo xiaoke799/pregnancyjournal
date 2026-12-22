@@ -9,7 +9,7 @@
           "items": [
             { "name": "身份证", "mandatory": true },
             { "name": "医保卡", "mandatory": true },
-            { "name": "准生证", "mandatory": true },
+            { "name": "准生证", "description": "多地已改为「生育登记」，可在当地政务服务平台网上办理；是否需纸质证明以医院要求为准" },
             { "name": "结婚证" }
           ]
         },
@@ -44,7 +44,7 @@
         {
           "category": "喂养用品",
           "items": [
-            { "name": "吸奶器", "mandatory": true },
+            { "name": "吸奶器", "description": "并非人人必需：母婴分离、乳头皲裂或需要背奶时再准备，按需亲喂通常用不上" },
             { "name": "储奶袋" }
           ]
         }
@@ -61,14 +61,14 @@
             { "name": "包被", "mandatory": true },
             { "name": "帽子", "mandatory": true },
             { "name": "袜子", "mandatory": true },
-            { "name": "手套" }
+            { "name": "手套", "description": "不建议给新生儿长期戴手套：会限制手部触觉探索，松脱线头还可能缠绕手指；怕抓脸勤剪指甲即可" }
           ]
         },
         {
           "category": "喂养用品",
           "items": [
-            { "name": "奶瓶", "mandatory": true },
-            { "name": "奶粉", "mandatory": true, "description": "小罐备用即可" },
+            { "name": "奶瓶", "description": "纯母乳亲喂时不必需；爱婴医院提倡不给母乳喂养的新生儿用奶嘴，需喂挤出的母乳或遵医嘱加奶时再备" },
+            { "name": "奶粉", "description": "倡导6个月内纯母乳喂养，配方奶仅是无法纯母乳喂养时的替代选择；如需备用，小罐即可并先咨询医护人员" },
             { "name": "奶瓶刷" },
             { "name": "奶嘴" }
           ]

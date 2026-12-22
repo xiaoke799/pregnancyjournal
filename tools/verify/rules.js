@@ -215,7 +215,7 @@ const RULES = [
     // 分母一旦被重复插入撑大，进度条就永远上不去；删整套若不级联删条目，孤儿行还能被 PUT 改写。
     match: /(routes\/checklist\.js|frontend\/src\/views\/ChecklistView\.vue|frontend\/src\/api\/checklist\.ts|default_checklist_.*\.json)$/i,
     suites: ['verify_checklist_progress'],
-    why: '待产清单：初始化幂等 / 勾选幂等 / 必带分母 64 / 自定义项 / 删整套要级联删条目',
+    why: '待产清单：初始化幂等 / 勾选幂等 / 必带分母 55 / 自定义项 / 删整套要级联删条目',
   },
   {
     id: 'postpartum',
