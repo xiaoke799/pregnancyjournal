@@ -25,7 +25,7 @@
       <!-- 运动量标准 -->
       <n-collapse-item name="basics" title="先看这个：多少算合适？">
         <div class="eg-tip eg-tip-good">
-          <span><strong>一句话标准</strong>健康孕妇每周累计 <strong>150 分钟中等强度</strong>运动，分摊到 3~5 天完成即可 —— 大约是"每天 30 分钟、每周 5 天"。这是 ACOG（美国妇产科学会）等主流孕期运动指南的共同建议。</span>
+          <span><strong>一句话标准</strong>没有运动禁忌的孕妇，每周累计 <strong>150 分钟中等强度</strong>运动，分摊到 3~5 天完成即可 —— 大约是"每天 30 分钟、每周 5 天"。这是 ACOG（美国妇产科学会 2020 年孕期运动意见）与《妊娠期与产后女性运动专家共识（2025 版）》的共同建议。</span>
         </div>
 
         <div class="step-grid">
@@ -42,7 +42,7 @@
             <ol>
               <li>从 <strong>10~15 分钟</strong>起步</li>
               <li>适应后加到 <strong>20~30 分钟</strong>（最易坚持）</li>
-              <li>连续中等强度不宜超过 45 分钟</li>
+              <li>单次中等强度 30~60 分钟即可；超过 45 分钟注意防低血糖（别空腹练）</li>
             </ol>
           </div>
           <div class="step-block">
@@ -60,7 +60,7 @@
         </div>
 
         <div class="eg-tip eg-tip-info">
-          <span><strong>增重参考（按孕前 BMI）</strong>偏瘦约 12.5~18 kg ｜ 正常体重约 11.5~16 kg ｜ 超重约 7~11.5 kg ｜ 肥胖约 5~9 kg。这只是参考区间，<strong>以产检医生的具体建议为准</strong>。</span>
+          <span><strong>增重参考（中国标准 WS/T 801—2022，单胎自然妊娠）</strong>孕前低体重（BMI 低于 18.5）11.0~16.0 kg ｜ 正常（18.5~23.9）8.0~14.0 kg ｜ 超重（24.0~27.9）7.0~11.0 kg ｜ 肥胖（BMI 28.0 及以上）5.0~9.0 kg。孕早期增重 0~2.0 kg，孕中晚期每周按上列分类约增长 0.22~0.46 kg。这只是参考区间，<strong>以产检医生的具体建议为准</strong>。</span>
         </div>
       </n-collapse-item>
 
@@ -93,7 +93,7 @@
       <!-- 孕早期 -->
       <n-collapse-item name="early" title="孕早期（1~3个月）">
         <div class="eg-tip eg-tip-info">
-          <span><strong>原则</strong>胚胎着床未稳，以"缓慢、低强度"为主，避免腹部震动与体温升高。</span>
+          <span><strong>原则</strong>孕早期以"缓慢、低强度"为主，避免腹部撞击、憋气和体温升高；没有运动禁忌时，规律的低强度活动（如散步）是安全的。</span>
         </div>
 
         <div class="eg-card">
@@ -151,8 +151,8 @@
         </div>
 
         <div class="eg-card">
-          <div class="card-head"><strong>运动胎教</strong> <n-tag size="tiny" type="default">胎教同步</n-tag></div>
-          <p>从孕8周开始，轻柔活动身体，通过羊水传递运动感刺激胎儿感官发育。可结合音乐胎教。</p>
+          <div class="card-head"><strong>关于"运动胎教"</strong> <n-tag size="tiny" type="default">如实说</n-tag></div>
+          <p>孕早期胎儿还很小、感官尚未发育，妈妈轻柔活动主要是帮自己放松和保持体力，不必刻意做"运动胎教"。保持心情愉快、规律作息更重要。</p>
         </div>
 
         <div class="eg-tip eg-tip-warn">
@@ -171,21 +171,21 @@
 
         <div class="eg-card">
           <div class="card-head"><strong>游泳</strong> <n-tag size="tiny" type="info">最佳全身运动</n-tag></div>
-          <p>锻炼全身，减轻关节负担，缓解水肿和腰痛，放松子宫，强化心肺功能，可提高顺产概率。</p>
+          <p>水的浮力能减轻关节和腰背负担，适合孕中期；对腰背痛的人尤其友好。注意选水质达标、地面防滑的泳池，强度以能正常说话为准；能不能顺产取决于骨盆、胎位、胎儿大小等多种因素，运动只是保持体能的准备之一。</p>
           <ul class="card-steps">
-            <li>下水前淋浴热身，做基础体操放松身体</li>
-            <li>分腿弯曲练习 + 分娩呼吸法（呼、哈）</li>
-            <li>自由行走或轻跳使脉搏渐快</li>
-            <li>结束后伸展胳膊肩膀跟腱收尾</li>
+            <li>下水前先淋浴、做 5 分钟热身，选 28℃ 以上的水温</li>
+            <li>从水中行走、扶边抬腿开始，适应后再做水中操</li>
+            <li>以能正常说话为度，不憋气、不做跳跃和憋气潜泳</li>
+            <li>结束后擦干保暖，拉伸肩背和小腿收尾</li>
           </ul>
           <div class="eg-tip eg-tip-danger" style="margin-top:8px">
-            <span><strong>禁止蝶泳</strong>会使后背下部严重拱起，拉伤肩膀。</span>
+            <span><strong>不推荐蝶泳</strong>：腰背需要过度反弓，肩背易拉伤；水中行走、蛙泳、仰泳更合适。</span>
           </div>
         </div>
 
         <div class="eg-card">
-          <div class="card-head"><strong>散步</strong> <n-tag size="tiny" type="success">每日必做</n-tag></div>
-          <p>每天坚持，预防静脉曲张。<strong>下午4~5点</strong>最佳，阳光适宜草木释氧最强。中后期多走动利于顺产。外出需家人陪同。</p>
+          <div class="card-head"><strong>散步</strong> <n-tag size="tiny" type="success">每日推荐</n-tag></div>
+          <p>最安全、最容易坚持的中等强度运动，有助于控制体重、缓解腰背不适。白天气温合适的时段都可以，避开正午高温；中后期外出尽量有人陪同。</p>
         </div>
 
         <div class="eg-card">
@@ -200,18 +200,18 @@
 
         <div class="eg-card">
           <div class="card-head"><strong>普拉提 — 伸展四肢</strong> <n-tag size="tiny" type="info">核心锻炼</n-tag></div>
-          <p>平躺配合腹式呼吸，交替互换四肢姿势，重复5~10次：</p>
+          <p>孕 20 周以后别长时间平躺（仰卧会压迫下腔静脉，可能头晕心慌），改用侧卧或上背垫高的半卧，配合腹式呼吸，重复 5~10 次：</p>
           <ol class="card-steps">
-            <li>平躺，左腿伸直右腿屈膝，右臂上伸左臂放体侧</li>
+            <li>侧卧，下侧腿屈膝，上侧腿伸直、上侧手臂向前平伸</li>
             <li>腹式深吸气</li>
-            <li>呼气时互换双臂双腿姿势</li>
-            <li>重复5~10次</li>
+            <li>呼气时缓慢向内收拢上侧手臂和腿，再吸气还原</li>
+            <li>重复 5~10 次后换另一侧</li>
           </ol>
         </div>
 
         <div class="eg-card">
-          <div class="card-head"><strong>孕妇瑜伽 / 太极拳</strong> <n-tag size="tiny" type="success">降压放松</n-tag></div>
-          <p>使全身肌肉放松，对妊娠期高血压尤其有益，也缓解紧张情绪改善睡眠。</p>
+          <div class="card-head"><strong>孕妇瑜伽 / 太极拳</strong> <n-tag size="tiny" type="success">放松情绪</n-tag></div>
+          <p>温和的伸展和呼吸练习有助放松肌肉、缓解紧张情绪、改善睡眠。有妊娠期高血压的孕妇要先请产科医生评估能否运动，血压未控制时不要自行锻炼。</p>
         </div>
       </n-collapse-item>
 
@@ -256,35 +256,22 @@
           <div class="card-head"><strong>凯格尔运动（盆底肌）</strong> <n-tag size="tiny" type="error">改善漏尿</n-tag></div>
           <p>规律盆底肌锻炼，减少痔疮不适、预防漏尿，需长期坚持：</p>
           <ol class="card-steps">
-            <li>全身放松，夹紧臀部和大腿</li>
-            <li>深呼吸：吸气时提收肛门</li>
-            <li>呼气时放松，一提一松为一次</li>
-            <li>每次20~30次，每日3~5次</li>
+            <li>先排空小便；全身放松，<strong>不要夹臀部和大腿、不要收腹</strong></li>
+            <li>吸气时只提收盆底肌（像"憋住尿"的感觉），保持 3~5 秒</li>
+            <li>呼气时放松 3~5 秒，一提一松为一次</li>
+            <li>每次 20~30 次，每日 3 次，坐着站着都能练</li>
           </ol>
         </div>
 
         <div class="eg-card">
-          <div class="card-head"><strong>缩紧阴道 + 分腿助产</strong> <n-tag size="tiny" type="warning">临产助力</n-tag></div>
-          <p>降低尿失禁发生概率：</p>
-          <div class="step-grid">
-            <div class="step-block">
-              <strong>缩紧阴道</strong>
-              <ol>
-                <li>平躺吸气，从肛门尽量紧缩阴道</li>
-                <li>力量不要分散到其他部位</li>
-                <li>呼气慢慢放松，吸气数到8</li>
-                <li>重复5次后侧躺休息</li>
-              </ol>
-            </div>
-            <div class="step-block">
-              <strong>分腿运动</strong>
-              <ol>
-                <li>平躺将膝盖向上举</li>
-                <li>呼气同时按住膝盖抬起上半身</li>
-                <li>动作缓慢，不要用力过猛</li>
-              </ol>
-            </div>
-          </div>
+          <div class="card-head"><strong>坐姿 / 侧卧盆底肌收缩</strong> <n-tag size="tiny" type="warning">不必平躺</n-tag></div>
+          <p>孕晚期肚子变大后，别再平躺做卷腹或抬上身动作（仰卧会压迫下腔静脉，可能头晕心慌）。同样锻炼盆底肌，改用坐姿或侧卧：</p>
+          <ol class="card-steps">
+            <li>坐在椅子上或侧卧，背挺直，全身其他部位放松</li>
+            <li>吸气时只提收盆底肌，保持 3~5 秒，不要憋气</li>
+            <li>呼气时慢慢放松 3~5 秒</li>
+            <li>重复 5~10 次，休息后再做一组</li>
+          </ol>
         </div>
 
         <div class="eg-card">
@@ -296,21 +283,21 @@
       <!-- 临产前 -->
       <n-collapse-item name="prepartum" title="临产前（孕10月）">
         <div class="eg-tip eg-tip-good">
-          <span><strong>尚未入盆？多运动！</strong>在医生建议下多运动有利于胎儿入盆。</span>
+          <span><strong>入盆早晚因人而异</strong>初产妇多在临产前 2~4 周入盆，经产妇常常临产后才入盆。散步等适度活动能保持体力，但没有证据证明哪种运动能"帮助入盆"；胎位、骨盆情况请听产检医生评估。</span>
         </div>
 
         <div class="phase-grid">
           <div class="phase-item orange">
-            <strong>爬楼梯</strong>
-            <p>锻炼大腿臀肌群，帮助入盆，促第一产程到来</p>
+            <strong>平地散步</strong>
+            <p>最稳妥的助产准备：每天 20~30 分钟，有人陪同，累了就歇</p>
           </div>
           <div class="phase-item green">
-            <strong>爬小山包</strong>
-            <p>午后14~16点氧气最强，借爬山充氧，累了就休息</p>
+            <strong>不建议爬楼梯</strong>
+            <p>孕晚期重心不稳易跌倒、伤膝盖，也没有证据能促发动</p>
           </div>
           <div class="phase-item blue">
-            <strong>散步+上下楼梯</strong>
-            <p>过了预产期仍可促进分娩，催产素分泌</p>
+            <strong>过了预产期别自己"催产"</strong>
+            <p>妊娠 41 周仍未分娩，请按医生安排住院评估引产，别靠爬楼、深蹲等偏方</p>
           </div>
           <div class="phase-item purple">
             <strong>腹式呼吸法</strong>
@@ -318,16 +305,16 @@
           </div>
           <div class="phase-item pink">
             <strong>拉梅兹呼吸法</strong>
-            <p>胸部→浅喘→喘息→哈气四阶段应对产程</p>
+            <p>慢胸式呼吸→浅而慢加速呼吸→浅呼吸→哈气，产前和伴侣一起练</p>
           </div>
           <div class="phase-item yellow">
-            <strong>分娩球操</strong>
-            <p>弓步举球+挺胸落球，打开盆腔空间</p>
+            <strong>分娩球（在指导下）</strong>
+            <p>坐在球上轻轻晃髋、画圈，帮助放松；旁边要有人看护</p>
           </div>
         </div>
 
         <div class="eg-tip eg-tip-warn">
-          <span><strong>必须有家人陪同</strong>外出爬楼梯/爬山/散步时确保安全，紧急情况立即送医。</span>
+          <span><strong>必须有家人陪同</strong>外出散步或做呼吸练习时确保安全，出现规律宫缩、破水、见红或胎动明显减少，立即就医。</span>
         </div>
       </n-collapse-item>
 
@@ -359,7 +346,7 @@
         </div>
 
         <div class="eg-tip eg-tip-warn">
-          <span><strong>时间怎么挑</strong>饭后至少 <strong>1 小时</strong>再运动；避开正午高温与刚起床的空腹时段；户外散步以下午 4~5 点最舒服（阳光温和、草木释氧多）。晚上运动别太晚，以免影响睡眠。</span>
+          <span><strong>时间怎么挑</strong>饭后至少 <strong>1 小时</strong>再运动；避开正午高温与刚起床的空腹时段；户外散步选气温合适的时段即可（清早或傍晚），注意补水和防晒。晚上运动别太晚，以免影响睡眠。</span>
         </div>
 
         <div class="eg-tip eg-tip-danger">
@@ -421,7 +408,7 @@
           <n-tag v-for="s in stopSignals" :key="s" type="error" size="small" round bordered>{{ s }}</n-tag>
         </div>
 
-        <div style="font-weight:600;margin:16px 0 8px;">需要完全卧床避免运动的情况：</div>
+        <div style="font-weight:600;margin:16px 0 8px;">这些情况不宜运动或需先咨询产科医生：</div>
         <div class="forbid-grid">
           <div class="forbid-item" v-for="f in forbidItems" :key="f.icon">
             <span class="fi-icon">{{ f.icon }}</span>
@@ -440,15 +427,15 @@
         <div class="phase-grid">
           <div class="phase-item blue">
             <strong>住高楼</strong>
-            <p>电梯与楼梯结合使用，孕晚期爬楼梯助入盆</p>
+            <p>多坐电梯；孕晚期不把爬楼梯当助产手段，走楼梯时扶好扶手、有人陪</p>
           </div>
           <div class="phase-item green">
             <strong>职场孕妈</strong>
             <p>每1小时活动5分钟，双脚抬高，避免交叠双腿</p>
           </div>
           <div class="phase-item orange">
-            <strong>妊娠高血压</strong>
-            <p>散步太极孕妇瑜伽降压，避免激烈导致血压波动</p>
+            <strong>妊娠期高血压</strong>
+            <p>先由产科医生评估能否运动；轻度可散步等低强度活动，重度子痫前期或血压未控制时不宜运动</p>
           </div>
           <div class="phase-item pink">
             <strong>预防便秘</strong>
@@ -460,8 +447,8 @@
 
     <!-- 底部声明 -->
     <div class="eg-footer">
-      <p>内容来源：《协和医院产科专家·备孕怀孕营养胎教全书》马良坤 著</p>
-      <p>运动量标准参考 ACOG（美国妇产科学会）孕期运动建议：健康孕妇每周至少 150 分钟中等强度有氧运动</p>
+      <p>内容参考：《协和医院产科专家·备孕怀孕营养胎教全书》马良坤 著</p>
+      <p>运动量标准参考 ACOG 2020 孕期运动意见（健康孕妇每周至少 150 分钟中等强度有氧运动）与《妊娠期与产后女性运动专家共识（2025 版）》；增重区间采用《妊娠期妇女体重增长推荐值标准》WS/T 801—2022</p>
       <p>仅供参考，具体运动方案请遵医嘱 · 不适请立即停止并就医</p>
     </div>
   </div>
@@ -492,7 +479,7 @@ const currentStage = computed(() => {
       name: '孕早期（1~3月）',
       desc: '以缓慢为主，打好基础',
       goal: '本阶段目标：每周 3~5 次、每次 15~30 分钟，先把习惯建立起来',
-      exercises: ['缓慢散步', '温和孕妇瑜伽', '凯格尔', '踝泵抬腿', '运动胎教'],
+      exercises: ['缓慢散步', '温和孕妇瑜伽', '凯格尔', '踝泵抬腿', '放松呼吸'],
       tagType: 'warning' as const,
     },
     mid: {
@@ -511,9 +498,9 @@ const currentStage = computed(() => {
     },
     prepartum: {
       name: '临产前（足月 · 孕10月）',
-      desc: '帮助入盆，储备体力，迎接分娩',
-      goal: '本阶段目标：在医生建议下坚持适量运动促进入盆，外出全程有人陪同',
-      exercises: ['爬楼梯', '散步', '孕妇瑜伽', '呼吸法练习', '分娩球操'],
+      desc: '保持体力，放松身心，迎接分娩',
+      goal: '本阶段目标：在医生允许的范围内坚持散步和呼吸练习，外出全程有人陪同',
+      exercises: ['散步', '孕妇瑜伽', '呼吸法练习', '分娩球操'],
       tagType: 'success' as const,
     },
   }
@@ -521,22 +508,22 @@ const currentStage = computed(() => {
 })
 
 const stopSignals = [
-  '头晕', '气短', '腹部疼痛', '阴道出血', '羊水破裂', '胸痛', '肌肉无力', '小腿肿胀',
+  '阴道出血', '腹部疼痛', '规律宫缩', '胎膜早破（流液）', '呼吸困难', '头晕', '头痛', '胸痛', '肌肉无力影响平衡', '小腿疼痛或肿胀',
 ]
 
 const forbidItems = [
-  { icon: '🩸', title: '前置胎盘出血', desc: '必须卧床禁止任何活动' },
-  { icon: '💉', title: '子痫前期', desc: '高血压危重情况需静卧' },
-  { icon: '💧', title: '过早破水', desc: '立即平躺垫高臀部就医' },
-  { icon: '🔒', title: '子宫颈闭锁不全', desc: '需要卧床静养' },
-  { icon: '🧖', title: '热瑜伽 / 高温汗蒸', desc: '核心体温升高有风险' },
-  { icon: '🤿', title: '潜水（全程）', desc: '气压变化威胁胎儿' },
+  { icon: '🩸', title: '孕 28 周后前置胎盘', desc: '属运动绝对禁忌；是否限制活动听医生安排，不必自行绝对卧床' },
+  { icon: '💉', title: '重度子痫前期 / 未控制的高血压', desc: '属运动绝对禁忌；轻度高血压能否运动需产科医生评估' },
+  { icon: '💧', title: '胎膜早破（破水）', desc: '立即停止活动，平卧垫高臀部并尽快就医' },
+  { icon: '🔒', title: '宫颈机能不全', desc: '属运动绝对禁忌；但不需要绝对卧床，活动范围遵医嘱' },
+  { icon: '🧖', title: '热瑜伽 / 高温汗蒸 / 温泉', desc: '核心体温升高有风险，避免长时间高温环境' },
+  { icon: '🤿', title: '潜水（全程）', desc: '气压变化威胁胎儿，孕期禁止' },
   { icon: '⛷️', title: '有跌倒风险的运动', desc: '滑雪、骑马、滑冰、对抗性球类' },
   { icon: '🫁', title: '憋气用力', desc: '举重搬重物憋气会血压骤升' },
-  { icon: '🦋', title: '蝶泳（全程禁止）', desc: '拉伤肩膀和后背下部' },
-  { icon: '🏋️', title: '剧烈运动（全程）', desc: '造成子宫收缩流产风险' },
-  { icon: '🦶', title: '脚底按摩', desc: '泡脚时禁止导致腹部不适' },
-  { icon: '🤰', title: '仰卧时间过长', desc: '孕中期后压迫血管影响循环' },
+  { icon: '🦋', title: '蝶泳', desc: '腰背过度反弓易拉伤，不推荐' },
+  { icon: '🏃', title: '剧烈 / 对抗性运动', desc: '运动不增加流产风险，但剧烈对抗有腹部外伤和跌倒风险' },
+  { icon: '🛁', title: '长时间热水浴', desc: '水温过高、泡太久易头晕，孕晚期尤其要避免' },
+  { icon: '🤰', title: '仰卧时间过长', desc: '孕中期后压迫下腔静脉，影响回心血量，可能头晕心慌' },
 ]
 </script>
 
