@@ -1020,6 +1020,10 @@ function parseJsonArray(v: any): any[] {
 const OTHER_RECORD_CATEGORIES: Array<{ label: string; has: (r: any) => boolean }> = [
   { label: '胎动', has: r => !!(r.fetal_movement_count || r.fetal_movement_duration) },
   { label: '宫缩', has: r => !!(r.contraction_duration || r.contraction_interval) },
+  // 早孕激素化验（2026-12-22 新增）：记录页每新增一个类别，这里必须报到（verify_record_entrypoints 有断言）
+  { label: '孕酮', has: r => r.progesterone != null && r.progesterone !== '' },
+  { label: '雌二醇', has: r => r.estradiol != null && r.estradiol !== '' },
+  { label: '促黄体生成素', has: r => r.lh != null && r.lh !== '' },
   { label: '三围', has: r => (r.bust != null && r.bust !== '') || (r.waist != null && r.waist !== '') || (r.hip != null && r.hip !== '') },
   { label: '水肿', has: r => r.edema_level != null && r.edema_level !== '' },
   { label: '症状', has: r => parseJsonArray(r.symptoms).length > 0 },

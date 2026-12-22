@@ -32,6 +32,9 @@ const F = {
    *  "运动色两处硬写"就是这么来的）。**类别清单断言必须读这个文件**，
    *  再回 RecordList.vue 里正则找会得到空集 ⇒ 一批假红。 */
   catMeta: `${ROOT}/frontend/src/utils/record-types.ts`,
+  /** 记录项显示偏好（隐藏不关心的项）的唯一真源 + 管理弹窗 */
+  vis: `${ROOT}/frontend/src/utils/record-visibility.ts`,
+  visDialog: `${ROOT}/frontend/src/components/record/RecordVisibilityDialog.vue`,
   types: `${ROOT}/frontend/src/types/index.ts`,
   db: `${ROOT}/app/server/node/db.js`,
   api: `${ROOT}/app/server/node/routes/daily-record.js`,
@@ -210,6 +213,198 @@ for (const t of NEW_TYPES) {
   else if (!/class="form-hint-text"/.test(blk)) errs.push('小弹窗内缺就医提示文案');
   check(`${t.label}：16 个入口全部接上`, errs.length === 0, errs.join('、'));
 }
+// ============ 早孕激素化验：孕酮 / 雌二醇 / 促黄体生成素（2026-12-22 用户建议新增）============
+// 背景：用户发来化验单（β-hCG、孕酮、雌二醇、促黄体生成素），建议把后三项也能记下来。
+// 新增一个记录项 = 又一条「全入口」链路；静态断言逐项核对，真后端往返由
+// verify_record_page_functions.js 的 TYPES 矩阵覆盖（那里也登记了这三项）。
+out.push('');
+out.push('【早孕激素化验（孕酮 / 雌二醇 / 促黄体生成素）】');
+const LAB_TYPES = [
+  { type: 'progesterone', label: '孕酮', col: 'progesterone', form: 'progesterone',
+    qf: 'progForm', modal: 'showProgModal', modalTitle: '孕酮记录',
+    submit: 'progesterone: progForm.value.value', saveFn: 'saveProg', resetFn: 'resetProgForm',
+    unit: 'ng/mL' },
+  { type: 'estradiol', label: '雌二醇', col: 'estradiol', form: 'estradiol',
+    qf: 'estForm', modal: 'showEstModal', modalTitle: '雌二醇记录',
+    submit: 'estradiol: estForm.value.value', saveFn: 'saveEst', resetFn: 'resetEstForm',
+    unit: 'pg/mL' },
+  { type: 'lh', label: '促黄体生成素', col: 'lh', form: 'lh',
+    qf: 'lhForm', modal: 'showLhModal', modalTitle: '促黄体生成素记录',
+    submit: 'lh: lhForm.value.value', saveFn: 'saveLh', resetFn: 'resetLhForm',
+    unit: 'mIU/mL' },
+];
+const expSrc = fs.readFileSync(`${ROOT}/app/server/node/routes/export.js`, 'utf-8');
+for (const t of LAB_TYPES) {
+  const errs = [];
+  if (!has('dialog', `{ value: '${t.type}'`)) errs.push('弹窗类型清单');
+  if (!has('dialog', `selectedType === '${t.type}'`)) errs.push('弹窗表单块');
+  if (!has('dialog', `formData.${t.form}`)) errs.push('弹窗表单字段');
+  if (!has('dialog', `case '${t.type}':`)) errs.push('弹窗回填/保存 case');
+  if (!has('dialog', `data.${t.col} = formData.value.${t.form}`)) errs.push('弹窗保存到 ' + t.col);
+  if (!has('catMeta', `{ type: '${t.type}'`)) errs.push('类别清单');
+  if (!has('list', `case '${t.type}':`)) errs.push('列表 hasData/preview');
+  if (!has('view', `{ value: '${t.type}'`)) errs.push('快捷菜单');
+  if (!has('view', `r.${t.col}`)) errs.push('预览卡读取 ' + t.col);
+  if (!has('view', `case '${t.type}': ${t.resetFn}();`)) errs.push('快捷弹窗分支 openQuickAdd');
+  if (!has('view', `const ${t.qf} = ref(`)) errs.push('快捷弹窗表单 ' + t.qf);
+  if (!has('view', t.submit)) errs.push('快捷弹窗提交 ' + t.col);
+  if (!has('view', `async function ${t.saveFn}()`)) errs.push('保存函数 ' + t.saveFn);
+  if (!has('view', `v-model:show="${t.modal}"`)) errs.push('快捷弹窗开关 ' + t.modal);
+  if (!has('view', `const ${t.modal} = ref(false)`)) errs.push('快捷弹窗开关定义 ' + t.modal);
+  if (!has('view', `v-model:value="${t.qf}.note"`)) errs.push('快捷弹窗备注 ' + t.qf + '.note');
+  if (!has('view', t.unit)) errs.push('单位文案 ' + t.unit);
+  const blk = modalBlock(t.modalTitle);
+  if (!blk) errs.push('找不到小弹窗块 title="' + t.modalTitle + '"');
+  else if (!/class="form-hint-text"/.test(blk)) errs.push('小弹窗内缺提示文案');
+  check(`${t.label}：17 个前端入口全部接上`, errs.length === 0, errs.join('、'));
+
+  const apiHits = count('api', new RegExp(`'${t.col}'`, 'g'));
+  const dbCol = new RegExp(`\\b${t.col} REAL,`).test(src.db);
+  const dbMig = has('db', `${t.col}: null,`);
+  const tsType = has('types', `${t.col}: number | null`);
+  const inCsv = expSrc.includes(`{ key: '${t.col}'`);
+  const inWhitelist = expSrc.includes(`'${t.col}'`);
+  const panelOk = has('panel', `hasData('${t.type}')`) && has('panel', `chartValues('${t.col}')`)
+    && has('panel', `title="${t.label}变化"`) && has('panel', `case '${t.type}': return any((r) => num(r, '${t.col}'))`);
+  const dashOk = has('dash', `label: '${t.label}'`);
+  const errs2 = [];
+  if (!dbCol) errs2.push('db.js 建表缺列');
+  if (!dbMig) errs2.push('db.js migrateDb 缺补列（老库升级拿不到）');
+  if (apiHits < 4) errs2.push(`daily-record.js 字段出现 ${apiHits} 次（POST 更新/PUT 更新/INSERT 列/INSERT 参数 应 ≥4）`);
+  if (!tsType) errs2.push('types/index.ts 缺字段');
+  if (!inCsv) errs2.push('export.js CSV_FIELDS 缺列');
+  if (!inWhitelist) errs2.push('export.js TABLE_COLUMNS 白名单缺列');
+  if (!panelOk) errs2.push('统计面板缺卡片 / hasData 分支');
+  if (!dashOk) errs2.push('首页 OTHER_RECORD_CATEGORIES 未报到');
+  check(`${t.label}：后端列/迁移/白名单/CSV/统计卡/首页全链路接上`, errs2.length === 0, errs2.join('、'));
+}
+
+// ============ 记录项显示管理：选择展示哪些记录项（隐藏的项统计里也不显示）============
+// 2026-12-22 用户反馈：记录项太多看不过来，每个人关心的不一样 ⇒ 允许按设备勾选要显示的项目。
+// 这里做两件事：① 静态接线断言（列表/快捷菜单/添加弹窗/预览/统计/管理入口都在）；
+// ② 把 utils/record-visibility.ts 用 esbuild 打成 CJS 在 node 里**真跑一遍**
+//   （默认全显示 / 隐藏 / 落盘 / 刷新读回 / 未知类型 / 脏数据归一 / 全部显示）。
+out.push('');
+out.push('【记录项显示管理（隐藏不关心的记录项；统计里也不显示）】');
+const VIS_FILE = `${ROOT}/frontend/src/utils/record-visibility.ts`;
+const VIS_DIALOG = `${ROOT}/frontend/src/components/record/RecordVisibilityDialog.vue`;
+const visSrc = fs.existsSync(VIS_FILE) ? fs.readFileSync(VIS_FILE, 'utf-8') : '';
+const visDialog = fs.existsSync(VIS_DIALOG) ? fs.readFileSync(VIS_DIALOG, 'utf-8') : '';
+check('utils/record-visibility.ts 存在（显示偏好的唯一真源）', !!visSrc);
+check('偏好键为 pj-hidden-record-types，存 localStorage（按设备各存各的）',
+  has('vis', "HIDDEN_RECORD_TYPES_KEY = 'pj-hidden-record-types'")
+  && /localStorage\.getItem/.test(visSrc) && /localStorage\.setItem/.test(visSrc));
+check('记录列表按可见性过滤（displayCategories）',
+  /allCategories\s*\.filter\(cat => isRecordTypeVisible\(cat\.type\)\)/.test(stripComments(src.list)));
+check('「＋」快捷菜单按可见性过滤（visibleQuickTypes）',
+  has('view', 'computed(() => quickTypes.filter(t => isRecordTypeVisible(t.value)))')
+  && has('view', 'v-for="t in visibleQuickTypes"'));
+check('今日预览卡过滤掉被隐藏的记录项',
+  has('view', 'items.filter(i => isRecordTypeVisible(i.type))'));
+check('添加记录弹窗的类型选择器按可见性过滤',
+  has('dialog', 'v-for="t in visibleRecordTypes"')
+  && has('dialog', 'recordTypes.filter(t => isRecordTypeVisible(t.value))'));
+check('统计面板 hasData / hasSummary 都先判可见性',
+  has('panel', 'if (!metricVisible(metric)) return false')
+  && has('panel', 'if (!isRecordTypeVisible(kind)) return false'));
+check('统计面板越界提醒 / 参考区间文案 / 明细也按可见性收起',
+  has('panel', "if (isRecordTypeVisible('blood_pressure'))")
+  && has('panel', 'if (!isRecordTypeVisible(d.type)) continue')
+  && has('panel', 'const bpOn = isRecordTypeVisible(')
+  && has('panel', 'const has = (type: string, fields: string[]) => isRecordTypeVisible(type)'));
+check('记录页有「管理记录项」入口 + 弹窗接线',
+  has('view', 'class="record-manage-link"')
+  && has('view', 'v-model:show="showVisibilityDialog"')
+  && has('view', "import RecordVisibilityDialog from '@/components/record/RecordVisibilityDialog.vue'"));
+check('统计面板有「管理记录项」入口 + 一张卡都没有时的明说提示',
+  has('panel', 'class="stats-manage-link"') && has('panel', 'v-if="!hasAnyCard"')
+  && has('panel', 'v-model:show="showVisibilityDialog"'));
+check('管理弹窗：每个类别一个开关（n-switch）+「全部显示」+ 不删数据的说明',
+  has('visDialog', 'v-for="cat in allCategories"') && has('visDialog', '<n-switch')
+  && has('visDialog', '全部显示') && has('visDialog', 'onToggle') && has('visDialog', '已记录的数据不会删除'));
+
+let visMod = null, visErr = '', visStore = null, visCode = '';
+try {
+  const esbuild = require(path.join(ROOT, 'frontend', 'node_modules', 'esbuild'));
+  visStore = new Map();
+  global.localStorage = {
+    getItem: (k) => (visStore.has(k) ? visStore.get(k) : null),
+    setItem: (k, v) => { visStore.set(k, String(v)); },
+    removeItem: (k) => { visStore.delete(k); },
+  };
+  const built = esbuild.buildSync({
+    entryPoints: [VIS_FILE], bundle: true, format: 'cjs', platform: 'node', write: false, logLevel: 'silent',
+  });
+  visCode = built.outputFiles[0].text;
+  visMod = {
+    load: () => {
+      const mod = { exports: {} };
+      new Function('module', 'exports', 'require', visCode)(mod, mod.exports, require);
+      return mod.exports;
+    },
+  };
+} catch (e) { visErr = e.message; }
+check('record-visibility.ts 能用 esbuild 打成 CJS 在 node 里执行（运行时反例的前提）', !!visMod, visErr);
+if (visMod) {
+  try {
+    const m = visMod.load();
+    const total = m.totalRecordTypeCount;
+    check(`默认全部显示（共 ${total} 项，≥ 29 类）`,
+      total >= 29 && m.hiddenRecordTypeCount.value === 0 && m.isRecordTypeVisible('weight') === true
+      && m.isRecordTypeVisible('no_such_type') === true);
+    m.setRecordTypeVisible('uric_acid', false);
+    m.setRecordTypeVisible('weight', false);
+    check('隐藏两项后：这两项不可见，其它仍可见',
+      m.isRecordTypeVisible('uric_acid') === false && m.isRecordTypeVisible('weight') === false
+      && m.isRecordTypeVisible('hcg') === true);
+    check('隐藏后立即写入 localStorage（JSON 数组，顺序稳定）',
+      visStore.get(m.HIDDEN_RECORD_TYPES_KEY) === JSON.stringify(['weight', 'uric_acid']),
+      '实际=' + visStore.get(m.HIDDEN_RECORD_TYPES_KEY));
+    m.setRecordTypeVisible('no_such_type', false);
+    check('未知类型写不进隐藏清单（脏 id 不会污染偏好）',
+      visStore.get(m.HIDDEN_RECORD_TYPES_KEY) === JSON.stringify(['weight', 'uric_acid']));
+    m.setRecordTypeVisible('weight', true);
+    check('重新打开开关 → 该项恢复可见、其余隐藏项不变',
+      m.isRecordTypeVisible('weight') === true && m.isRecordTypeVisible('uric_acid') === false);
+    m.showAllRecordTypes();
+    check('「全部显示」清空隐藏清单并落盘',
+      m.hiddenRecordTypeCount.value === 0 && visStore.get(m.HIDDEN_RECORD_TYPES_KEY) === '[]');
+
+    // 刷新页面：重新加载模块，读回同一份偏好
+    visStore.set(m.HIDDEN_RECORD_TYPES_KEY, JSON.stringify(['weight', 'lh']));
+    const m2 = visMod.load();
+    check('刷新页面后读回同一份偏好（按设备持久化）',
+      m2.isRecordTypeVisible('weight') === false && m2.isRecordTypeVisible('lh') === false
+      && m2.isRecordTypeVisible('hcg') === true && m2.hiddenRecordTypeCount.value === 2);
+
+    // 脏数据归一：未知 id / 重复 / 非字符串 → 只留合法类型（保持 allCategories 顺序）
+    visStore.set(m.HIDDEN_RECORD_TYPES_KEY, JSON.stringify(['lh', 'ghost', 'lh', 123, null, 'weight']));
+    const m3 = visMod.load();
+    check('脏数据（未知 id / 重复 / 非字符串）被归一成合法清单',
+      JSON.stringify(m3.hiddenRecordTypes.value) === JSON.stringify(['weight', 'lh']),
+      JSON.stringify(m3.hiddenRecordTypes.value));
+
+    // 非 JSON 文本 → 退化为全部显示，不抛异常
+    visStore.set(m.HIDDEN_RECORD_TYPES_KEY, '{bad json');
+    const m4 = visMod.load();
+    check('localStorage 内容损坏时退化为全部显示（不崩）',
+      m4.hiddenRecordTypeCount.value === 0 && m4.isRecordTypeVisible('weight') === true);
+
+    // 反例自检：把「是否隐藏」判断改成恒返回 true（假实现），断言必须能抓到
+    const brokenCode = visCode.replace('return !hiddenTypes.value.includes(type)', 'return true');
+    check('反例自检：能把可见性判断打成恒显示（假实现）做对照', brokenCode !== visCode);
+    if (brokenCode !== visCode) {
+      visStore.set(m.HIDDEN_RECORD_TYPES_KEY, JSON.stringify(['weight']));
+      const bmod = { exports: {} };
+      new Function('module', 'exports', 'require', brokenCode)(bmod, bmod.exports, require);
+      check('反例自检：假实现下「隐藏后不可见」确实会失败（本段断言不是安慰剂）',
+        bmod.exports.isRecordTypeVisible('weight') === true && bmod.exports.hiddenRecordTypeCount.value === 1);
+    }
+  } finally {
+    delete global.localStorage;
+  }
+}
+
 // 快捷菜单点下去必须能真的打开界面（默认分支不能再只弹警告）
 // 说明：现在快捷菜单里每个类型都有自己的小弹窗，default 分支只作为「将来新增类型漏接」的兜底。
 check('通用大弹窗兜底分支仍在（不因为全部类型都有小弹窗就删掉 default）',
@@ -558,12 +753,12 @@ check('RecordList hasData/preview 都有 medication 分支',
 // —— 「当天备注」是按天共享的一列：必须预填、必须可清空 ——
 out.push('');
 out.push('【「当天备注」语义（按天共享一列）】');
-// 19 = RecordView 内联小弹窗 18 处 + 共享组件 QuickLogDialog 1 处。
+// 22 = RecordView 内联小弹窗 21 处（含 2026-12-22 新增的 孕酮/雌二醇/促黄体生成素 3 处）+ 共享组件 QuickLogDialog 1 处。
 // ⚠️ 原来写死 20，是因为胎动/宫缩各占 1 处；抽成共享组件后两份模板合并成 1 处 ⇒ 总数必然少 1。
 //    这是**模板复用**带来的减少，不是「有弹窗缺了备注」——缺了会由下面 NOTE_FORMS/共享组件两条断言抓到。
 const NOTE_LABELS = count('view', /当天备注（可选）/g) + count('quick', /当天备注（可选）/g);
-check(`记录页小弹窗备注标签统一为「当天备注（可选）」共 19 处（内联 18 + 共享 1）`,
-  NOTE_LABELS === 19, '实得 ' + NOTE_LABELS + '（RecordView ' + count('view', /当天备注（可选）/g) + ' + 共享 ' + count('quick', /当天备注（可选）/g) + '）');
+check(`记录页小弹窗备注标签统一为「当天备注（可选）」共 22 处（内联 21 + 共享 1）`,
+  NOTE_LABELS === 22, '实得 ' + NOTE_LABELS + '（RecordView ' + count('view', /当天备注（可选）/g) + ' + 共享 ' + count('quick', /当天备注（可选）/g) + '）');
 check('RecordView 没有残留旧标签「备注（可选）」', !/<label>备注（可选）<\/label>/.test(src.view));
 // 传 undefined 会被后端整列跳过 ⇒ 用户删掉备注保存后又"长回来"。必须显式传字符串（空串=清空）
 check('RecordView 的 note 写入一律显式传字符串（可清空）',
@@ -580,10 +775,11 @@ check('心情备注单独预填（mood 用自己的 mood_note 列）',
   const nmBlock = src.view.match(/const NOTE_FORMS: Record<string, any> = \{([\s\S]*?)\n\}/);
   const nmText = nmBlock ? nmBlock[1] : '';
   const unregistered = tplForms.filter((f) => !new RegExp(`\\b${f}\\b`).test(nmText));
-  // 下限 18 = 现有内联表单数（原 20 处里的胎动/宫缩已抽走）。⚠️ 只降到"刚好现在能过"会失去
-  // 绊线意义，所以同时断言共享组件的两类也必须预填（下一条），两条合起来覆盖全部 20 个表单。
+  // 下限 21 = 现有内联表单数（原 20 处里的胎动/宫缩已抽走；2026-12-22 新增孕酮/雌二醇/促黄体生成素 3 处）。
+  // ⚠️ 只降到"刚好现在能过"会失去绊线意义，所以同时断言共享组件的两类也必须预填（下一条），
+  //    两条合起来覆盖全部带备注输入框的表单。
   check(`内联快捷表单 ${tplForms.length} 个（带备注输入框）全部登记进 NOTE_FORMS`,
-    tplForms.length >= 18 && unregistered.length === 0,
+    tplForms.length >= 21 && unregistered.length === 0,
     '未登记: ' + unregistered.join('、') + (nmBlock ? '' : '（没解析到 NOTE_FORMS 块）'));
   // 抽到共享组件的胎动/宫缩：备注改由 `:note` prop 预填。三处缺一不可——
   //   ① RecordView 算出当天备注 ② 两个调用点都传进去 ③ 组件打开时真的写进表单。

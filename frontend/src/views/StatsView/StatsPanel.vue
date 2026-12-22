@@ -10,6 +10,12 @@
         >{{ p.label }}</button>
       </div>
       <div class="period-info">{{ periodLabel }}</div>
+      <!-- 记录项显示管理：隐藏的记录项在统计里也不显示（数据不删）。
+           入口放在统计页，用户看到「这项统计怎么没了」时能就地找回。 -->
+      <div class="stats-manage-row">
+        <span v-if="hiddenRecordTypeCount > 0" class="stats-manage-hint">已隐藏 {{ hiddenRecordTypeCount }} 个记录项（统计里不显示）</span>
+        <button type="button" class="stats-manage-link" @click="showVisibilityDialog = true">管理记录项</button>
+      </div>
 
       <!-- 本期提醒：13 张曲线卡要滚很久才看完，"哪一项越了参考区间"必须在上方就能看到。
            只有真的越界才出现；没测过相关指标时不显示（空数据不是"正常"）。
@@ -113,6 +119,17 @@
       <MetricCard v-if="hasData('hcg')" title="HCG变化" unit="mIU/mL" color="#ec4899"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('hcg_value')"
         :table-data="tableData('hcg', 'hcg_value', { extra: 'hcg_weeks', extraLabel: '孕周' })" />
+
+      <!-- 早孕激素化验（2026-12-22 新增）：孕酮 / 雌二醇 / 促黄体生成素。配色取 record-types 唯一真源 -->
+      <MetricCard v-if="hasData('progesterone')" title="孕酮变化" unit="ng/mL" :color="categoryColor('progesterone')"
+        :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('progesterone')"
+        :table-data="tableData('progesterone', 'progesterone')" />
+      <MetricCard v-if="hasData('estradiol')" title="雌二醇变化" unit="pg/mL" :color="categoryColor('estradiol')"
+        :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('estradiol')"
+        :table-data="tableData('estradiol', 'estradiol')" />
+      <MetricCard v-if="hasData('lh')" title="促黄体生成素变化" unit="mIU/mL" :color="categoryColor('lh')"
+        :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('lh')"
+        :table-data="tableData('lh', 'lh')" />
 
       <!-- 尿酸 -->
       <MetricCard v-if="hasData('uric_acid')" title="尿酸变化" unit="μmol/L" color="#06b6d4"
@@ -218,7 +235,16 @@
         :days="daysWith('plan')" :rows="[]" />
       <SummaryCard v-if="hasSummary('intimacy')" title="爱爱" :color="categoryColor('intimacy')"
         :days="daysWith('intimacy')" :rows="[]" />
+
+      <!-- 有记录、但一张卡都出不来（隐藏了记录项 / 所选时段只有被隐藏的项）：
+           给一句明说 + 管理入口，而不是留一片空白让人以为统计坏了 -->
+      <div v-if="!hasAnyCard" class="stats-all-hidden">
+        <span>当前没有可展示的统计项：记录项可能被隐藏了，或所选时段内只有被隐藏的记录。</span>
+        <n-button size="tiny" type="primary" secondary @click="showVisibilityDialog = true">管理记录项</n-button>
+      </div>
     </div>
+
+    <RecordVisibilityDialog v-model:show="showVisibilityDialog" />
   </div>
 </template>
 
@@ -231,9 +257,11 @@ import { dailyRecordApi } from '@/api/daily-record'
 import dayjs from 'dayjs'
 import { sleepQualityLabel, MOOD_OPTIONS } from '@/utils/format'
 import { categoryColor } from '@/utils/record-types'
+import { isRecordTypeVisible, hiddenRecordTypeCount } from '@/utils/record-visibility'
 import { REF_RANGES, judgeValue, type RefRange } from '@/utils/metric-ranges'
 import MetricCard from './MetricCard.vue'
 import SummaryCard from './SummaryCard.vue'
+import RecordVisibilityDialog from '@/components/record/RecordVisibilityDialog.vue'
 
 /**
  * 记录页「统计」标签 与 独立「统计」页 共用的面板。
@@ -268,6 +296,8 @@ const PERIODS: Array<{ value: Period; label: string; days: number | null; short:
 ]
 
 const loading = ref(false)
+/** 记录项显示管理弹窗（隐藏的项在统计里也不显示） */
+const showVisibilityDialog = ref(false)
 // 加载失败要说出来；空态与失败态必须分开，否则「没加载出来」会伪装成「没记过」
 const loadError = ref('')
 /** 该孕期的全部记录（一次取回，切时段在本地过滤 —— 顺带让「孕期增重」的基准稳定） */
@@ -436,18 +466,25 @@ function countAlertDays(fields: string[], ranges: RefRange[]): number {
 
 const alertChips = computed(() => {
   const chips: Array<{ text: string; metric: 'bp' | 'glucose' | 'fhr' }> = []
-  const bp = countAlertDays(
-    ['blood_pressure_systolic', 'blood_pressure_diastolic'],
-    [REF_RANGES.systolic, REF_RANGES.diastolic],
-  )
-  if (bp) chips.push({ text: `血压越界 ${bp} 天`, metric: 'bp' })
-  const glucose = countAlertDays(
-    ['blood_glucose_fasting', 'blood_glucose_1h', 'blood_glucose_2h'],
-    [REF_RANGES.glucoseFasting, REF_RANGES.glucose1h, REF_RANGES.glucose2h],
-  )
-  if (glucose) chips.push({ text: `血糖越界 ${glucose} 天`, metric: 'glucose' })
-  const fhr = countAlertDays(['fetal_heart_rate'], [REF_RANGES.fetalHeartRate])
-  if (fhr) chips.push({ text: `胎心异常 ${fhr} 天`, metric: 'fhr' })
+  // 记录项被隐藏 ⇒ 它的越界提醒也一并收起（统计里不显示被隐藏的项）
+  if (isRecordTypeVisible('blood_pressure')) {
+    const bp = countAlertDays(
+      ['blood_pressure_systolic', 'blood_pressure_diastolic'],
+      [REF_RANGES.systolic, REF_RANGES.diastolic],
+    )
+    if (bp) chips.push({ text: `血压越界 ${bp} 天`, metric: 'bp' })
+  }
+  if (isRecordTypeVisible('blood_glucose')) {
+    const glucose = countAlertDays(
+      ['blood_glucose_fasting', 'blood_glucose_1h', 'blood_glucose_2h'],
+      [REF_RANGES.glucoseFasting, REF_RANGES.glucose1h, REF_RANGES.glucose2h],
+    )
+    if (glucose) chips.push({ text: `血糖越界 ${glucose} 天`, metric: 'glucose' })
+  }
+  if (isRecordTypeVisible('fetal_heart_rate')) {
+    const fhr = countAlertDays(['fetal_heart_rate'], [REF_RANGES.fetalHeartRate])
+    if (fhr) chips.push({ text: `胎心异常 ${fhr} 天`, metric: 'fhr' })
+  }
   return chips
 })
 
@@ -463,13 +500,14 @@ interface AlertRow {
   verdict: 'high' | 'low'
 }
 
-const ALERT_DEFS: Array<{ field: string; range: RefRange; label: string; unit: string }> = [
-  { field: 'blood_pressure_systolic', range: REF_RANGES.systolic, label: '收缩压', unit: 'mmHg' },
-  { field: 'blood_pressure_diastolic', range: REF_RANGES.diastolic, label: '舒张压', unit: 'mmHg' },
-  { field: 'blood_glucose_fasting', range: REF_RANGES.glucoseFasting, label: '空腹血糖', unit: 'mmol/L' },
-  { field: 'blood_glucose_1h', range: REF_RANGES.glucose1h, label: '餐后1h', unit: 'mmol/L' },
-  { field: 'blood_glucose_2h', range: REF_RANGES.glucose2h, label: '餐后2h', unit: 'mmol/L' },
-  { field: 'fetal_heart_rate', range: REF_RANGES.fetalHeartRate, label: '胎心率', unit: 'bpm' },
+// type = 对应的记录项（隐藏了哪个，就把它相关的越界明细一并收起）
+const ALERT_DEFS: Array<{ type: string; field: string; range: RefRange; label: string; unit: string }> = [
+  { type: 'blood_pressure', field: 'blood_pressure_systolic', range: REF_RANGES.systolic, label: '收缩压', unit: 'mmHg' },
+  { type: 'blood_pressure', field: 'blood_pressure_diastolic', range: REF_RANGES.diastolic, label: '舒张压', unit: 'mmHg' },
+  { type: 'blood_glucose', field: 'blood_glucose_fasting', range: REF_RANGES.glucoseFasting, label: '空腹血糖', unit: 'mmol/L' },
+  { type: 'blood_glucose', field: 'blood_glucose_1h', range: REF_RANGES.glucose1h, label: '餐后1h', unit: 'mmol/L' },
+  { type: 'blood_glucose', field: 'blood_glucose_2h', range: REF_RANGES.glucose2h, label: '餐后2h', unit: 'mmol/L' },
+  { type: 'fetal_heart_rate', field: 'fetal_heart_rate', range: REF_RANGES.fetalHeartRate, label: '胎心率', unit: 'bpm' },
 ]
 
 /** 明细最多展开多少条：再多就变成第二张"记录列表"，统计页会失去重点 */
@@ -479,6 +517,7 @@ const showAlertList = ref(false)
 const alertRows = computed<AlertRow[]>(() => {
   const rows: AlertRow[] = []
   for (const d of ALERT_DEFS) {
+    if (!isRecordTypeVisible(d.type)) continue
     for (const r of chartRecords.value) {
       const raw = r[d.field]
       if (raw == null || raw === '') continue
@@ -530,13 +569,16 @@ function openDay(date: string) {
  * 这段时间里到底有没有「可判定」的数据。
  * 没有 ⇒ 不显示"参考区间内"那句话：**没测过 ≠ 正常**，这在孕期是个要命的区别。
  */
-const hasRangeData = computed(() =>
-  chartRecords.value.some((r: any) =>
-    num(r, 'blood_pressure_systolic') || num(r, 'blood_pressure_diastolic')
-    || num(r, 'blood_glucose_fasting') || num(r, 'blood_glucose_1h') || num(r, 'blood_glucose_2h')
-    || num(r, 'fetal_heart_rate'),
-  ),
-)
+const hasRangeData = computed(() => {
+  const bpOn = isRecordTypeVisible('blood_pressure')
+  const gluOn = isRecordTypeVisible('blood_glucose')
+  const fhrOn = isRecordTypeVisible('fetal_heart_rate')
+  return chartRecords.value.some((r: any) =>
+    (bpOn && (num(r, 'blood_pressure_systolic') || num(r, 'blood_pressure_diastolic')))
+    || (gluOn && (num(r, 'blood_glucose_fasting') || num(r, 'blood_glucose_1h') || num(r, 'blood_glucose_2h')))
+    || (fhrOn && num(r, 'fetal_heart_rate')),
+  )
+})
 
 /**
  * "均在参考区间内"这句话里到底能点哪几个名字 —— 只列**这次真测过**的。
@@ -545,11 +587,12 @@ const hasRangeData = computed(() =>
  * 和"没测过 ≠ 正常"是同一条铁律的反面。
  */
 const measuredRangeText = computed(() => {
-  const has = (fields: string[]) => chartRecords.value.some((r: any) => fields.some((f) => num(r, f)))
+  const has = (type: string, fields: string[]) => isRecordTypeVisible(type)
+    && chartRecords.value.some((r: any) => fields.some((f) => num(r, f)))
   const names: string[] = []
-  if (has(['blood_pressure_systolic', 'blood_pressure_diastolic'])) names.push('血压')
-  if (has(['blood_glucose_fasting', 'blood_glucose_1h', 'blood_glucose_2h'])) names.push('血糖')
-  if (has(['fetal_heart_rate'])) names.push('胎心')
+  if (has('blood_pressure', ['blood_pressure_systolic', 'blood_pressure_diastolic'])) names.push('血压')
+  if (has('blood_glucose', ['blood_glucose_fasting', 'blood_glucose_1h', 'blood_glucose_2h'])) names.push('血糖')
+  if (has('fetal_heart_rate', ['fetal_heart_rate'])) names.push('胎心')
   return names.join('、')
 })
 
@@ -570,6 +613,8 @@ function chartValues(field: string): (number | null)[] {
  *    新计划实际写 reminder 表，不在 daily_record 里 —— 这里只统计能统计的部分，不造假数据。
  */
 function hasSummary(kind: string): boolean {
+  // 记录项被隐藏 ⇒ 统计里也不显示（数据仍在，重新打开就回来）
+  if (!isRecordTypeVisible(kind)) return false
   return daysWith(kind) > 0
 }
 
@@ -668,13 +713,31 @@ function num(r: any, field: string): boolean {
   return v != null && v !== '' && !isNaN(Number(v))
 }
 
+/** 统计指标 key → 记录项 type（键名不同的几个在这里映射，用于「管理记录项」的隐藏判断） */
+const METRIC_RECORD_TYPE: Record<string, string> = {
+  bp: 'blood_pressure',
+  glucose: 'blood_glucose',
+  temp: 'temperature',
+  girth: 'waist',
+  fhr: 'fetal_heart_rate',
+  fm: 'fetal_movement',
+}
+function metricVisible(metric: string): boolean {
+  return isRecordTypeVisible(METRIC_RECORD_TYPE[metric] || metric)
+}
+
 function hasData(metric: string): boolean {
+  // 记录项被隐藏 ⇒ 对应的统计卡不显示（数据仍在，重新打开就回来）
+  if (!metricVisible(metric)) return false
   const any = (fn: (r: any) => boolean) => chartRecords.value.some(fn)
   switch (metric) {
     case 'weight': return any((r) => num(r, 'weight'))
     case 'bp': return any((r) => num(r, 'blood_pressure_systolic') || num(r, 'blood_pressure_diastolic'))
     case 'glucose': return any((r) => num(r, 'blood_glucose_fasting') || num(r, 'blood_glucose_1h') || num(r, 'blood_glucose_2h'))
     case 'hcg': return any((r) => num(r, 'hcg_value'))
+    case 'progesterone': return any((r) => num(r, 'progesterone'))
+    case 'estradiol': return any((r) => num(r, 'estradiol'))
+    case 'lh': return any((r) => num(r, 'lh'))
     case 'uric_acid': return any((r) => num(r, 'uric_acid'))
     case 'temp': return any((r) => num(r, 'body_temperature'))
     // 三围：胸/腰/臀任一项有值即出图（三条曲线各自独立，缺的那条自然断开）
@@ -689,6 +752,23 @@ function hasData(metric: string): boolean {
     default: return false
   }
 }
+
+/**
+ * 当前所选时段里是否有「任意一张卡」可显示。
+ * ⚠️ 与模板里的卡片清单一一对应：记录项全被隐藏 / 只有被隐藏的记录时，
+ *    charts-section 会一张卡都不渲染，必须给一句明说的提示 + 管理入口（不能留空白）。
+ */
+const CARD_METRICS = [
+  'weight', 'bp', 'glucose', 'hcg', 'progesterone', 'estradiol', 'lh', 'uric_acid',
+  'temp', 'girth', 'sleep', 'water', 'exercise', 'fhr', 'fm', 'contraction',
+]
+const SUMMARY_KINDS = [
+  'edema', 'symptoms', 'discharge', 'skin', 'urination', 'stool', 'diet',
+  'supplement', 'medication', 'habit', 'mood', 'plan', 'intimacy',
+]
+const hasAnyCard = computed(() =>
+  CARD_METRICS.some((m) => hasData(m)) || SUMMARY_KINDS.some((k) => hasSummary(k)),
+)
 
 /** 体重专属汇总：孕期第一条体重 → 最新一条体重的增减（与所选时段无关，是个孕期级事实） */
 const weightExtraStats = computed(() => {
@@ -842,6 +922,39 @@ function tableData(
 .period-info {
   font-size: 12px;
   color: var(--text-hint, #94a3b8);
+}
+.stats-manage-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+.stats-manage-hint {
+  font-size: 12px;
+  color: var(--text-hint, #94a3b8);
+}
+.stats-manage-link {
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--primary-color, #c44680);
+  cursor: pointer;
+}
+.stats-all-hidden {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 28px 16px;
+  text-align: center;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-secondary, #64748b);
+  background: var(--bg-card, #ffffff);
+  border-radius: 14px;
 }
 
 /* 本期提醒：越界项做成可换行的胶囊，窄屏也不会撑破卡片。

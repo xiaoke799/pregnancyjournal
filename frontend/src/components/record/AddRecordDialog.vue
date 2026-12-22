@@ -4,7 +4,7 @@
       <!-- 记录类型选择 -->
       <div v-if="!editRecord" class="type-selector">
         <div
-          v-for="t in recordTypes"
+          v-for="t in visibleRecordTypes"
           :key="t.value"
           class="type-tag"
           :class="{ selected: selectedType === t.value }"
@@ -334,6 +334,33 @@
           <div class="form-hint">孕8-10周达到峰值，之后逐渐下降</div>
         </template>
 
+        <!-- 孕酮 -->
+        <template v-if="selectedType === 'progesterone'">
+          <div class="form-group">
+            <label>孕酮 (ng/mL)</label>
+            <n-input-number v-model:value="formData.progesterone" :min="0" :max="1000" :step="0.1" placeholder="如：25.6" style="width: 100%" />
+          </div>
+          <div class="form-hint">参考范围因孕周和检测方法不同而异，请以检验报告单为准；数值异常请咨询医生</div>
+        </template>
+
+        <!-- 雌二醇 -->
+        <template v-if="selectedType === 'estradiol'">
+          <div class="form-group">
+            <label>雌二醇 (pg/mL)</label>
+            <n-input-number v-model:value="formData.estradiol" :min="0" :max="100000" :step="1" placeholder="如：300" style="width: 100%" />
+          </div>
+          <div class="form-hint">参考范围因孕周和检测方法不同而异，请以检验报告单为准；数值异常请咨询医生</div>
+        </template>
+
+        <!-- 促黄体生成素 -->
+        <template v-if="selectedType === 'lh'">
+          <div class="form-group">
+            <label>促黄体生成素 (mIU/mL)</label>
+            <n-input-number v-model:value="formData.lh" :min="0" :max="1000" :step="0.1" placeholder="如：1.2" style="width: 100%" />
+          </div>
+          <div class="form-hint">孕期检测多用于辅助判断，请以检验报告单和医生解读为准</div>
+        </template>
+
         <!-- 尿酸 -->
         <template v-if="selectedType === 'uric_acid'">
           <div class="form-group">
@@ -537,6 +564,7 @@ import { reminderApi } from '@/api/reminder'
 import client from '@/api/client'
 import { getApiBase } from '@/utils/api-base'
 import { sanitizeDiaryHtml } from '@/utils/diary-html'
+import { isRecordTypeVisible } from '@/utils/record-visibility'
 import { MOOD_OPTIONS as moodOptions, SLEEP_QUALITY_OPTIONS as sleepQualityOptions, normalizeSleepQuality, EXERCISE_INTENSITY_OPTIONS as exerciseIntensityOptions, type SleepQuality, type ExerciseIntensity, isValidDateStr, normalizeContractionPain } from '@/utils/format'
 import dayjs from 'dayjs'
 import AppIcon from '@/components/common/AppIcon.vue'
@@ -589,12 +617,19 @@ const recordTypes = [
   { value: 'habit', icon: '✅', label: '好习惯' },
   { value: 'blood_glucose', icon: '🩸', label: '血糖' },
   { value: 'hcg', icon: '🧬', label: 'HCG' },
+  { value: 'progesterone', icon: '🧪', label: '孕酮' },
+  { value: 'estradiol', icon: '🌸', label: '雌二醇' },
+  { value: 'lh', icon: '🧫', label: '促黄体生成素' },
   { value: 'uric_acid', icon: '🧪', label: '尿酸' },
   { value: 'mood', icon: '😊', label: '心情' },
   { value: 'plan', icon: '📌', label: '计划' },
   { value: 'intimacy', icon: '💑', label: '爱爱' },
   { value: 'diary', icon: '📝', label: '日记' },
 ]
+
+// 只展示用户勾选保留的记录项（「管理记录项」里关掉的在类型选择器里不出现）。
+// 未登记的 'diary' 不在隐藏清单里 ⇒ 照常显示；编辑已有记录时走 editRecord，不经过这个清单。
+const visibleRecordTypes = computed(() => recordTypes.filter(t => isRecordTypeVisible(t.value)))
 
 // 心情选项统一取自 utils/format 的共享常量（此前记录弹窗/记录页/日记页各抄了一份）
 
@@ -717,6 +752,10 @@ const formData = ref({
   // HCG
   hcgValue: null as number | null,
   hcgWeeks: null as number | null,
+  // 孕酮 / 雌二醇 / 促黄体生成素
+  progesterone: null as number | null,
+  estradiol: null as number | null,
+  lh: null as number | null,
   // 尿酸
   uricAcid: null as number | null,
   uricAcidPeriod: null as string | null,
@@ -905,6 +944,15 @@ watch(() => props.show, (val) => {
         case 'hcg':
           formData.value.hcgValue = r.hcg_value ?? null
           formData.value.hcgWeeks = r.hcg_weeks ?? null
+          break
+        case 'progesterone':
+          formData.value.progesterone = r.progesterone ?? null
+          break
+        case 'estradiol':
+          formData.value.estradiol = r.estradiol ?? null
+          break
+        case 'lh':
+          formData.value.lh = r.lh ?? null
           break
         case 'uric_acid':
           formData.value.uricAcid = r.uric_acid ?? null
@@ -1170,6 +1218,18 @@ async function saveRecord() {
         data.hcg_value = formData.value.hcgValue
         if (formData.value.hcgWeeks) data.hcg_weeks = formData.value.hcgWeeks
         break
+      case 'progesterone':
+        if (!formData.value.progesterone) { message.warning('请输入孕酮值'); saving.value = false; return }
+        data.progesterone = formData.value.progesterone
+        break
+      case 'estradiol':
+        if (!formData.value.estradiol) { message.warning('请输入雌二醇值'); saving.value = false; return }
+        data.estradiol = formData.value.estradiol
+        break
+      case 'lh':
+        if (!formData.value.lh) { message.warning('请输入促黄体生成素值'); saving.value = false; return }
+        data.lh = formData.value.lh
+        break
       case 'uric_acid':
         if (!formData.value.uricAcid) { message.warning('请输入尿酸值'); saving.value = false; return }
         data.uric_acid = formData.value.uricAcid
@@ -1330,6 +1390,9 @@ function resetForm() {
     bodyTemperature: null,
     hcgValue: null,
     hcgWeeks: null as number | null,
+    progesterone: null,
+    estradiol: null,
+    lh: null,
     uricAcid: null,
     uricAcidPeriod: null as string | null,
     supplementItems: [],

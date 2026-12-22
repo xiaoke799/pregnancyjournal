@@ -21,7 +21,7 @@
         </template>
         <div class="type-menu">
           <div
-            v-for="t in quickTypes"
+            v-for="t in visibleQuickTypes"
             :key="t.value"
             class="type-menu-item"
             @click="openQuickAdd(t.value)"
@@ -83,6 +83,17 @@
            列表里每个分类在没数据时都显示「+」，加载期间渲染出来就是
            "这天二十多项全都没记" —— 看起来像数据没了。
            上面的 StateBlock 已经把真实状态说清楚了。 -->
+      <!-- 记录项显示管理：记录项越来越多，用不上的可以关掉（数据不删，随时可再打开）。
+           关掉的项目同时从「＋」快捷菜单 / 添加记录弹窗 / 今日预览 / 统计面板里消失。 -->
+      <div v-if="!recordsLoading && !recordsError" class="record-manage-bar">
+        <span class="record-manage-count">
+          {{ visibleRecordTypeCount > 0 ? `显示 ${visibleRecordTypeCount} / ${totalRecordTypeCount} 个记录项` : '已隐藏全部记录项' }}
+        </span>
+        <button type="button" class="record-manage-link" @click="showVisibilityDialog = true">管理记录项</button>
+      </div>
+      <div v-if="!recordsLoading && !recordsError && visibleRecordTypeCount === 0" class="record-manage-empty">
+        点「管理记录项」把需要的项目重新打开即可（已记录的数据都还在）。
+      </div>
       <RecordList
         v-if="!recordsLoading && !recordsError"
         :date="selectedDate"
@@ -567,6 +578,39 @@
       <template #action><n-button @click="showHcgModal=false">取消</n-button><n-button type="primary" :loading="saving" @click="saveHcg">保存</n-button></template>
     </n-modal>
 
+    <!-- 孕酮记录弹窗（早孕激素化验，2026-12-22 新增） -->
+    <n-modal v-model:show="showProgModal" preset="card" title="孕酮记录" style="max-width:440px;width:94vw;" :mask-closable="true" @after-leave="resetProgForm">
+      <div class="quick-form">
+        <div class="qf-group"><label>日期</label><n-date-picker v-model:formatted-value="progForm.date" type="date" value-format="yyyy-MM-dd" style="width:100%" /></div>
+        <div class="qf-group"><label>孕酮 (ng/mL)</label><n-input-number v-model:value="progForm.value" :min="0" :max="1000" :step="0.1" placeholder="如：25.6" style="width:100%" /></div>
+        <div class="form-hint-text">参考范围因孕周和检测方法不同而异，请以检验报告单为准；数值异常请咨询医生</div>
+        <div class="qf-group"><label>当天备注（可选）</label><n-input v-model:value="progForm.note" placeholder="如：检测医院、医生建议等" /></div>
+      </div>
+      <template #action><n-button @click="showProgModal=false">取消</n-button><n-button type="primary" :loading="saving" @click="saveProg">保存</n-button></template>
+    </n-modal>
+
+    <!-- 雌二醇记录弹窗 -->
+    <n-modal v-model:show="showEstModal" preset="card" title="雌二醇记录" style="max-width:440px;width:94vw;" :mask-closable="true" @after-leave="resetEstForm">
+      <div class="quick-form">
+        <div class="qf-group"><label>日期</label><n-date-picker v-model:formatted-value="estForm.date" type="date" value-format="yyyy-MM-dd" style="width:100%" /></div>
+        <div class="qf-group"><label>雌二醇 (pg/mL)</label><n-input-number v-model:value="estForm.value" :min="0" :max="100000" :step="1" placeholder="如：300" style="width:100%" /></div>
+        <div class="form-hint-text">参考范围因孕周和检测方法不同而异，请以检验报告单为准；数值异常请咨询医生</div>
+        <div class="qf-group"><label>当天备注（可选）</label><n-input v-model:value="estForm.note" placeholder="如：检测医院、医生建议等" /></div>
+      </div>
+      <template #action><n-button @click="showEstModal=false">取消</n-button><n-button type="primary" :loading="saving" @click="saveEst">保存</n-button></template>
+    </n-modal>
+
+    <!-- 促黄体生成素记录弹窗 -->
+    <n-modal v-model:show="showLhModal" preset="card" title="促黄体生成素记录" style="max-width:440px;width:94vw;" :mask-closable="true" @after-leave="resetLhForm">
+      <div class="quick-form">
+        <div class="qf-group"><label>日期</label><n-date-picker v-model:formatted-value="lhForm.date" type="date" value-format="yyyy-MM-dd" style="width:100%" /></div>
+        <div class="qf-group"><label>促黄体生成素 (mIU/mL)</label><n-input-number v-model:value="lhForm.value" :min="0" :max="1000" :step="0.1" placeholder="如：1.2" style="width:100%" /></div>
+        <div class="form-hint-text">孕期检测多用于辅助判断，请以检验报告单和医生解读为准</div>
+        <div class="qf-group"><label>当天备注（可选）</label><n-input v-model:value="lhForm.note" placeholder="如：检测医院、医生建议等" /></div>
+      </div>
+      <template #action><n-button @click="showLhModal=false">取消</n-button><n-button type="primary" :loading="saving" @click="saveLh">保存</n-button></template>
+    </n-modal>
+
     <!-- 尿酸专业记录弹窗 -->
     <n-modal v-model:show="showUaModal" preset="card" title="尿酸记录" style="max-width:440px;width:94vw;" :mask-closable="true" @after-leave="resetUaForm">
       <div class="quick-form">
@@ -736,6 +780,9 @@
          ⚠️ 现在快捷菜单里每个类型都有自己的专属小弹窗，这里主要承担「编辑已有记录」；
          openQuickAdd 的 default 分支保留为兜底（将来新增类型漏接小弹窗时仍能录进去）。 -->
     <AddRecordDialog :show="showAddDialog" :date="selectedDate" :pregnancy-id="pregnancyStore.currentPregnancy?.id" :default-type="addDialogType" :edit-record="addDialogRecord" @update:show="showAddDialog = $event" @saved="onRecordSaved" />
+
+    <!-- 记录项显示管理弹窗（隐藏不关心的记录项） -->
+    <RecordVisibilityDialog v-model:show="showVisibilityDialog" />
   </div>
 </template>
 
@@ -756,6 +803,8 @@ import MiniCalendar from '@/components/record/MiniCalendar.vue'
 import RecordList from '@/components/record/RecordList.vue'
 import AddRecordDialog from '@/components/record/AddRecordDialog.vue'
 import QuickLogDialog from '@/components/record/QuickLogDialog.vue'
+import RecordVisibilityDialog from '@/components/record/RecordVisibilityDialog.vue'
+import { isRecordTypeVisible, visibleRecordTypeCount, totalRecordTypeCount } from '@/utils/record-visibility'
 import SessionDetailDialog from '@/components/record/SessionDetailDialog.vue'
 import { getMoodEmoji as moodEmojiOf, MOOD_OPTIONS as moodOptions, SLEEP_QUALITY_OPTIONS as sleepQualityOptions, EXERCISE_INTENSITY_OPTIONS as exerciseIntensityOptions, type SleepQuality, type ExerciseIntensity, isValidDateStr } from '@/utils/format'
 import { scrollPageToTop } from '@/utils/scroll'
@@ -893,7 +942,11 @@ function openSessionDetail(type: string) {
 const showPlanModal = ref(false)
 const showIntimacyModal = ref(false)
 const showHcgModal = ref(false)
+const showProgModal = ref(false)
+const showEstModal = ref(false)
+const showLhModal = ref(false)
 const showUaModal = ref(false)
+const showVisibilityDialog = ref(false)
 const showWaistModal = ref(false)
 const showEdemaModal = ref(false)
 const showDischargeModal = ref(false)
@@ -962,6 +1015,10 @@ const planForm = ref({ date: '', time: null as string | null, text: '' })
 const intimacyForm = ref({ date: '', count: null as number | null, hasProtection: 'no' as 'yes' | 'no', protectionType: '' as string, note: '' })
 // HCG
 const hcgForm = ref({ date: '', value: null as number | null, weeks: null as number | null, note: '' })
+// 孕酮 / 雌二醇 / 促黄体生成素（早孕激素化验，2026-12-22 新增）
+const progForm = ref({ date: '', value: null as number | null, note: '' })
+const estForm = ref({ date: '', value: null as number | null, note: '' })
+const lhForm = ref({ date: '', value: null as number | null, note: '' })
 // 尿酸
 // ⚠️ 取值域必须与「添加记录」大弹窗一致（那边原来是「空腹/餐后2小时」）——
 //    同一个字段两套取值，统计表和导出里就会冒出一个两边都不认的值。这里取并集。
@@ -1008,11 +1065,17 @@ const quickTypes = [
   //    用户在记录页的 ＋ 里根本找不到，只能碰运气点列表里的条目。属"入口漏接"（铁律 #10 那类）。
   //    位置与记录列表保持一致（孕期血糖 → hCG → 尿酸 → 心情），有三处顺序一致性断言守着。
   { value: 'hcg', icon: '🧬', label: 'hCG' },
+  { value: 'progesterone', icon: '🧪', label: '孕酮' },
+  { value: 'estradiol', icon: '🌸', label: '雌二醇' },
+  { value: 'lh', icon: '🧫', label: '促黄体生成素' },
   { value: 'uric_acid', icon: '🧪', label: '尿酸' },
   { value: 'mood', icon: '😊', label: '心情' },
   { value: 'plan', icon: '📌', label: '计划' },
   { value: 'intimacy', icon: '💑', label: '爱爱' },
 ]
+
+// 「＋」快捷菜单只列用户勾选保留的记录项（「管理记录项」里关掉的整项不出现）
+const visibleQuickTypes = computed(() => quickTypes.filter(t => isRecordTypeVisible(t.value)))
 
 // ====== 预览卡片数据 ======
 interface PreviewItem {
@@ -1071,8 +1134,13 @@ const previewItems = computed<PreviewItem[]>(() => {
     // 心情 emoji 取自 utils/format 的唯一真源，兜底沿用本页原有的 '😐'
     items.push({ type: 'mood', icon: '😊', label: '心情', value: (moodEmojiOf(r.mood, '😐')) + (r.mood_note ? ' ' + r.mood_note.slice(0, 8) : ''), color: '#f87171' })
   }
+  // 早孕激素化验（2026-12-22 新增）
+  if (r.progesterone) items.push({ type: 'progesterone', icon: '🧪', label: '孕酮', value: r.progesterone + ' ng/mL', color: '#d946ef' })
+  if (r.estradiol) items.push({ type: 'estradiol', icon: '🌸', label: '雌二醇', value: r.estradiol + ' pg/mL', color: '#ec4899' })
+  if (r.lh) items.push({ type: 'lh', icon: '🧫', label: '促黄体生成素', value: r.lh + ' mIU/mL', color: '#f97316' })
 
-  return items.slice(0, 6) // 最多显示6个预览项
+  // 隐藏的记录项不进今日预览（「管理记录项」里关掉的整项不显示）
+  return items.filter(i => isRecordTypeVisible(i.type)).slice(0, 6) // 最多显示6个预览项
 })
 
 // ====== 数据加载 ======
@@ -1146,7 +1214,7 @@ const NOTE_FORMS: Record<string, any> = {
   weight: weightForm, waist: waistForm, blood_pressure: bpForm, blood_glucose: glucoseForm,
   fetal_heart_rate: fhrForm, stool: stoolForm, temperature: tempForm, sleep: sleepForm,
   water: waterForm, exercise: exerciseForm,
-  intimacy: intimacyForm, hcg: hcgForm, uric_acid: uaForm, edema: edemaForm,
+  intimacy: intimacyForm, hcg: hcgForm, progesterone: progForm, estradiol: estForm, lh: lhForm, uric_acid: uaForm, edema: edemaForm,
   discharge: dischargeForm, skin: skinForm, urination: urinationForm, medication: medForm,
 }
 // 胎动 / 宫缩不在这里：它们的表单在共享组件里，备注由组件通过 :note 预填（见 quickLogNote）
@@ -1175,6 +1243,9 @@ function openQuickAdd(type: string) {
     case 'plan': resetPlanForm(); planForm.value.date = d; showPlanModal.value = true; break
     case 'intimacy': resetIntimacyForm(); intimacyForm.value.date = d; showIntimacyModal.value = true; break
     case 'hcg': resetHcgForm(); hcgForm.value.date = d; showHcgModal.value = true; break
+    case 'progesterone': resetProgForm(); progForm.value.date = d; showProgModal.value = true; break
+    case 'estradiol': resetEstForm(); estForm.value.date = d; showEstModal.value = true; break
+    case 'lh': resetLhForm(); lhForm.value.date = d; showLhModal.value = true; break
     case 'uric_acid': resetUaForm(); uaForm.value.date = d; showUaModal.value = true; break
     case 'waist': resetWaistForm(); waistForm.value.date = d; showWaistModal.value = true; break
     case 'edema': resetEdemaForm(); edemaForm.value.date = d; showEdemaModal.value = true; break
@@ -1503,6 +1574,9 @@ async function saveIntimacy() {
 
 // ====== HCG & 尿酸 ======
 function resetHcgForm() { hcgForm.value = { date: '', value: null, weeks: null, note: '' } }
+function resetProgForm() { progForm.value = { date: '', value: null, note: '' } }
+function resetEstForm() { estForm.value = { date: '', value: null, note: '' } }
+function resetLhForm() { lhForm.value = { date: '', value: null, note: '' } }
 function resetUaForm() { uaForm.value = { date: '', value: null, period: '空腹', note: '' } }
 function resetWaistForm() { waistForm.value = { date: '', bust: null, value: null, hip: null, note: '' } }
 function resetEdemaForm() { edemaForm.value = { date: '', level: 'none', note: '' } }
@@ -1519,6 +1593,37 @@ async function saveHcg() {
     note: hcgForm.value.note,
   })
   if (ok) showHcgModal.value = false
+}
+
+// 孕酮 / 雌二醇 / 促黄体生成素（早孕激素化验）
+async function saveProg() {
+  if (!progForm.value.value) { message.warning('请输入孕酮值'); return }
+  const ok = await doUpsert({
+    record_date: progForm.value.date,
+    progesterone: progForm.value.value,
+    note: progForm.value.note,
+  })
+  if (ok) showProgModal.value = false
+}
+
+async function saveEst() {
+  if (!estForm.value.value) { message.warning('请输入雌二醇值'); return }
+  const ok = await doUpsert({
+    record_date: estForm.value.date,
+    estradiol: estForm.value.value,
+    note: estForm.value.note,
+  })
+  if (ok) showEstModal.value = false
+}
+
+async function saveLh() {
+  if (!lhForm.value.value) { message.warning('请输入促黄体生成素值'); return }
+  const ok = await doUpsert({
+    record_date: lhForm.value.date,
+    lh: lhForm.value.value,
+    note: lhForm.value.note,
+  })
+  if (ok) showLhModal.value = false
 }
 
 async function saveUa() {
@@ -1696,6 +1801,37 @@ function toggleSuppItem(s: string) {
   min-height: 0;
   overflow-y: auto;
   padding: 0 2px;
+}
+
+/* 记录项显示管理条（列表顶部）：显示当前保留了几个记录项 + 打开管理弹窗 */
+.record-manage-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 8px 6px;
+}
+.record-manage-count {
+  font-size: 12px;
+  color: var(--text-hint, #94a3b8);
+}
+.record-manage-link {
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--primary-color, #c44680);
+  cursor: pointer;
+}
+.record-manage-empty {
+  margin: 4px 8px 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-secondary, #64748b);
+  background: var(--bg-card, #ffffff);
 }
 
 /* ====== 类型弹出菜单 ====== */

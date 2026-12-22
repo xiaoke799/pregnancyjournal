@@ -207,6 +207,9 @@ CREATE TABLE IF NOT EXISTS daily_record (
   urination_frequency TEXT,
   hcg_value REAL,
   hcg_weeks INTEGER,
+  progesterone REAL,
+  estradiol REAL,
+  lh REAL,
   uric_acid REAL,
   uric_acid_period TEXT,
   supplement_record TEXT,
@@ -772,6 +775,9 @@ function migrateDb() {
       bust: null,                  // 胸围（v0.0.29 新增，与 waist/hip 合称三围）
       hip: null,                   // 臀围（v0.0.29 新增）
       exercise_intensity: null,    // 运动强度感受（轻松/中等/较累，v0.0.33 新增）
+      progesterone: null,          // 孕酮 ng/mL（2026-12-22 新增，早孕激素化验记录项）
+      estradiol: null,             // 雌二醇 pg/mL（2026-12-22 新增）
+      lh: null,                    // 促黄体生成素 mIU/mL（2026-12-22 新增）
     },
     push_log: {
       payload: null,               // 推送正文（重试时原样重发，v0.0.28 新增）

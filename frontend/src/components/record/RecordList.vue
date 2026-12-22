@@ -48,6 +48,7 @@ import {
 } from '@/utils/format'
 import AppIcon from '@/components/common/AppIcon.vue'
 import { allCategories, type CategoryDef } from '@/utils/record-types'
+import { isRecordTypeVisible } from '@/utils/record-visibility'
 // 血压 / 血糖 / 胎心的**界值**只允许有一处出处（utils/metric-ranges，
 // 统计页的参考带与"越界几次"用的是同一份）。列表这里只负责把结果翻成三档颜色，
 // 不再自己写 140 / 5.1 / 110 这些数字 —— 否则同一笔记录在列表和统计里会给出两种判断。
@@ -220,6 +221,9 @@ function hasDataForType(type: string): boolean {
     case 'fetal_movement': return hasFetalMovementData(r)
     case 'temperature': return !!r.body_temperature
     case 'hcg': return !!r.hcg_value
+    case 'progesterone': return !!r.progesterone
+    case 'estradiol': return !!r.estradiol
+    case 'lh': return !!r.lh
     case 'uric_acid': return !!r.uric_acid
     case 'habit': return !!r.habit_text
     case 'supplement': return !!r.supplement_record
@@ -230,11 +234,14 @@ function hasDataForType(type: string): boolean {
   }
 }
 
+// 只显示用户勾选保留的记录项（「管理记录项」里关掉的整条不渲染；数据本身不删）
 const displayCategories = computed(() => {
-  return allCategories.map(cat => ({
-    ...cat,
-    hasData: hasDataForType(cat.type),
-  }))
+  return allCategories
+    .filter(cat => isRecordTypeVisible(cat.type))
+    .map(cat => ({
+      ...cat,
+      hasData: hasDataForType(cat.type),
+    }))
 })
 
 function getPreview(type: string): string {
@@ -325,6 +332,12 @@ function getPreview(type: string): string {
       return r.body_temperature ? r.body_temperature + '℃' : ''
     case 'hcg':
       return r.hcg_value ? `${r.hcg_value} mIU/mL${r.hcg_weeks ? ' · 孕'+r.hcg_weeks+'周' : ''}` : ''
+    case 'progesterone':
+      return r.progesterone ? `${r.progesterone} ng/mL` : ''
+    case 'estradiol':
+      return r.estradiol ? `${r.estradiol} pg/mL` : ''
+    case 'lh':
+      return r.lh ? `${r.lh} mIU/mL` : ''
     case 'uric_acid':
       return r.uric_acid ? `${r.uric_acid} μmol/L${r.uric_acid_period ? '('+r.uric_acid_period+')' : ''}` : ''
     case 'habit':

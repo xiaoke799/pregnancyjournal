@@ -58,6 +58,10 @@ export interface DailyRecord {
   urination_frequency: string | null
   hcg_value: number | null
   hcg_weeks: number | null
+  /** 早孕激素化验：孕酮 ng/mL / 雌二醇 pg/mL / 促黄体生成素 mIU/mL */
+  progesterone: number | null
+  estradiol: number | null
+  lh: number | null
   uric_acid: number | null
   uric_acid_period: string | null
   supplement_record: string | null

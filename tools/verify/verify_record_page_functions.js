@@ -2,7 +2,7 @@
  * 记录页「全部功能」的端到端核验（真实后端 + 真实 HTTP）
  *
  * 【为什么需要它】
- * 记录页有 25 个可录入的类别，每个类别的通路都是「前端表单 → POST 字段名 → db 列 → 读回 → 列表渲染」。
+ * 记录页有 28 个可录入的类别，每个类别的通路都是「前端表单 → POST 字段名 → db 列 → 读回 → 列表渲染」。
  * 这条链路上任何一个字段名写错、列名不存在、读侧没做类型归一，表现都是**静默的**：
  * 接口照样 200 + code 0，前端照样弹「已保存」，但库里是空的 / 读回来是字符串。
  * 静态检查（verify_record_entrypoints.js）只能确认「源码里有这么写」，
@@ -80,7 +80,7 @@ function req(method, urlPath, body) {
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** 记录页 25 个可录入类别的字段矩阵：与 RecordView.vue / AddRecordDialog.vue 的提交内容一致 */
+/** 记录页 28 个可录入类别的字段矩阵：与 RecordView.vue / AddRecordDialog.vue 的提交内容一致 */
 const TYPES = [
   { key: '体重', write: { weight: 64.2, note: '体重备注' }, numeric: ['weight'], str: ['note'] },
   { key: '三围', write: { waist: 85.5 }, numeric: ['waist'], str: [] },
@@ -106,6 +106,10 @@ const TYPES = [
   { key: '计划', write: { plan_text: '明天去产检', plan_date: '2026-10-01' }, numeric: [], str: ['plan_text', 'plan_date'] },
   { key: '爱爱', write: { intimacy_record: JSON.stringify({ count: 1, has_protection: 'yes', protection_type: 'condom' }) }, numeric: [], str: ['intimacy_record'] },
   { key: 'hCG', write: { hcg_value: 50000, hcg_weeks: 6 }, numeric: ['hcg_value', 'hcg_weeks'], str: [] },
+  // 早孕激素化验（2026-12-22 用户建议新增）：孕酮 / 雌二醇 / 促黄体生成素
+  { key: '孕酮', write: { progesterone: 25.6 }, numeric: ['progesterone'], str: [] },
+  { key: '雌二醇', write: { estradiol: 320 }, numeric: ['estradiol'], str: [] },
+  { key: '促黄体生成素', write: { lh: 1.2 }, numeric: ['lh'], str: [] },
   { key: '尿酸', write: { uric_acid: 350, uric_acid_period: '空腹' }, numeric: ['uric_acid'], str: ['uric_acid_period'] },
 ];
 
@@ -355,8 +359,9 @@ function killTree(pid) {
   }
   // ⚠️ 这个数字是**故意的绊线**：正则一旦解析不到某个列（如字段名含数字），这里立刻变红，
   //    否则下面「遍历解析出来的列去比对」的断言会静默少查几列 = 假绿。
-  //    **加/删 daily_record 的列时必须同步改这里**（2026-09-30 加 exercise_intensity：50 → 51）。
-  const EXPECTED_COLS = 51;
+  //    **加/删 daily_record 的列时必须同步改这里**（2026-09-30 加 exercise_intensity：50 → 51；
+  //    2026-12-22 加 progesterone / estradiol / lh：51 → 54）。
+  const EXPECTED_COLS = 54;
   check(`解析出 ${cols.length} 个列（期望 ${EXPECTED_COLS}）`, cols.length === EXPECTED_COLS, `实得 ${cols.length}`);
   const numeric = quoted(mNumeric), insertCols = quoted(mInsert), updateCols = quoted(mFields);
 

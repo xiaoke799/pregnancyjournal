@@ -48,6 +48,12 @@ export const allCategories: CategoryDef[] = [
   { type: 'habit', icon: '✅', label: '好习惯', color: '#6366f1', addable: true },
   { type: 'blood_glucose', icon: '🩸', label: '孕期血糖', color: '#f59e0b', addable: true },
   { type: 'hcg', icon: '🧬', label: 'hCG', color: '#8b5cf6', addable: true },
+  // 早孕激素化验（2026-12-22 用户建议新增）：孕酮 / 雌二醇 / 促黄体生成素。
+  // 与 hCG 同属「抽血化验单上的数值」，顺序紧跟 hCG、排在尿酸之前；
+  // 三处清单（RecordView quickTypes / record-types / AddRecordDialog recordTypes）保持同一相对顺序。
+  { type: 'progesterone', icon: '🧪', label: '孕酮', color: '#d946ef', addable: true },
+  { type: 'estradiol', icon: '🌸', label: '雌二醇', color: '#ec4899', addable: true },
+  { type: 'lh', icon: '🧫', label: '促黄体生成素', color: '#f97316', addable: true },
   { type: 'uric_acid', icon: '🧪', label: '尿酸', color: '#ec4899', addable: true },
   { type: 'mood', icon: '😊', label: '心情', color: '#f87171', addable: true },
   { type: 'plan', icon: '📌', label: '计划', color: '#14b8a6', addable: true },

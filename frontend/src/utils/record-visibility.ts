@@ -1,0 +1,89 @@
+/**
+ * 记录项显示偏好（隐藏自己不关心的记录项）—— **唯一真源**。
+ *
+ * 用户反馈：记录项越来越多（29 类），全铺在记录页 / 统计页里看不过来；
+ * 每个人关心的不一样（比如没做过尿酸、没有爱爱记录的人只想看到体重/胎动/产检相关）。
+ * 所以允许每个人自己勾选「显示哪些记录项」：
+ *   · 隐藏只是**不显示**：记录列表（RecordList）、快捷菜单（RecordView）、
+ *     添加弹窗（AddRecordDialog）的类型选择、预览卡、统计面板（StatsPanel）都不再出现；
+ *   · 数据一条都不删，重新打开开关就回来；
+ *   · 偏好按**设备**存在 localStorage（与主题 pj-theme-mode 同一套思路）——
+ *     每个人在自己手机上按自己的需求选，互不影响，也不占后端。
+ *
+ * ⚠️ 只接受 allCategories 里登记过的类型：
+ *    · 未知类型一律视为「显示」（别因为脏数据/新类型没登记就把记录藏没了）；
+ *    · 存量里写了不认识的 id 读的时候会被忽略，不会污染隐藏清单。
+ */
+import { ref, computed } from 'vue'
+import { allCategories } from './record-types'
+
+export const HIDDEN_RECORD_TYPES_KEY = 'pj-hidden-record-types'
+
+const VALID_TYPES: string[] = allCategories.map((c) => c.type)
+
+/** 归一成「只含合法类型、去重、顺序稳定」的数组；脏数据一律丢 */
+function normalizeHidden(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const set = new Set<string>()
+  for (const v of raw) {
+    if (typeof v === 'string' && VALID_TYPES.includes(v)) set.add(v)
+  }
+  return VALID_TYPES.filter((t) => set.has(t))
+}
+
+function readHidden(): string[] {
+  try {
+    if (typeof localStorage === 'undefined') return []
+    const raw = localStorage.getItem(HIDDEN_RECORD_TYPES_KEY)
+    if (!raw) return []
+    return normalizeHidden(JSON.parse(raw))
+  } catch {
+    return []
+  }
+}
+
+const hiddenTypes = ref<string[]>(readHidden())
+
+function persist(): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(HIDDEN_RECORD_TYPES_KEY, JSON.stringify(hiddenTypes.value))
+    }
+  } catch {
+    // 隐私模式 / 存储满：本次会话内仍然生效，不阻断使用
+  }
+}
+
+export const hiddenRecordTypes = computed<string[]>(() => hiddenTypes.value)
+export const hiddenRecordTypeCount = computed<number>(() => hiddenTypes.value.length)
+export const visibleRecordTypeCount = computed<number>(() => VALID_TYPES.length - hiddenTypes.value.length)
+export const totalRecordTypeCount = VALID_TYPES.length
+
+/** 某个记录项当前是否显示（未登记的未知类型一律显示） */
+export function isRecordTypeVisible(type: string): boolean {
+  if (!type || !VALID_TYPES.includes(type)) return true
+  return !hiddenTypes.value.includes(type)
+}
+
+/** 显示 / 隐藏某个记录项（只接受已登记的类别；立即写入本机 localStorage） */
+export function setRecordTypeVisible(type: string, visible: boolean): void {
+  if (!VALID_TYPES.includes(type)) return
+  const next = new Set(hiddenTypes.value)
+  if (visible) next.delete(type)
+  else next.add(type)
+  hiddenTypes.value = VALID_TYPES.filter((t) => next.has(t))
+  persist()
+}
+
+/** 全部恢复显示（「全部显示」按钮） */
+export function showAllRecordTypes(): void {
+  hiddenTypes.value = []
+  persist()
+}
+
+// 同一个人的另一个标签页改了偏好 → 这里跟着变（storage 事件只在其它文档触发）
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e: StorageEvent) => {
+    if (e.key === HIDDEN_RECORD_TYPES_KEY) hiddenTypes.value = readHidden()
+  })
+}
