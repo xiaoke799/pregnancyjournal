@@ -19,12 +19,23 @@
  *      （子集；cs_004「最佳时间22-26周」就是这么被判红的 —— 它与 20-24 有交集但不是子集）；
  *      preparation / items 里写到的「X-Y周」是子项自带的临床窗口（如 GBS 35-37 周），
  *      本条周窗必须落在该窗口内（既不能与它无交集，也不能早于窗口起点开检 / 晚于终点）
- *   S4 关键哨兵：首次产检分级（cs_001）/ 第 3 次产检分级（cs_004）/ 第 5 次产检分级（cs_007）/ 第 6 次产检备查分级（cs_008）/ 第 6 次产检晚段分级（cs_009）/ 第 7 次产检分级（cs_010）/ 第 7 次产检复检分级（cs_011）/ 第 7 次产检预产期前检查分级（cs_012）/ 第 7 次产检预产期检查分级（cs_013）/ 第 7 次产检延期妊娠分级（cs_014，41 周）/ 过期妊娠监护与引产分级（cs_015，42 周）/ NT 11-13 / 大排畸 20-24 / 高龄产前诊断（cs_003）/ OGTT 24-28 / GBS 35-36（含 35-37 窗口）/ 足月 37 / 延期 41 / 过期 42；
+ *   S4 关键哨兵：首次产检分级（cs_001）/ 第 3 次产检分级（cs_004）/ 第 5 次产检分级（cs_007）/ 第 6 次产检备查分级（cs_008）/ 第 6 次产检晚段分级（cs_009）/ 第 7 次产检分级（cs_010）/ 第 7 次产检复检分级（cs_011）/ 第 7 次产检预产期前检查分级（cs_012）/ 第 7 次产检预产期检查分级（cs_013）/ 第 7 次产检延期妊娠分级（cs_014，41 周）/ 过期妊娠监护与引产分级（cs_015，42 周）/ NT 11-13 与 NT / 早期唐筛分级（cs_002）/ 大排畸 20-24 / 高龄产前诊断（cs_003）/ OGTT 24-28 / GBS 35-36（含 35-37 窗口）/ 足月 37 / 延期 41 / 过期 42；
  *      另核首次产检必查 / 备查分级口径（《孕前和孕期保健指南（2018）》，中华医学会妇产科学分会产科学组，
  *      首次产前检查 妊娠 6~13 周+6：尿常规、HBsAg 筛查、早孕期超声（6~8 周）属必查；甲状腺功能检测、
  *      丙型肝炎（HCV）筛查、心电图检查属备查（且指南「不推荐常规检查」明确尚无足够证据支持对所有孕妇
  *      常规筛查甲功）；地中海贫血筛查（广东、广西、海南、湖南、湖北、四川、重庆等地区）属必查，不得缺项。
  *      2026-12-21：cs_001 原把尿常规标成推荐、甲功标成必检、「乙肝五项+丙肝抗体」合成一条必检、缺地贫筛查）
+ *      另核首次产检 NT / 早期唐筛阶段（cs_002，11-13+6 周）分级与常规保健口径：同属《孕前和孕期保健指南（2018）》
+ *      首次产前检查（妊娠 6~13 周+6）——备查项目 ⑩ 孕早期（妊娠 10~13 周+6）母体血清学筛查（PAPP-A + 游离 β-hCG；
+ *      注意事项：空腹、超声检查确定孕周、确定抽血当天的体重）；备查项目 ⑪ 超声检查：妊娠 11~13 周+6 测量胎儿
+ *      颈项透明层（NT）厚度（核定孕周、双胎确定绒毛膜性；高危者可考虑绒毛活检或羊膜腔穿刺）；常规保健 (4)：
+ *      测量血压、体重并计算 BMI；胎心率测定（多普勒听诊，妊娠 12 周左右）；高龄孕妇妊娠 11~13 周+6
+ *      应行早孕期超声筛查（NT、鼻骨、NTD 等）。
+ *      （2026-12-22：cs_002 原把 NT 超声与早期唐筛都标成必检 —— 指南首次产检两项均列备查项目 ⑩⑪；
+ *      缺常规保健的血压体重测量与胎心听诊；preparation 没写早期唐筛「空腹、超声核定孕周、抽血当天体重」注意事项）
+ *      另核孕中晚期每周增重口径的周窗：WS/T 801—2022 表 1 的「每周体重增长值」只给妊娠中期和妊娠晚期（≥14 周），
+ *      妊娠早期（未达 14 周）的推荐是增长值 0~2.0kg —— 孕早期条目（cs_002「抽血当天的体重」）不套每周增重表
+ *      （2026-12-22：原规则不分周窗，孕早期条目一提体重就误报缺 BMI 分层增重参考）
  *      另核 OGTT 检查期间口径：preparation 必须写「静坐 / 别走动」，不得建议「可少量活动」
  *      （《妊娠期高血糖诊治指南（2022）》：检查期间静坐、禁烟；前端 w24 tip 也写「别走动」）；
  *      另核引产时点口径：38-40 周条目里提到「引产 / 催产」的句子不得把时点写成早于 41 周
@@ -120,7 +131,8 @@
  *      「每周增重不超过0.5kg为宜」/删掉「单胎」/删掉肥胖档/删掉增重参考整行、
  *      把 cs_014 写回「41周(过期妊娠)」/「过期妊娠风险略增」、
  *      把 cs_001 尿常规标回推荐 / 甲功标回必检 / 丙肝抗体标回必检 / 乙肝丙肝合回一条必检 /
- *      删掉地中海贫血筛查 / 心电图标成必检 / 删掉早孕 B 超、
+ *      删掉地中海贫血筛查 / 心电图标成必检 / 删掉早孕 B 超 /
+ *      把 cs_002 NT / 早期唐筛标回必检 / 删掉胎心听诊 / 删掉血压体重测量 / 删掉早期唐筛空腹提示 / 早期唐筛提示写回旧版、
  *      把 cs_004 血常规 / 尿常规标回推荐 / 宫颈长度测量标成必检 / 删掉宫颈长度测量 / 删掉系统超声、删一条、
  *      把 cs_007 删掉超声 / 超声标回推荐 / 超声名删掉羊水量 / 血常规·尿常规标回推荐 / 删掉胎位检查 / preparation 写回胎心监护、
  *      把 cs_008 删掉胎心监护(NST) / NST 标成必检 / 删掉肝功能+血清胆汁酸 / 胆汁酸标成必检 /
@@ -355,7 +367,10 @@ function audit(data) {
     // 2026-12-21：cs_006 preparation[2] 原写「记录近期体重变化（每周增重不超过0.5kg为宜）」——
     // 一把尺子套所有孕妇：超重上限 0.37 / 肥胖上限 0.30 被放水，低体重上限 0.56 被压紧，
     // 且没说明该标准只适用于单胎（双胎另有推荐，不套此表）。
-    if (Array.isArray(e.preparation)) {
+    // 2026-12-22：周窗收口 —— WS/T 801—2022 表 1 的「每周体重增长值」只给「妊娠中期和妊娠晚期（≥14 周）」；
+    // 妊娠早期（未达 14 周）的推荐是增长值 0~2.0kg、没有每周增重表。cs_002（11-13+6 周）preparation 的
+    // 「记录抽血当天的体重」是孕早期母体血清学筛查的注意事项，不套这张表。
+    if (ws >= 14 && Array.isArray(e.preparation)) {
       const prepPairs = [];
       e.preparation.forEach((t, k) => { if (typeof t === 'string') prepPairs.push([k, t]); });
       const weightPreps = prepPairs.filter(p => /体重/.test(p[1]));
@@ -382,6 +397,41 @@ function audit(data) {
         if (!/单胎/.test(joined)) errors.push(tag + ' 孕中晚期每周增重参考未注明「单胎」（WS/T 801—2022 只适用于单胎自然妊娠）');
         if (!/18\.5/.test(joined) || !/24(?:\.0)?/.test(joined) || !/28(?:\.0)?/.test(joined)) {
           errors.push(tag + ' 孕中晚期每周增重参考缺少 BMI 切点（18.5 / 24.0 / 28.0）');
+        }
+      }
+    }
+    // 首次产检 NT / 早期唐筛阶段（cs_002，11-13+6 周）分级与常规保健口径
+    // （《孕前和孕期保健指南（2018）》，中华医学会妇产科学分会产科学组）：同属首次产前检查（妊娠 6~13 周+6）——
+    //   备查项目 ⑩ 胎儿染色体非整倍体异常的孕早期（妊娠 10~13 周+6）母体血清学筛查（PAPP-A 和 游离 β-hCG），
+    //     注意事项：空腹；超声检查确定孕周；确定抽血当天的体重；
+    //   备查项目 ⑪ 超声检查：妊娠 11~13 周+6 测量胎儿颈项透明层（NT）厚度；核定孕周；双胎妊娠还需确定绒毛膜性质；
+    //     高危者，可考虑绒毛活检或羊膜腔穿刺检查；
+    //   常规保健 (4)：测量血压、体重，计算 BMI；胎心率测定（多普勒听诊，妊娠 12 周左右）；
+    //   高龄孕妇妊娠 11~13 周+6 应行早孕期超声筛查：胎儿 NT、有无鼻骨缺如、NTD 等。
+    // 2026-12-22：cs_002（11-13+6 周「NT检查（早期唐筛）」）原把 NT 超声与早期唐筛都标成必检
+    //   （指南首次产检两项均列备查项目 ⑩⑪），缺常规保健的血压体重测量与胎心听诊，
+    //   preparation 也没写早期唐筛「空腹、超声核定孕周、抽血当天体重」的注意事项。
+    if (ws >= 11 && we <= 13 && /NT/.test(e.name || '')) {
+      const its2 = Array.isArray(e.items) ? e.items.filter(it => it && typeof it.name === 'string') : [];
+      const pick2 = (rx) => its2.find(it => rx.test(it.name));
+      const nt2 = pick2(/NT.*超声|颈项透明层/);
+      if (!nt2) errors.push(tag + ' 缺少「NT超声测量(颈项透明层厚度)」（指南首次产检备查项目 ⑪：妊娠 11~13 周+6 测量胎儿 NT 厚度）');
+      else if (nt2.required !== false) errors.push(tag + ' 的「' + nt2.name + '」标成必检（指南首次产检备查项目 ⑪ 妊娠 11~13 周+6 测量 NT，应为推荐）');
+      const es2 = pick2(/早期唐氏|早期.*血清学|PAPP-A/i);
+      if (!es2) errors.push(tag + ' 缺少「早期唐氏筛查(血清学PAPP-A+游离β-HCG)」（指南首次产检备查项目 ⑩：妊娠 10~13 周+6 母体血清学筛查）');
+      else if (es2.required !== false) errors.push(tag + ' 的「' + es2.name + '」标成必检（指南首次产检备查项目 ⑩ 孕早期母体血清学筛查，应为推荐）');
+      const bp2 = pick2(/血压.{0,2}体重/);
+      if (!bp2 || bp2.required !== true) errors.push(tag + ' 缺少必检的「血压体重测量」（指南首次产检常规保健：测量血压、体重，计算 BMI）');
+      const fh2 = pick2(/胎心听诊|胎心率/);
+      if (!fh2 || fh2.required !== true) errors.push(tag + ' 缺少必检的「胎心听诊」（指南首次产检常规保健：胎心率测定，多普勒听诊，妊娠 12 周左右）');
+      if (Array.isArray(e.preparation)) {
+        const prep2 = e.preparation.filter(t => typeof t === 'string');
+        const esLine = prep2.find(t => /唐筛|唐氏/.test(t));
+        if (!esLine) errors.push(tag + ' preparation 缺少早期唐筛抽血注意事项（空腹；超声核定孕周；记录抽血当天体重）');
+        else {
+          if (!/空腹/.test(esLine)) errors.push(tag + ' preparation 早期唐筛提示未写「空腹」（指南：孕早期母体血清学筛查注意事项——空腹）');
+          if (!/孕周/.test(esLine)) errors.push(tag + ' preparation 早期唐筛提示未写「超声核定孕周」（指南：孕早期母体血清学筛查注意事项——超声检查确定孕周）');
+          if (!/体重/.test(esLine)) errors.push(tag + ' preparation 早期唐筛提示未写「抽血当天体重」（指南：孕早期母体血清学筛查注意事项——确定抽血当天的体重）');
         }
       }
     }
@@ -787,6 +837,20 @@ const c1 = byId('cs_001');
     c1 ? it1.map(it => it.name + ':' + it.required).join(' | ') : '缺 cs_001');
 }
 ok('cs_002 NT：11-13 周', !!c2 && c2.week_start === 11 && c2.week_end === 13 && /NT/.test(c2.name), c2 && c2.week_range);
+{
+  const it2 = (c2 && Array.isArray(c2.items)) ? c2.items.filter(it => it && typeof it.name === 'string') : [];
+  const pick2 = (rx) => it2.find(it => rx.test(it.name));
+  const nt2 = pick2(/NT.*超声|颈项透明层/);
+  const es2 = pick2(/早期唐氏|PAPP-A/i);
+  const bp2 = pick2(/血压.{0,2}体重/);
+  const fh2 = pick2(/胎心听诊|胎心率/);
+  ok('cs_002 NT / 早期唐筛分级对齐《孕前和孕期保健指南（2018）》：NT 超声 / 早期唐筛为推荐（首次产检备查项目 ⑩⑪）；血压体重测量 / 胎心听诊必检（首次产检常规保健）',
+    !!c2 && !!nt2 && nt2.required === false
+    && !!es2 && es2.required === false
+    && !!bp2 && bp2.required === true
+    && !!fh2 && fh2.required === true && /多普勒/.test(fh2.name),
+    c2 ? it2.map(it => it.name + ':' + it.required).join(' | ') : '缺 cs_002');
+}
 ok('cs_004 大排畸：20-24 周，description 写 20-24 周（不再写 22-26 周）',
   !!c4 && c4.week_start === 20 && c4.week_end === 24 && /大排畸/.test(c4.name)
   && /20\s*-\s*24\s*周/.test(c4.description) && !/22\s*[-~～至到]\s*26\s*周/.test(c4.description),
@@ -1344,6 +1408,75 @@ badCase('cs_001 删掉「经阴道B超确认宫内妊娠」', (d) => {
   ok('反例·cs_001 删掉地中海贫血筛查 ⇒ audit 点名「缺少「地中海贫血筛查」」',
     audit(copy).some(s => /cs_001 首次产检缺少「地中海贫血筛查」/.test(s)),
     '未点名 cs_001 缺地贫筛查');
+}
+badCase('cs_002 NT 超声标回「必检」', (d) => {
+  const x = d.find(v => v.id === 'cs_002');
+  if (x) x.items = x.items.map(it => /NT.*超声|颈项透明层/.test(it.name) ? Object.assign({}, it, { required: true }) : it);
+});
+badCase('cs_002 早期唐筛标回「必检」', (d) => {
+  const x = d.find(v => v.id === 'cs_002');
+  if (x) x.items = x.items.map(it => /早期唐氏|PAPP-A/i.test(it.name) ? Object.assign({}, it, { required: true }) : it);
+});
+badCase('cs_002 删掉常规保健的「胎心听诊」', (d) => {
+  const x = d.find(v => v.id === 'cs_002');
+  if (x) x.items = x.items.filter(it => !/胎心听诊|胎心率/.test(it.name));
+});
+badCase('cs_002 删掉常规保健的「血压体重测量」', (d) => {
+  const x = d.find(v => v.id === 'cs_002');
+  if (x) x.items = x.items.filter(it => !/血压.{0,2}体重/.test(it.name));
+});
+badCase('cs_002 preparation 早期唐筛删掉「空腹」', (d) => {
+  const x = d.find(v => v.id === 'cs_002');
+  if (x) x.preparation = x.preparation.map(t => /唐筛|唐氏/.test(t) ? '早期唐筛抽血，以超声核定孕周，并记录抽血当天的体重' : t);
+});
+badCase('cs_002 preparation 早期唐筛写回旧版（缺孕周、体重）', (d) => {
+  const x = d.find(v => v.id === 'cs_002');
+  if (x) x.preparation = x.preparation.map(t => /唐筛|唐氏/.test(t) ? '早期唐筛血清学部分需空腹抽血' : t);
+});
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_002');
+  if (x) x.items = x.items.map(it => (/NT.*超声|颈项透明层/.test(it.name) || /早期唐氏|PAPP-A/i.test(it.name)) ? Object.assign({}, it, { required: true }) : it);
+  const errs = audit(copy);
+  ok('反例·cs_002 NT + 早期唐筛标回必检 ⇒ audit 点名两条',
+    errs.some(s => /cs_002 的「NT超声测量\(颈项透明层厚度\)」标成必检/.test(s))
+    && errs.some(s => /cs_002 的「早期唐氏筛查\(血清学PAPP-A\+游离β-HCG\)」标成必检/.test(s)),
+    '未点名 cs_002 NT / 早唐分级');
+}
+{
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const x = copy.find(v => v.id === 'cs_002');
+  if (x) {
+    x.items = [
+      { name: 'NT超声测量(颈项透明层厚度)', required: true },
+      { name: '早期唐氏筛查(血清学PAPP-A+游离β-HCG)', required: true },
+      { name: '血常规', required: false },
+      { name: '尿常规', required: false },
+      { name: '子痫前期联合筛查(可选)', required: false }
+    ];
+    x.preparation = ['NT超声无需空腹无需憋尿', '早期唐筛血清学部分需空腹抽血', '⚠️ 必须在14周前完成，过期颈项透明层消失无法检测', '建议提前预约，NT有时间窗限制'];
+  }
+  const e2 = audit(copy);
+  ok('反例·真实文件形态回到修复前 ⇒ audit 必须点名 cs_002（NT / 早期唐筛标成必检、缺血压体重测量与胎心听诊、早期唐筛提示缺孕周 / 体重，证明修的是真问题）',
+    e2.some(s => /cs_002 的「NT超声测量\(颈项透明层厚度\)」标成必检/.test(s))
+    && e2.some(s => /cs_002 的「早期唐氏筛查\(血清学PAPP-A\+游离β-HCG\)」标成必检/.test(s))
+    && e2.some(s => /cs_002 缺少必检的「血压体重测量」/.test(s))
+    && e2.some(s => /cs_002 缺少必检的「胎心听诊」/.test(s))
+    && e2.some(s => /cs_002 preparation 早期唐筛提示未写「超声核定孕周」/.test(s))
+    && e2.some(s => /cs_002 preparation 早期唐筛提示未写「抽血当天体重」/.test(s)),
+    '未点名 cs_002 修复前形态');
+}
+{
+  // 周窗口径哨兵：cs_002 的「抽血当天的体重」是孕早期母体血清学筛查的注意事项 —— 妊娠早期（未达 14 周）
+  // 的体重增长推荐是 0~2.0kg，WS/T 801—2022 的每周增重推荐值只适用于妊娠中期和妊娠晚期（≥14 周），
+  // 不得因此报「缺少按孕前 BMI 分层的孕中晚期每周增重参考」。
+  const copy = JSON.parse(JSON.stringify(Array.isArray(real) ? real : []));
+  const withBw = audit(copy);
+  const x = copy.find(v => v.id === 'cs_002');
+  const hasWt = !!x && Array.isArray(x.preparation) && x.preparation.some(t => typeof t === 'string' && /体重/.test(t));
+  ok('口径·cs_002（11-13+6 周）preparation 的「体重」提示不触发孕中晚期每周增重表（WS/T 801—2022 每周增重值自 14 周起）',
+    hasWt && !withBw.some(s => /cs_002 .*增重|cs_002 .*WS\/T 801/.test(s)),
+    hasWt ? 'cs_002 体重提示被误判为缺孕中晚期增重参考' : 'cs_002 preparation 缺「抽血当天的体重」提示');
 }
 badCase('cs_004 血常规标回「推荐」', (d) => {
   const x = d.find(v => v.id === 'cs_004');

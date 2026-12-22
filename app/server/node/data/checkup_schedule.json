@@ -34,15 +34,17 @@
     "week_end": 13,
     "name": "NT检查（早期唐筛）",
     "items": [
-      { "name": "NT超声测量(颈项透明层厚度)", "required": true },
-      { "name": "早期唐氏筛查(血清学PAPP-A+游离β-HCG)", "required": true },
+      { "name": "NT超声测量(颈项透明层厚度)", "required": false },
+      { "name": "早期唐氏筛查(血清学PAPP-A+游离β-HCG)", "required": false },
       { "name": "血常规", "required": false },
       { "name": "尿常规", "required": false },
-      { "name": "子痫前期联合筛查(可选)", "required": false }
+      { "name": "子痫前期联合筛查(可选)", "required": false },
+      { "name": "血压体重测量", "required": true },
+      { "name": "胎心听诊(多普勒，孕12周左右)", "required": true }
     ],
     "is_mandatory": true,
-    "description": "通过NT值和血清学指标评估胎儿染色体异常风险。NT最佳时间窗11w+0~13w+6天，CRL 45~84mm",
-    "preparation": ["NT超声无需空腹无需憋尿", "早期唐筛血清学部分需空腹抽血", "⚠️ 必须在14周前完成，过期颈项透明层消失无法检测", "建议提前预约，NT有时间窗限制"]
+    "description": "通过 NT 值和血清学指标评估胎儿染色体异常风险，两项均属产前筛查（指南列为备查项目），不能替代产前诊断。NT 最佳时间窗 11w+0~13w+6，CRL 45~84mm；双胎妊娠还需确定绒毛膜性",
+    "preparation": ["NT超声无需空腹无需憋尿", "早期唐筛需空腹抽血，以超声核定孕周，并记录抽血当天的体重", "⚠️ 必须在14周前完成，14周后颈项透明层逐渐吸收、无法再准确测量", "建议提前预约，NT有时间窗限制", "预产期年龄≥35岁应行早孕期超声筛查（NT、鼻骨等）；高危者到产前诊断门诊评估，必要时行绒毛活检或羊膜腔穿刺"]
   },
   {
     "id": "cs_003",
