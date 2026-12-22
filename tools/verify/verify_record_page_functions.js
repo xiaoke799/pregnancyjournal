@@ -80,7 +80,7 @@ function req(method, urlPath, body) {
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** 记录页 28 个可录入类别的字段矩阵：与 RecordView.vue / AddRecordDialog.vue 的提交内容一致 */
+/** 记录页 41 个可录入类别的字段矩阵：与 RecordView.vue / AddRecordDialog.vue 的提交内容一致 */
 const TYPES = [
   { key: '体重', write: { weight: 64.2, note: '体重备注' }, numeric: ['weight'], str: ['note'] },
   { key: '三围', write: { waist: 85.5 }, numeric: ['waist'], str: [] },
@@ -110,6 +110,20 @@ const TYPES = [
   { key: '孕酮', write: { progesterone: 25.6 }, numeric: ['progesterone'], str: [] },
   { key: '雌二醇', write: { estradiol: 320 }, numeric: ['estradiol'], str: [] },
   { key: '促黄体生成素', write: { lh: 1.2 }, numeric: ['lh'], str: [] },
+  // 产检 / B超测量 + 孕期常见化验（2026-12-22 第二弹：补全遗漏的记录字段）
+  { key: '宫高', write: { fundal_height: 26.5 }, numeric: ['fundal_height'], str: [] },
+  { key: '腹围', write: { abdominal_girth: 92.5 }, numeric: ['abdominal_girth'], str: [] },
+  { key: '胎位', write: { fetal_position: '头位' }, numeric: [], str: ['fetal_position'] },
+  { key: '宫颈长度', write: { cervical_length: 35 }, numeric: ['cervical_length'], str: [] },
+  { key: '羊水指数', write: { amniotic_fluid_index: 12.5 }, numeric: ['amniotic_fluid_index'], str: [] },
+  { key: '脐动脉S/D', write: { umbilical_sd: 2.51 }, numeric: ['umbilical_sd'], str: [] },
+  { key: '胎儿估重', write: { fetal_weight_est: 2500 }, numeric: ['fetal_weight_est'], str: [] },
+  { key: '血红蛋白', write: { hemoglobin: 118 }, numeric: ['hemoglobin'], str: [] },
+  { key: '促甲状腺激素', write: { tsh: 1.85 }, numeric: ['tsh'], str: [] },
+  { key: '铁蛋白', write: { ferritin: 45.2 }, numeric: ['ferritin'], str: [] },
+  { key: '维生素D', write: { vitamin_d: 28.4 }, numeric: ['vitamin_d'], str: [] },
+  { key: '糖化血红蛋白', write: { hba1c: 5.2 }, numeric: ['hba1c'], str: [] },
+  { key: '总胆汁酸', write: { bile_acid: 3.5 }, numeric: ['bile_acid'], str: [] },
   { key: '尿酸', write: { uric_acid: 350, uric_acid_period: '空腹' }, numeric: ['uric_acid'], str: ['uric_acid_period'] },
 ];
 
@@ -360,8 +374,9 @@ function killTree(pid) {
   // ⚠️ 这个数字是**故意的绊线**：正则一旦解析不到某个列（如字段名含数字），这里立刻变红，
   //    否则下面「遍历解析出来的列去比对」的断言会静默少查几列 = 假绿。
   //    **加/删 daily_record 的列时必须同步改这里**（2026-09-30 加 exercise_intensity：50 → 51；
-  //    2026-12-22 加 progesterone / estradiol / lh：51 → 54）。
-  const EXPECTED_COLS = 54;
+  //    2026-12-22 加 progesterone / estradiol / lh：51 → 54；
+  //    同日第二弹补 产检/B超 7 项 + 孕检化验 6 项：54 → 67）。
+  const EXPECTED_COLS = 67;
   check(`解析出 ${cols.length} 个列（期望 ${EXPECTED_COLS}）`, cols.length === EXPECTED_COLS, `实得 ${cols.length}`);
   const numeric = quoted(mNumeric), insertCols = quoted(mInsert), updateCols = quoted(mFields);
 

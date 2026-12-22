@@ -611,6 +611,149 @@
       <template #action><n-button @click="showLhModal=false">取消</n-button><n-button type="primary" :loading="saving" @click="saveLh">保存</n-button></template>
     </n-modal>
 
+    <!-- 宫高记录弹窗（产检测量） -->
+    <n-modal v-model:show="showFundalModal" preset="card" title="宫高记录" style="max-width:440px;width:94vw;" :mask-closable="true" @after-leave="resetFundalForm">
+      <div class="quick-form">
+        <div class="qf-group"><label>日期</label><n-date-picker v-model:formatted-value="fundalForm.date" type="date" value-format="yyyy-MM-dd" style="width:100%" /></div>
+        <div class="qf-group"><label>宫高 (cm)</label><n-input-number v-model:value="fundalForm.value" :min="0" :max="60" :step="0.1" placeholder="如：26.5" style="width:100%" /></div>
+        <div class="form-hint-text">产检测量：耻骨联合上缘到子宫底的距离（cm），孕中晚期每次产检记录，以医生测量为准</div>
+        <div class="qf-group"><label>当天备注（可选）</label><n-input v-model:value="fundalForm.note" placeholder="如：产检医院、医生建议等" /></div>
+      </div>
+      <template #action><n-button @click="showFundalModal=false">取消</n-button><n-button type="primary" :loading="saving" @click="saveFundal">保存</n-button></template>
+    </n-modal>
+
+    <!-- 腹围记录弹窗（产检测量） -->
+    <n-modal v-model:show="showGirthModal" preset="card" title="腹围记录" style="max-width:440px;width:94vw;" :mask-closable="true" @after-leave="resetGirthForm">
+      <div class="quick-form">
+        <div class="qf-group"><label>日期</label><n-date-picker v-model:formatted-value="girthForm.date" type="date" value-format="yyyy-MM-dd" style="width:100%" /></div>
+        <div class="qf-group"><label>腹围 (cm)</label><n-input-number v-model:value="girthForm.value" :min="40" :max="200" :step="0.1" placeholder="如：92" style="width:100%" /></div>
+        <div class="form-hint-text">产检测量：经肚脐绕腹一周的长度（cm），与三围里的「腰围」不是同一项</div>
+        <div class="qf-group"><label>当天备注（可选）</label><n-input v-model:value="girthForm.note" placeholder="如：产检医院、医生建议等" /></div>
+      </div>
+      <template #action><n-button @click="showGirthModal=false">取消</n-button><n-button type="primary" :loading="saving" @click="saveGirth">保存</n-button></template>
+    </n-modal>
+
+    <!-- 胎位记录弹窗（产检四步触诊 / B超） -->
+    <n-modal v-model:show="showPositionModal" preset="card" title="胎位记录" style="max-width:440px;width:94vw;" :mask-closable="true" @after-leave="resetPositionForm">
+      <div class="quick-form">
+        <div class="qf-group"><label>日期</label><n-date-picker v-model:formatted-value="positionForm.date" type="date" value-format="yyyy-MM-dd" style="width:100%" /></div>
+        <div class="qf-group"><label>胎位</label><n-radio-group v-model:value="positionForm.value" size="small"><n-radio-button value="头位">头位</n-radio-button><n-radio-button value="臀位">臀位</n-radio-button><n-radio-button value="横位">横位</n-radio-button><n-radio-button value="斜位">斜位</n-radio-button></n-radio-group></div>
+        <div class="form-hint-text">产检四步触诊或 B 超所见，孕 28 周后每次产检记录；是否入盆等医生说明可写进备注</div>
+        <div class="qf-group"><label>当天备注（可选）</label><n-input v-model:value="positionForm.note" placeholder="如：医生说明、是否入盆等" /></div>
+      </div>
+      <template #action><n-button @click="showPositionModal=false">取消</n-button><n-button type="primary" :loading="saving" @click="savePosition">保存</n-button></template>
+    </n-modal>
+
+    <!-- 宫颈长度记录弹窗（经阴道超声） -->
+    <n-modal v-model:show="showCervixModal" preset="card" title="宫颈长度记录" style="max-width:440px;width:94vw;" :mask-closable="true" @after-leave="resetCervixForm">
+      <div class="quick-form">
+        <div class="qf-group"><label>日期</label><n-date-picker v-model:formatted-value="cervixForm.date" type="date" value-format="yyyy-MM-dd" style="width:100%" /></div>
+        <div class="qf-group"><label>宫颈长度 (mm)</label><n-input-number v-model:value="cervixForm.value" :min="0" :max="100" :step="0.1" placeholder="如：35" style="width:100%" /></div>
+        <div class="form-hint-text">经阴道超声测量（mm）；孕期一般 ≥25mm，偏短请遵医嘱复查</div>
+        <div class="qf-group"><label>当天备注（可选）</label><n-input v-model:value="cervixForm.note" placeholder="如：测量方式、医生建议等" /></div>
+      </div>
+      <template #action><n-button @click="showCervixModal=false">取消</n-button><n-button type="primary" :loading="saving" @click="saveCervix">保存</n-button></template>
+    </n-modal>
+
+    <!-- 羊水指数记录弹窗（B超 AFI） -->
+    <n-modal v-model:show="showAfiModal" preset="card" title="羊水指数记录" style="max-width:440px;width:94vw;" :mask-closable="true" @after-leave="resetAfiForm">
+      <div class="quick-form">
+        <div class="qf-group"><label>日期</label><n-date-picker v-model:formatted-value="afiForm.date" type="date" value-format="yyyy-MM-dd" style="width:100%" /></div>
+        <div class="qf-group"><label>羊水指数 (cm)</label><n-input-number v-model:value="afiForm.value" :min="0" :max="50" :step="0.1" placeholder="如：12.5" style="width:100%" /></div>
+        <div class="form-hint-text">B 超四项羊水暗区之和（AFI，cm），孕晚期一般 8-25cm；以 B 超报告和医生解读为准</div>
+        <div class="qf-group"><label>当天备注（可选）</label><n-input v-model:value="afiForm.note" placeholder="如：产检医院、医生建议等" /></div>
+      </div>
+      <template #action><n-button @click="showAfiModal=false">取消</n-button><n-button type="primary" :loading="saving" @click="saveAfi">保存</n-button></template>
+    </n-modal>
+
+    <!-- 脐动脉S/D记录弹窗（B超脐血流） -->
+    <n-modal v-model:show="showSdModal" preset="card" title="脐动脉S/D记录" style="max-width:440px;width:94vw;" :mask-closable="true" @after-leave="resetSdForm">
+      <div class="quick-form">
+        <div class="qf-group"><label>日期</label><n-date-picker v-model:formatted-value="sdForm.date" type="date" value-format="yyyy-MM-dd" style="width:100%" /></div>
+        <div class="qf-group"><label>脐动脉S/D 比值</label><n-input-number v-model:value="sdForm.value" :min="0" :max="10" :step="0.01" placeholder="如：2.5" style="width:100%" /></div>
+        <div class="form-hint-text">B 超脐动脉血流 S/D 比值，孕晚期一般 <3.0（随孕周下降）；以 B 超报告为准</div>
+        <div class="qf-group"><label>当天备注（可选）</label><n-input v-model:value="sdForm.note" placeholder="如：产检医院、医生建议等" /></div>
+      </div>
+      <template #action><n-button @click="showSdModal=false">取消</n-button><n-button type="primary" :loading="saving" @click="saveSd">保存</n-button></template>
+    </n-modal>
+
+    <!-- 胎儿估重记录弹窗（B超 EFW） -->
+    <n-modal v-model:show="showEfwModal" preset="card" title="胎儿估重记录" style="max-width:440px;width:94vw;" :mask-closable="true" @after-leave="resetEfwForm">
+      <div class="quick-form">
+        <div class="qf-group"><label>日期</label><n-date-picker v-model:formatted-value="efwForm.date" type="date" value-format="yyyy-MM-dd" style="width:100%" /></div>
+        <div class="qf-group"><label>胎儿估重 (g)</label><n-input-number v-model:value="efwForm.value" :min="0" :max="6000" :step="10" placeholder="如：2500" style="width:100%" /></div>
+        <div class="form-hint-text">B 超估算胎儿体重（g），本身有 ±10%~15% 误差，看趋势即可，以 B 超报告为准</div>
+        <div class="qf-group"><label>当天备注（可选）</label><n-input v-model:value="efwForm.note" placeholder="如：产检医院、医生建议等" /></div>
+      </div>
+      <template #action><n-button @click="showEfwModal=false">取消</n-button><n-button type="primary" :loading="saving" @click="saveEfw">保存</n-button></template>
+    </n-modal>
+
+    <!-- 血红蛋白记录弹窗（血常规） -->
+    <n-modal v-model:show="showHbModal" preset="card" title="血红蛋白记录" style="max-width:440px;width:94vw;" :mask-closable="true" @after-leave="resetHbForm">
+      <div class="quick-form">
+        <div class="qf-group"><label>日期</label><n-date-picker v-model:formatted-value="hbForm.date" type="date" value-format="yyyy-MM-dd" style="width:100%" /></div>
+        <div class="qf-group"><label>血红蛋白 (g/L)</label><n-input-number v-model:value="hbForm.value" :min="0" :max="250" :step="1" placeholder="如：118" style="width:100%" /></div>
+        <div class="form-hint-text">血常规里的血红蛋白（Hb，g/L）；孕期通常 ≥110 为正常，偏低可能是贫血，请遵医嘱</div>
+        <div class="qf-group"><label>当天备注（可选）</label><n-input v-model:value="hbForm.note" placeholder="如：检测医院、医生建议等" /></div>
+      </div>
+      <template #action><n-button @click="showHbModal=false">取消</n-button><n-button type="primary" :loading="saving" @click="saveHb">保存</n-button></template>
+    </n-modal>
+
+    <!-- 促甲状腺激素记录弹窗（甲功 TSH） -->
+    <n-modal v-model:show="showTshModal" preset="card" title="促甲状腺激素记录" style="max-width:440px;width:94vw;" :mask-closable="true" @after-leave="resetTshForm">
+      <div class="quick-form">
+        <div class="qf-group"><label>日期</label><n-date-picker v-model:formatted-value="tshForm.date" type="date" value-format="yyyy-MM-dd" style="width:100%" /></div>
+        <div class="qf-group"><label>促甲状腺激素 (mIU/L)</label><n-input-number v-model:value="tshForm.value" :min="0" :max="100" :step="0.01" placeholder="如：1.8" style="width:100%" /></div>
+        <div class="form-hint-text">甲功（TSH，mIU/L）；孕期参考范围随孕周和医院检测方法不同，请以检验报告单为准</div>
+        <div class="qf-group"><label>当天备注（可选）</label><n-input v-model:value="tshForm.note" placeholder="如：检测医院、医生建议等" /></div>
+      </div>
+      <template #action><n-button @click="showTshModal=false">取消</n-button><n-button type="primary" :loading="saving" @click="saveTsh">保存</n-button></template>
+    </n-modal>
+
+    <!-- 铁蛋白记录弹窗（铁储备） -->
+    <n-modal v-model:show="showFerritinModal" preset="card" title="铁蛋白记录" style="max-width:440px;width:94vw;" :mask-closable="true" @after-leave="resetFerritinForm">
+      <div class="quick-form">
+        <div class="qf-group"><label>日期</label><n-date-picker v-model:formatted-value="ferritinForm.date" type="date" value-format="yyyy-MM-dd" style="width:100%" /></div>
+        <div class="qf-group"><label>铁蛋白 (ng/mL)</label><n-input-number v-model:value="ferritinForm.value" :min="0" :max="1000" :step="1" placeholder="如：45" style="width:100%" /></div>
+        <div class="form-hint-text">血清铁蛋白（ng/mL），反映体内铁储备；孕期偏低常见，是否补铁请遵医嘱</div>
+        <div class="qf-group"><label>当天备注（可选）</label><n-input v-model:value="ferritinForm.note" placeholder="如：检测医院、医生建议等" /></div>
+      </div>
+      <template #action><n-button @click="showFerritinModal=false">取消</n-button><n-button type="primary" :loading="saving" @click="saveFerritin">保存</n-button></template>
+    </n-modal>
+
+    <!-- 维生素D记录弹窗（25-羟维生素D） -->
+    <n-modal v-model:show="showVitdModal" preset="card" title="维生素D记录" style="max-width:440px;width:94vw;" :mask-closable="true" @after-leave="resetVitdForm">
+      <div class="quick-form">
+        <div class="qf-group"><label>日期</label><n-date-picker v-model:formatted-value="vitdForm.date" type="date" value-format="yyyy-MM-dd" style="width:100%" /></div>
+        <div class="qf-group"><label>维生素D (ng/mL)</label><n-input-number v-model:value="vitdForm.value" :min="0" :max="200" :step="0.1" placeholder="如：28" style="width:100%" /></div>
+        <div class="form-hint-text">25-羟维生素D（ng/mL）；是否补充及剂量请遵医嘱</div>
+        <div class="qf-group"><label>当天备注（可选）</label><n-input v-model:value="vitdForm.note" placeholder="如：检测医院、医生建议等" /></div>
+      </div>
+      <template #action><n-button @click="showVitdModal=false">取消</n-button><n-button type="primary" :loading="saving" @click="saveVitd">保存</n-button></template>
+    </n-modal>
+
+    <!-- 糖化血红蛋白记录弹窗（HbA1c） -->
+    <n-modal v-model:show="showHba1cModal" preset="card" title="糖化血红蛋白记录" style="max-width:440px;width:94vw;" :mask-closable="true" @after-leave="resetHba1cForm">
+      <div class="quick-form">
+        <div class="qf-group"><label>日期</label><n-date-picker v-model:formatted-value="hba1cForm.date" type="date" value-format="yyyy-MM-dd" style="width:100%" /></div>
+        <div class="qf-group"><label>糖化血红蛋白 (%)</label><n-input-number v-model:value="hba1cForm.value" :min="0" :max="20" :step="0.1" placeholder="如：5.2" style="width:100%" /></div>
+        <div class="form-hint-text">糖化血红蛋白（HbA1c，%），反映近 2-3 个月平均血糖；孕期控制目标请遵医嘱</div>
+        <div class="qf-group"><label>当天备注（可选）</label><n-input v-model:value="hba1cForm.note" placeholder="如：检测医院、医生建议等" /></div>
+      </div>
+      <template #action><n-button @click="showHba1cModal=false">取消</n-button><n-button type="primary" :loading="saving" @click="saveHba1c">保存</n-button></template>
+    </n-modal>
+
+    <!-- 总胆汁酸记录弹窗（胆汁淤积筛查） -->
+    <n-modal v-model:show="showBileModal" preset="card" title="总胆汁酸记录" style="max-width:440px;width:94vw;" :mask-closable="true" @after-leave="resetBileForm">
+      <div class="quick-form">
+        <div class="qf-group"><label>日期</label><n-date-picker v-model:formatted-value="bileForm.date" type="date" value-format="yyyy-MM-dd" style="width:100%" /></div>
+        <div class="qf-group"><label>总胆汁酸 (μmol/L)</label><n-input-number v-model:value="bileForm.value" :min="0" :max="500" :step="0.1" placeholder="如：3.5" style="width:100%" /></div>
+        <div class="form-hint-text">总胆汁酸（TBA，μmol/L），孕晚期筛查胆汁淤积；升高或伴皮肤瘙痒请及时就医</div>
+        <div class="qf-group"><label>当天备注（可选）</label><n-input v-model:value="bileForm.note" placeholder="如：检测医院、医生建议等" /></div>
+      </div>
+      <template #action><n-button @click="showBileModal=false">取消</n-button><n-button type="primary" :loading="saving" @click="saveBile">保存</n-button></template>
+    </n-modal>
+
     <!-- 尿酸专业记录弹窗 -->
     <n-modal v-model:show="showUaModal" preset="card" title="尿酸记录" style="max-width:440px;width:94vw;" :mask-closable="true" @after-leave="resetUaForm">
       <div class="quick-form">
@@ -806,7 +949,7 @@ import QuickLogDialog from '@/components/record/QuickLogDialog.vue'
 import RecordVisibilityDialog from '@/components/record/RecordVisibilityDialog.vue'
 import { isRecordTypeVisible, visibleRecordTypeCount, totalRecordTypeCount } from '@/utils/record-visibility'
 import SessionDetailDialog from '@/components/record/SessionDetailDialog.vue'
-import { getMoodEmoji as moodEmojiOf, MOOD_OPTIONS as moodOptions, SLEEP_QUALITY_OPTIONS as sleepQualityOptions, EXERCISE_INTENSITY_OPTIONS as exerciseIntensityOptions, type SleepQuality, type ExerciseIntensity, isValidDateStr } from '@/utils/format'
+import { getMoodEmoji as moodEmojiOf, MOOD_OPTIONS as moodOptions, SLEEP_QUALITY_OPTIONS as sleepQualityOptions, EXERCISE_INTENSITY_OPTIONS as exerciseIntensityOptions, SYMPTOM_OPTIONS, type SleepQuality, type ExerciseIntensity, isValidDateStr } from '@/utils/format'
 import { scrollPageToTop } from '@/utils/scroll'
 // 统计面板已抽成共享组件 views/StatsView/StatsPanel.vue（本页与「统计」页共用，避免两份实现漂移）
 // 🔴 但这里必须用**异步**组件：StatsPanel → MetricCard → echarts + zrender（488KB / gzip 165KB）。
@@ -945,6 +1088,19 @@ const showHcgModal = ref(false)
 const showProgModal = ref(false)
 const showEstModal = ref(false)
 const showLhModal = ref(false)
+const showFundalModal = ref(false)
+const showGirthModal = ref(false)
+const showPositionModal = ref(false)
+const showCervixModal = ref(false)
+const showAfiModal = ref(false)
+const showSdModal = ref(false)
+const showEfwModal = ref(false)
+const showHbModal = ref(false)
+const showTshModal = ref(false)
+const showFerritinModal = ref(false)
+const showVitdModal = ref(false)
+const showHba1cModal = ref(false)
+const showBileModal = ref(false)
 const showUaModal = ref(false)
 const showVisibilityDialog = ref(false)
 const showWaistModal = ref(false)
@@ -969,7 +1125,8 @@ const stoolForm = ref({ date: '', count: null as number | null, consistency: 'no
 // 心情选项统一取自 utils/format 的共享常量
 const moodForm = ref({ date: dayjs().format('YYYY-MM-DD'), value: 3, note: '' })
 // 症状
-const symptomOptions = ['恶心', '呕吐', '头痛', '头晕', '水肿', '腰痛', '胃灼热', '便秘', '腹泻', '尿频', '失眠', '焦虑', '乏力', '气短', '心悸', '背痛', '腿抽筋']
+// 症状标签统一取自 utils/format 的唯一真源（2026-12-22 补：腹痛 / 阴道出血 / 皮肤瘙痒）
+const symptomOptions = SYMPTOM_OPTIONS
 const symptomForm = ref({ date: '', items: [] as string[] })
 // 补充剂
 const supplementOptions = ['叶酸', '铁剂', '钙片', 'DHA', '复合维生素', '维生素D', '维生素B6', '益生菌']
@@ -1019,6 +1176,20 @@ const hcgForm = ref({ date: '', value: null as number | null, weeks: null as num
 const progForm = ref({ date: '', value: null as number | null, note: '' })
 const estForm = ref({ date: '', value: null as number | null, note: '' })
 const lhForm = ref({ date: '', value: null as number | null, note: '' })
+// 产检 / B超测量 + 孕期常见化验（2026-12-22 补全遗漏的记录字段）
+const fundalForm = ref({ date: '', value: null as number | null, note: '' })
+const girthForm = ref({ date: '', value: null as number | null, note: '' })
+const positionForm = ref({ date: '', value: '头位' as string, note: '' })
+const cervixForm = ref({ date: '', value: null as number | null, note: '' })
+const afiForm = ref({ date: '', value: null as number | null, note: '' })
+const sdForm = ref({ date: '', value: null as number | null, note: '' })
+const efwForm = ref({ date: '', value: null as number | null, note: '' })
+const hbForm = ref({ date: '', value: null as number | null, note: '' })
+const tshForm = ref({ date: '', value: null as number | null, note: '' })
+const ferritinForm = ref({ date: '', value: null as number | null, note: '' })
+const vitdForm = ref({ date: '', value: null as number | null, note: '' })
+const hba1cForm = ref({ date: '', value: null as number | null, note: '' })
+const bileForm = ref({ date: '', value: null as number | null, note: '' })
 // 尿酸
 // ⚠️ 取值域必须与「添加记录」大弹窗一致（那边原来是「空腹/餐后2小时」）——
 //    同一个字段两套取值，统计表和导出里就会冒出一个两边都不认的值。这里取并集。
@@ -1046,6 +1217,14 @@ const quickTypes = [
   { value: 'fetal_heart_rate', icon: 'heart', label: '胎心' },
   { value: 'temperature', icon: 'thermometer', label: '体温' },
   { value: 'waist', icon: '📏', label: '三围' },
+  // 产检 / B 超测量（2026-12-22 补全遗漏的记录字段）：宫高 / 腹围 / 胎位 / 宫颈长度 / 羊水指数 / 脐动脉S/D / 胎儿估重
+  { value: 'fundal_height', icon: '📐', label: '宫高' },
+  { value: 'abdominal_girth', icon: '🎯', label: '腹围' },
+  { value: 'fetal_position', icon: '👶', label: '胎位' },
+  { value: 'cervical_length', icon: '📏', label: '宫颈长度' },
+  { value: 'amniotic_fluid_index', icon: '💧', label: '羊水指数' },
+  { value: 'umbilical_sd', icon: '🔄', label: '脐动脉S/D' },
+  { value: 'fetal_weight_est', icon: '⚖️', label: '胎儿估重' },
   { value: 'edema', icon: '🦵', label: '水肿' },
   { value: 'symptoms', icon: 'clipboard', label: '症状' },
   { value: 'discharge', icon: '💧', label: '分泌物' },
@@ -1068,6 +1247,13 @@ const quickTypes = [
   { value: 'progesterone', icon: '🧪', label: '孕酮' },
   { value: 'estradiol', icon: '🌸', label: '雌二醇' },
   { value: 'lh', icon: '🧫', label: '促黄体生成素' },
+  // 孕期常见化验（2026-12-22 补全遗漏的记录字段）
+  { value: 'hemoglobin', icon: '🩸', label: '血红蛋白' },
+  { value: 'tsh', icon: '🦋', label: '促甲状腺激素' },
+  { value: 'ferritin', icon: '🧲', label: '铁蛋白' },
+  { value: 'vitamin_d', icon: '☀️', label: '维生素D' },
+  { value: 'hba1c', icon: '🍬', label: '糖化血红蛋白' },
+  { value: 'bile_acid', icon: '🧪', label: '总胆汁酸' },
   { value: 'uric_acid', icon: '🧪', label: '尿酸' },
   { value: 'mood', icon: '😊', label: '心情' },
   { value: 'plan', icon: '📌', label: '计划' },
@@ -1138,6 +1324,20 @@ const previewItems = computed<PreviewItem[]>(() => {
   if (r.progesterone) items.push({ type: 'progesterone', icon: '🧪', label: '孕酮', value: r.progesterone + ' ng/mL', color: '#d946ef' })
   if (r.estradiol) items.push({ type: 'estradiol', icon: '🌸', label: '雌二醇', value: r.estradiol + ' pg/mL', color: '#ec4899' })
   if (r.lh) items.push({ type: 'lh', icon: '🧫', label: '促黄体生成素', value: r.lh + ' mIU/mL', color: '#f97316' })
+  // 产检 / B超测量 + 孕期常见化验（2026-12-22 补全遗漏字段）
+  if (r.fundal_height) items.push({ type: 'fundal_height', icon: '📐', label: '宫高', value: r.fundal_height + ' cm', color: '#0ea5e9' })
+  if (r.abdominal_girth) items.push({ type: 'abdominal_girth', icon: '🎯', label: '腹围', value: r.abdominal_girth + ' cm', color: '#14b8a6' })
+  if (r.fetal_position) items.push({ type: 'fetal_position', icon: '👶', label: '胎位', value: r.fetal_position, color: '#6366f1' })
+  if (r.cervical_length) items.push({ type: 'cervical_length', icon: '📏', label: '宫颈长度', value: r.cervical_length + ' mm', color: '#8b5cf6' })
+  if (r.amniotic_fluid_index) items.push({ type: 'amniotic_fluid_index', icon: '💧', label: '羊水指数', value: r.amniotic_fluid_index + ' cm', color: '#06b6d4' })
+  if (r.umbilical_sd) items.push({ type: 'umbilical_sd', icon: '🔄', label: '脐动脉S/D', value: String(r.umbilical_sd), color: '#f97316' })
+  if (r.fetal_weight_est) items.push({ type: 'fetal_weight_est', icon: '⚖️', label: '胎儿估重', value: r.fetal_weight_est + ' g', color: '#ec4899' })
+  if (r.hemoglobin) items.push({ type: 'hemoglobin', icon: '🩸', label: '血红蛋白', value: r.hemoglobin + ' g/L', color: '#ef4444' })
+  if (r.tsh) items.push({ type: 'tsh', icon: '🦋', label: '促甲状腺激素', value: r.tsh + ' mIU/L', color: '#d946ef' })
+  if (r.ferritin) items.push({ type: 'ferritin', icon: '🧲', label: '铁蛋白', value: r.ferritin + ' ng/mL', color: '#f59e0b' })
+  if (r.vitamin_d) items.push({ type: 'vitamin_d', icon: '☀️', label: '维生素D', value: r.vitamin_d + ' ng/mL', color: '#eab308' })
+  if (r.hba1c) items.push({ type: 'hba1c', icon: '🍬', label: '糖化血红蛋白', value: r.hba1c + ' %', color: '#f43f5e' })
+  if (r.bile_acid) items.push({ type: 'bile_acid', icon: '🧪', label: '总胆汁酸', value: r.bile_acid + ' μmol/L', color: '#a855f7' })
 
   // 隐藏的记录项不进今日预览（「管理记录项」里关掉的整项不显示）
   return items.filter(i => isRecordTypeVisible(i.type)).slice(0, 6) // 最多显示6个预览项
@@ -1215,6 +1415,8 @@ const NOTE_FORMS: Record<string, any> = {
   fetal_heart_rate: fhrForm, stool: stoolForm, temperature: tempForm, sleep: sleepForm,
   water: waterForm, exercise: exerciseForm,
   intimacy: intimacyForm, hcg: hcgForm, progesterone: progForm, estradiol: estForm, lh: lhForm, uric_acid: uaForm, edema: edemaForm,
+  // 产检 / B超测量 + 孕期常见化验（2026-12-22 补全遗漏字段）
+  fundal_height: fundalForm, abdominal_girth: girthForm, fetal_position: positionForm, cervical_length: cervixForm, amniotic_fluid_index: afiForm, umbilical_sd: sdForm, fetal_weight_est: efwForm, hemoglobin: hbForm, tsh: tshForm, ferritin: ferritinForm, vitamin_d: vitdForm, hba1c: hba1cForm, bile_acid: bileForm,
   discharge: dischargeForm, skin: skinForm, urination: urinationForm, medication: medForm,
 }
 // 胎动 / 宫缩不在这里：它们的表单在共享组件里，备注由组件通过 :note 预填（见 quickLogNote）
@@ -1246,6 +1448,19 @@ function openQuickAdd(type: string) {
     case 'progesterone': resetProgForm(); progForm.value.date = d; showProgModal.value = true; break
     case 'estradiol': resetEstForm(); estForm.value.date = d; showEstModal.value = true; break
     case 'lh': resetLhForm(); lhForm.value.date = d; showLhModal.value = true; break
+    case 'fundal_height': resetFundalForm(); fundalForm.value.date = d; showFundalModal.value = true; break
+    case 'abdominal_girth': resetGirthForm(); girthForm.value.date = d; showGirthModal.value = true; break
+    case 'fetal_position': resetPositionForm(); positionForm.value.date = d; showPositionModal.value = true; break
+    case 'cervical_length': resetCervixForm(); cervixForm.value.date = d; showCervixModal.value = true; break
+    case 'amniotic_fluid_index': resetAfiForm(); afiForm.value.date = d; showAfiModal.value = true; break
+    case 'umbilical_sd': resetSdForm(); sdForm.value.date = d; showSdModal.value = true; break
+    case 'fetal_weight_est': resetEfwForm(); efwForm.value.date = d; showEfwModal.value = true; break
+    case 'hemoglobin': resetHbForm(); hbForm.value.date = d; showHbModal.value = true; break
+    case 'tsh': resetTshForm(); tshForm.value.date = d; showTshModal.value = true; break
+    case 'ferritin': resetFerritinForm(); ferritinForm.value.date = d; showFerritinModal.value = true; break
+    case 'vitamin_d': resetVitdForm(); vitdForm.value.date = d; showVitdModal.value = true; break
+    case 'hba1c': resetHba1cForm(); hba1cForm.value.date = d; showHba1cModal.value = true; break
+    case 'bile_acid': resetBileForm(); bileForm.value.date = d; showBileModal.value = true; break
     case 'uric_acid': resetUaForm(); uaForm.value.date = d; showUaModal.value = true; break
     case 'waist': resetWaistForm(); waistForm.value.date = d; showWaistModal.value = true; break
     case 'edema': resetEdemaForm(); edemaForm.value.date = d; showEdemaModal.value = true; break
@@ -1577,6 +1792,19 @@ function resetHcgForm() { hcgForm.value = { date: '', value: null, weeks: null, 
 function resetProgForm() { progForm.value = { date: '', value: null, note: '' } }
 function resetEstForm() { estForm.value = { date: '', value: null, note: '' } }
 function resetLhForm() { lhForm.value = { date: '', value: null, note: '' } }
+function resetFundalForm() { fundalForm.value = { date: '', value: null, note: '' } }
+function resetGirthForm() { girthForm.value = { date: '', value: null, note: '' } }
+function resetPositionForm() { positionForm.value = { date: '', value: '头位', note: '' } }
+function resetCervixForm() { cervixForm.value = { date: '', value: null, note: '' } }
+function resetAfiForm() { afiForm.value = { date: '', value: null, note: '' } }
+function resetSdForm() { sdForm.value = { date: '', value: null, note: '' } }
+function resetEfwForm() { efwForm.value = { date: '', value: null, note: '' } }
+function resetHbForm() { hbForm.value = { date: '', value: null, note: '' } }
+function resetTshForm() { tshForm.value = { date: '', value: null, note: '' } }
+function resetFerritinForm() { ferritinForm.value = { date: '', value: null, note: '' } }
+function resetVitdForm() { vitdForm.value = { date: '', value: null, note: '' } }
+function resetHba1cForm() { hba1cForm.value = { date: '', value: null, note: '' } }
+function resetBileForm() { bileForm.value = { date: '', value: null, note: '' } }
 function resetUaForm() { uaForm.value = { date: '', value: null, period: '空腹', note: '' } }
 function resetWaistForm() { waistForm.value = { date: '', bust: null, value: null, hip: null, note: '' } }
 function resetEdemaForm() { edemaForm.value = { date: '', level: 'none', note: '' } }
@@ -1624,6 +1852,137 @@ async function saveLh() {
     note: lhForm.value.note,
   })
   if (ok) showLhModal.value = false
+}
+
+// 产检 / B超测量 + 孕期常见化验（2026-12-22 补全遗漏字段）
+async function saveFundal() {
+  if (!fundalForm.value.value) { message.warning('请输入宫高值'); return }
+  const ok = await doUpsert({
+    record_date: fundalForm.value.date,
+    fundal_height: fundalForm.value.value,
+    note: fundalForm.value.note,
+  })
+  if (ok) showFundalModal.value = false
+}
+
+async function saveGirth() {
+  if (!girthForm.value.value) { message.warning('请输入腹围值'); return }
+  const ok = await doUpsert({
+    record_date: girthForm.value.date,
+    abdominal_girth: girthForm.value.value,
+    note: girthForm.value.note,
+  })
+  if (ok) showGirthModal.value = false
+}
+
+async function savePosition() {
+  if (!positionForm.value.value) { message.warning('请选择胎位'); return }
+  const ok = await doUpsert({
+    record_date: positionForm.value.date,
+    fetal_position: positionForm.value.value,
+    note: positionForm.value.note,
+  })
+  if (ok) showPositionModal.value = false
+}
+
+async function saveCervix() {
+  if (!cervixForm.value.value) { message.warning('请输入宫颈长度值'); return }
+  const ok = await doUpsert({
+    record_date: cervixForm.value.date,
+    cervical_length: cervixForm.value.value,
+    note: cervixForm.value.note,
+  })
+  if (ok) showCervixModal.value = false
+}
+
+async function saveAfi() {
+  if (!afiForm.value.value) { message.warning('请输入羊水指数值'); return }
+  const ok = await doUpsert({
+    record_date: afiForm.value.date,
+    amniotic_fluid_index: afiForm.value.value,
+    note: afiForm.value.note,
+  })
+  if (ok) showAfiModal.value = false
+}
+
+async function saveSd() {
+  if (!sdForm.value.value) { message.warning('请输入脐动脉S/D值'); return }
+  const ok = await doUpsert({
+    record_date: sdForm.value.date,
+    umbilical_sd: sdForm.value.value,
+    note: sdForm.value.note,
+  })
+  if (ok) showSdModal.value = false
+}
+
+async function saveEfw() {
+  if (!efwForm.value.value) { message.warning('请输入胎儿估重值'); return }
+  const ok = await doUpsert({
+    record_date: efwForm.value.date,
+    fetal_weight_est: efwForm.value.value,
+    note: efwForm.value.note,
+  })
+  if (ok) showEfwModal.value = false
+}
+
+async function saveHb() {
+  if (!hbForm.value.value) { message.warning('请输入血红蛋白值'); return }
+  const ok = await doUpsert({
+    record_date: hbForm.value.date,
+    hemoglobin: hbForm.value.value,
+    note: hbForm.value.note,
+  })
+  if (ok) showHbModal.value = false
+}
+
+async function saveTsh() {
+  if (!tshForm.value.value) { message.warning('请输入促甲状腺激素值'); return }
+  const ok = await doUpsert({
+    record_date: tshForm.value.date,
+    tsh: tshForm.value.value,
+    note: tshForm.value.note,
+  })
+  if (ok) showTshModal.value = false
+}
+
+async function saveFerritin() {
+  if (!ferritinForm.value.value) { message.warning('请输入铁蛋白值'); return }
+  const ok = await doUpsert({
+    record_date: ferritinForm.value.date,
+    ferritin: ferritinForm.value.value,
+    note: ferritinForm.value.note,
+  })
+  if (ok) showFerritinModal.value = false
+}
+
+async function saveVitd() {
+  if (!vitdForm.value.value) { message.warning('请输入维生素D值'); return }
+  const ok = await doUpsert({
+    record_date: vitdForm.value.date,
+    vitamin_d: vitdForm.value.value,
+    note: vitdForm.value.note,
+  })
+  if (ok) showVitdModal.value = false
+}
+
+async function saveHba1c() {
+  if (!hba1cForm.value.value) { message.warning('请输入糖化血红蛋白值'); return }
+  const ok = await doUpsert({
+    record_date: hba1cForm.value.date,
+    hba1c: hba1cForm.value.value,
+    note: hba1cForm.value.note,
+  })
+  if (ok) showHba1cModal.value = false
+}
+
+async function saveBile() {
+  if (!bileForm.value.value) { message.warning('请输入总胆汁酸值'); return }
+  const ok = await doUpsert({
+    record_date: bileForm.value.date,
+    bile_acid: bileForm.value.value,
+    note: bileForm.value.note,
+  })
+  if (ok) showBileModal.value = false
 }
 
 async function saveUa() {

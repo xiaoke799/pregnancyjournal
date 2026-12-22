@@ -131,6 +131,26 @@
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('lh')"
         :table-data="tableData('lh', 'lh')" />
 
+      <!-- 孕期常见化验（2026-12-22 补全遗漏的记录字段）：血红蛋白 / 促甲状腺激素 / 铁蛋白 / 维生素D / 糖化血红蛋白 / 总胆汁酸 -->
+      <MetricCard v-if="hasData('hemoglobin')" title="血红蛋白变化" unit="g/L" :color="categoryColor('hemoglobin')"
+        :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('hemoglobin')"
+        :table-data="tableData('hemoglobin', 'hemoglobin')" />
+      <MetricCard v-if="hasData('tsh')" title="促甲状腺激素变化" unit="mIU/L" :color="categoryColor('tsh')"
+        :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('tsh')"
+        :table-data="tableData('tsh', 'tsh')" />
+      <MetricCard v-if="hasData('ferritin')" title="铁蛋白变化" unit="ng/mL" :color="categoryColor('ferritin')"
+        :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('ferritin')"
+        :table-data="tableData('ferritin', 'ferritin')" />
+      <MetricCard v-if="hasData('vitamin_d')" title="维生素D变化" unit="ng/mL" :color="categoryColor('vitamin_d')"
+        :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('vitamin_d')"
+        :table-data="tableData('vitamin_d', 'vitamin_d')" />
+      <MetricCard v-if="hasData('hba1c')" title="糖化血红蛋白变化" unit="%" :color="categoryColor('hba1c')"
+        :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('hba1c')"
+        :table-data="tableData('hba1c', 'hba1c')" />
+      <MetricCard v-if="hasData('bile_acid')" title="总胆汁酸变化" unit="μmol/L" :color="categoryColor('bile_acid')"
+        :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('bile_acid')"
+        :table-data="tableData('bile_acid', 'bile_acid')" />
+
       <!-- 尿酸 -->
       <MetricCard v-if="hasData('uric_acid')" title="尿酸变化" unit="μmol/L" color="#06b6d4"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('uric_acid')"
@@ -157,6 +177,26 @@
           ],
           format: girthText,
         })" />
+
+      <!-- 产检 / B超测量（2026-12-22 补全遗漏的记录字段）：宫高 / 腹围 / 宫颈长度 / 羊水指数 / 脐动脉S/D / 胎儿估重 -->
+      <MetricCard v-if="hasData('fundal_height')" title="宫高变化" unit="cm" :color="categoryColor('fundal_height')"
+        :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('fundal_height')"
+        :table-data="tableData('fundal_height', 'fundal_height')" />
+      <MetricCard v-if="hasData('abdominal_girth')" title="腹围变化" unit="cm" :color="categoryColor('abdominal_girth')"
+        :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('abdominal_girth')"
+        :table-data="tableData('abdominal_girth', 'abdominal_girth')" />
+      <MetricCard v-if="hasData('cervical_length')" title="宫颈长度变化" unit="mm" :color="categoryColor('cervical_length')"
+        :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('cervical_length')"
+        :table-data="tableData('cervical_length', 'cervical_length')" />
+      <MetricCard v-if="hasData('amniotic_fluid_index')" title="羊水指数变化" unit="cm" :color="categoryColor('amniotic_fluid_index')"
+        :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('amniotic_fluid_index')"
+        :table-data="tableData('amniotic_fluid_index', 'amniotic_fluid_index')" />
+      <MetricCard v-if="hasData('umbilical_sd')" title="脐动脉S/D变化" unit="比值" :color="categoryColor('umbilical_sd')"
+        :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('umbilical_sd')"
+        :table-data="tableData('umbilical_sd', 'umbilical_sd')" />
+      <MetricCard v-if="hasData('fetal_weight_est')" title="胎儿估重变化" unit="g" :color="categoryColor('fetal_weight_est')"
+        :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('fetal_weight_est')"
+        :table-data="tableData('fetal_weight_est', 'fetal_weight_est')" />
 
       <!-- 睡眠 -->
       <MetricCard v-if="hasData('sleep')" title="睡眠时长" unit="小时" color="#8b5cf6"
@@ -235,6 +275,9 @@
         :days="daysWith('plan')" :rows="[]" />
       <SummaryCard v-if="hasSummary('intimacy')" title="爱爱" :color="categoryColor('intimacy')"
         :days="daysWith('intimacy')" :rows="[]" />
+      <!-- 胎位（选项型，2026-12-22 补）：有记录的天数 + 头位/臀位/横位/斜位 分布 -->
+      <SummaryCard v-if="hasSummary('fetal_position')" title="胎位" :color="categoryColor('fetal_position')"
+        :days="daysWith('fetal_position')" :rows="rowsOf('fetal_position')" />
 
       <!-- 有记录、但一张卡都出不来（隐藏了记录项 / 所选时段只有被隐藏的项）：
            给一句明说 + 管理入口，而不是留一片空白让人以为统计坏了 -->
@@ -636,6 +679,7 @@ function daysWith(kind: string): number {
       case 'mood': return has(r.mood)
       case 'plan': return has(r.plan_text)
       case 'intimacy': return has(r.intimacy_record) || has(r.intimacy_note)
+      case 'fetal_position': return has(r.fetal_position)
       default: return false
     }
   }).length
@@ -738,10 +782,22 @@ function hasData(metric: string): boolean {
     case 'progesterone': return any((r) => num(r, 'progesterone'))
     case 'estradiol': return any((r) => num(r, 'estradiol'))
     case 'lh': return any((r) => num(r, 'lh'))
+    case 'hemoglobin': return any((r) => num(r, 'hemoglobin'))
+    case 'tsh': return any((r) => num(r, 'tsh'))
+    case 'ferritin': return any((r) => num(r, 'ferritin'))
+    case 'vitamin_d': return any((r) => num(r, 'vitamin_d'))
+    case 'hba1c': return any((r) => num(r, 'hba1c'))
+    case 'bile_acid': return any((r) => num(r, 'bile_acid'))
     case 'uric_acid': return any((r) => num(r, 'uric_acid'))
     case 'temp': return any((r) => num(r, 'body_temperature'))
     // 三围：胸/腰/臀任一项有值即出图（三条曲线各自独立，缺的那条自然断开）
     case 'girth': return any((r) => num(r, 'bust') || num(r, 'waist') || num(r, 'hip'))
+    case 'fundal_height': return any((r) => num(r, 'fundal_height'))
+    case 'abdominal_girth': return any((r) => num(r, 'abdominal_girth'))
+    case 'cervical_length': return any((r) => num(r, 'cervical_length'))
+    case 'amniotic_fluid_index': return any((r) => num(r, 'amniotic_fluid_index'))
+    case 'umbilical_sd': return any((r) => num(r, 'umbilical_sd'))
+    case 'fetal_weight_est': return any((r) => num(r, 'fetal_weight_est'))
     case 'sleep': return any((r) => num(r, 'sleep_hours'))
     case 'water': return any((r) => num(r, 'water_intake'))
     // 运动：类型/时长/强度任一有值即出图（老数据可能只填了类型没填时长，曲线那份自然为空）
@@ -759,12 +815,17 @@ function hasData(metric: string): boolean {
  *    charts-section 会一张卡都不渲染，必须给一句明说的提示 + 管理入口（不能留空白）。
  */
 const CARD_METRICS = [
-  'weight', 'bp', 'glucose', 'hcg', 'progesterone', 'estradiol', 'lh', 'uric_acid',
-  'temp', 'girth', 'sleep', 'water', 'exercise', 'fhr', 'fm', 'contraction',
+  'weight', 'bp', 'glucose', 'hcg', 'progesterone', 'estradiol', 'lh',
+  // 孕期常见化验（2026-12-22 补）
+  'hemoglobin', 'tsh', 'ferritin', 'vitamin_d', 'hba1c', 'bile_acid', 'uric_acid',
+  'temp', 'girth',
+  // 产检 / B超测量（2026-12-22 补）
+  'fundal_height', 'abdominal_girth', 'cervical_length', 'amniotic_fluid_index', 'umbilical_sd', 'fetal_weight_est',
+  'sleep', 'water', 'exercise', 'fhr', 'fm', 'contraction',
 ]
 const SUMMARY_KINDS = [
   'edema', 'symptoms', 'discharge', 'skin', 'urination', 'stool', 'diet',
-  'supplement', 'medication', 'habit', 'mood', 'plan', 'intimacy',
+  'supplement', 'medication', 'habit', 'mood', 'plan', 'intimacy', 'fetal_position',
 ]
 const hasAnyCard = computed(() =>
   CARD_METRICS.some((m) => hasData(m)) || SUMMARY_KINDS.some((k) => hasSummary(k)),

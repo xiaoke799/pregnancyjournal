@@ -183,6 +183,14 @@ CREATE TABLE IF NOT EXISTS daily_record (
   bust REAL,
   waist REAL,
   hip REAL,
+  -- 产检 / B 超测量（2026-12-22 补全遗漏的记录字段）：宫高 / 腹围 / 胎位 / 宫颈长度 / 羊水指数 / 脐动脉S/D / 胎儿估重
+  fundal_height REAL,
+  abdominal_girth REAL,
+  fetal_position TEXT,
+  cervical_length REAL,
+  amniotic_fluid_index REAL,
+  umbilical_sd REAL,
+  fetal_weight_est REAL,
   blood_glucose_fasting REAL,
   blood_glucose_1h REAL,
   blood_glucose_2h REAL,
@@ -210,6 +218,13 @@ CREATE TABLE IF NOT EXISTS daily_record (
   progesterone REAL,
   estradiol REAL,
   lh REAL,
+  -- 孕期常见化验（2026-12-22 补全遗漏的记录字段）：血红蛋白 / 促甲状腺激素 / 铁蛋白 / 维生素D / 糖化血红蛋白 / 总胆汁酸
+  hemoglobin REAL,
+  tsh REAL,
+  ferritin REAL,
+  vitamin_d REAL,
+  hba1c REAL,
+  bile_acid REAL,
   uric_acid REAL,
   uric_acid_period TEXT,
   supplement_record TEXT,
@@ -778,6 +793,21 @@ function migrateDb() {
       progesterone: null,          // 孕酮 ng/mL（2026-12-22 新增，早孕激素化验记录项）
       estradiol: null,             // 雌二醇 pg/mL（2026-12-22 新增）
       lh: null,                    // 促黄体生成素 mIU/mL（2026-12-22 新增）
+      // 产检 / B 超测量（2026-12-22 补全遗漏的记录字段）
+      fundal_height: null,         // 宫高 cm
+      abdominal_girth: null,       // 腹围 cm
+      fetal_position: null,        // 胎位（头位/臀位/横位/斜位）
+      cervical_length: null,       // 宫颈长度 mm
+      amniotic_fluid_index: null,  // 羊水指数 cm
+      umbilical_sd: null,          // 脐动脉 S/D 比值
+      fetal_weight_est: null,      // 胎儿估重 g
+      // 孕期常见化验（2026-12-22 补全遗漏的记录字段）
+      hemoglobin: null,            // 血红蛋白 g/L
+      tsh: null,                   // 促甲状腺激素 mIU/L
+      ferritin: null,              // 铁蛋白 ng/mL
+      vitamin_d: null,             // 维生素D ng/mL
+      hba1c: null,                 // 糖化血红蛋白 %
+      bile_acid: null,             // 总胆汁酸 μmol/L
     },
     push_log: {
       payload: null,               // 推送正文（重试时原样重发，v0.0.28 新增）

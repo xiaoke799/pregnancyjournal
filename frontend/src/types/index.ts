@@ -33,6 +33,14 @@ export interface DailyRecord {
   bust: number | null
   waist: number | null
   hip: number | null
+  /** 产检 / B 超测量（2026-12-22 补全）：宫高/腹围(cm)、胎位、宫颈长度(mm)、羊水指数(cm)、脐动脉S/D、胎儿估重(g) */
+  fundal_height: number | null
+  abdominal_girth: number | null
+  fetal_position: string | null
+  cervical_length: number | null
+  amniotic_fluid_index: number | null
+  umbilical_sd: number | null
+  fetal_weight_est: number | null
   blood_glucose_fasting: number | null
   blood_glucose_1h: number | null
   blood_glucose_2h: number | null
@@ -62,6 +70,13 @@ export interface DailyRecord {
   progesterone: number | null
   estradiol: number | null
   lh: number | null
+  /** 孕期常见化验（2026-12-22 补全）：血红蛋白(g/L)、促甲状腺激素(mIU/L)、铁蛋白(ng/mL)、维生素D(ng/mL)、糖化血红蛋白(%)、总胆汁酸(μmol/L) */
+  hemoglobin: number | null
+  tsh: number | null
+  ferritin: number | null
+  vitamin_d: number | null
+  hba1c: number | null
+  bile_acid: number | null
   uric_acid: number | null
   uric_acid_period: string | null
   supplement_record: string | null

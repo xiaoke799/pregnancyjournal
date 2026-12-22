@@ -224,6 +224,19 @@ function hasDataForType(type: string): boolean {
     case 'progesterone': return !!r.progesterone
     case 'estradiol': return !!r.estradiol
     case 'lh': return !!r.lh
+    case 'fundal_height': return !!r.fundal_height
+    case 'abdominal_girth': return !!r.abdominal_girth
+    case 'fetal_position': return !!(r.fetal_position && r.fetal_position !== '')
+    case 'cervical_length': return !!r.cervical_length
+    case 'amniotic_fluid_index': return !!r.amniotic_fluid_index
+    case 'umbilical_sd': return !!r.umbilical_sd
+    case 'fetal_weight_est': return !!r.fetal_weight_est
+    case 'hemoglobin': return !!r.hemoglobin
+    case 'tsh': return !!r.tsh
+    case 'ferritin': return !!r.ferritin
+    case 'vitamin_d': return !!r.vitamin_d
+    case 'hba1c': return !!r.hba1c
+    case 'bile_acid': return !!r.bile_acid
     case 'uric_acid': return !!r.uric_acid
     case 'habit': return !!r.habit_text
     case 'supplement': return !!r.supplement_record
@@ -338,6 +351,32 @@ function getPreview(type: string): string {
       return r.estradiol ? `${r.estradiol} pg/mL` : ''
     case 'lh':
       return r.lh ? `${r.lh} mIU/mL` : ''
+    case 'fundal_height':
+      return r.fundal_height ? `${r.fundal_height} cm` : ''
+    case 'abdominal_girth':
+      return r.abdominal_girth ? `${r.abdominal_girth} cm` : ''
+    case 'fetal_position':
+      return r.fetal_position || ''
+    case 'cervical_length':
+      return r.cervical_length ? `${r.cervical_length} mm` : ''
+    case 'amniotic_fluid_index':
+      return r.amniotic_fluid_index ? `${r.amniotic_fluid_index} cm` : ''
+    case 'umbilical_sd':
+      return r.umbilical_sd ? `S/D ${r.umbilical_sd}` : ''
+    case 'fetal_weight_est':
+      return r.fetal_weight_est ? `${r.fetal_weight_est} g` : ''
+    case 'hemoglobin':
+      return r.hemoglobin ? `${r.hemoglobin} g/L` : ''
+    case 'tsh':
+      return r.tsh ? `${r.tsh} mIU/L` : ''
+    case 'ferritin':
+      return r.ferritin ? `${r.ferritin} ng/mL` : ''
+    case 'vitamin_d':
+      return r.vitamin_d ? `${r.vitamin_d} ng/mL` : ''
+    case 'hba1c':
+      return r.hba1c ? `${r.hba1c} %` : ''
+    case 'bile_acid':
+      return r.bile_acid ? `${r.bile_acid} μmol/L` : ''
     case 'uric_acid':
       return r.uric_acid ? `${r.uric_acid} μmol/L${r.uric_acid_period ? '('+r.uric_acid_period+')' : ''}` : ''
     case 'habit':

@@ -279,6 +279,115 @@ for (const t of LAB_TYPES) {
   check(`${t.label}：后端列/迁移/白名单/CSV/统计卡/首页全链路接上`, errs2.length === 0, errs2.join('、'));
 }
 
+// ============ 补全遗漏的记录字段（2026-12-22 第二弹）============
+// 背景：用户问「还有什么遗漏的记录字段吗，能加上的都加上」。对照产检排期表（checkup_schedule.json）
+// 的常规项目与 B 超 / 化验单：补 7 个产检/B超测量项（宫高/腹围/胎位/宫颈长度/羊水指数/脐动脉S/D/胎儿估重）
+// + 6 个孕期常见化验项（血红蛋白/促甲状腺激素/铁蛋白/维生素D/糖化血红蛋白/总胆汁酸）。
+// 12 个数值项走曲线卡（MetricCard：hasData + chartValues + 表格）；胎位是选项型，走汇总卡（SummaryCard）。
+out.push('');
+out.push('【补全遗漏的记录字段：产检/B超测量 7 项 + 孕期常见化验 6 项】');
+const EXTRA_TYPES = [
+  { type: 'fundal_height', label: '宫高', kind: 'num', unit: 'cm',
+    qf: 'fundalForm', modal: 'showFundalModal', modalTitle: '宫高记录', saveFn: 'saveFundal', resetFn: 'resetFundalForm',
+    submit: 'fundal_height: fundalForm.value.value' },
+  { type: 'abdominal_girth', label: '腹围', kind: 'num', unit: 'cm',
+    qf: 'girthForm', modal: 'showGirthModal', modalTitle: '腹围记录', saveFn: 'saveGirth', resetFn: 'resetGirthForm',
+    submit: 'abdominal_girth: girthForm.value.value' },
+  { type: 'fetal_position', label: '胎位', kind: 'text', unit: '头位',
+    qf: 'positionForm', modal: 'showPositionModal', modalTitle: '胎位记录', saveFn: 'savePosition', resetFn: 'resetPositionForm',
+    submit: 'fetal_position: positionForm.value.value' },
+  { type: 'cervical_length', label: '宫颈长度', kind: 'num', unit: 'mm',
+    qf: 'cervixForm', modal: 'showCervixModal', modalTitle: '宫颈长度记录', saveFn: 'saveCervix', resetFn: 'resetCervixForm',
+    submit: 'cervical_length: cervixForm.value.value' },
+  { type: 'amniotic_fluid_index', label: '羊水指数', kind: 'num', unit: 'cm',
+    qf: 'afiForm', modal: 'showAfiModal', modalTitle: '羊水指数记录', saveFn: 'saveAfi', resetFn: 'resetAfiForm',
+    submit: 'amniotic_fluid_index: afiForm.value.value' },
+  { type: 'umbilical_sd', label: '脐动脉S/D', kind: 'num', unit: '比值',
+    qf: 'sdForm', modal: 'showSdModal', modalTitle: '脐动脉S/D记录', saveFn: 'saveSd', resetFn: 'resetSdForm',
+    submit: 'umbilical_sd: sdForm.value.value' },
+  { type: 'fetal_weight_est', label: '胎儿估重', kind: 'num', unit: 'g',
+    qf: 'efwForm', modal: 'showEfwModal', modalTitle: '胎儿估重记录', saveFn: 'saveEfw', resetFn: 'resetEfwForm',
+    submit: 'fetal_weight_est: efwForm.value.value' },
+  { type: 'hemoglobin', label: '血红蛋白', kind: 'num', unit: 'g/L',
+    qf: 'hbForm', modal: 'showHbModal', modalTitle: '血红蛋白记录', saveFn: 'saveHb', resetFn: 'resetHbForm',
+    submit: 'hemoglobin: hbForm.value.value' },
+  { type: 'tsh', label: '促甲状腺激素', kind: 'num', unit: 'mIU/L',
+    qf: 'tshForm', modal: 'showTshModal', modalTitle: '促甲状腺激素记录', saveFn: 'saveTsh', resetFn: 'resetTshForm',
+    submit: 'tsh: tshForm.value.value' },
+  { type: 'ferritin', label: '铁蛋白', kind: 'num', unit: 'ng/mL',
+    qf: 'ferritinForm', modal: 'showFerritinModal', modalTitle: '铁蛋白记录', saveFn: 'saveFerritin', resetFn: 'resetFerritinForm',
+    submit: 'ferritin: ferritinForm.value.value' },
+  { type: 'vitamin_d', label: '维生素D', kind: 'num', unit: 'ng/mL',
+    qf: 'vitdForm', modal: 'showVitdModal', modalTitle: '维生素D记录', saveFn: 'saveVitd', resetFn: 'resetVitdForm',
+    submit: 'vitamin_d: vitdForm.value.value' },
+  { type: 'hba1c', label: '糖化血红蛋白', kind: 'num', unit: '%',
+    qf: 'hba1cForm', modal: 'showHba1cModal', modalTitle: '糖化血红蛋白记录', saveFn: 'saveHba1c', resetFn: 'resetHba1cForm',
+    submit: 'hba1c: hba1cForm.value.value' },
+  { type: 'bile_acid', label: '总胆汁酸', kind: 'num', unit: 'μmol/L',
+    qf: 'bileForm', modal: 'showBileModal', modalTitle: '总胆汁酸记录', saveFn: 'saveBile', resetFn: 'resetBileForm',
+    submit: 'bile_acid: bileForm.value.value' },
+];
+for (const t of EXTRA_TYPES) {
+  const errs = [];
+  if (!has('dialog', `{ value: '${t.type}'`)) errs.push('弹窗类型清单');
+  if (!has('dialog', `selectedType === '${t.type}'`)) errs.push('弹窗表单块');
+  if (!has('dialog', `formData.${t.type}`)) errs.push('弹窗表单字段');
+  if (!has('dialog', `case '${t.type}':`)) errs.push('弹窗回填/保存 case');
+  if (!has('dialog', `data.${t.type} = formData.value.${t.type}`)) errs.push('弹窗保存到 ' + t.type);
+  if (!has('catMeta', `{ type: '${t.type}'`)) errs.push('类别清单');
+  if (!has('list', `case '${t.type}':`)) errs.push('列表 hasData/preview');
+  if (!has('view', `{ value: '${t.type}'`)) errs.push('快捷菜单');
+  if (!has('view', `r.${t.type}`)) errs.push('预览卡读取 ' + t.type);
+  if (!has('view', `case '${t.type}': ${t.resetFn}();`)) errs.push('快捷弹窗分支 openQuickAdd');
+  if (!has('view', `const ${t.qf} = ref(`)) errs.push('快捷弹窗表单 ' + t.qf);
+  if (!has('view', t.submit)) errs.push('快捷弹窗提交 ' + t.type);
+  if (!has('view', `async function ${t.saveFn}()`)) errs.push('保存函数 ' + t.saveFn);
+  if (!has('view', `v-model:show="${t.modal}"`)) errs.push('快捷弹窗开关 ' + t.modal);
+  if (!has('view', `const ${t.modal} = ref(false)`)) errs.push('快捷弹窗开关定义 ' + t.modal);
+  if (!has('view', `v-model:value="${t.qf}.note"`)) errs.push('快捷弹窗备注 ' + t.qf + '.note');
+  if (!has('view', t.unit)) errs.push('单位/选项文案 ' + t.unit);
+  const blk = modalBlock(t.modalTitle);
+  if (!blk) errs.push('找不到小弹窗块 title="' + t.modalTitle + '"');
+  else if (!/class="form-hint-text"/.test(blk)) errs.push('小弹窗内缺提示文案');
+  check(`${t.label}：17 个前端入口全部接上`, errs.length === 0, errs.join('、'));
+
+  const apiHits = count('api', new RegExp(`'${t.type}'`, 'g'));
+  // 文本列（胎位）不进 NUMERIC_FIELDS：只有 POST 更新 / PUT 更新 / INSERT 列 3 处；
+  // 数值列还多一处 NUMERIC_FIELDS（老库 TEXT 列读回归一）。
+  const minHits = t.kind === 'text' ? 3 : 4;
+  const dbCol = t.kind === 'text'
+    ? new RegExp(`\\b${t.type} TEXT,`).test(src.db)
+    : new RegExp(`\\b${t.type} REAL,`).test(src.db);
+  const dbMig = has('db', `${t.type}: null,`);
+  const tsType = has('types', t.kind === 'text' ? `${t.type}: string | null` : `${t.type}: number | null`);
+  const inCsv = expSrc.includes(`{ key: '${t.type}'`);
+  const inWhitelist = expSrc.includes(`'${t.type}'`);
+  const panelOk = t.kind === 'text'
+    ? has('panel', `hasSummary('${t.type}')`) && has('panel', `daysWith('${t.type}')`)
+      && has('panel', `rowsOf('${t.type}')`) && has('panel', `case '${t.type}': return has(r.${t.type})`)
+      && has('panel', `title="${t.label}"`)
+    : has('panel', `hasData('${t.type}')`) && has('panel', `chartValues('${t.type}')`)
+      && has('panel', `title="${t.label}变化"`) && has('panel', `case '${t.type}': return any((r) => num(r, '${t.type}'))`);
+  const dashOk = has('dash', `label: '${t.label}'`);
+  const errs2 = [];
+  if (!dbCol) errs2.push('db.js 建表缺列');
+  if (!dbMig) errs2.push('db.js migrateDb 缺补列（老库升级拿不到）');
+  if (apiHits < minHits) errs2.push(`daily-record.js 字段出现 ${apiHits} 次（应 ≥${minHits}）`);
+  if (!tsType) errs2.push('types/index.ts 缺字段');
+  if (!inCsv) errs2.push('export.js CSV_FIELDS 缺列');
+  if (!inWhitelist) errs2.push('export.js TABLE_COLUMNS 白名单缺列');
+  if (!panelOk) errs2.push('统计面板缺卡片 / hasData 分支');
+  if (!dashOk) errs2.push('首页 OTHER_RECORD_CATEGORIES 未报到');
+  check(`${t.label}：后端列/迁移/白名单/CSV/统计卡/首页全链路接上`, errs2.length === 0, errs2.join('、'));
+}
+// 症状标签：补 3 项 + 收口唯一真源（此前 RecordView / AddRecordDialog 两处各抄一份，补标签要改两处）
+check('症状标签收口到 utils/format 的 SYMPTOM_OPTIONS（两处弹窗引用同一份）',
+  has('fmt', 'export const SYMPTOM_OPTIONS') && has('fmt', "'腹痛'") && has('fmt', "'阴道出血'") && has('fmt', "'皮肤瘙痒'")
+  && /import \{[^}]*SYMPTOM_OPTIONS[^}]*\} from '@\/utils\/format'/.test(src.view)
+  && /import \{[^}]*SYMPTOM_OPTIONS[^}]*\} from '@\/utils\/format'/.test(src.dialog)
+  && has('view', 'const symptomOptions = SYMPTOM_OPTIONS')
+  && has('dialog', 'const symptomOptions = SYMPTOM_OPTIONS'));
+
 // ============ 记录项显示管理：选择展示哪些记录项（隐藏的项统计里也不显示）============
 // 2026-12-22 用户反馈：记录项太多看不过来，每个人关心的不一样 ⇒ 允许按设备勾选要显示的项目。
 // 这里做两件事：① 静态接线断言（列表/快捷菜单/添加弹窗/预览/统计/管理入口都在）；
@@ -753,12 +862,12 @@ check('RecordList hasData/preview 都有 medication 分支',
 // —— 「当天备注」是按天共享的一列：必须预填、必须可清空 ——
 out.push('');
 out.push('【「当天备注」语义（按天共享一列）】');
-// 22 = RecordView 内联小弹窗 21 处（含 2026-12-22 新增的 孕酮/雌二醇/促黄体生成素 3 处）+ 共享组件 QuickLogDialog 1 处。
+// 35 = RecordView 内联小弹窗 34 处（含 2026-12-22 两轮新增：孕酮/雌二醇/促黄体生成素 3 处 + 产检/B超&化验 13 处）+ 共享组件 QuickLogDialog 1 处。
 // ⚠️ 原来写死 20，是因为胎动/宫缩各占 1 处；抽成共享组件后两份模板合并成 1 处 ⇒ 总数必然少 1。
 //    这是**模板复用**带来的减少，不是「有弹窗缺了备注」——缺了会由下面 NOTE_FORMS/共享组件两条断言抓到。
 const NOTE_LABELS = count('view', /当天备注（可选）/g) + count('quick', /当天备注（可选）/g);
-check(`记录页小弹窗备注标签统一为「当天备注（可选）」共 22 处（内联 21 + 共享 1）`,
-  NOTE_LABELS === 22, '实得 ' + NOTE_LABELS + '（RecordView ' + count('view', /当天备注（可选）/g) + ' + 共享 ' + count('quick', /当天备注（可选）/g) + '）');
+check(`记录页小弹窗备注标签统一为「当天备注（可选）」共 35 处（内联 34 + 共享 1）`,
+  NOTE_LABELS === 35, '实得 ' + NOTE_LABELS + '（RecordView ' + count('view', /当天备注（可选）/g) + ' + 共享 ' + count('quick', /当天备注（可选）/g) + '）');
 check('RecordView 没有残留旧标签「备注（可选）」', !/<label>备注（可选）<\/label>/.test(src.view));
 // 传 undefined 会被后端整列跳过 ⇒ 用户删掉备注保存后又"长回来"。必须显式传字符串（空串=清空）
 check('RecordView 的 note 写入一律显式传字符串（可清空）',
@@ -775,11 +884,11 @@ check('心情备注单独预填（mood 用自己的 mood_note 列）',
   const nmBlock = src.view.match(/const NOTE_FORMS: Record<string, any> = \{([\s\S]*?)\n\}/);
   const nmText = nmBlock ? nmBlock[1] : '';
   const unregistered = tplForms.filter((f) => !new RegExp(`\\b${f}\\b`).test(nmText));
-  // 下限 21 = 现有内联表单数（原 20 处里的胎动/宫缩已抽走；2026-12-22 新增孕酮/雌二醇/促黄体生成素 3 处）。
+  // 下限 34 = 现有内联表单数（原 20 处里的胎动/宫缩已抽走；2026-12-22 两轮新增 孕酮/雌二醇/促黄体生成素 3 处 + 产检/B超&化验 13 处）。
   // ⚠️ 只降到"刚好现在能过"会失去绊线意义，所以同时断言共享组件的两类也必须预填（下一条），
   //    两条合起来覆盖全部带备注输入框的表单。
   check(`内联快捷表单 ${tplForms.length} 个（带备注输入框）全部登记进 NOTE_FORMS`,
-    tplForms.length >= 21 && unregistered.length === 0,
+    tplForms.length >= 34 && unregistered.length === 0,
     '未登记: ' + unregistered.join('、') + (nmBlock ? '' : '（没解析到 NOTE_FORMS 块）'));
   // 抽到共享组件的胎动/宫缩：备注改由 `:note` prop 预填。三处缺一不可——
   //   ① RecordView 算出当天备注 ② 两个调用点都传进去 ③ 组件打开时真的写进表单。

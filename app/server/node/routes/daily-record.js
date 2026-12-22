@@ -41,6 +41,8 @@ const NUMERIC_FIELDS = [
   'blood_glucose_fasting', 'blood_glucose_1h', 'blood_glucose_2h',
   'sleep_hours', 'exercise_duration', 'hcg_value', 'hcg_weeks',
   'progesterone', 'estradiol', 'lh', 'uric_acid',
+  // 产检 / B 超测量 + 孕期常见化验（2026-12-22 补全；胎位 fetal_position 是 TEXT 不在此列）
+  'fundal_height', 'abdominal_girth', 'cervical_length', 'amniotic_fluid_index', 'umbilical_sd', 'fetal_weight_est', 'hemoglobin', 'tsh', 'ferritin', 'vitamin_d', 'hba1c', 'bile_acid',
   'is_plan_done', 'water_intake',
   'contraction_count', 'contraction_interval', 'contraction_duration',
   'fetal_movement_count', 'fetal_movement_duration',
@@ -289,7 +291,7 @@ router.post('/daily-records', (req, res) => {
                       'sleep_hours', 'sleep_quality', 'symptoms', 'exercise_type',
                       'exercise_duration', 'exercise_intensity', 'diet_note', 'medication',
                       'edema_level', 'vaginal_discharge', 'skin_condition', 'urination_frequency',
-                      'hcg_value', 'hcg_weeks', 'progesterone', 'estradiol', 'lh', 'uric_acid', 'uric_acid_period', 'supplement_record', 'intimacy_note', 'intimacy_record',
+                      'hcg_value', 'hcg_weeks', 'progesterone', 'estradiol', 'lh', 'fundal_height', 'abdominal_girth', 'fetal_position', 'cervical_length', 'amniotic_fluid_index', 'umbilical_sd', 'fetal_weight_est', 'hemoglobin', 'tsh', 'ferritin', 'vitamin_d', 'hba1c', 'bile_acid', 'uric_acid', 'uric_acid_period', 'supplement_record', 'intimacy_note', 'intimacy_record',
                       'plan_text', 'plan_date', 'is_plan_done', 'water_intake', 'habit_text',
                       'contraction_count', 'contraction_interval', 'contraction_duration', 'contraction_pain',
                       'fetal_movement_count', 'fetal_movement_duration'];
@@ -336,6 +338,7 @@ router.post('/daily-records', (req, res) => {
       'urination_frequency',
       'hcg_value', 'hcg_weeks',
       'progesterone', 'estradiol', 'lh',
+      'fundal_height', 'abdominal_girth', 'fetal_position', 'cervical_length', 'amniotic_fluid_index', 'umbilical_sd', 'fetal_weight_est', 'hemoglobin', 'tsh', 'ferritin', 'vitamin_d', 'hba1c', 'bile_acid',
       'uric_acid', 'uric_acid_period',
       'supplement_record',
       'intimacy_note',
@@ -360,6 +363,7 @@ router.post('/daily-records', (req, res) => {
       req.body.urination_frequency ?? null,
       req.body.hcg_value ?? null, req.body.hcg_weeks ?? null,
       req.body.progesterone ?? null, req.body.estradiol ?? null, req.body.lh ?? null,
+      req.body.fundal_height ?? null, req.body.abdominal_girth ?? null, req.body.fetal_position || null, req.body.cervical_length ?? null, req.body.amniotic_fluid_index ?? null, req.body.umbilical_sd ?? null, req.body.fetal_weight_est ?? null, req.body.hemoglobin ?? null, req.body.tsh ?? null, req.body.ferritin ?? null, req.body.vitamin_d ?? null, req.body.hba1c ?? null, req.body.bile_acid ?? null,
       req.body.uric_acid ?? null, req.body.uric_acid_period || null,
       req.body.supplement_record || null,
       req.body.intimacy_note || null,
@@ -561,7 +565,7 @@ router.put('/daily-records/:record_id', (req, res) => {
                     'sleep_hours', 'sleep_quality', 'symptoms', 'exercise_type',
                     'exercise_duration', 'exercise_intensity', 'diet_note', 'medication',
                     'edema_level', 'vaginal_discharge', 'skin_condition', 'urination_frequency',
-                    'hcg_value', 'hcg_weeks', 'progesterone', 'estradiol', 'lh', 'uric_acid', 'uric_acid_period', 'supplement_record', 'intimacy_note', 'intimacy_record',
+                    'hcg_value', 'hcg_weeks', 'progesterone', 'estradiol', 'lh', 'fundal_height', 'abdominal_girth', 'fetal_position', 'cervical_length', 'amniotic_fluid_index', 'umbilical_sd', 'fetal_weight_est', 'hemoglobin', 'tsh', 'ferritin', 'vitamin_d', 'hba1c', 'bile_acid', 'uric_acid', 'uric_acid_period', 'supplement_record', 'intimacy_note', 'intimacy_record',
                     'plan_text', 'plan_date', 'is_plan_done', 'water_intake', 'habit_text',
                     'contraction_count', 'contraction_interval', 'contraction_duration', 'contraction_pain',
                     'fetal_movement_count', 'fetal_movement_duration'];

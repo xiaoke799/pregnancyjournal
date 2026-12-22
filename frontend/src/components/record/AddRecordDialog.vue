@@ -361,6 +361,128 @@
           <div class="form-hint">孕期检测多用于辅助判断，请以检验报告单和医生解读为准</div>
         </template>
 
+        <!-- 宫高 -->
+        <template v-if="selectedType === 'fundal_height'">
+          <div class="form-group">
+            <label>宫高 (cm)</label>
+            <n-input-number v-model:value="formData.fundal_height" :min="0" :max="60" :step="0.1" placeholder="如：26.5" style="width: 100%" />
+          </div>
+          <div class="form-hint">产检测量：耻骨联合上缘到子宫底的距离（cm），孕中晚期每次产检记录，以医生测量为准</div>
+        </template>
+
+        <!-- 腹围 -->
+        <template v-if="selectedType === 'abdominal_girth'">
+          <div class="form-group">
+            <label>腹围 (cm)</label>
+            <n-input-number v-model:value="formData.abdominal_girth" :min="40" :max="200" :step="0.1" placeholder="如：92" style="width: 100%" />
+          </div>
+          <div class="form-hint">产检测量：经肚脐绕腹一周的长度（cm），与三围里的「腰围」不是同一项</div>
+        </template>
+
+        <!-- 胎位 -->
+        <template v-if="selectedType === 'fetal_position'">
+          <div class="form-group">
+            <label>胎位</label>
+            <n-radio-group v-model:value="formData.fetal_position" size="small">
+              <n-radio-button value="头位">头位</n-radio-button>
+              <n-radio-button value="臀位">臀位</n-radio-button>
+              <n-radio-button value="横位">横位</n-radio-button>
+              <n-radio-button value="斜位">斜位</n-radio-button>
+            </n-radio-group>
+          </div>
+          <div class="form-hint">产检四步触诊或 B 超所见，孕 28 周后每次产检记录；是否入盆等医生说明可写进备注</div>
+        </template>
+
+        <!-- 宫颈长度 -->
+        <template v-if="selectedType === 'cervical_length'">
+          <div class="form-group">
+            <label>宫颈长度 (mm)</label>
+            <n-input-number v-model:value="formData.cervical_length" :min="0" :max="100" :step="0.1" placeholder="如：35" style="width: 100%" />
+          </div>
+          <div class="form-hint">经阴道超声测量（mm）；孕期一般 ≥25mm，偏短请遵医嘱复查</div>
+        </template>
+
+        <!-- 羊水指数 -->
+        <template v-if="selectedType === 'amniotic_fluid_index'">
+          <div class="form-group">
+            <label>羊水指数 (cm)</label>
+            <n-input-number v-model:value="formData.amniotic_fluid_index" :min="0" :max="50" :step="0.1" placeholder="如：12.5" style="width: 100%" />
+          </div>
+          <div class="form-hint">B 超四项羊水暗区之和（AFI，cm），孕晚期一般 8-25cm；以 B 超报告和医生解读为准</div>
+        </template>
+
+        <!-- 脐动脉S/D -->
+        <template v-if="selectedType === 'umbilical_sd'">
+          <div class="form-group">
+            <label>脐动脉S/D 比值</label>
+            <n-input-number v-model:value="formData.umbilical_sd" :min="0" :max="10" :step="0.01" placeholder="如：2.5" style="width: 100%" />
+          </div>
+          <div class="form-hint">B 超脐动脉血流 S/D 比值，孕晚期一般 <3.0（随孕周下降）；以 B 超报告为准</div>
+        </template>
+
+        <!-- 胎儿估重 -->
+        <template v-if="selectedType === 'fetal_weight_est'">
+          <div class="form-group">
+            <label>胎儿估重 (g)</label>
+            <n-input-number v-model:value="formData.fetal_weight_est" :min="0" :max="6000" :step="10" placeholder="如：2500" style="width: 100%" />
+          </div>
+          <div class="form-hint">B 超估算胎儿体重（g），本身有 ±10%~15% 误差，看趋势即可，以 B 超报告为准</div>
+        </template>
+
+        <!-- 血红蛋白 -->
+        <template v-if="selectedType === 'hemoglobin'">
+          <div class="form-group">
+            <label>血红蛋白 (g/L)</label>
+            <n-input-number v-model:value="formData.hemoglobin" :min="0" :max="250" :step="1" placeholder="如：118" style="width: 100%" />
+          </div>
+          <div class="form-hint">血常规里的血红蛋白（Hb，g/L）；孕期通常 ≥110 为正常，偏低可能是贫血，请遵医嘱</div>
+        </template>
+
+        <!-- 促甲状腺激素 -->
+        <template v-if="selectedType === 'tsh'">
+          <div class="form-group">
+            <label>促甲状腺激素 (mIU/L)</label>
+            <n-input-number v-model:value="formData.tsh" :min="0" :max="100" :step="0.01" placeholder="如：1.8" style="width: 100%" />
+          </div>
+          <div class="form-hint">甲功（TSH，mIU/L）；孕期参考范围随孕周和医院检测方法不同，请以检验报告单为准</div>
+        </template>
+
+        <!-- 铁蛋白 -->
+        <template v-if="selectedType === 'ferritin'">
+          <div class="form-group">
+            <label>铁蛋白 (ng/mL)</label>
+            <n-input-number v-model:value="formData.ferritin" :min="0" :max="1000" :step="1" placeholder="如：45" style="width: 100%" />
+          </div>
+          <div class="form-hint">血清铁蛋白（ng/mL），反映体内铁储备；孕期偏低常见，是否补铁请遵医嘱</div>
+        </template>
+
+        <!-- 维生素D -->
+        <template v-if="selectedType === 'vitamin_d'">
+          <div class="form-group">
+            <label>维生素D (ng/mL)</label>
+            <n-input-number v-model:value="formData.vitamin_d" :min="0" :max="200" :step="0.1" placeholder="如：28" style="width: 100%" />
+          </div>
+          <div class="form-hint">25-羟维生素D（ng/mL）；是否补充及剂量请遵医嘱</div>
+        </template>
+
+        <!-- 糖化血红蛋白 -->
+        <template v-if="selectedType === 'hba1c'">
+          <div class="form-group">
+            <label>糖化血红蛋白 (%)</label>
+            <n-input-number v-model:value="formData.hba1c" :min="0" :max="20" :step="0.1" placeholder="如：5.2" style="width: 100%" />
+          </div>
+          <div class="form-hint">糖化血红蛋白（HbA1c，%），反映近 2-3 个月平均血糖；孕期控制目标请遵医嘱</div>
+        </template>
+
+        <!-- 总胆汁酸 -->
+        <template v-if="selectedType === 'bile_acid'">
+          <div class="form-group">
+            <label>总胆汁酸 (μmol/L)</label>
+            <n-input-number v-model:value="formData.bile_acid" :min="0" :max="500" :step="0.1" placeholder="如：3.5" style="width: 100%" />
+          </div>
+          <div class="form-hint">总胆汁酸（TBA，μmol/L），孕晚期筛查胆汁淤积；升高或伴皮肤瘙痒请及时就医</div>
+        </template>
+
         <!-- 尿酸 -->
         <template v-if="selectedType === 'uric_acid'">
           <div class="form-group">
@@ -565,7 +687,7 @@ import client from '@/api/client'
 import { getApiBase } from '@/utils/api-base'
 import { sanitizeDiaryHtml } from '@/utils/diary-html'
 import { isRecordTypeVisible } from '@/utils/record-visibility'
-import { MOOD_OPTIONS as moodOptions, SLEEP_QUALITY_OPTIONS as sleepQualityOptions, normalizeSleepQuality, EXERCISE_INTENSITY_OPTIONS as exerciseIntensityOptions, type SleepQuality, type ExerciseIntensity, isValidDateStr, normalizeContractionPain } from '@/utils/format'
+import { MOOD_OPTIONS as moodOptions, SLEEP_QUALITY_OPTIONS as sleepQualityOptions, normalizeSleepQuality, EXERCISE_INTENSITY_OPTIONS as exerciseIntensityOptions, SYMPTOM_OPTIONS, type SleepQuality, type ExerciseIntensity, isValidDateStr, normalizeContractionPain } from '@/utils/format'
 import dayjs from 'dayjs'
 import AppIcon from '@/components/common/AppIcon.vue'
 
@@ -602,6 +724,14 @@ const recordTypes = [
   // 三围（胸/腰/臀）：类型键仍是 waist，RecordList 点击该条目会以 type='waist' 打开本弹窗，
   // 缺了这一项会导致「编辑三围」打开的是空白表单且保存失败。
   { value: 'waist', icon: '📏', label: '三围' },
+  // 产检 / B 超测量（2026-12-22 补全遗漏的记录字段）
+  { value: 'fundal_height', icon: '📐', label: '宫高' },
+  { value: 'abdominal_girth', icon: '🎯', label: '腹围' },
+  { value: 'fetal_position', icon: '👶', label: '胎位' },
+  { value: 'cervical_length', icon: '📏', label: '宫颈长度' },
+  { value: 'amniotic_fluid_index', icon: '💧', label: '羊水指数' },
+  { value: 'umbilical_sd', icon: '🔄', label: '脐动脉S/D' },
+  { value: 'fetal_weight_est', icon: '⚖️', label: '胎儿估重' },
   { value: 'edema', icon: '🦵', label: '水肿' },
   { value: 'symptoms', icon: 'clipboard', label: '症状' },
   { value: 'discharge', icon: '💧', label: '分泌物' },
@@ -620,6 +750,13 @@ const recordTypes = [
   { value: 'progesterone', icon: '🧪', label: '孕酮' },
   { value: 'estradiol', icon: '🌸', label: '雌二醇' },
   { value: 'lh', icon: '🧫', label: '促黄体生成素' },
+  // 孕期常见化验（2026-12-22 补全遗漏的记录字段）
+  { value: 'hemoglobin', icon: '🩸', label: '血红蛋白' },
+  { value: 'tsh', icon: '🦋', label: '促甲状腺激素' },
+  { value: 'ferritin', icon: '🧲', label: '铁蛋白' },
+  { value: 'vitamin_d', icon: '☀️', label: '维生素D' },
+  { value: 'hba1c', icon: '🍬', label: '糖化血红蛋白' },
+  { value: 'bile_acid', icon: '🧪', label: '总胆汁酸' },
   { value: 'uric_acid', icon: '🧪', label: '尿酸' },
   { value: 'mood', icon: '😊', label: '心情' },
   { value: 'plan', icon: '📌', label: '计划' },
@@ -633,11 +770,8 @@ const visibleRecordTypes = computed(() => recordTypes.filter(t => isRecordTypeVi
 
 // 心情选项统一取自 utils/format 的共享常量（此前记录弹窗/记录页/日记页各抄了一份）
 
-const symptomOptions = [
-  '恶心', '呕吐', '头痛', '头晕', '水肿', '腰痛',
-  '胃灼热', '便秘', '腹泻', '尿频', '失眠', '焦虑',
-  '乏力', '气短', '心悸', '背痛', '腿抽筋',
-]
+// 症状标签统一取自 utils/format 的唯一真源（2026-12-22 补：腹痛 / 阴道出血 / 皮肤瘙痒）
+const symptomOptions = SYMPTOM_OPTIONS
 
 const supplementOptions = [
   '叶酸', '铁剂', '钙片', 'DHA', '复合维生素',
@@ -756,6 +890,20 @@ const formData = ref({
   progesterone: null as number | null,
   estradiol: null as number | null,
   lh: null as number | null,
+  // 产检 / B超测量 + 孕期常见化验（2026-12-22 补全遗漏的记录字段）
+  fundal_height: null as number | null,
+  abdominal_girth: null as number | null,
+  fetal_position: '' as string,
+  cervical_length: null as number | null,
+  amniotic_fluid_index: null as number | null,
+  umbilical_sd: null as number | null,
+  fetal_weight_est: null as number | null,
+  hemoglobin: null as number | null,
+  tsh: null as number | null,
+  ferritin: null as number | null,
+  vitamin_d: null as number | null,
+  hba1c: null as number | null,
+  bile_acid: null as number | null,
   // 尿酸
   uricAcid: null as number | null,
   uricAcidPeriod: null as string | null,
@@ -953,6 +1101,45 @@ watch(() => props.show, (val) => {
           break
         case 'lh':
           formData.value.lh = r.lh ?? null
+          break
+        case 'fundal_height':
+          formData.value.fundal_height = r.fundal_height ?? null
+          break
+        case 'abdominal_girth':
+          formData.value.abdominal_girth = r.abdominal_girth ?? null
+          break
+        case 'fetal_position':
+          formData.value.fetal_position = r.fetal_position || ''
+          break
+        case 'cervical_length':
+          formData.value.cervical_length = r.cervical_length ?? null
+          break
+        case 'amniotic_fluid_index':
+          formData.value.amniotic_fluid_index = r.amniotic_fluid_index ?? null
+          break
+        case 'umbilical_sd':
+          formData.value.umbilical_sd = r.umbilical_sd ?? null
+          break
+        case 'fetal_weight_est':
+          formData.value.fetal_weight_est = r.fetal_weight_est ?? null
+          break
+        case 'hemoglobin':
+          formData.value.hemoglobin = r.hemoglobin ?? null
+          break
+        case 'tsh':
+          formData.value.tsh = r.tsh ?? null
+          break
+        case 'ferritin':
+          formData.value.ferritin = r.ferritin ?? null
+          break
+        case 'vitamin_d':
+          formData.value.vitamin_d = r.vitamin_d ?? null
+          break
+        case 'hba1c':
+          formData.value.hba1c = r.hba1c ?? null
+          break
+        case 'bile_acid':
+          formData.value.bile_acid = r.bile_acid ?? null
           break
         case 'uric_acid':
           formData.value.uricAcid = r.uric_acid ?? null
@@ -1230,6 +1417,58 @@ async function saveRecord() {
         if (!formData.value.lh) { message.warning('请输入促黄体生成素值'); saving.value = false; return }
         data.lh = formData.value.lh
         break
+      case 'fundal_height':
+        if (!formData.value.fundal_height) { message.warning('请输入宫高值'); saving.value = false; return }
+        data.fundal_height = formData.value.fundal_height
+        break
+      case 'abdominal_girth':
+        if (!formData.value.abdominal_girth) { message.warning('请输入腹围值'); saving.value = false; return }
+        data.abdominal_girth = formData.value.abdominal_girth
+        break
+      case 'fetal_position':
+        if (!formData.value.fetal_position) { message.warning('请选择胎位'); saving.value = false; return }
+        data.fetal_position = formData.value.fetal_position
+        break
+      case 'cervical_length':
+        if (!formData.value.cervical_length) { message.warning('请输入宫颈长度值'); saving.value = false; return }
+        data.cervical_length = formData.value.cervical_length
+        break
+      case 'amniotic_fluid_index':
+        if (!formData.value.amniotic_fluid_index) { message.warning('请输入羊水指数值'); saving.value = false; return }
+        data.amniotic_fluid_index = formData.value.amniotic_fluid_index
+        break
+      case 'umbilical_sd':
+        if (!formData.value.umbilical_sd) { message.warning('请输入脐动脉S/D值'); saving.value = false; return }
+        data.umbilical_sd = formData.value.umbilical_sd
+        break
+      case 'fetal_weight_est':
+        if (!formData.value.fetal_weight_est) { message.warning('请输入胎儿估重值'); saving.value = false; return }
+        data.fetal_weight_est = formData.value.fetal_weight_est
+        break
+      case 'hemoglobin':
+        if (!formData.value.hemoglobin) { message.warning('请输入血红蛋白值'); saving.value = false; return }
+        data.hemoglobin = formData.value.hemoglobin
+        break
+      case 'tsh':
+        if (!formData.value.tsh) { message.warning('请输入促甲状腺激素值'); saving.value = false; return }
+        data.tsh = formData.value.tsh
+        break
+      case 'ferritin':
+        if (!formData.value.ferritin) { message.warning('请输入铁蛋白值'); saving.value = false; return }
+        data.ferritin = formData.value.ferritin
+        break
+      case 'vitamin_d':
+        if (!formData.value.vitamin_d) { message.warning('请输入维生素D值'); saving.value = false; return }
+        data.vitamin_d = formData.value.vitamin_d
+        break
+      case 'hba1c':
+        if (!formData.value.hba1c) { message.warning('请输入糖化血红蛋白值'); saving.value = false; return }
+        data.hba1c = formData.value.hba1c
+        break
+      case 'bile_acid':
+        if (!formData.value.bile_acid) { message.warning('请输入总胆汁酸值'); saving.value = false; return }
+        data.bile_acid = formData.value.bile_acid
+        break
       case 'uric_acid':
         if (!formData.value.uricAcid) { message.warning('请输入尿酸值'); saving.value = false; return }
         data.uric_acid = formData.value.uricAcid
@@ -1393,6 +1632,19 @@ function resetForm() {
     progesterone: null,
     estradiol: null,
     lh: null,
+    fundal_height: null,
+    abdominal_girth: null,
+    fetal_position: '',
+    cervical_length: null,
+    amniotic_fluid_index: null,
+    umbilical_sd: null,
+    fetal_weight_est: null,
+    hemoglobin: null,
+    tsh: null,
+    ferritin: null,
+    vitamin_d: null,
+    hba1c: null,
+    bile_acid: null,
     uricAcid: null,
     uricAcidPeriod: null as string | null,
     supplementItems: [],

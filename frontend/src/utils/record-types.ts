@@ -30,6 +30,15 @@ export const allCategories: CategoryDef[] = [
   // 三围（胸/腰/臀）：与 RecordView 顶部「＋ 添加记录」菜单保持一致。
   // 【历史问题】腰围当初只加进了那个小菜单，没加到本列表，用户在记录页主入口根本看不到它。
   { type: 'waist', icon: '📏', label: '三围', color: '#14b8a6', addable: true },
+  // 产检 / B 超测量（2026-12-22 补全遗漏的记录字段）：宫高 / 腹围 / 胎位 / 宫颈长度 / 羊水指数 / 脐动脉S/D / 胎儿估重。
+  // 顺序仍与 RecordView quickTypes / AddRecordDialog recordTypes 保持同一相对顺序（有三处顺序一致性断言守着）。
+  { type: 'fundal_height', icon: '📐', label: '宫高', color: '#0ea5e9', addable: true },
+  { type: 'abdominal_girth', icon: '🎯', label: '腹围', color: '#14b8a6', addable: true },
+  { type: 'fetal_position', icon: '👶', label: '胎位', color: '#6366f1', addable: true },
+  { type: 'cervical_length', icon: '📏', label: '宫颈长度', color: '#8b5cf6', addable: true },
+  { type: 'amniotic_fluid_index', icon: '💧', label: '羊水指数', color: '#06b6d4', addable: true },
+  { type: 'umbilical_sd', icon: '🔄', label: '脐动脉S/D', color: '#f97316', addable: true },
+  { type: 'fetal_weight_est', icon: '⚖️', label: '胎儿估重', color: '#ec4899', addable: true },
   { type: 'edema', icon: '🦵', label: '水肿', color: '#0ea5e9', addable: true },
   { type: 'symptoms', icon: 'clipboard', label: '症状', color: '#34d399', addable: true },
   { type: 'discharge', icon: '💧', label: '分泌物', color: '#06b6d4', addable: true },
@@ -54,6 +63,13 @@ export const allCategories: CategoryDef[] = [
   { type: 'progesterone', icon: '🧪', label: '孕酮', color: '#d946ef', addable: true },
   { type: 'estradiol', icon: '🌸', label: '雌二醇', color: '#ec4899', addable: true },
   { type: 'lh', icon: '🧫', label: '促黄体生成素', color: '#f97316', addable: true },
+  // 孕期常见化验（2026-12-22 补全遗漏的记录字段）：血红蛋白 / 促甲状腺激素 / 铁蛋白 / 维生素D / 糖化血红蛋白 / 总胆汁酸
+  { type: 'hemoglobin', icon: '🩸', label: '血红蛋白', color: '#ef4444', addable: true },
+  { type: 'tsh', icon: '🦋', label: '促甲状腺激素', color: '#d946ef', addable: true },
+  { type: 'ferritin', icon: '🧲', label: '铁蛋白', color: '#f59e0b', addable: true },
+  { type: 'vitamin_d', icon: '☀️', label: '维生素D', color: '#eab308', addable: true },
+  { type: 'hba1c', icon: '🍬', label: '糖化血红蛋白', color: '#f43f5e', addable: true },
+  { type: 'bile_acid', icon: '🧪', label: '总胆汁酸', color: '#a855f7', addable: true },
   { type: 'uric_acid', icon: '🧪', label: '尿酸', color: '#ec4899', addable: true },
   { type: 'mood', icon: '😊', label: '心情', color: '#f87171', addable: true },
   { type: 'plan', icon: '📌', label: '计划', color: '#14b8a6', addable: true },
