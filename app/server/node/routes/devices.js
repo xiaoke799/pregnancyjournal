@@ -44,13 +44,21 @@ function requireBrowserUser(req, res, next) {
  * 别的网站上一个表单/一段 fetch 就能替你"点开关""生成配对码"。
  * 这里只拦**跨站信号**，不拦命令行（curl 不带这些头，也就没有浏览器代发的风险）：
  *   · Sec-Fetch-Site: cross-site ⇒ 拒（现代浏览器一定带）
- *   · Origin 与 Host 主机名不一致 ⇒ 拒（老浏览器没有 Sec-Fetch-Site，但有 Origin）
+ *   · Sec-Fetch-Site: same-origin ⇒ 直接放行（浏览器说「页面自己的源」就是本站；中间反代改写 Host 也不影响它，见下）
+ *   · 其余（same-site / 不带 Sec-Fetch-Site 的老浏览器）⇒ Origin 与 Host 主机名不一致就拒
  * 设备端口不走这条：那边是 Bearer 令牌，浏览器不会自动代发，不存在 CSRF。
  *
  * 【端口为什么不比】fnOS 网关第一段反代用 `Host $host` 转发（$host 不含端口），
  * 浏览器 Origin 却仍带访问端口（如控制台 :5666 内嵌应用 :80）。同主机不同端口
  * 属于同站嵌套，端口差异是网关规整造成的，不是跨站；所以两端都剥端口、只比主机名。
  * 真正跨主机（别的域名/IP）仍一律拒绝。
+ *
+ * 【为什么先认 Sec-Fetch-Site: same-origin】🔴 2026-12-22 真机（用户截图 + app.jsonl）：
+ * 经飞牛远程访问（如 https://xxx.example.com:端口/app/pregnancyjournal/pair.html）打开配对页，
+ * 点「生成配对码」「关闭通道」全被拒「拒绝异源请求」—— 页面 Origin 还是 example 域名，
+ * 但请求经远程访问隧道进到应用时 Host 已被改写成内网地址，Origin 主机名和 Host 永远对不上。
+ * Sec-Fetch-Site 是浏览器按页面自己的源判定、脚本改不了的禁改头：它说 same-origin 就是本站页面发的；
+ * 跨站请求只会是 cross-site（上面已拦），同站不同主机是 same-site（仍走 Origin vs Host）。
  */
 function guardSameSite(req, res, next) {
   if (req._deviceChannel) return next();
@@ -59,6 +67,8 @@ function guardSameSite(req, res, next) {
     log.warn('设备', '拒绝跨站请求', { path: req.path, sfs });
     return res.status(403).json({ code: 403, data: null, message: '拒绝跨站请求' });
   }
+  // 远程访问/反代改写 Host 的链路里，只有这个浏览器自带的信号还保留真实「同源」语义
+  if (sfs === 'same-origin') return next();
   const origin = req.get('origin');
   if (origin) {
     let originHostname = '';

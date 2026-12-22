@@ -640,6 +640,32 @@ async function waitUp(base) {
     ok('同主机不同端口（网关嵌套）放行，落到业务层 1003 而非 403',
       sameHostDiffPort.body && sameHostDiffPort.body.code === 1003, sameHostDiffPort.body);
 
+    // 🔴 2026-12-22 真机（用户截图 + NAS app.jsonl 403）：飞牛远程访问
+    // https://nas-remote.example.com:8443/app/pregnancyjournal/pair.html 上点「生成配对码 / 关闭通道」全被拒
+    // 「拒绝异源请求」（日志 origin 记的是 example 域名）。浏览器看到的源没变（Origin 仍是 example 域名），
+    // 但请求经远程访问隧道进应用时 Host 已被改写成内网地址 —— 拿 Origin 主机名和 Host 比永远对不上。
+    // Sec-Fetch-Site 是浏览器按「页面自己的源」算的禁改头（脚本改不了）：same-origin 就该放行。
+    const remoteSameOrigin = await gw(BASE, 'POST', '/api/v1/devices/pair-code', {}, {
+      headers: { origin: 'https://nas-remote.example.com:8443', host: '127.0.0.1:5666', 'sec-fetch-site': 'same-origin' },
+    });
+    ok('远程访问（Host 被隧道改写）：Sec-Fetch-Site: same-origin 的配对码请求放行（不再 403 拒绝异源请求）',
+      remoteSameOrigin.status === 200 && remoteSameOrigin.body && remoteSameOrigin.body.code === 0, remoteSameOrigin.body);
+    const remoteChannel = await gw(BASE, 'POST', '/api/v1/devices/channel', { allow_public: false }, {
+      headers: { origin: 'https://nas-remote.example.com:8443', host: '127.0.0.1:5666', 'sec-fetch-site': 'same-origin' },
+    });
+    ok('远程访问（Host 被隧道改写）：Sec-Fetch-Site: same-origin 的通道开关请求放行',
+      remoteChannel.status === 200 && remoteChannel.body && remoteChannel.body.code === 0, remoteChannel.body);
+    const remoteSameSite = await gw(BASE, 'POST', '/api/v1/devices/pair-code', {}, {
+      headers: { origin: 'https://evil.example.com:8443', host: '127.0.0.1:5666', 'sec-fetch-site': 'same-site' },
+    });
+    ok('同站不同主机（Sec-Fetch-Site: same-site 且 Origin≠Host）仍 403',
+      remoteSameSite.status === 403 && remoteSameSite.body && remoteSameSite.body.code === 403, remoteSameSite.body);
+    const remoteNoSfs = await gw(BASE, 'POST', '/api/v1/devices/pair-code', {}, {
+      headers: { origin: 'https://nas-remote.example.com:8443', host: '127.0.0.1:5666' },
+    });
+    ok('不带 Sec-Fetch-Site（老浏览器）仍按 Origin vs Host 兜底：跨主机 403',
+      remoteNoSfs.status === 403 && remoteNoSfs.body && remoteNoSfs.body.code === 403, remoteNoSfs.body);
+
     // ---------- 局域网自动发现 ----------
     // 顺序讲究：先"开启 → 能发现"，再"关闭 → 一声不响"。
     // 别反过来先探一次再开 —— Windows 上先往一个没人监听的 UDP 端口发过包之后，
