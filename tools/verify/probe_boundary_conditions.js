@@ -956,11 +956,28 @@ const assert = (c, n, e) => { c ? ok(n, e) : ng(n, e); };
       try { fsMove.moveFileSync(s3, d3); } catch (e) { err3 = e; } finally { fs.renameSync = realRename; }
       assert(err3 && err3.code === 'EACCES', 'EACCES 等真错误原样抛出（不被降级掩盖）', err3 ? err3.code : '未抛错');
       assert(!fs.existsSync(d3), '真错误时不会留下半个目标文件');
+
+      // ④ 注入 EXDEV + 复制中途失败（磁盘满 ENOSPC：copyFileSync 写了一半才抛）—— P3-62：
+      //    copyFileSync 出错不会自己删 dst，而 dst 已经在**最终目录**里（调用方的 staged 列表
+      //    在 move 成功后才登记）⇒ 不回滚的话半个孕期隐私文件会永久留在相册/产检/日记目录。
+      const s4 = mk('d.txt', 'DDDDDDDD');
+      const d4 = path.join(box, 'd-dst.txt');
+      const realCopy = fs.copyFileSync;
+      fs.renameSync = () => { const e = new Error('EXDEV: cross-device link not permitted'); e.code = 'EXDEV'; throw e; };
+      fs.copyFileSync = (src, dst) => {
+        fs.writeFileSync(dst, 'DDDD'); // 模拟内核已写入半截
+        const e = new Error('ENOSPC: no space left on device'); e.code = 'ENOSPC'; throw e;
+      };
+      let err4 = null;
+      try { fsMove.moveFileSync(s4, d4); } catch (e) { err4 = e; } finally { fs.renameSync = realRename; fs.copyFileSync = realCopy; }
+      assert(err4 && err4.code === 'ENOSPC', '复制中途失败（ENOSPC）原样抛出，不被降级掩盖成成功', err4 ? err4.code : '未抛错');
+      assert(!fs.existsSync(d4), '复制中途失败回滚：最终目录里不留半个目标文件');
+      assert(fs.existsSync(s4) && fs.readFileSync(s4, 'utf8') === 'DDDDDDDD', '复制中途失败源临时文件保留（由调用方 catch 清 .upload-tmp）');
     } finally {
       try { fs.rmSync(box, { recursive: true, force: true }); } catch (e) { /* ignore */ }
     }
 
-    // ④ 静态：三个上传入口共四处落盘都必须走 moveFileSync，且不再有裸 rename
+    // ⑤ 静态：三个上传入口共四处落盘都必须走 moveFileSync，且不再有裸 rename
     const routesDir = path.join(SERVER_DIR, 'routes');
     const files = fs.readdirSync(routesDir).filter((f) => f.endsWith('.js'));
     let bareRename = [];
