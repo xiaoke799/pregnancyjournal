@@ -902,7 +902,7 @@
           "note": "性寒滑利，孕早期慎用",
           "safety_by_stage": {
             "mid": "safe",
-            "early": "safe",
+            "early": "caution",
             "nursing": "safe",
             "preparing": "safe",
             "late": "safe"
@@ -1265,7 +1265,7 @@
             "early": "safe",
             "nursing": "safe",
             "preparing": "safe",
-            "late": "safe"
+            "late": "caution"
           }
         },
         {

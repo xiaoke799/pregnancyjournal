@@ -15,6 +15,7 @@
 //             metadata.note 的「N 条 / M 个分类 / K 个食材带口语别名」必须与文件实际一致；disclaimer 带「遵医嘱」
 //   U 自洽：全库无重名；顶层 avoid 不得在孕期三阶段（early/mid/late）写 safe；
 //           顶层 safe 不得在孕期三阶段写 unsafe/avoid；顶层 limit 五阶段都得是 limit；
+//           note 明确写某阶段「慎用 / 不宜 / 避免 / 禁食 / 少吃」等强警示时，该阶段不得是 safe（P3-78）；
 //           recipes.json 里不得有菜谱直接用 avoid 食材（与 loadAvoidIngredients 过滤同口径）
 //   F 事实锚点：酒精（含料酒不标 safe）/ 生食（含三文鱼须煮熟）/ 高汞鱼 / 咖啡因 200mg / 巴氏奶与蓝纹奶酪 / 活血类药食同源 / 木瓜山楂桂圆薏米 early=unsafe
 //   C 读取端耦合：diet.js 仍读该文件、avoid 过滤仍按 safety === 'avoid'、映射表 avoid→unsafe 分支、
@@ -45,6 +46,9 @@ const STAGES = ['preparing', 'early', 'mid', 'late', 'nursing'];
 const PREG_STAGES = ['early', 'mid', 'late'];
 const BASE_LEVELS = ['safe', 'caution', 'avoid', 'limit'];
 const STAGE_LEVELS = ['safe', 'caution', 'avoid', 'limit', 'unsafe'];
+// P3-78：note 文字里出现某阶段词、且其后 12 字内带强警示词 ⇒ 该阶段不得是 safe（温和建议如「适量」不算）
+const NOTE_STAGE_RE = [['early', /孕早期|早孕期/], ['mid', /孕中期/], ['late', /孕晚期|孕后期/], ['preparing', /备孕/], ['nursing', /哺乳期|哺乳|产后/]];
+const NOTE_WARN_RE = /慎用|慎食|慎吃|不宜|避免|禁食|忌食|禁吃|忌吃|不可食用|不建议|少吃|少食/;
 
 function flatten(d) {
   const out = [];
@@ -146,6 +150,14 @@ function auditConsistency(d) {
     if (it.safety === 'limit') {
       for (const k of STAGES) if (s[k] !== 'limit') errs.push(it.name + ' 顶层 limit 但 ' + k + ' 写 ' + s[k]);
     }
+    // P3-78：note 里的阶段强警示不得与 safe 并存（马齿苋「孕早期慎用」/ 辣椒叶「孕晚期应避免辛辣刺激」）
+    const note = String(it.note || '');
+    for (const [st, re] of NOTE_STAGE_RE) {
+      const m = re.exec(note);
+      if (!m) continue;
+      const win = note.slice(m.index, m.index + 12);
+      if (NOTE_WARN_RE.test(win) && s[st] === 'safe') errs.push(it.name + ' 的 note 写「' + win + '」但 ' + st + ' 写 safe');
+    }
   }
   return errs;
 }
@@ -206,6 +218,10 @@ function auditFacts(d) {
   for (const n of ['木瓜', '山楂', '桂圆', '薏米']) {
     need(n, (it) => it.safety === 'avoid' && (it.safety_by_stage || {}).early === 'unsafe', '必须 avoid 且 early 为 unsafe');
   }
+  // ⑧ note 文字与阶段分级自洽（P3-78）：马齿苋 note 写「孕早期慎用」⇒ early 必须 caution；
+  //   辣椒叶 note 写「孕晚期应避免辛辣刺激」⇒ late 必须 caution（此前两处 note 与阶段相反，阶段写的是 safe）
+  need('马齿苋', (it) => it.safety === 'caution' && (it.safety_by_stage || {}).early === 'caution', 'note 写「孕早期慎用」⇒ early 必须 caution（不得 safe）');
+  need('辣椒叶', (it) => (it.safety_by_stage || {}).late === 'caution', 'note 写「孕晚期应避免辛辣刺激」⇒ late 必须 caution（不得 safe）');
   return errs;
 }
 
@@ -285,6 +301,8 @@ ok('F 事实锚点全部成立', fErrs.length === 0, fErrs.slice(0, 6).join(' | 
   ok('正向锚点·料酒 caution 且提示写明不会完全挥发；三文鱼 safe 且提示写明彻底煮熟',
     it('料酒').safety === 'caution' && /不会完全挥发/.test(String(it('料酒').note || '')) &&
     it('三文鱼').safety === 'safe' && /彻底煮熟/.test(String(it('三文鱼').note || '')));
+  ok('正向锚点·马齿苋 early caution（note 孕早期慎用）；辣椒叶 late caution（note 孕晚期应避免辛辣刺激）',
+    (it('马齿苋').safety_by_stage || {}).early === 'caution' && (it('辣椒叶').safety_by_stage || {}).late === 'caution');
 })();
 
 // ===== C. 读取端耦合 ====
@@ -397,6 +415,14 @@ console.log('=== R. 反例（每种坏数据都必须判红）===');
   // 19. 三文鱼 note 去掉「彻底煮熟」
   { const d = clone(); item(d, '三文鱼').note = '富含DHA和Omega-3，每周2次';
     ok('反例·三文鱼 note 去掉彻底煮熟应判红', auditFacts(d).length > 0, '审计漏报'); }
+
+  // 20. 马齿苋 early 改回 safe（note 仍写「孕早期慎用」）
+  { const d = clone(); item(d, '马齿苋').safety_by_stage.early = 'safe';
+    ok('反例·马齿苋 early 改回 safe（note 写孕早期慎用）应判红', auditConsistency(d).length > 0 && auditFacts(d).length > 0, '审计漏报'); }
+
+  // 21. 辣椒叶 late 改回 safe（note 仍写「孕晚期应避免辛辣刺激」）
+  { const d = clone(); item(d, '辣椒叶').safety_by_stage.late = 'safe';
+    ok('反例·辣椒叶 late 改回 safe（note 写孕晚期应避免辛辣刺激）应判红', auditConsistency(d).length > 0 && auditFacts(d).length > 0, '审计漏报'); }
 })();
 
 console.log('\n==== 结果：' + PASS + ' 通过 / ' + FAIL + ' 失败 ====');
