@@ -7,6 +7,8 @@
  *   · 隐藏只是**不显示**：记录列表（RecordList）、快捷菜单（RecordView）、
  *     添加弹窗（AddRecordDialog）的类型选择、预览卡、统计面板（StatsPanel）都不再出现；
  *   · 数据一条都不删，重新打开开关就回来；
+ *   · 管理弹窗按 recordTypeGroups（基础体征 / 产检·B超 / 化验指标 / 日常记录）分组，
+ *     可整组「全显示 / 全隐藏」（setRecordTypesVisible 批量开关）；
  *   · 偏好按**设备**存在 localStorage（与主题 pj-theme-mode 同一套思路）——
  *     每个人在自己手机上按自己的需求选，互不影响，也不占后端。
  *
@@ -65,14 +67,21 @@ export function isRecordTypeVisible(type: string): boolean {
   return !hiddenTypes.value.includes(type)
 }
 
-/** 显示 / 隐藏某个记录项（只接受已登记的类别；立即写入本机 localStorage） */
-export function setRecordTypeVisible(type: string, visible: boolean): void {
-  if (!VALID_TYPES.includes(type)) return
+/** 批量显示 / 隐藏一组记录项（「管理记录项」弹窗的分组「全显示 / 全隐藏」用；只认已登记类型） */
+export function setRecordTypesVisible(types: string[], visible: boolean): void {
   const next = new Set(hiddenTypes.value)
-  if (visible) next.delete(type)
-  else next.add(type)
+  for (const t of types) {
+    if (!VALID_TYPES.includes(t)) continue
+    if (visible) next.delete(t)
+    else next.add(t)
+  }
   hiddenTypes.value = VALID_TYPES.filter((t) => next.has(t))
   persist()
+}
+
+/** 显示 / 隐藏某个记录项（只接受已登记的类别；立即写入本机 localStorage） */
+export function setRecordTypeVisible(type: string, visible: boolean): void {
+  setRecordTypesVisible([type], visible)
 }
 
 /** 全部恢复显示（「全部显示」按钮） */

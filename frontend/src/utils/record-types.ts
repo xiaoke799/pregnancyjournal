@@ -76,6 +76,43 @@ export const allCategories: CategoryDef[] = [
   { type: 'intimacy', icon: '💑', label: '爱爱', color: '#f43f5e', addable: true },
 ]
 
+export interface RecordTypeGroup {
+  key: string
+  label: string
+  /** 本组包含的类型（组内展示顺序仍以 allCategories 为准，这里只决定「分到哪一组」） */
+  types: string[]
+}
+
+/**
+ * 「管理记录项」弹窗的分组（2026-12-22：记录项 42 个，平铺 42 个开关不好找）。
+ *
+ * ⚠️ 这是**展示分组**，不改变 allCategories 的全局顺序（记录列表 / 快捷菜单 / 统计仍按 allCategories）。
+ *    allCategories 里的每个类型必须**恰好**出现在某一组里 ——
+ *    verify_record_entrypoints.js 有断言对账（漏登记 → 弹窗落到「其他」兜底组并判红）。
+ */
+export const recordTypeGroups: RecordTypeGroup[] = [
+  {
+    key: 'body',
+    label: '基础体征',
+    types: ['weight', 'blood_pressure', 'fetal_heart_rate', 'temperature', 'waist', 'fetal_movement', 'contraction', 'edema'],
+  },
+  {
+    key: 'checkup',
+    label: '产检 · B超',
+    types: ['fundal_height', 'abdominal_girth', 'fetal_position', 'cervical_length', 'amniotic_fluid_index', 'umbilical_sd', 'fetal_weight_est'],
+  },
+  {
+    key: 'lab',
+    label: '化验指标',
+    types: ['blood_glucose', 'hcg', 'progesterone', 'estradiol', 'lh', 'hemoglobin', 'tsh', 'ferritin', 'vitamin_d', 'hba1c', 'bile_acid', 'uric_acid'],
+  },
+  {
+    key: 'daily',
+    label: '日常记录',
+    types: ['symptoms', 'discharge', 'skin', 'urination', 'stool', 'sleep', 'water', 'diet', 'exercise', 'supplement', 'medication', 'habit', 'mood', 'plan', 'intimacy'],
+  },
+]
+
 /** 取某个类型的类目色；未知类型返回中性色（别让页面因为一个脏 type 就崩）。 */
 export function categoryColor(type: string): string {
   const c = allCategories.find((x) => x.type === type)

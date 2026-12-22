@@ -428,9 +428,17 @@ check('记录页有「管理记录项」入口 + 弹窗接线',
 check('统计面板有「管理记录项」入口 + 一张卡都没有时的明说提示',
   has('panel', 'class="stats-manage-link"') && has('panel', 'v-if="!hasAnyCard"')
   && has('panel', 'v-model:show="showVisibilityDialog"'));
-check('管理弹窗：每个类别一个开关（n-switch）+「全部显示」+ 不删数据的说明',
-  has('visDialog', 'v-for="cat in allCategories"') && has('visDialog', '<n-switch')
-  && has('visDialog', '全部显示') && has('visDialog', 'onToggle') && has('visDialog', '已记录的数据不会删除'));
+check('管理弹窗：按组列出每个类别一个开关（n-switch）+ 组内全显示/全隐藏 +「全部显示」+ 不删数据的说明',
+  has('visDialog', 'v-for="g in groups"') && has('visDialog', 'v-for="cat in g.cats"')
+  && has('visDialog', 'recordTypeGroups') && has('visDialog', '<n-switch')
+  && has('visDialog', '全部显示') && has('visDialog', 'onToggle')
+  && has('visDialog', 'toggleGroup') && has('visDialog', '已记录的数据不会删除'));
+check('「＋」快捷菜单：两列限高滚动（42 项不再竖排溢出屏幕）+ 底部「管理记录项」入口',
+  has('view', 'v-model:show="typeMenuShow"')
+  && has('view', 'class="type-menu-footer"')
+  && has('view', 'openVisibilityFromMenu')
+  && has('view', 'max-height: min(58vh, 440px)')
+  && has('view', 'grid-template-columns: repeat(2, minmax(0, 1fr))'));
 
 let visMod = null, visErr = '', visStore = null, visCode = '';
 try {
@@ -479,6 +487,20 @@ if (visMod) {
     check('「全部显示」清空隐藏清单并落盘',
       m.hiddenRecordTypeCount.value === 0 && visStore.get(m.HIDDEN_RECORD_TYPES_KEY) === '[]');
 
+    // 分组批量开关（管理弹窗组头的「全隐藏 / 全显示」→ setRecordTypesVisible）
+    m.setRecordTypesVisible(['hemoglobin', 'tsh', 'ferritin'], false);
+    check('批量隐藏一组：组内 3 项不可见、组外不受影响（按 allCategories 顺序落盘）',
+      m.isRecordTypeVisible('hemoglobin') === false && m.isRecordTypeVisible('tsh') === false
+      && m.isRecordTypeVisible('ferritin') === false && m.isRecordTypeVisible('hcg') === true
+      && m.hiddenRecordTypeCount.value === 3
+      && visStore.get(m.HIDDEN_RECORD_TYPES_KEY) === JSON.stringify(['hemoglobin', 'tsh', 'ferritin']),
+      '实际=' + visStore.get(m.HIDDEN_RECORD_TYPES_KEY));
+    m.setRecordTypesVisible(['hemoglobin', 'ghost', 'tsh', 'ferritin'], true);
+    check('批量显示一组：组内 3 项恢复可见 + 未登记 id 被忽略（不污染偏好）',
+      m.isRecordTypeVisible('hemoglobin') === true && m.isRecordTypeVisible('tsh') === true
+      && m.isRecordTypeVisible('ferritin') === true && m.hiddenRecordTypeCount.value === 0
+      && visStore.get(m.HIDDEN_RECORD_TYPES_KEY) === '[]');
+
     // 刷新页面：重新加载模块，读回同一份偏好
     visStore.set(m.HIDDEN_RECORD_TYPES_KEY, JSON.stringify(['weight', 'lh']));
     const m2 = visMod.load();
@@ -512,6 +534,29 @@ if (visMod) {
   } finally {
     delete global.localStorage;
   }
+}
+
+// 分组清单 recordTypeGroups 与 allCategories 对账：每个类型**恰好一次**（漏登记 → 弹窗只是落到「其他」兜底组，这里判红）
+let rtMod = null, rtErr = '';
+try {
+  const esbuild = require(path.join(ROOT, 'frontend', 'node_modules', 'esbuild'));
+  const built = esbuild.buildSync({
+    entryPoints: [`${ROOT}/frontend/src/utils/record-types.ts`], bundle: true, format: 'cjs', platform: 'node', write: false, logLevel: 'silent',
+  });
+  rtMod = { exports: {} };
+  new Function('module', 'exports', 'require', built.outputFiles[0].text)(rtMod, rtMod.exports, require);
+} catch (e) { rtErr = e.message; }
+{
+  const allTypes = rtMod ? rtMod.exports.allCategories.map(c => c.type) : [];
+  const groups = rtMod ? (rtMod.exports.recordTypeGroups || []) : [];
+  const grouped = groups.flatMap(g => g.types);
+  const dupGrouped = grouped.filter((t, i) => grouped.indexOf(t) !== i);
+  const unknownGrouped = grouped.filter(t => !allTypes.includes(t));
+  const missingGrouped = allTypes.filter(t => !grouped.includes(t));
+  check(`分组清单 recordTypeGroups 覆盖全部 ${allTypes.length} 个类型、组数≥3、每组非空、无重复/未知（否则管理弹窗分组不全）`,
+    !!rtMod && groups.length >= 3 && groups.every(g => g.key && g.label && g.types.length > 0)
+    && dupGrouped.length === 0 && unknownGrouped.length === 0 && missingGrouped.length === 0,
+    rtErr || `重复=${dupGrouped.join('/') || '无'} 未知=${unknownGrouped.join('/') || '无'} 漏登记=${missingGrouped.join('/') || '无'}`);
 }
 
 // 快捷菜单点下去必须能真的打开界面（默认分支不能再只弹警告）

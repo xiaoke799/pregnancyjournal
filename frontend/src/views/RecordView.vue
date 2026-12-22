@@ -12,13 +12,15 @@
         <button class="sub-tab-btn" :class="{ active: activeSubTab === 'record' }" @click="activeSubTab = 'record'">记录</button>
         <button class="sub-tab-btn" :class="{ active: activeSubTab === 'stats' }" @click="activeSubTab = 'stats'">统计</button>
       </div>
-      <n-popover trigger="click" placement="bottom-end" :show-arrow="false" :style="{ maxWidth: '320px', padding: '8px' }">
+      <n-popover v-model:show="typeMenuShow" trigger="click" placement="bottom-end" :show-arrow="false" :style="{ maxWidth: '340px', padding: '8px' }">
         <template #trigger>
           <n-button type="primary" round :size="isMobile ? 'medium' : 'small'">
             <template #icon>＋</template>
             {{ isMobile ? '添加' : '添加记录' }}
           </n-button>
         </template>
+        <!-- 记录项已有 42 个：两列 + 限高滚动（CSS .type-menu），不再竖着铺 1500px 撑爆屏幕。
+             底部「管理记录项」就地跳到显示管理弹窗（先收起菜单再开弹窗，两层浮层不叠） -->
         <div class="type-menu">
           <div
             v-for="t in visibleQuickTypes"
@@ -29,6 +31,10 @@
             <span class="type-menu-icon"><AppIcon :name="t.icon" :size="18" /></span>
             <span class="type-menu-label">{{ t.label }}</span>
           </div>
+        </div>
+        <div class="type-menu-footer">
+          <span class="type-menu-count">{{ visibleQuickTypes.length }} / {{ totalRecordTypeCount }} 项</span>
+          <button type="button" class="type-menu-manage" @click="openVisibilityFromMenu">管理记录项</button>
         </div>
       </n-popover>
     </div>
@@ -1103,6 +1109,8 @@ const showHba1cModal = ref(false)
 const showBileModal = ref(false)
 const showUaModal = ref(false)
 const showVisibilityDialog = ref(false)
+// 「＋」快捷菜单的显隐（点菜单底部「管理记录项」时先把它收起，再开管理弹窗）
+const typeMenuShow = ref(false)
 const showWaistModal = ref(false)
 const showEdemaModal = ref(false)
 const showDischargeModal = ref(false)
@@ -1262,6 +1270,12 @@ const quickTypes = [
 
 // 「＋」快捷菜单只列用户勾选保留的记录项（「管理记录项」里关掉的整项不出现）
 const visibleQuickTypes = computed(() => quickTypes.filter(t => isRecordTypeVisible(t.value)))
+
+// 快捷菜单底部的「管理记录项」：先收起菜单，再打开显示管理弹窗（避免两层浮层叠在一起）
+function openVisibilityFromMenu(): void {
+  typeMenuShow.value = false
+  showVisibilityDialog.value = true
+}
 
 // ====== 预览卡片数据 ======
 interface PreviewItem {
@@ -2193,25 +2207,32 @@ function toggleSuppItem(s: string) {
   background: var(--bg-card, #ffffff);
 }
 
-/* ====== 类型弹出菜单 ====== */
+/* ====== 类型弹出菜单 ======
+   2026-12-22：记录项涨到 42 个后，原来竖排一列又没有任何高度限制（42 × 37px ≈ 1550px，
+   在 800px 高的笔记本屏幕上整条菜单溢出屏幕外，下半截根本点不到）。
+   改成两列网格 + 限高滚动；底部单独一条「N / 42 项 · 管理记录项」。 */
 .type-menu {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px 4px;
   padding: 4px 0;
+  max-height: min(58vh, 440px);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .type-menu-item {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 9px 14px;
+  gap: 6px;
+  padding: 8px 10px;
   cursor: pointer;
   border-radius: 8px;
   transition: background 0.15s ease;
   user-select: none;
-  font-size: 14px;
+  font-size: 13px;
   color: var(--text-color, #1e293b);
+  min-width: 0;
 }
 
 .type-menu-item:hover {
@@ -2223,21 +2244,54 @@ function toggleSuppItem(s: string) {
 }
 
 .type-menu-icon {
-  font-size: 18px;
+  font-size: 16px;
   line-height: 1;
-  width: 24px;
+  width: 20px;
   text-align: center;
   flex-shrink: 0;
 }
 
 .type-menu-label {
   font-weight: 500;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .type-menu-divider {
   height: 1px;
   background: var(--border-color, #e2e8f0);
   margin: 4px 10px;
+}
+
+.type-menu-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 8px 6px 2px;
+  border-top: 1px solid var(--border-color, #e2e8f0);
+}
+
+.type-menu-count {
+  font-size: 12px;
+  color: var(--text-hint, #94a3b8);
+}
+
+.type-menu-manage {
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--primary-color, #c44680);
+  cursor: pointer;
+}
+
+.type-menu-manage:hover {
+  text-decoration: underline;
 }
 
 /* ====== 小弹窗表单通用样式 ======
@@ -2413,12 +2467,12 @@ function toggleSuppItem(s: string) {
   }
 
   .type-menu-item {
-    padding: 11px 16px;
-    font-size: 15px;
+    padding: 10px 8px;
+    font-size: 13px;
   }
 
   .type-menu-icon {
-    font-size: 20px;
+    font-size: 18px;
   }
 
   .mood-pick-btn {
