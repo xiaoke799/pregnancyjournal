@@ -14,7 +14,7 @@
 //   U 单元：数值单调（身长/体重随周次不减）、关键周哨兵值不被误替换成别的数据源
 //   C 耦合：dashboard.js 仍在读这个文件名（改名/换读取方式必须同步改这里，不许静默断链）
 //   R 反例：缺文件 / 少一周 / 重复周 / 字段类型错 / 读取处改文件名 —— 五种都必须判红
-//   D 口径：显示口径与文案（D1~D3）+ 发育里程碑与提示的事实口径（D4，2026-12-22：胎心搏动 / 听诊时间 / 胚胎期→胎儿期 / 唐筛窗口 / 数胎动起点 / 入盆时间）；前端「本周变化」weekly-development.ts 同步（D5，2026-12-22：胚胎期→胎儿期 / 入盆 / 产检频次 / 每周增重）；数胎动计数法对齐《胎动管理专家共识（2025）》（D6，2026-12-22：w27 / w29 / w34 左侧卧位连续数 2 小时 ≥10 次）
+//   D 口径：显示口径与文案（D1~D3）+ 发育里程碑与提示的事实口径（D4，2026-12-22：胎心搏动 / 听诊时间 / 胚胎期→胎儿期 / 唐筛窗口 / 数胎动起点 / 入盆时间）；前端「本周变化」weekly-development.ts 同步（D5，2026-12-22：胚胎期→胎儿期 / 入盆 / 产检频次 / 每周增重）；数胎动计数法对齐《胎动管理专家共识（2025）》（D6，2026-12-22：w27 / w29 / w34 左侧卧位连续数 2 小时 ≥10 次）；感光时点（D7，2026-12-22：w15 眼睑仍闭合、约 26~28 周才重新睁开，不得写「隔着肚皮感知光线」）
 const path = require('path');
 const fs = require('fs');
 
@@ -430,6 +430,72 @@ ok('前端数胎动计数法对齐《胎动管理专家共识（2025）》（w27
     const mutated = bad(w, from, to);
     ok('反例·' + label + ' 应判红', mutated !== null && mutated !== weeklySrc && auditFetalMoveCount(mutated).length > 0, mutated === null ? '锚点不存在' : 'auditFetalMoveCount 返回 0 条错误（假绿）');
   }
+})();
+
+// D7 感光时点（2026-12-22）：前端「本周变化」w15 写「隔着肚皮能感知光线了（亮光会让 TA 转身避开）」，
+//   与同文件 w26「眼睑开始睁开」、w28「对光有反应」自相矛盾，也不符合胚胎学事实 ——
+//   眼睑约孕 9~10 周融合闭合，孕 20~24 周起组织学上才开始分离，多数胎儿 25~28 周才重新睁开
+//   （Mayo Clinic：26 周时眼睛已发育但可能还要两周才睁开；Byun 2011 / PMC5102278：分离始于 20~24 周）；
+//   对光刺激的反应与瞳孔对光反射更晚（26~28 周后、约 31 周瞳孔可对光收缩，PMC7428469），
+//   且母体腹壁 + 子宫壁厚约 2cm 以上，外界光线大多被散射吸收（妈妈宝宝 2025 访谈放射师）；
+//   后端 fetal_development.json w31「能感受光线」与孕晚期口径一致（保留正向锚点）。
+//   规则：① 前端 4~24 周不得写「感知光线 / 感受光线 / 对光有反应 / 感光 / 亮光」；
+//         ② w15 须写「眼睑」+「闭」+「26~28 周」，且不得出现光线 / 感光 / 亮光；
+//         ③ w26 须写「眼睑开始睁开」、w28 须写「对光有反应」、w29 须写「强光」；
+//         ④ 后端 1~24 周 development / tips 不得写「感受光线 / 感知光线 / 对光有反应」，w31 保留「能感受光线」锚点。
+console.log('=== D7. 感光时点（眼睑闭合 → 26~28 周睁开 → 对光反应）===');
+function auditLightPerception(src, dev) {
+  const seg = weeklySegments(String(src || ''));
+  if (!seg[15] || !seg[26] || !seg[28] || !seg[29]) return ['weekly-development.ts 解析失败（缺 w15 / w26 / w28 / w29 段）'];
+  const errs = [];
+  const lightRx = /感知光线|感受光线|对光.{0,3}反应|感光|亮光/;
+  for (let w = 4; w <= 24; w++) {
+    if (lightRx.test(seg[w] || '')) errs.push('w' + w + ' 写「感知光线 / 感光 / 亮光」（眼睑约 26~28 周才重新睁开）');
+  }
+  if (!/眼睑/.test(seg[15]) || !/闭/.test(seg[15])) errs.push('w15 未写「眼睑…闭合」（孕 9~10 周融合闭合，约 26~28 周才睁开）');
+  if (!/26~28\s*周/.test(seg[15])) errs.push('w15 未写「26~28 周」（眼睑重新睁开的时点）');
+  if (lightRx.test(seg[15])) errs.push('w15 仍写光线 / 感光 / 亮光（15 周眼睑尚未睁开，不能感知光线）');
+  if (!/眼睑开始睁开/.test(seg[26])) errs.push('w26 未写「眼睑开始睁开」（眼睑睁开起点锚点）');
+  if (!/对光有反应/.test(seg[28])) errs.push('w28 未写「对光有反应」（28 周对光反应锚点）');
+  if (!/强光/.test(seg[29])) errs.push('w29 未写「强光」（29 周隔着肚皮强光照射有反应锚点）');
+  const by = {};
+  for (const e of (dev || [])) by[e.week] = e;
+  for (let w = 1; w <= 24; w++) {
+    const e = by[w] || {};
+    if (lightRx.test(String(e.development || '')) || lightRx.test(String(e.tips || ''))) {
+      errs.push('后端 w' + w + ' 写「感受光线 / 感知光线 / 对光有反应」（眼睑约 26~28 周才睁开）');
+    }
+  }
+  if (!/感受光线/.test(String((by[31] || {}).development || ''))) errs.push('后端 w31 未写「感受光线」（孕晚期感光锚点）');
+  return errs;
+}
+const lpErrors = auditLightPerception(weeklySrc, real.data || []);
+ok('前端 w15 感光时点已修正（眼睑仍闭合、约 26~28 周才睁开；4~24 周不写感知光线）', lpErrors.length === 0, lpErrors.join(' | '));
+(function () {
+  const seg = weeklySegments(weeklySrc);
+  ok('w15 写「眼睑…闭合」与「26~28 周」', /眼睑/.test(seg[15]) && /闭/.test(seg[15]) && /26~28\s*周/.test(seg[15]));
+  ok('w26 写「眼睑开始睁开」、w28 写「对光有反应」、w29 写「强光」（时点与 w15 一致）',
+    /眼睑开始睁开/.test(seg[26]) && /对光有反应/.test(seg[28]) && /强光/.test(seg[29]));
+  // 反例：把改前旧文案写回 / 删掉眼睑闭合 / 后端提前写感光，auditLightPerception 必须判红
+  const badW15 = (from, to) => {
+    const s = seg[15] || '';
+    if (!s.includes(from)) return null;
+    return weeklySrc.replace(s, () => s.replace(from, to));
+  };
+  const c1 = badW15('眼睑还闭着（约 26~28 周才会重新睁开）', '隔着肚皮能感知光线了（亮光会让 TA 转身避开）');
+  ok('反例·w15 写回「隔着肚皮能感知光线了」应判红', c1 !== null && c1 !== weeklySrc && auditLightPerception(c1, real.data || []).length > 0,
+    c1 === null ? '锚点不存在' : 'auditLightPerception 返回 0 条错误（假绿）');
+  const c2 = badW15('视网膜继续发育', '视网膜感光能力发育，隔肚皮感知光线');
+  ok('反例·w15 写回「视网膜感光能力发育，隔肚皮感知光线」应判红', c2 !== null && c2 !== weeklySrc && auditLightPerception(c2, real.data || []).length > 0,
+    c2 === null ? '锚点不存在' : 'auditLightPerception 返回 0 条错误（假绿）');
+  // 删掉 w15 全部眼睑 / 26~28 周表述（baby 句 + babyPoints 第 1 条一起替换），审计必须判红
+  const c3a = badW15('眼睑还闭着（约 26~28 周才会重新睁开）', '眼睛在肚子里转来转去');
+  const c3 = c3a === null ? null : c3a.replace("'眼睑仍闭合：约 26~28 周才重新睁开', ", "'胎动渐渐明显', ");
+  ok('反例·w15 删掉「眼睑…闭合 / 26~28 周」应判红', c3 !== null && c3 !== weeklySrc && auditLightPerception(c3, real.data || []).length > 0,
+    c3 === null ? '锚点不存在' : 'auditLightPerception 返回 0 条错误（假绿）');
+  const clone = () => JSON.parse(JSON.stringify(real.data || []));
+  const d1 = clone(); d1.find((x) => x.week === 15).development = '五官成形，隔着肚皮能感受光线';
+  ok('反例·后端 w15 写「能感受光线」应判红', auditLightPerception(weeklySrc, d1).length > 0);
 })();
 
 fs.rmSync(TMP, { recursive: true, force: true });
