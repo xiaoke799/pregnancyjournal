@@ -106,6 +106,23 @@ const fkOf = (db) => { const r = db.getDb().exec('PRAGMA foreign_keys'); return 
   const preserved = health.preserved_path ? fs.readFileSync(health.preserved_path) : Buffer.alloc(0);
   ok('保全文件非空且保留了原始字节（未被覆盖）', preserved.length > 0);
 
+  // ================= 场景 4b：损坏启动后用户整库恢复 ⇒ health 必须转回健康（P3-68） =================
+  console.log('\n=== 场景4b：未就绪启动后整库恢复，health 转回健康 ===');
+  d2.run("INSERT INTO pregnancy (id, last_period_date, due_date) VALUES ('restored-good','2026-01-01','2026-10-08')");
+  d2.saveDb();
+  const goodSrc = path.join(dirB, 'restore-good.db');
+  fs.copyFileSync(path.join(dirB, 'pj.db'), goodSrc);
+  d2.run("DELETE FROM pregnancy WHERE id = 'restored-good'");
+  d2.saveDb();
+  ok('恢复前库里没有目标记录', !d2.queryOne("SELECT id FROM pregnancy WHERE id = 'restored-good'"));
+  fs.copyFileSync(goodSrc, path.join(dirB, 'pj.db'));
+  await d2.reloadFromFile();
+  const h4 = d2.getDbHealth();
+  ok('恢复后 reloadFromFile 将 health.ok 转回 true（不再停留在损坏态）', h4.ok === true, JSON.stringify(h4));
+  ok('恢复后旧 reason 清空', h4.reason === null, String(h4.reason));
+  ok('恢复后 preserved_path 仍保留（原损坏文件可回查）', !!h4.preserved_path && h4.preserved_path === health.preserved_path && fs.existsSync(h4.preserved_path), String(h4.preserved_path));
+  ok('恢复后备份里的记录可读（内存已切到恢复后的库）', !!d2.queryOne("SELECT id FROM pregnancy WHERE id = 'restored-good'"));
+
   // ================= 场景 5：损坏库 + 有备份 ⇒ 自动回退 =================
   console.log('\n=== 场景5：损坏库但有整库备份（#2 自动回退）===');
   const dirC = path.join(ROOT, 'c');

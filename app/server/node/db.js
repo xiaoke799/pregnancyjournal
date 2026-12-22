@@ -1092,17 +1092,18 @@ async function reloadFromFile() {
 
   db = fresh;
   _txDepth = 0; // 连接已被整体替换，之前若有未结束的事务也不复存在，计数必须归零
+  // 换库成功 ⇒ 旧的「未就绪」结论（损坏 / 0 字节 / 迁移失败）属于已经被替换掉的那份旧库，
+  // 先复位成健康，再由 applySchemaAndMigrate 在**新库**上复检：新库若仍有问题会重新标红并给出新 reason。
+  // 不复位的话：启动时库损坏（ok:false）→ 用户在设置页恢复备份成功，/api/health 仍永远 degraded、
+  // 自动备份（runAutoBackup）也永远被跳过，直到重启进程（P3-68）。
+  // preserved_path 保留，方便用户回头找那份损坏文件。
+  _dbHealth = { ok: true, reason: null, preserved_path: _dbHealth.preserved_path || null, recovered_from: null };
   // 同上：迁移/建表期间锁住，别让那几十次写各自触发一次合并落盘
   lockDb();
   try {
     applySchemaAndMigrate();
   } finally {
     unlockDb();
-  }
-  // 重载成功且 schema 全部执行成功 ⇒ 库已恢复正常，清掉「已回退到备份」之类的标记
-  // （preserved_path 保留，方便用户回头找那份损坏文件）
-  if (_dbHealth.ok) {
-    _dbHealth = { ok: true, reason: null, preserved_path: _dbHealth.preserved_path, recovered_from: null };
   }
   log.db('已从文件重新载入数据库（内存与磁盘一致）');
   return true;
