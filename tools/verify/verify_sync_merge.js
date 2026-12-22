@@ -450,6 +450,98 @@ async function waitUp(base) {
     ok('空闲端口：stop() 后 listening 回 false', !!b.parsed && b.parsed.s2 && b.parsed.s2.listening === false, b.parsed && b.parsed.s2);
   }
 
+  // ---------- UDP 发现：回包 send 必须带回调 —— 失败不许静默，也不许把监听带走（2026-12-23） ----------
+  // 复现：lan-discovery.js 里 `sock.send(...)` 原本不带回调。Node 22 dgram 的 doSend 只在
+  // `if (err && callback)` 时把发送失败交给回调，没回调就既不上报也不 emit 'error' ⇒ 回包失败
+  // （多网卡 / 容器网桥的 NAS 上 ENETUNREACH 之类）在日志里一个字都没有，排障无从谈起。
+  // 带回调后：错误只进回调、走限频 WARN（「回包失败」），socket 照常 listening，下一包照常能回。
+  {
+    const ldPath = path.join(SERVER_DIR, 'services', 'lan-discovery.js');
+    const logPath = path.join(SERVER_DIR, 'logger.js');
+    const sndTcp = await freePort();
+    const sndUdp = freeUdpPortNear(sndTcp);
+    const sndData = path.join(os.tmpdir(), `pj-ld-senderr-${process.pid}-${sndUdp}`);
+    const stub = [
+      "const dgram = require('dgram');",
+      'const realCreate = dgram.createSocket.bind(dgram);',
+      'const st = { sends: 0, withCb: 0, injected: 0, warns: [] };',
+      `const log = require(${JSON.stringify(logPath)});`,
+      'const origWarn = log.warn.bind(log);',
+      'log.warn = (cat, msg) => { st.warns.push(String(cat) + " " + String(msg)); return origWarn(cat, msg); };',
+      'let failNext = true;',
+      'dgram.createSocket = (...args) => {',
+      '  const s = realCreate(...args);',
+      '  const orig = s.send.bind(s);',
+      '  s.send = (msg, port, addr, cb) => {',
+      '    st.sends += 1;',
+      "    if (typeof cb === 'function') st.withCb += 1;",
+      '    if (failNext) {',
+      '      failNext = false; st.injected += 1;',
+      "      if (typeof cb === 'function') process.nextTick(() => cb(Object.assign(new Error('send ENETUNREACH 10.9.9.9'), { code: 'ENETUNREACH' })));",
+      '      return 0;',
+      '    }',
+      '    return orig(msg, port, addr, cb);',
+      '  };',
+      '  return s;',
+      '};',
+      `const m = require(${JSON.stringify(ldPath)});`,
+      'Promise.resolve(m.start()).then((r) => {',
+      '  setTimeout(() => {',
+      '    const out = { r, st, status: m.status() };',
+      '    m.stop();',
+      '    console.log(JSON.stringify(out));',
+      '    process.exit(0);',
+      '  }, 4800);',
+      '});',
+    ].join('\n');
+    const child = spawn(process.execPath, ['-e', stub], {
+      env: Object.assign({}, process.env, {
+        PJ_DEVICE_PORT: '7801', PJ_DISCOVER_PORT: String(sndUdp), STORAGE_DIR: sndData,
+      }),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let childOut = '';
+    child.stdout.on('data', (d) => { childOut += d; });
+    child.stderr.on('data', () => {});
+    const udp = dgram.createSocket('udp4');
+    const ask = (payload, waitMs) => new Promise((resolve) => {
+      let done = false;
+      let timer = null;
+      const onMsg = (buf) => { finish({ ok: true, body: buf.toString('utf8') }); };
+      const finish = (v) => { if (!done) { done = true; clearTimeout(timer); udp.removeListener('message', onMsg); resolve(v); } };
+      timer = setTimeout(() => finish({ ok: false }), waitMs);
+      udp.on('message', onMsg);
+      udp.send(payload, sndUdp, '127.0.0.1');
+    });
+    await new Promise((r) => setTimeout(r, 900));        // 等子进程 bind + listening
+    const first = await ask(Buffer.from('PJ?1'), 700);     // 第 1 包：子进程注入 send 失败（不会回包）
+    await new Promise((r) => setTimeout(r, 1100));        // 过掉同 IP 1s 限速窗
+    const second = await ask(Buffer.from('PJ?1'), 1300);   // 第 2 包：应拿到真实回包
+    // 时间线：0.9s 第 1 包 → 1.6s 超时 → 2.7s 第 2 包 → ≤4.0s 出结果；子进程 4.8s 收尾。
+    try { udp.close(); } catch (e) { /* ignore */ }
+    await new Promise((resolve) => {
+      let settled = false;
+      const fin = () => { if (!settled) { settled = true; resolve(); } };
+      child.on('exit', fin);
+      setTimeout(() => { try { child.kill(); } catch (e) { /* ignore */ } fin(); }, 4000);
+    });
+    try { fs.rmSync(sndData, { recursive: true, force: true }); } catch (e) { /* ignore */ }
+    let sp = null;
+    try { sp = JSON.parse(childOut.trim().split('\n').pop()); } catch (e) { /* 断言里报 */ }
+    let sj = null;
+    try { sj = JSON.parse(second.body); } catch (e) { /* 断言里报 */ }
+    ok('发现子进程跑通（回包失败注入）', !!sp && !!sp.r && sp.r.ok === true, { out: childOut.slice(-300) });
+    ok('发现回包 sock.send 带回调（无回调时 Node dgram 会静默吞掉发送失败）',
+      !!sp && sp.st && sp.st.sends >= 1 && sp.st.withCb === sp.st.sends, sp && sp.st && { sends: sp.st.sends, withCb: sp.st.withCb });
+    ok('注入的 send 失败进了回调并被记为「回包失败」WARN（不再静默）',
+      !!sp && sp.st && sp.st.injected === 1 && sp.st.warns.some((w) => w.indexOf('回包失败') >= 0 && w.indexOf('ENETUNREACH') >= 0), sp && sp.st && sp.st.warns);
+    ok('回包失败后监听仍在（listening:true、last_error:null，没被错误带走）',
+      !!sp && sp.status && sp.status.listening === true && sp.status.last_error === null, sp && sp.status);
+    ok('回包失败后下一包照常拿到发现响应（app/v/discover_port 正确）',
+      !!second.ok && !!sj && sj.app === 'pregnancyjournal' && sj.v === 1 && sj.discover_port === sndUdp,
+      { first: first.ok, second: second.ok, body: String(second.body || '').slice(0, 120) });
+  }
+
   // ---------- 通道开关：开启还在途时点关闭，不卡死 _starting / 不谎报已开启（P3-65） ----------
   // 复现（2026-12-22）：enable() 刚调用 srv.listen()（异步 bind）、用户立刻点关闭 ⇒ stopListener()
   // 在 listening 事件回来之前 close() 掉：listen 回调永远不来、'close' 也没有接收者 ⇒ 等 startListener

@@ -38,6 +38,7 @@ let _lastError = null;   // 最近一次 bind / 运行错误的原因（status()
 let _pending = null;     // 正在 bind 的那次 start()：{ sock, promise, finish }（P3-52）
 const _lastReplyByIp = new Map();
 let _globalWindow = { at: 0, count: 0 };
+let _sendFail = 0;       // 回包 send 失败计数（只用于日志限频）
 
 function _allowedSource(ip) {
   // 复用通道的来源判定（内网/组网才放行），保证"能发现"与"能连"是同一口径。
@@ -131,7 +132,17 @@ function start() {
       if (!_allowedSource(ip)) return;
       const now = Date.now();
       if (!_rateOk(ip, now)) return;
-      sock.send(_payload(ip), rinfo.port, rinfo.address);
+      // ⚠️ 回调不能省：Node 的 dgram send 在「没给回调」时，同步失败会被 doSend 里
+      //    `if (err && callback)` 静默吞掉（也不 emit 'error'）—— 多网卡 / 容器网桥的 NAS 上
+      //    对某个来源回包失败（ENETUNREACH 等）时日志里一个字都没有。
+      //    给了回调：错误只进这里（限频 WARN），不会变成 socket 'error' 事件把发现监听关掉。
+      sock.send(_payload(ip), rinfo.port, rinfo.address, (err) => {
+        if (!err) return;
+        _sendFail += 1;
+        if (_sendFail === 1 || _sendFail % 50 === 0) {
+          log.warn('发现', `回包失败（累计 ${_sendFail} 次）: ${(err && err.message) || err}`);
+        }
+      });
     } catch (e) {
       // 发现失败绝不能影响主服务：这条通道是"顺手好用"，不是必需品
       log.warn('发现', `回包失败: ${e.message}`);
@@ -174,6 +185,7 @@ function stop() {
   _sock = null;
   _bound = false;
   _lastError = null;
+  _sendFail = 0;
   if (sock) { try { sock.close(); } catch (e) { /* ignore */ } }
   // 正在 bind 的那次 start()：以「已停止」收尾，别让等它的人一直挂着（finish 自己会清 _pending）
   if (_pending) _pending.finish({ ok: false, reason: 'stopped' });
