@@ -415,5 +415,160 @@ console.log('');
   ok(!/\['', '很差', '不好', '一般', '不错', '很好'\]/.test(dashSrc),
     '反例：首页不再私藏一份心情文案数组');
 }
+console.log('');
+// ---- 2026-12-23 P3-105：相册页 AlbumView.vue 孕周口径/上传与编辑/加载竞态/无障碍 打磨 ----
+// 每条锁「修好的行为」+ 反例（旧写法必须判红），防止下次重构退回去。
+{
+  const albumBlock = (src, start, end) => {
+    const at = src.indexOf(start);
+    const to = at < 0 ? -1 : src.indexOf(end, at + start.length);
+    return at < 0 || to < 0 ? '' : src.slice(at, to);
+  };
+  // 一、孕周口径：按照片日期算，不按今天
+  ok(/function gestationalWeekOn\(dateStr: string\): number \| null/.test(albumSrc),
+    'P3-105 新增 gestationalWeekOn(dateStr) 按指定日期算孕周');
+  ok(/const age = gestationalAgeOn\(lmp, dateStr\)/.test(albumSrc) && /if \(!age\.valid \|\| age\.beforePregnancy\) return null/.test(albumSrc),
+    'P3-105 孕周走 gestationalAgeOn(LMP, 照片日期)；早于 LMP 或无效日期不算孕周');
+  ok(/dayjs\(p\.due_date\)\.subtract\(280, 'day'\)\.format\('YYYY-MM-DD'\)/.test(albumSrc) && /function lmpBaseOf\(\)/.test(albumSrc),
+    'P3-105 档案缺 LMP 时用预产期倒推 280 天当基准');
+  const uploadBlock105 = (() => {
+    const at = albumSrc.indexOf('async function handleUploadSubmit');
+    const end = albumSrc.indexOf('function humanizeUploadError', at);
+    return at < 0 || end < 0 ? '' : albumSrc.slice(at, end);
+  })();
+  ok(/const uploadDateStr = uploadDate\.value \|\| dayjs\(\)\.format\('YYYY-MM-DD'\)/.test(uploadBlock105)
+    && /const weekOnDate = gestationalWeekOn\(uploadDateStr\)/.test(uploadBlock105)
+    && /if \(weekOnDate != null\) formData\.append\('gestational_week', String\(weekOnDate\)\)/.test(uploadBlock105),
+    'P3-105 上传按所选照片日期算孕周（补传旧照片不再标成今天的孕周）');
+  ok(!/gestationalAge\?\.weeks/.test(albumBlock(albumSrc, 'async function handleUploadSubmit', 'function humanizeUploadError')),
+    '反例：上传流程不再用今天的 gestationalAge.weeks');
+  ok(/gestational_week: gestationalWeekOn\(editDate\.value\)/.test(albumSrc),
+    'P3-105 编辑保存同步重算 gestational_week（改日期后孕周跟着变，null 清掉旧值）');
+  ok(/const uploadWeekPreview = computed/.test(albumSrc) && /const editWeekPreview = computed/.test(albumSrc)
+    && /v-if="uploadWeekPreview"/.test(albumSrc) && /v-if="editWeekPreview"/.test(albumSrc),
+    'P3-105 上传/编辑对话框显示「所选日期对应的孕周」预览');
+  ok(/该日期早于末次月经，不记孕周/.test(albumSrc) && /档案未填末次月经\/预产期，该日期不记孕周/.test(albumSrc),
+    'P3-105 日期早于 LMP / 档案缺基准日时明确说明不记孕周');
+
+  // 二、上传对话框
+  ok(/:closable="!uploading"/.test(albumSrc) && /:close-on-esc="!uploading"/.test(albumSrc) && /:mask-closable="!uploading"/.test(albumSrc),
+    'P3-105 上传在途禁止关闭上传框（关闭按钮/Esc/遮罩都锁住）');
+  ok(/<n-button :disabled="uploading" @click="showUploadDialog = false">取消<\/n-button>/.test(albumSrc),
+    'P3-105 上传在途禁用「取消」按钮');
+  ok(/if \(uploading\.value\) return false/.test(uploadBlock105),
+    'P3-105 handleUploadSubmit 入口拦截重入（防回车/连点重复上传）');
+  ok(/function resetUploadForm\(\) \{\s*\/\/[^\n]*\n(?:[^\n]*\n)?\s*if \(uploading\.value\) return/.test(albumSrc),
+    'P3-105 resetUploadForm 在上传在途时直接返回（不再清空正在传的文件）');
+  const resetBlock105 = albumBlock(albumSrc, 'function resetUploadForm', 'async function loadPhotos');
+  ok(/uploadPhotoType\.value = 'belly'/.test(resetBlock105),
+    'P3-105 关框重置后分类回默认（不再残留上一次选的分类）');
+  ok(/function splitTagText/.test(albumSrc) && /function hasTagText/.test(albumSrc) && /function clickQuickTag/.test(albumSrc),
+    'P3-105 常用标签拆分/已选判断/点选提示抽成独立函数');
+  ok(/最多添加 8 个标签，先删掉一个再加/.test(albumSrc) && /clickQuickTag\('upload', t\)/.test(albumSrc) && /clickQuickTag\('edit', t\)/.test(albumSrc),
+    'P3-105 快捷标签满 8 个时明确提示（不再点了没反应）；两个对话框都走同一入口');
+  ok(/hasTagText\(uploadTags, t\)/.test(albumSrc) && /hasTagText\(editTags, t\)/.test(albumSrc),
+    'P3-105 快捷标签显示「已选」态（与输入框内容联动）');
+  ok(/最多 8 个，每个 16 字以内；点常用标签可快速增删/.test(albumSrc),
+    'P3-105 编辑对话框补标签上限说明（与上传框口径一致）');
+
+  // 三、编辑对话框
+  ok(/const editingIsVideo = computed\(\(\) => editingPhoto\.value\?\.media_type === 'video'\)/.test(albumSrc)
+    && /:title="editingIsVideo \? '编辑视频信息' : '编辑照片信息'"/.test(albumSrc),
+    'P3-105 编辑对话框标题区分视频/照片（不再把视频叫「编辑照片信息」）');
+  ok(/if \(!editingPhoto\.value \|\| editSaving\.value\) return false/.test(albumSrc)
+    && /:loading="editSaving"/.test(albumSrc) && /:disabled="editSaving"/.test(albumSrc)
+    && /:closable="!editSaving"/.test(albumSrc),
+    'P3-105 编辑保存加在途锁（防连点双 PUT，保存中锁按钮/关闭）');
+  ok(/uploadFiles\.value = files\s*\n\s*\/\/[^\n]*\n\s*target\.value = ''/.test(albumSrc),
+    'P3-105 选完文件清空原生 input（重选同一文件也能触发 change）');
+
+  // 四、加载 / 档案切换 / 竞态
+  const storeSrc105 = fs.readFileSync(path.join(FE, 'stores', 'pregnancy.ts'), 'utf-8');
+  ok(/const loadError = ref\(false\)/.test(storeSrc105) && /loadError\.value = !\/没有活跃\/\.test/.test(storeSrc105)
+    && /loadError,/.test(storeSrc105),
+    'P3-105 档案 store 增 loadError：区分「真没档案」与「网络/服务拉取失败」');
+  ok(/if \(pregnancyStore\.loadError\) loadFailed\.value = true/.test(albumSrc)
+    && /if \(pregnancyStore\.loadError\) message\.error\('孕期档案没能加载出来/.test(albumSrc),
+    'P3-105 档案拉取失败进可重试错误态；上传前提示「档案没加载出来」而不是叫用户去建档');
+  ok(/async function retryLoad\(\)/.test(albumSrc) && /@click="retryLoad"/.test(albumSrc)
+    && /onMounted\(async \(\) => \{\s*window\.addEventListener\('keydown', onPreviewKeydown\)\s*await retryLoad\(\)\s*\}\)/.test(albumSrc),
+    'P3-105 新增 retryLoad：错误态重试会先补拉档案；挂载统一走它');
+  ok(!/@click="loadPhotos"/.test(albumSrc), '反例：错误态按钮不再直接调 loadPhotos（无档案时点了没反应）');
+  ok(/let loadSeq = 0/.test(albumSrc) && /const seq = \+\+loadSeq/.test(albumSrc)
+    && /if \(seq !== loadSeq\) return/.test(albumSrc) && /if \(seq === loadSeq\) loading\.value = false/.test(albumSrc),
+    'P3-105 loadPhotos 带请求序号：旧回包不覆盖新列表，也不会提前关掉新请求的 loading');
+  const loadBlock105 = albumBlock(albumSrc, 'async function loadPhotos', 'async function retryLoad');
+  ok(/if \(allPhotos\.value\.length === 0\) loadFailed\.value = true/.test(loadBlock105)
+    && /刷新相册失败，当前显示的可能是旧列表/.test(loadBlock105)
+    && !/allPhotos\.value = \[\]/.test(loadBlock105),
+    'P3-105 刷新失败保留已有列表并提示（不再把正在看的照片清成错误页）');
+  ok(/watch\(\s*\(\) => pregnancyStore\.currentPregnancy\?\.id/.test(albumSrc) && /resetAlbumState\(\)/.test(albumSrc)
+    && /if \(pid\) void retryLoad\(\)/.test(albumSrc),
+    'P3-105 监听当前档案 id：切档案清旧列表/筛选/选择/预览并重载');
+  const resetAlbumBlock105 = albumBlock(albumSrc, 'function resetAlbumState', 'watch(');
+  ok(/allPhotos\.value = \[\]/.test(resetAlbumBlock105) && /activeAlbumTab\.value = 'all'/.test(resetAlbumBlock105)
+    && /keyword\.value = ''/.test(resetAlbumBlock105) && /exitSelectMode\(\)/.test(resetAlbumBlock105),
+    'P3-105 resetAlbumState 覆盖列表/分类/搜索/选择/预览/编辑态');
+  ok(/v-else-if="allPhotos\.length === 0 && !loading && !pregnancyStore\.isActive"/.test(albumSrc)
+    && /还没有孕期档案/.test(albumSrc) && /function goHome\(\) \{\s*router\.push\('\/'\)\s*\}/.test(albumSrc),
+    'P3-105 无孕期档案时显示「还没有孕期档案 + 去首页」（不再诱导点上传第一张）');
+
+  // 五、选择 / 批量 / 单删 / 封面
+  ok(/function pruneSelection\(photos: PhotoItem\[\]\)/.test(albumSrc) && /pruneSelection\(photos\)/.test(albumSrc),
+    'P3-105 刷新后按现存 id 修剪已选集合（其它端删掉的照片不再以幽灵 id 留在「已选」）');
+  ok(/if \(!picked\.length\) \{[\s\S]{0,160}选中的照片已不在相册里/.test(albumSrc),
+    'P3-105 批量删前拦截空选中（不再弹「删除选中的 0 项？」）');
+  ok(/:disabled="bulkDeleting \|\| !filteredPhotos\.length"/.test(albumSrc),
+    'P3-105 当前筛选为空时禁用「全选当前」');
+  ok(/deleteConfirmingId\.value = item\.id/.test(albumSrc) && /if \(deleteConfirmingId\.value \|\| deletingId\.value\) return/.test(albumSrc),
+    'P3-105 单张删除确认框加闸门：连点不叠框，同批不会发两次 DELETE');
+  const confirmDelBlock105 = albumBlock(albumSrc, 'function confirmDeletePhoto', 'async function deletePhoto');
+  ok(/positiveButtonProps: \{ type: 'error' \}/.test(confirmDelBlock105) && /onMaskClick: done/.test(confirmDelBlock105)
+    && /weekSuffix\(item\.gestational_week\)/.test(confirmDelBlock105),
+    'P3-105 单张删确认：红色危险按钮 + 遮罩关闭复位闸门 + 孕周显示走 weekSuffix（与卡片同口径）');
+  ok(/if \(deletingId\.value\) return/.test(albumSrc) && /deletingId\.value = item\.id/.test(albumSrc)
+    && /deletingId\.value = null/.test(albumSrc) && /删除中…/.test(albumSrc),
+    'P3-105 删除在途锁 + 按钮文案「删除中…」，防重复删');
+  ok(/coverBusyId === item\.id \? '设置中…'/.test(albumSrc),
+    'P3-105 设置封面在途按钮显示「设置中…」（不再只是变灰）');
+
+  // 六、预览 / 图片 / 版式
+  ok(/mediaLabel: item\.media_type === 'video' \? '视频' : '照片'/.test(albumSrc)
+    && (albumSrc.match(/\{\{ previewItemData\.mediaLabel \}\} · \{\{ previewItemData\.typeLabel \}\}/g) || []).length === 2,
+    'P3-105 预览信息栏补「照片/视频」标识（图片与视频两个弹窗都补）');
+  ok(/aria-label="上一项"/.test(albumSrc) && /aria-label="下一项"/.test(albumSrc)
+    && !/aria-label="上一张"/.test(albumSrc) && !/aria-label="下一张"/.test(albumSrc),
+    'P3-105 预览翻页读屏文案改「上一项/下一项」（不再把视频叫张）');
+  ok(/:alt="item\.note \|\| '孕期照片'"/.test(albumSrc),
+    'P3-105 无描述照片的 alt 兜底「孕期照片」（不再空 alt）');
+  const playCss105 = albumBlock(albumSrc, '.play-icon {', '.card-note {');
+  ok(/background: var\(--bg-card\)/.test(playCss105) && /color: var\(--text-color\)/.test(playCss105)
+    && !/rgba\(255, 255, 255, 0\.9\)/.test(playCss105),
+    'P3-105 播放按钮圆底走令牌（深色模式不再白底+近白三角看不见）');
+  ok(!/color: white/.test(albumSrc), '反例：相册 CSS 不再写死 color: white（统一 --text-inverse）');
+
+  // 七、无障碍 / 图标
+  ok(/class="album-tabs" role="tablist"/.test(albumSrc) && /role="tab" :aria-selected="activeAlbumTab === tab\.key"/.test(albumSrc)
+    && /:tabindex="activeAlbumTab === tab\.key \? 0 : -1"/.test(albumSrc) && /@keydown\.enter\.prevent="activeAlbumTab = tab\.key"/.test(albumSrc),
+    'P3-105 分类 Tab 有 tablist/tab/aria-selected/tabindex + Enter/Space 键盘可达');
+  ok((albumSrc.match(/role="button" tabindex="0"/g) || []).length >= 5 && /:aria-pressed="activeTag === ''"/.test(albumSrc)
+    && /:aria-pressed="uploadPhotoType === pt\.key"/.test(albumSrc) && /:aria-pressed="editPhotoType === pt\.key"/.test(albumSrc),
+    'P3-105 标签筛选/分类选项/常用标签均可键盘操作并带 aria-pressed');
+  ok(/class="card-media"\s*\n\s*role="button"\s*\n\s*tabindex="0"\s*\n\s*:aria-label="cardMediaAria\(item\)"/.test(albumSrc)
+    && /function cardMediaAria\(item: PhotoItem\)/.test(albumSrc),
+    'P3-105 卡片缩略图可键盘预览/勾选，读屏文案按选择态区分');
+  ok(/aria-label="搜索相册（描述、标签、日期或孕周）"/.test(albumSrc) && /type="button" class="search-clear"/.test(albumSrc),
+    'P3-105 搜索框补 aria-label，清除按钮标 type=button');
+  const tabsDef105 = albumBlock(albumSrc, 'const albumTabs = [', 'function lmpBaseOf');
+  ok(/icon: 'image'/.test(tabsDef105) && /icon: 'heart'/.test(tabsDef105) && /icon: 'camera'/.test(tabsDef105)
+    && /icon: 'baby'/.test(tabsDef105) && /icon: 'video'/.test(tabsDef105)
+    && !/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(tabsDef105),
+    'P3-105 分类 Tab/分类选项改用 AppIcon 线性图标（去 emoji，安卓 WebView 深色反色不变形）');
+  ok(/<AppIcon :name="tab\.icon" :size="14" \/>/.test(albumSrc) && /<AppIcon :name="pt\.icon" :size="14" \/>/.test(albumSrc)
+    && !/\{\{ tab\.icon \}\}/.test(albumSrc) && !/\{\{ pt\.icon \}\}/.test(albumSrc),
+    'P3-105 模板确实渲染 AppIcon（不再输出 icon 字符串）');
+  ok(/\.album-tab:focus-visible,\s*\.tag-chip:focus-visible,\s*\.pt-option:focus-visible,\s*\.card-media:focus-visible/.test(albumSrc),
+    'P3-105 模拟按钮补 :focus-visible 焦点环');
+}
 console.log(`==== 结果：${PASS} 通过 / ${FAIL} 失败 ====`);
 process.exit(FAIL === 0 ? 0 : 1);

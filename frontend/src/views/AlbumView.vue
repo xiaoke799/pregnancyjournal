@@ -16,18 +16,31 @@
       </div>
     </div>
 
-    <!-- 相册分类 Tab -->
-    <div class="album-tabs">
+    <!-- 相册分类 Tab：role=tab + 键盘可达（原来 div 裸 @click 只能鼠标点） -->
+    <div class="album-tabs" role="tablist" aria-label="相册分类">
       <div v-for="tab in albumTabs" :key="tab.key"
         class="album-tab" :class="{ active: activeAlbumTab === tab.key }"
-        @click="activeAlbumTab = tab.key">{{ tab.icon }} {{ tab.label }}</div>
+        role="tab" :aria-selected="activeAlbumTab === tab.key"
+        :tabindex="activeAlbumTab === tab.key ? 0 : -1"
+        @click="activeAlbumTab = tab.key"
+        @keydown.enter.prevent="activeAlbumTab = tab.key"
+        @keydown.space.prevent="activeAlbumTab = tab.key">
+        <AppIcon :name="tab.icon" :size="14" /> {{ tab.label }}
+      </div>
     </div>
 
     <!-- 自定义标签筛选（2026-12-11）：只在真有标签时出现，不占空相册的版面 -->
-    <div v-if="allTags.length" class="album-tags">
-      <span class="tag-chip" :class="{ active: activeTag === '' }" @click="activeTag = ''">全部标签</span>
+    <div v-if="allTags.length" class="album-tags" role="group" aria-label="按标签筛选">
+      <span class="tag-chip" :class="{ active: activeTag === '' }" role="button" tabindex="0"
+        :aria-pressed="activeTag === ''"
+        @click="activeTag = ''"
+        @keydown.enter.prevent="activeTag = ''"
+        @keydown.space.prevent="activeTag = ''">全部标签</span>
       <span v-for="t in allTags" :key="t" class="tag-chip" :class="{ active: activeTag === t }"
-        @click="activeTag = activeTag === t ? '' : t">{{ t }}</span>
+        role="button" tabindex="0" :aria-pressed="activeTag === t"
+        @click="activeTag = activeTag === t ? '' : t"
+        @keydown.enter.prevent="activeTag = activeTag === t ? '' : t"
+        @keydown.space.prevent="activeTag = activeTag === t ? '' : t">{{ t }}</span>
     </div>
 
     <!-- 搜索（2026-12-11）：相册一多，「上个月那张 B 超」就只能靠翻。
@@ -36,11 +49,12 @@
       <input
         class="album-search-input"
         type="search"
+        aria-label="搜索相册（描述、标签、日期或孕周）"
         :value="keyword"
         placeholder="搜描述、标签、日期或孕周（如 B超 / 2026-09 / 孕27）"
         @input="keyword = ($event.target as HTMLInputElement).value"
       />
-      <button v-if="keyword" class="search-clear" @click="keyword = ''">清除</button>
+      <button v-if="keyword" type="button" class="search-clear" @click="keyword = ''">清除</button>
     </div>
 
     <!-- 分组方式（2026-12-11）：孕期相册最有用的看法不是"几月拍的"，而是"孕几周"——
@@ -80,7 +94,20 @@
       hint="网络或服务暂时不可用 —— 这不代表相册是空的"
     >
       <template #action>
-        <n-button @click="loadPhotos">重新加载</n-button>
+        <n-button @click="retryLoad">重新加载</n-button>
+      </template>
+    </StateBlock>
+
+    <!-- 没有孕期档案 ≠ 空相册：别给「上传第一张照片」把用户引到上传框再被拒 -->
+    <StateBlock
+      v-else-if="allPhotos.length === 0 && !loading && !pregnancyStore.isActive"
+      state="empty"
+      icon="baby"
+      text="还没有孕期档案"
+      hint="请先在首页创建或激活孕期档案，再回来记录宝宝的每一张照片"
+    >
+      <template #action>
+        <n-button type="primary" @click="goHome">去首页</n-button>
       </template>
     </StateBlock>
 
@@ -137,7 +164,15 @@
 
           <!-- 右侧内容卡片 -->
           <div class="timeline-card" :class="{ 'card-picked': selectMode && isSelected(item) }">
-            <div class="card-media" @click="onCardClick(item)">
+            <div
+              class="card-media"
+              role="button"
+              tabindex="0"
+              :aria-label="cardMediaAria(item)"
+              @click="onCardClick(item)"
+              @keydown.enter.prevent="onCardClick(item)"
+              @keydown.space.prevent="onCardClick(item)"
+            >
               <!-- 照片 -->
               <!-- loading="lazy"：相册一次返回全部照片，不懒加载的话进页面瞬间
                    就会并发几十个图片请求（手机上尤其明显），把带宽挤光。
@@ -145,7 +180,7 @@
               <img
                 v-if="item.media_type !== 'video' && !item._imgFailed"
                 :src="thumbnailUrl(item.id)"
-                :alt="item.note || ''"
+                :alt="item.note || '孕期照片'"
                 class="media-thumb"
                 loading="lazy"
                 decoding="async"
@@ -205,19 +240,24 @@
               <div class="card-date">{{ cardMeta(item) }}</div>
               <div v-if="item.note" class="card-note">{{ item.note }}</div>
               <div v-if="tagList(item).length" class="card-tags">
-                <span v-for="t in tagList(item)" :key="t" class="tag-chip" @click.stop="pickTag(t)">{{ t }}</span>
+                <span v-for="t in tagList(item)" :key="t" class="tag-chip" role="button" tabindex="0"
+                  :aria-label="`按标签 ${t} 筛选`"
+                  @click.stop="pickTag(t)"
+                  @keydown.enter.stop.prevent="pickTag(t)"
+                  @keydown.space.stop.prevent="pickTag(t)">{{ t }}</span>
               </div>
               <div v-if="!selectMode" class="card-actions">
-                <button class="card-action-btn" @click.stop="editPhoto(item)">编辑</button>
-                <button class="card-action-btn card-action-del" @click.stop="confirmDeletePhoto(item)">删除</button>
+                <button type="button" class="card-action-btn" :disabled="deletingId === item.id" @click.stop="editPhoto(item)">编辑</button>
+                <button type="button" class="card-action-btn card-action-del" :disabled="deletingId !== null" @click.stop="confirmDeletePhoto(item)">{{ deletingId === item.id ? '删除中…' : '删除' }}</button>
                 <!-- 封面只有照片能当（视频没有静帧可用），视频不给这个按钮 -->
                 <button
                   v-if="item.media_type !== 'video'"
+                  type="button"
                   class="card-action-btn"
                   :class="{ 'card-action-cover': item.is_cover }"
-                  :disabled="coverBusyId !== null"
+                  :disabled="coverBusyId !== null || deletingId !== null"
                   @click.stop="toggleCover(item)"
-                >{{ item.is_cover ? '取消封面' : '设为封面' }}</button>
+                >{{ coverBusyId === item.id ? '设置中…' : (item.is_cover ? '取消封面' : '设为封面') }}</button>
               </div>
             </div>
           </div>
@@ -233,7 +273,7 @@
         <span v-if="bulkDeleting" class="bulk-progress">· 正在删除 {{ bulkDone + 1 }}/{{ bulkTotal }}</span>
       </div>
       <div class="bulk-actions">
-        <button class="bulk-btn" :disabled="bulkDeleting" @click="selectAllVisible">
+        <button class="bulk-btn" :disabled="bulkDeleting || !filteredPhotos.length" @click="selectAllVisible">
           {{ allVisibleSelected ? '取消全选' : '全选当前' }}
         </button>
         <button class="bulk-btn" :disabled="!selectedIds.length || bulkDeleting" @click="clearSelection">清空</button>
@@ -254,7 +294,9 @@
       preset="card"
       title="上传照片/视频"
       style="max-width: 480px; width: 95vw;"
-      :mask-closable="true"
+      :closable="!uploading"
+      :close-on-esc="!uploading"
+      :mask-closable="!uploading"
       @after-leave="resetUploadForm"
     >
       <div style="padding: 8px 0;">
@@ -296,24 +338,36 @@
           </n-form-item>
           <n-form-item label="分类">
             <div class="photo-type-select">
-              <span v-for="pt in photoTypeOptions" :key="pt.key"
+              <span v-for="pt in photoTypeOptions" :key="pt.key" role="button" tabindex="0"
+                :aria-pressed="uploadPhotoType === pt.key"
                 class="pt-option" :class="{ selected: uploadPhotoType === pt.key }"
-                @click="uploadPhotoType = pt.key">{{ pt.icon }} {{ pt.label }}</span>
+                @click="uploadPhotoType = pt.key"
+                @keydown.enter.prevent="uploadPhotoType = pt.key"
+                @keydown.space.prevent="uploadPhotoType = pt.key">
+                <AppIcon :name="pt.icon" :size="14" /> {{ pt.label }}
+              </span>
             </div>
           </n-form-item>
           <n-form-item label="日期">
-            <input
-              type="date"
-              class="album-date-input"
-              :value="uploadDate"
-              @input="uploadDate = ($event.target as HTMLInputElement).value"
-            />
+            <div class="date-col">
+              <input
+                type="date"
+                class="album-date-input"
+                :value="uploadDate"
+                @input="uploadDate = ($event.target as HTMLInputElement).value"
+              />
+              <div v-if="uploadWeekPreview" class="tag-hint">{{ uploadWeekPreview }}</div>
+            </div>
           </n-form-item>
           <n-form-item label="标签（可选）">
             <div class="tag-editor">
               <div class="tag-quick">
                 <span v-for="t in quickTags" :key="t" class="tag-chip tag-chip-sm"
-                  @click="uploadTags = toggleTagText(uploadTags, t)">{{ t }}</span>
+                  :class="{ active: hasTagText(uploadTags, t) }"
+                  role="button" tabindex="0" :aria-pressed="hasTagText(uploadTags, t)"
+                  @click="clickQuickTag('upload', t)"
+                  @keydown.enter.prevent="clickQuickTag('upload', t)"
+                  @keydown.space.prevent="clickQuickTag('upload', t)">{{ t }}</span>
               </div>
               <n-input v-model:value="uploadTags" placeholder="自定义标签，用逗号分隔（如 孕肚,胎心,四维）" />
               <div class="tag-hint">最多 8 个，每个 16 字以内；相册顶部会按标签筛选</div>
@@ -325,8 +379,8 @@
         </n-form>
       </div>
       <template #action>
-        <n-button @click="showUploadDialog = false">取消</n-button>
-        <n-button type="primary" :disabled="!uploadFiles.length" :loading="uploading" @click="handleUploadSubmit">上传</n-button>
+        <n-button :disabled="uploading" @click="showUploadDialog = false">取消</n-button>
+        <n-button type="primary" :disabled="!uploadFiles.length || uploading" :loading="uploading" @click="handleUploadSubmit">上传</n-button>
       </template>
     </n-modal>
 
@@ -360,8 +414,8 @@
           <a :href="previewImageUrl" download class="preview-download">下载原文件</a>
         </div>
         <template v-if="previewList.length > 1">
-          <button class="preview-nav preview-nav-prev" aria-label="上一张" @click.stop="stepPreview(-1)">‹</button>
-          <button class="preview-nav preview-nav-next" aria-label="下一张" @click.stop="stepPreview(1)">›</button>
+          <button class="preview-nav preview-nav-prev" aria-label="上一项" @click.stop="stepPreview(-1)">‹</button>
+          <button class="preview-nav preview-nav-next" aria-label="下一项" @click.stop="stepPreview(1)">›</button>
           <div class="preview-counter">{{ previewIndex + 1 }} / {{ previewList.length }}</div>
         </template>
       </div>
@@ -371,7 +425,7 @@
         <div v-if="previewItemData.tags.length" class="card-tags">
           <span v-for="t in previewItemData.tags" :key="t" class="tag-chip tag-chip-sm">{{ t }}</span>
         </div>
-        <div class="preview-info-type">{{ previewItemData.typeLabel }}</div>
+        <div class="preview-info-type">{{ previewItemData.mediaLabel }} · {{ previewItemData.typeLabel }}</div>
       </div>
     </n-modal>
 
@@ -402,8 +456,8 @@
           <span class="preview-fallback-hint">（用手机或 VLC 等本地播放器打开）</span>
         </div>
         <template v-if="previewList.length > 1">
-          <button class="preview-nav preview-nav-prev" aria-label="上一张" @click.stop="stepPreview(-1)">‹</button>
-          <button class="preview-nav preview-nav-next" aria-label="下一张" @click.stop="stepPreview(1)">›</button>
+          <button class="preview-nav preview-nav-prev" aria-label="上一项" @click.stop="stepPreview(-1)">‹</button>
+          <button class="preview-nav preview-nav-next" aria-label="下一项" @click.stop="stepPreview(1)">›</button>
           <div class="preview-counter">{{ previewIndex + 1 }} / {{ previewList.length }}</div>
         </template>
       </div>
@@ -414,7 +468,7 @@
         <div v-if="previewItemData.tags.length" class="card-tags">
           <span v-for="t in previewItemData.tags" :key="t" class="tag-chip tag-chip-sm">{{ t }}</span>
         </div>
-        <div class="preview-info-type">{{ previewItemData.typeLabel }}</div>
+        <div class="preview-info-type">{{ previewItemData.mediaLabel }} · {{ previewItemData.typeLabel }}</div>
       </div>
     </n-modal>
 
@@ -422,34 +476,49 @@
     <n-modal
       v-model:show="showEditDialog"
       preset="card"
-      title="编辑照片信息"
+      :title="editingIsVideo ? '编辑视频信息' : '编辑照片信息'"
       style="max-width: 480px; width: 95vw;"
-      :mask-closable="true"
+      :mask-closable="!editSaving"
+      :close-on-esc="!editSaving"
+      :closable="!editSaving"
     >
       <div style="padding: 8px 0;">
         <n-form label-placement="top">
           <n-form-item label="日期">
-            <input
-              type="date"
-              class="album-date-input"
-              :value="editDate"
-              @input="editDate = ($event.target as HTMLInputElement).value"
-            />
+            <div class="date-col">
+              <input
+                type="date"
+                class="album-date-input"
+                :value="editDate"
+                @input="editDate = ($event.target as HTMLInputElement).value"
+              />
+              <div v-if="editWeekPreview" class="tag-hint">{{ editWeekPreview }}</div>
+            </div>
           </n-form-item>
           <n-form-item label="分类">
             <div class="photo-type-select">
-              <span v-for="pt in photoTypeOptions" :key="pt.key"
+              <span v-for="pt in photoTypeOptions" :key="pt.key" role="button" tabindex="0"
+                :aria-pressed="editPhotoType === pt.key"
                 class="pt-option" :class="{ selected: editPhotoType === pt.key }"
-                @click="editPhotoType = pt.key">{{ pt.icon }} {{ pt.label }}</span>
+                @click="editPhotoType = pt.key"
+                @keydown.enter.prevent="editPhotoType = pt.key"
+                @keydown.space.prevent="editPhotoType = pt.key">
+                <AppIcon :name="pt.icon" :size="14" /> {{ pt.label }}
+              </span>
             </div>
           </n-form-item>
           <n-form-item label="标签">
             <div class="tag-editor">
               <div class="tag-quick">
                 <span v-for="t in quickTags" :key="t" class="tag-chip tag-chip-sm"
-                  @click="editTags = toggleTagText(editTags, t)">{{ t }}</span>
+                  :class="{ active: hasTagText(editTags, t) }"
+                  role="button" tabindex="0" :aria-pressed="hasTagText(editTags, t)"
+                  @click="clickQuickTag('edit', t)"
+                  @keydown.enter.prevent="clickQuickTag('edit', t)"
+                  @keydown.space.prevent="clickQuickTag('edit', t)">{{ t }}</span>
               </div>
               <n-input v-model:value="editTags" placeholder="自定义标签，用逗号分隔（清空即去掉全部标签）" />
+              <div class="tag-hint">最多 8 个，每个 16 字以内；点常用标签可快速增删</div>
             </div>
           </n-form-item>
           <n-form-item label="描述">
@@ -458,15 +527,16 @@
         </n-form>
       </div>
       <template #action>
-        <n-button @click="showEditDialog = false">取消</n-button>
-        <n-button type="primary" @click="handleEditSave">保存</n-button>
+        <n-button :disabled="editSaving" @click="showEditDialog = false">取消</n-button>
+        <n-button type="primary" :loading="editSaving" :disabled="editSaving" @click="handleEditSave">保存</n-button>
       </template>
     </n-modal>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { NButton, NModal, NForm, NFormItem, NInput, NProgress, useMessage, useDialog } from 'naive-ui'
 import { usePregnancyStore } from '@/stores/pregnancy'
 import { photoApi } from '@/api/photo'
@@ -475,8 +545,10 @@ import StateBlock from '@/components/common/StateBlock.vue'
 import { usePhotoUpload } from '@/composables/usePhotoUpload'
 import dayjs from 'dayjs'
 import { parseServerTime } from '@/utils/format'
+import { gestationalAgeOn } from '@/utils/gestational'
 
 const pregnancyStore = usePregnancyStore()
+const router = useRouter()
 const { uploading } = usePhotoUpload()
 const message = useMessage()
 // 删除确认走应用内对话框：手机 WebView 里原生 confirm 有时直接被吞掉 ⇒ 点了删除没反应也没提示
@@ -543,6 +615,12 @@ const bulkTotal = ref(0)
 const bulkConfirming = ref(false)
 /** 正在设置封面的那张（请求在飞时锁住按钮，避免连点「设上又取消」） */
 const coverBusyId = ref<string | null>(null)
+/** 单张删除确认框开着（与批量删 bulkConfirming 同一道闸门：连点不叠框） */
+const deleteConfirmingId = ref<string | null>(null)
+/** 正在删除的那张（DELETE 在途时锁住卡片按钮，防重复删除） */
+const deletingId = ref<string | null>(null)
+/** 编辑保存请求在途（防连点保存发两次 PUT） */
+const editSaving = ref(false)
 
 /** 常用标签（点一下就填进输入框，用户仍然可以自己写 —— 只是少打字） */
 const quickTags = ['孕肚', 'B超', '胎心', '四维', '第一次', '婴儿房']
@@ -585,37 +663,77 @@ const editNote = ref('')
 const editPhotoType = ref('belly')
 /** 编辑时的标签文本（逗号连接），保存时原样交给后端归一 */
 const editTags = ref('')
+const editingIsVideo = computed(() => editingPhoto.value?.media_type === 'video')
 
 // 预览信息
-const previewItemData = ref<{ dateText: string; week: number | null; note: string; typeLabel: string; tags: string[]; isCover: boolean } | null>( null)
+const previewItemData = ref<{ dateText: string; week: number | null; note: string; typeLabel: string; tags: string[]; isCover: boolean; mediaLabel: string } | null>( null)
 /** 当前预览项在「当前筛选结果」里的位置（-1 = 没在预览）。翻页就在这个列表上走。 */
 const previewIndex = ref(-1)
 /** 手机左右滑的起点 X（touchend 时和终点比差值） */
 let previewTouchX = 0
 
+// 分类图标走 AppIcon 线性图标（原来用 emoji，安卓 WebView 强制反色会变形）
 const albumTabs = [
-  { key: 'all', icon: '📷', label: '全部' },
-  { key: 'maternity', icon: '🤰', label: '孕妇照' },
-  { key: 'belly', icon: '🫄', label: '孕肚照' },
-  { key: 'baby', icon: '👶', label: '婴儿照' },
-  { key: 'video', icon: '🎬', label: '视频' },
+  { key: 'all', icon: 'image', label: '全部' },
+  { key: 'maternity', icon: 'heart', label: '孕妇照' },
+  { key: 'belly', icon: 'camera', label: '孕肚照' },
+  { key: 'baby', icon: 'baby', label: '婴儿照' },
+  { key: 'video', icon: 'video', label: '视频' },
 ]
 
 const photoTypeOptions = [
-  { key: 'maternity', icon: '🤰', label: '孕妇照' },
-  { key: 'belly', icon: '🫄', label: '孕肚照' },
-  { key: 'baby', icon: '👶', label: '婴儿照' },
+  { key: 'maternity', icon: 'heart', label: '孕妇照' },
+  { key: 'belly', icon: 'camera', label: '孕肚照' },
+  { key: 'baby', icon: 'baby', label: '婴儿照' },
 ]
 
 /** 分类的中文名（卡片/预览/搜索都要用，别在三处各写一份 map） */
 const PHOTO_TYPE_LABELS: Record<string, string> = {
-  maternity: '🤰 孕妇照',
-  belly: '🫄 孕肚照',
-  baby: '👶 婴儿照',
+  maternity: '孕妇照',
+  belly: '孕肚照',
+  baby: '婴儿照',
 }
 function typeLabelOf(photoType: string): string {
   return PHOTO_TYPE_LABELS[photoType] || photoType
 }
+
+/** 孕期档案的末次月经基准日（缺 LMP 时用预产期倒推 280 天） */
+function lmpBaseOf(): string {
+  const p = pregnancyStore.currentPregnancy
+  if (!p) return ''
+  if (p.last_period_date) return p.last_period_date
+  if (p.due_date) return dayjs(p.due_date).subtract(280, 'day').format('YYYY-MM-DD')
+  return ''
+}
+
+/**
+ * 指定日期当天的孕周（不是「今天」的孕周）。
+ * 为什么不直接用 gestationalAge.weeks：补传旧照片或修正照片日期时，按今天算会把
+ * 孕 18 周的 B 超标成孕 30 周 —— 按孕周分组、搜索「孕18」与按孕周分册导出都会落错册
+ * （与 DiaryView「孕周按日记那天算」同源）。日期早于末次月经或档案缺日期时返回 null。
+ */
+function gestationalWeekOn(dateStr: string): number | null {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return null
+  const lmp = lmpBaseOf()
+  if (!lmp) return null
+  const age = gestationalAgeOn(lmp, dateStr)
+  if (!age.valid || age.beforePregnancy) return null
+  return age.weeks
+}
+
+/** 上传/编辑对话框日期下方的小字：告诉用户这个日期会被算成孕几周 */
+function weekHintFor(dateStr: string): string {
+  if (!dateStr) return ''
+  const week = gestationalWeekOn(dateStr)
+  if (week != null) return `按所选日期计算：孕 ${week} 周（自动同步）`
+  const lmp = lmpBaseOf()
+  if (!lmp) return '档案未填末次月经/预产期，该日期不记孕周'
+  const age = gestationalAgeOn(lmp, dateStr)
+  if (age.valid && age.beforePregnancy) return '该日期早于末次月经，不记孕周'
+  return ''
+}
+const uploadWeekPreview = computed(() => weekHintFor(uploadDate.value))
+const editWeekPreview = computed(() => (editingPhoto.value ? weekHintFor(editDate.value) : ''))
 
 /** 一张照片的标签数组（库列是逗号连接文本，这里只拆不改写） */
 function tagList(item: PhotoItem): string[] {
@@ -640,16 +758,37 @@ const allTags = computed<string[]>(() => {
   return out
 })
 
+/** 只拆不改写（上限与去重由前端判，落库前的清洗仍归后端 photo-tags 唯一真源） */
+function splitTagText(text: string): string[] {
+  return String(text || '').split(/[,，、;；|]/).map(x => x.trim()).filter(Boolean)
+}
+function hasTagText(current: string, t: string): boolean {
+  return splitTagText(current).some(x => x.toLowerCase() === t.toLowerCase())
+}
 /**
  * 常用标签点一下 = 追加/移除（纯函数：传入当前文本、返回新文本）。
  * 模板里 ref 会被自动拆箱，所以这里不能收 Ref 对象。
  */
 function toggleTagText(current: string, t: string): string {
-  const list = String(current || '').split(/[,，、;；|]/).map(x => x.trim()).filter(Boolean)
+  const list = splitTagText(current)
   const idx = list.findIndex(x => x.toLowerCase() === t.toLowerCase())
   if (idx >= 0) list.splice(idx, 1)
   else if (list.length < 8) list.push(t)
   return list.join(',')
+}
+/**
+ * 常用标签点一下（两个对话框共用）：满 8 个还想加时明确提示。
+ * 以前模板直接套 toggleTagText —— 第 9 个点了没反应也没提示，像按钮坏了。
+ */
+function clickQuickTag(which: 'upload' | 'edit', t: string) {
+  const cur = which === 'upload' ? uploadTags.value : editTags.value
+  if (!hasTagText(cur, t) && splitTagText(cur).length >= 8) {
+    message.warning('最多添加 8 个标签，先删掉一个再加')
+    return
+  }
+  const next = toggleTagText(cur, t)
+  if (which === 'upload') uploadTags.value = next
+  else editTags.value = next
 }
 
 /**
@@ -828,6 +967,7 @@ function openPreviewAt(i: number) {
     typeLabel: typeLabelOf(item.photo_type),
     tags: tagList(item),
     isCover: Number(item.is_cover) === 1,
+    mediaLabel: item.media_type === 'video' ? '视频' : '照片',
   }
   if (item.media_type === 'video') {
     showImagePreview.value = false
@@ -855,6 +995,14 @@ function previewItem(item: PhotoItem) {
 function onCardClick(item: PhotoItem) {
   if (selectMode.value) { toggleSelect(item); return }
   previewItem(item)
+}
+
+/** 缩略图作为按钮时的读屏文案（选择模式说清是勾选还是取消） */
+function cardMediaAria(item: PhotoItem): string {
+  const what = item.media_type === 'video' ? '视频' : '照片'
+  const label = item.note || cardMeta(item)
+  if (selectMode.value) return `${isSelected(item) ? '取消选中' : '选中'}${what}：${label}`
+  return `预览${what}：${label}`
 }
 
 function toggleSelectMode() {
@@ -913,6 +1061,11 @@ function confirmBulkDelete() {
   const ids = selectedIds.value.slice()
   if (!ids.length) return
   const picked = allPhotos.value.filter(p => ids.includes(p.id))
+  if (!picked.length) {
+    message.warning('选中的照片已不在相册里，请重新选择')
+    selectedIds.value = []
+    return
+  }
   const videos = picked.filter(p => p.media_type === 'video').length
   const photoCount = picked.length - videos
   const parts: string[] = []
@@ -1051,7 +1204,8 @@ function editPhoto(item: PhotoItem) {
 
 /** 保存编辑 */
 async function handleEditSave(): Promise<boolean> {
-  if (!editingPhoto.value) return false
+  if (!editingPhoto.value || editSaving.value) return false
+  editSaving.value = true
   try {
     await photoApi.update(editingPhoto.value.id, {
       photo_date: editDate.value,
@@ -1059,6 +1213,8 @@ async function handleEditSave(): Promise<boolean> {
       photo_type: editPhotoType.value,
       // 空串 = 显式清空全部标签（后端把 "" 归一成 NULL，与「没传」区分开）
       tags: editTags.value,
+      // 日期改了孕周也要跟着变：后端 PUT 支持 gestational_week 列；null = 该日期不在孕期，清掉旧孕周
+      gestational_week: gestationalWeekOn(editDate.value),
     })
     message.success('保存成功')
     showEditDialog.value = false
@@ -1067,6 +1223,8 @@ async function handleEditSave(): Promise<boolean> {
   } catch {
     message.error('保存失败')
     return false
+  } finally {
+    editSaving.value = false
   }
 }
 
@@ -1077,24 +1235,41 @@ async function handleEditSave(): Promise<boolean> {
  * 删之前能确认删的是哪一张。
  */
 function confirmDeletePhoto(item: PhotoItem) {
+  // 连点「删除」不叠第二个确认框（与批量删 bulkConfirming 同一道闸门）
+  if (deleteConfirmingId.value || deletingId.value) return
   const isVideo = item.media_type === 'video'
   const when = parseServerTime(item.created_at).format('YYYY年M月D日')
-  const week = item.gestational_week != null ? ` · 孕${item.gestational_week}周` : ''
+  const week = weekSuffix(item.gestational_week)
   const rawNote = String(item.note || '').trim()
   const note = rawNote ? ` · ${rawNote.length > 20 ? `${rawNote.slice(0, 20)}…` : rawNote}` : ''
   // 这张是纪念相册封面时要点明：删完导出的封面页会退回纯文字，事后在 PDF 里发现就晚了
   const coverTip = Number(item.is_cover) === 1 ? '这是纪念相册的封面。' : ''
-  dialog.warning({
-    title: `删除这${isVideo ? '段视频' : '张照片'}？`,
-    content: `${when}${week}${note}。${coverTip}文件会一起从 NAS 上删除，无法恢复。`,
-    positiveText: '删除',
-    negativeText: '取消',
-    onPositiveClick: () => { void deletePhoto(item) },
-  })
+  deleteConfirmingId.value = item.id
+  const done = () => { deleteConfirmingId.value = null }
+  try {
+    dialog.warning({
+      title: `删除这${isVideo ? '段视频' : '张照片'}？`,
+      content: `${when}${week}${note}。${coverTip}文件会一起从 NAS 上删除，无法恢复。`,
+      positiveText: '删除',
+      negativeText: '取消',
+      // 破坏性操作用红色主按钮，与批量删保持一致
+      positiveButtonProps: { type: 'error' },
+      onPositiveClick: () => { void deletePhoto(item); done() },
+      onNegativeClick: done,
+      onClose: done,
+      onMaskClick: done,
+    })
+  } catch (e) {
+    deleteConfirmingId.value = null
+    message.error('确认框没能打开，请刷新页面后重试')
+    console.error('[相册] 打开删除确认框失败', e)
+  }
 }
 
 /** 执行删除照片 */
 async function deletePhoto(item: PhotoItem) {
+  if (deletingId.value) return
+  deletingId.value = item.id
   try {
     await photoApi.delete(item.id)
     message.success('删除成功')
@@ -1105,6 +1280,8 @@ async function deletePhoto(item: PhotoItem) {
     await loadPhotos()
   } catch {
     message.error('删除失败')
+  } finally {
+    deletingId.value = null
   }
 }
 
@@ -1113,6 +1290,8 @@ function onFileSelect(e: Event) {
   const target = e.target as HTMLInputElement
   const files = Array.from(target.files || [])
   uploadFiles.value = files
+  // 清空原生 input：不清的话重选同一个文件不会触发 change（浏览器只在值变了才派发）
+  target.value = ''
 }
 
 /**
@@ -1121,6 +1300,8 @@ function onFileSelect(e: Event) {
  * ③ 100MB 上限在发之前就判，超限的那张跳过并记账，不拦着其余几张。
  */
 async function handleUploadSubmit(): Promise<boolean> {
+  // 上传在途时忽略重复点击（按钮已 loading，这里再兜一层，防回车/脚本触发重入）
+  if (uploading.value) return false
   // ⚠️ 这里的每个提前退出都必须给人话提示 —— 静默 return 会让用户觉得"点了没反应"
   //    （2026-09-26 用户实测：上传视频点击后毫无反馈。复现脚本 repro_album_video_upload.js：
   //      ① 无孕期档案时静默 return（请求不发、零提示）；② 上传全程按钮无 loading；
@@ -1130,12 +1311,19 @@ async function handleUploadSubmit(): Promise<boolean> {
     // 直链/刷新进来时档案可能还没加载：补取一次；仍没有则明确提示（不再静默返回）
     try { await pregnancyStore.fetchActivePregnancy() } catch { /* 下面统一提示 */ }
   }
-  if (!pregnancyStore.currentPregnancy) { message.warning('请先在首页创建孕期档案，再来上传'); return false }
+  if (!pregnancyStore.currentPregnancy) {
+    // 档案加载失败（网络/服务异常）≠ 真的没有档案：以前都提示「先去创建档案」，误导用户
+    if (pregnancyStore.loadError) message.error('孕期档案没能加载出来（网络或服务异常），请稍后重试')
+    else message.warning('请先在首页创建孕期档案，再来上传')
+    return false
+  }
 
   const files = uploadFiles.value
   const MAX_UPLOAD_MB = 100
   const pregnancyId = pregnancyStore.currentPregnancy.id
-  const currentWeek = pregnancyStore.gestationalAge?.weeks
+  // 孕周按「所选照片日期」算（不是今天）：补传旧照片/改日期时按今天算会把周数标错
+  const uploadDateStr = uploadDate.value || dayjs().format('YYYY-MM-DD')
+  const weekOnDate = gestationalWeekOn(uploadDateStr)
   const okFiles = files.filter(f => {
     if (f.size > MAX_UPLOAD_MB * 1024 * 1024) {
       message.error(`${f.name} 过大（${(f.size / 1024 / 1024).toFixed(1)} MB），最大 ${MAX_UPLOAD_MB}MB —— 已跳过`)
@@ -1161,7 +1349,7 @@ async function handleUploadSubmit(): Promise<boolean> {
       formData.append('pregnancy_id', pregnancyId)
       formData.append('photo_type', uploadPhotoType.value)
       formData.append('media_type', isVideo ? 'video' : 'photo')
-      if (currentWeek != null) formData.append('gestational_week', String(currentWeek))
+      if (weekOnDate != null) formData.append('gestational_week', String(weekOnDate))
       if (uploadDate.value) formData.append('photo_date', uploadDate.value)
       if (uploadNote.value) formData.append('note', uploadNote.value)
       if (uploadTags.value) formData.append('tags', uploadTags.value)
@@ -1215,35 +1403,107 @@ function humanizeUploadError(e: any): string {
  * 直接点上传又把旧文件重传一遍（多选之后这种情况的概率高得多）。
  */
 function resetUploadForm() {
+  // 上传在途时绝不清表单：清掉选择会让进度条消失、部分失败的文件也无处可回
+  //（关闭入口已在模板里锁住：遮罩/Esc/关闭按钮/取消按钮上传中都不可用）
+  if (uploading.value) return
   uploadFiles.value = []
   uploadNote.value = ''
   uploadTags.value = ''
   uploadDate.value = dayjs().format('YYYY-MM-DD')
+  uploadPhotoType.value = 'belly'
   uploadProgress.value = 0
   uploadFileIndex.value = 0
   if (fileInputRef.value) fileInputRef.value.value = ''
 }
 
+/** 请求序号：切换档案 / 连续刷新时只认最后一次发出的请求，旧回包直接丢 */
+let loadSeq = 0
+
+/** 列表变化后把已选中但已不存在的 id 清掉（其它端删了照片再刷新，别让幽灵 id 一直占着「已选」） */
+function pruneSelection(photos: PhotoItem[]) {
+  if (!selectedIds.value.length) return
+  const alive = new Set(photos.map(p => p.id))
+  selectedIds.value = selectedIds.value.filter(id => alive.has(id))
+}
+
 /** 加载照片列表 */
 async function loadPhotos() {
   if (!pregnancyStore.currentPregnancy) return
+  const seq = ++loadSeq
   loading.value = true
   loadFailed.value = false
   try {
     const pid = pregnancyStore.currentPregnancy.id
     const res: any = await photoApi.list(pid)
+    if (seq !== loadSeq) return
     const photos: PhotoItem[] = res?.data || []
     photos.sort((a, b) => parseServerTime(b.created_at).valueOf() - parseServerTime(a.created_at).valueOf())
     allPhotos.value = photos
+    pruneSelection(photos)
   } catch {
-    // 拉取失败 ≠ 相册为空。以前这里也清成 []，页面照样显示「上传第一张照片」，
-    // 看起来就像照片全丢了（L-058 的同一类错误）。现在留一个可重试的失败态。
-    allPhotos.value = []
-    loadFailed.value = true
+    if (seq !== loadSeq) return
+    // 拉取失败 ≠ 相册为空（L-058 同类陷阱）：首次没有任何数据时进可重试的失败态；
+    // 已有列表时保留旧数据并提示，别因为一次刷新失败把用户正在看的照片全清掉。
+    if (allPhotos.value.length === 0) loadFailed.value = true
+    else message.error('刷新相册失败，当前显示的可能是旧列表，请稍后重试')
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
+
+/**
+ * 重新加载入口（挂载 / 错误态按钮 / 切档案共用）。
+ * 档案接口失败时 store 会把 currentPregnancy 置空 —— 必须先把档案拉回来再取照片，
+ * 不能让「档案没加载出来」伪装成「空相册」，也不能让错误态的重试按钮点了没反应。
+ */
+async function retryLoad() {
+  loadFailed.value = false
+  const hadPregnancy = !!pregnancyStore.currentPregnancy
+  if (!hadPregnancy) {
+    loading.value = true
+    try {
+      await pregnancyStore.fetchActivePregnancy()
+    } finally {
+      loading.value = false
+    }
+  }
+  if (pregnancyStore.isActive) {
+    // 档案是这次拉取里刚出现的：watch（null → id）会重置并接手加载，这里不重复发请求
+    if (!hadPregnancy) return
+    await loadPhotos()
+    return
+  }
+  if (pregnancyStore.loadError) loadFailed.value = true
+}
+
+/** 归档切换时把上一个档案的列表、筛选、选择与预览状态清干净 */
+function resetAlbumState() {
+  loadSeq += 1
+  allPhotos.value = []
+  loadFailed.value = false
+  loading.value = false
+  activeAlbumTab.value = 'all'
+  activeTag.value = ''
+  keyword.value = ''
+  exitSelectMode()
+  showImagePreview.value = false
+  showVideoPreview.value = false
+  previewIndex.value = -1
+  previewItemData.value = null
+  showEditDialog.value = false
+  editingPhoto.value = null
+  deleteConfirmingId.value = null
+  deletingId.value = null
+}
+
+watch(
+  () => pregnancyStore.currentPregnancy?.id,
+  (pid, oldPid) => {
+    if (pid === oldPid) return
+    resetAlbumState()
+    if (pid) void retryLoad()
+  },
+)
 
 async function onImageError(item: PhotoItem) {
   item._imgFailed = true
@@ -1262,12 +1522,13 @@ function onVideoPosterError(item: PhotoItem) {
   item._posterFailed = true
 }
 
+function goHome() {
+  router.push('/')
+}
+
 onMounted(async () => {
   window.addEventListener('keydown', onPreviewKeydown)
-  if (!pregnancyStore.currentPregnancy) {
-    await pregnancyStore.fetchActivePregnancy()
-  }
-  if (pregnancyStore.isActive) loadPhotos()
+  await retryLoad()
 })
 
 onUnmounted(() => {
@@ -1391,19 +1652,23 @@ onUnmounted(() => {
   padding-bottom: 4px;
 }
 .album-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   padding: 6px 14px;
   border-radius: 20px;
   font-size: 13px;
   cursor: pointer;
   background: var(--bg-color, #f8fafc);
   border: 1px solid var(--border-color, #e2e8f0);
+  color: var(--text-color);
   white-space: nowrap;
   transition: background-color 0.2s, border-color 0.2s, color 0.2s;
 }
 .album-tab.active {
   background: var(--primary-color, #c44680);
   border-color: var(--primary-color, #c44680);
-  color: white;
+  color: var(--text-inverse);
 }
 
 /* 上传分类选择 */
@@ -1412,17 +1677,21 @@ onUnmounted(() => {
   gap: 8px;
 }
 .pt-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   padding: 6px 12px;
   border-radius: 8px;
   font-size: 13px;
   cursor: pointer;
+  color: var(--text-color);
   border: 1px solid var(--border-color, #e2e8f0);
   transition: background-color 0.2s, border-color 0.2s, color 0.2s;
 }
 .pt-option.selected {
   background: var(--primary-color, #c44680);
   border-color: var(--primary-color, #c44680);
-  color: white;
+  color: var(--text-inverse);
 }
 
 /* 空状态已统一到 components/common/StateBlock.vue（原先此处一份，
@@ -1683,12 +1952,15 @@ onUnmounted(() => {
   width: 48px;
   height: 48px;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.9);
+  /* 圆底必须走令牌：原来写死半透明白 + var(--text-color)，深色模式下 --text-color 近白，
+     白三角压在亮圆上几乎看不见。改 bg-card 底 + 描边后，深色底亮三角、浅色底深三角都清楚。 */
+  background: var(--bg-card);
+  border: 1px solid var(--border-color-strong);
   display: flex;
   align-items: center;
   justify-content: center;
   font-size: 20px;
-  color: var(--text-color, #333);
+  color: var(--text-color);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
 }
 
@@ -1707,6 +1979,15 @@ onUnmounted(() => {
   width: 100%;
   min-width: 0;
 }
+/* 日期 + 孕周小字：竖排占满，避免 n-form-item 横向 flex 把小字挤到日期旁边 */
+.date-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+
 .file-input {
   margin-bottom: 8px;
   max-width: 100%;
@@ -1789,6 +2070,10 @@ onUnmounted(() => {
 .card-action-btn:hover {
   background: var(--bg-color-2, #f8fafc);
   border-color: var(--border-color-strong, #cbd5e1);
+}
+.card-action-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .card-action-del:hover {
@@ -1933,6 +2218,15 @@ onUnmounted(() => {
   color: var(--text-hint);
   font-size: 12px;
   margin-top: 8px;
+}
+
+/* 键盘可达：div/span 模拟按钮后补焦点环（原生 button 已有全局样式） */
+.album-tab:focus-visible,
+.tag-chip:focus-visible,
+.pt-option:focus-visible,
+.card-media:focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: 2px;
 }
 
 /* 响应式 */

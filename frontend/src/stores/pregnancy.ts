@@ -12,6 +12,8 @@ export const usePregnancyStore = defineStore('pregnancy', () => {
   /** 后端缓存的孕周数据（API 返回值，非实时） */
   const gestationalAge = ref<GestationalAge | null>(null)
   const loading = ref(false)
+  /** 最近一次档案拉取是否因网络/服务异常失败（≠「真的没有活跃档案」，页面靠它别把失败显示成空） */
+  const loadError = ref(false)
 
   const isActive = computed(() => !!currentPregnancy.value)
 
@@ -50,6 +52,7 @@ export const usePregnancyStore = defineStore('pregnancy', () => {
       loading.value = true
       try {
         const res = await pregnancyApi.getActive()
+        loadError.value = false
         if (res.code === 0 && res.data) {
           currentPregnancy.value = res.data
           await fetchGestationalAge()
@@ -57,8 +60,10 @@ export const usePregnancyStore = defineStore('pregnancy', () => {
           currentPregnancy.value = null
           gestationalAge.value = null
         }
-      } catch {
-        // 没有活跃档案等情况：置空即可，不应让异常冒泡炸掉页面
+      } catch (e: any) {
+        // 后端「没有活跃的孕期档案」也是 code!=0 → 拦截器 reject；那属于「真没档案」，不算加载失败。
+        // 其余（超时/断网/5xx）记 loadError，页面才能区分「没档案」与「没拉到」（L-058 同类陷阱）。
+        loadError.value = !/没有活跃/.test(String(e?.message || ''))
         currentPregnancy.value = null
         gestationalAge.value = null
       } finally {
@@ -107,6 +112,7 @@ export const usePregnancyStore = defineStore('pregnancy', () => {
   function clearState() {
     currentPregnancy.value = null
     gestationalAge.value = null
+    loadError.value = false
   }
 
   return {
@@ -116,6 +122,7 @@ export const usePregnancyStore = defineStore('pregnancy', () => {
     /** 实时计算的孕周数据（响应式，基于当前时间） */
     realtimeGestationalAge,
     loading,
+    loadError,
     isActive,
     fetchActivePregnancy,
     fetchGestationalAge,
