@@ -60,15 +60,15 @@
     "size_metaphor": "葡萄大小",
     "length_cm": 1.6,
     "weight_g": 1,
-    "development": "心脏开始跳动，四肢萌芽",
-    "tips": "可以听到胎心音，避免自行服药"
+    "development": "初具人形，主要器官分化基本完成",
+    "tips": "B超可见胎心搏动，避免自行服药"
   },
   {
     "week": 9,
     "size_metaphor": "樱桃大小",
     "length_cm": 2.3,
     "weight_g": 2,
-    "development": "手指脚趾分化，胚胎期结束进入胎儿期",
+    "development": "手指脚趾分化，主要器官基本成形",
     "tips": "早孕反应逐渐减轻"
   },
   {
@@ -84,7 +84,7 @@
     "size_metaphor": "无花果大小",
     "length_cm": 4.1,
     "weight_g": 7,
-    "development": "生殖器开始发育，头部占身体1/3",
+    "development": "生殖器开始发育，头部占身体1/3，进入胎儿期",
     "tips": "NT检查时间窗口，注意预约"
   },
   {
@@ -109,7 +109,7 @@
     "length_cm": 8.7,
     "weight_g": 43,
     "development": "可以做出表情，肾脏开始产尿",
-    "tips": "中期唐筛时间窗口"
+    "tips": "中期唐筛（15~20周）时间窗口，注意预约"
   },
   {
     "week": 15,
@@ -205,7 +205,7 @@
     "length_cm": 35.6,
     "weight_g": 760,
     "development": "眼睛开始睁开，免疫系统发育",
-    "tips": "坚持数胎动"
+    "tips": "胎动逐渐明显，开始留意胎动规律"
   },
   {
     "week": 27,
@@ -276,7 +276,7 @@
     "size_metaphor": "蜜瓜大小",
     "length_cm": 46.2,
     "weight_g": 2400,
-    "development": "肾脏成熟，大部分宝宝已入盆",
+    "development": "肾脏发育成熟，部分宝宝开始入盆",
     "tips": "每两周产检，准备待产包"
   },
   {
@@ -284,7 +284,7 @@
     "size_metaphor": "哈密瓜大小",
     "length_cm": 47.4,
     "weight_g": 2600,
-    "development": "肺部成熟，头部入盆",
+    "development": "肺部接近成熟，胎头开始入盆",
     "tips": "B族链球菌筛查，待产包就绪"
   },
   {

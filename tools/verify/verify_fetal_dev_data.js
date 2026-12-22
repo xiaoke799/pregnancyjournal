@@ -14,6 +14,7 @@
 //   U 单元：数值单调（身长/体重随周次不减）、关键周哨兵值不被误替换成别的数据源
 //   C 耦合：dashboard.js 仍在读这个文件名（改名/换读取方式必须同步改这里，不许静默断链）
 //   R 反例：缺文件 / 少一周 / 重复周 / 字段类型错 / 读取处改文件名 —— 五种都必须判红
+//   D 口径：显示口径与文案（D1~D3）+ 发育里程碑与提示的事实口径（D4，2026-12-22：胎心搏动 / 听诊时间 / 胚胎期→胎儿期 / 唐筛窗口 / 数胎动起点 / 入盆时间）
 const path = require('path');
 const fs = require('fs');
 
@@ -234,6 +235,63 @@ ok('真实数据文案口径干净（无未登记英文词 / 无半角空白 / �
   ok('反例·w35 写回「每周产检」应判红', auditCopy(b).length > 0);
   const c = clone(); c.find((x) => x.week === 27).tips = '孕晚期开始，注意休息';
   ok('反例·w27 写回「孕晚期开始」应判红', auditCopy(c).length > 0);
+})();
+
+// D4 事实口径（2026-12-22）：逐周里程碑 / 提示是直接给孕妈看的知识点，按教材与《孕前和孕期保健指南（2018）》校对：
+//   ① 胎心搏动始于孕 5~6 周（w6 已写「心脏开始跳动」）—— w8 不得再写「心脏开始跳动」；
+//      《孕前和孕期保健指南（2018）》首次产检：胎心率测定（多普勒听诊，妊娠 12 周左右），
+//      一般听诊器要 18~20 周才听得到 —— w8 不得写「可以听到胎心音」；
+//   ② 妊娠 10 周（受精后 8 周）内称胚胎，妊娠 11 周起称胎儿 —— 11 周前不得写「进入胎儿期」，w11 必须写；
+//   ③ 中孕期母体血清学筛查（唐筛）妊娠 15~20 周，最佳 16~18 周 —— w14 提示须写明 15~20周 窗口；
+//   ④ 妊娠 29~32 周产前检查的健康教育才提「开始注意胎动或计数胎动」—— w26 不得写「坚持数胎动」；
+//   ⑤ 胎头衔接（入盆）初产妇多在预产期前 1~2 周、经产妇多在临产后 —— w35 不得写「大部分宝宝已入盆」，
+//      w36 不得写「头部入盆」。
+console.log('=== D4. 发育里程碑与提示的事实口径 ===');
+function auditFacts(d) {
+  const errs = [];
+  const by = {};
+  for (const e of (d || [])) by[e.week] = e;
+  const w8 = by[8] || {}, w11 = by[11] || {}, w14 = by[14] || {}, w26 = by[26] || {}, w35 = by[35] || {}, w36 = by[36] || {};
+  if (/心脏开始跳动/.test(String(w8.development || ''))) errs.push('w8 development 重复写「心脏开始跳动」（胎心搏动始于孕 5~6 周，w6 已写）');
+  if (/听到胎心音/.test(String(w8.tips || ''))) errs.push('w8 tips 写「可以听到胎心音」（多普勒约 12 周、听诊器 18~20 周才听得到）');
+  for (let wk = 1; wk <= 10; wk++) {
+    const e = by[wk] || {};
+    if (/进入胎儿期/.test(String(e.development || '')) || /进入胎儿期/.test(String(e.tips || ''))) {
+      errs.push('w' + wk + ' 提前写「进入胎儿期」（妊娠 11 周起称胎儿）');
+    }
+  }
+  if (!/进入胎儿期/.test(String(w11.development || ''))) errs.push('w11 development 未写「进入胎儿期」（妊娠 11 周起称胎儿）');
+  if (!/15~20周/.test(String(w14.tips || ''))) errs.push('w14 tips 未写明中期唐筛窗口「15~20周」');
+  if (/坚持数胎动/.test(String(w26.tips || ''))) errs.push('w26 tips 写「坚持数胎动」（指南 29~32 周产检才提开始注意胎动或计数胎动）');
+  if (/大部分宝宝已入盆/.test(String(w35.development || ''))) errs.push('w35 development 写「大部分宝宝已入盆」（初产妇多在预产期前 1~2 周、经产妇多在临产后衔接）');
+  if (/头部入盆/.test(String(w36.development || ''))) errs.push('w36 development 写「头部入盆」（36 周胎头刚开始衔接）');
+  return errs;
+}
+const factErrors = auditFacts(real.data || []);
+ok('真实数据事实口径干净（胎心搏动 / 听到胎心音 / 胚胎期→胎儿期 / 唐筛窗口 / 数胎动起点 / 入盆时间）', factErrors.length === 0, factErrors.join(' | '));
+(function () {
+  const by = {}; for (const e of (real.data || [])) by[e.week] = e;
+  // 正向锚点：原文必须还在（不是靠删掉整句过关）
+  ok('w6 development 仍写「心脏开始跳动」（胎心搏动起点锚点）', /心脏开始跳动/.test(String((by[6] || {}).development || '')));
+  ok('w11 development 写「进入胎儿期」（教材口径：妊娠 11 周起称胎儿）', /进入胎儿期/.test(String((by[11] || {}).development || '')));
+  ok('w14 tips 写明中期唐筛窗口 15~20周', /15~20周/.test(String((by[14] || {}).tips || '')));
+  ok('w8 tips 写「B超可见胎心搏动」', /B超可见胎心搏动/.test(String((by[8] || {}).tips || '')));
+  // 反例：七处旧文案各自塞回都必须判红
+  const clone = () => JSON.parse(JSON.stringify(real.data || []));
+  const a = clone(); a.find((x) => x.week === 8).development = '心脏开始跳动，四肢萌芽';
+  ok('反例·w8 写回「心脏开始跳动」应判红', auditFacts(a).length > 0);
+  const b = clone(); b.find((x) => x.week === 8).tips = '可以听到胎心音，避免自行服药';
+  ok('反例·w8 写回「可以听到胎心音」应判红', auditFacts(b).length > 0);
+  const c = clone(); c.find((x) => x.week === 9).development = '手指脚趾分化，胚胎期结束进入胎儿期';
+  ok('反例·w9 写回「进入胎儿期」应判红', auditFacts(c).length > 0);
+  const d2 = clone(); d2.find((x) => x.week === 14).tips = '中期唐筛时间窗口';
+  ok('反例·w14 写回「中期唐筛时间窗口」（无 15~20周 窗口）应判红', auditFacts(d2).length > 0);
+  const e2 = clone(); e2.find((x) => x.week === 26).tips = '坚持数胎动';
+  ok('反例·w26 写回「坚持数胎动」应判红', auditFacts(e2).length > 0);
+  const f = clone(); f.find((x) => x.week === 35).development = '肾脏成熟，大部分宝宝已入盆';
+  ok('反例·w35 写回「大部分宝宝已入盆」应判红', auditFacts(f).length > 0);
+  const g = clone(); g.find((x) => x.week === 36).development = '肺部成熟，头部入盆';
+  ok('反例·w36 写回「头部入盆」应判红', auditFacts(g).length > 0);
 })();
 
 fs.rmSync(TMP, { recursive: true, force: true });
