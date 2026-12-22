@@ -33,6 +33,9 @@ function getSchedule() {
 // ⚠️ 不能用 new Date().toISOString().split('T')[0] —— 那是 UTC，东八区 00:00~08:00 会差一天，
 // 会导致「前端按本地算的完成日期」与「后端记录里的完成日期」对不上。
 
+// P3-75（2026-12-22）：本文件所有 catch / 写失败分支错误口径统一 —— 只 logger.error 留痕，
+//   响应 message 回固定中文文案，不再拼 error.message / updateErr.message / insertErr.message 原文
+//   （SQLite 原文是英文且可能带内部细节）；PUT /:item_id/complete 另补「孕期档案不存在」预检（同 P3-73）。
 router.get('/checkup-schedule/completed-weeks', async (req, res) => {
   try {
     const { pregnancy_id } = req.query;
@@ -53,7 +56,7 @@ router.get('/checkup-schedule/completed-weeks', async (req, res) => {
     });
   } catch (error) {
     logger.error('checkup-schedule', 'GET /completed-weeks error', error);
-    res.json({ code: 1001, data: null, message: error.message });
+    res.json({ code: 1001, data: null, message: '获取已完成孕周失败，请稍后重试' });
   }
 });
 
@@ -107,7 +110,7 @@ router.get('/checkup-schedule', async (req, res) => {
     res.json({ code: 0, data: itemsWithStatus, message: 'success' });
   } catch (error) {
     logger.error('checkup-schedule', 'GET /checkup-schedule error', error);
-    res.json({ code: 1001, data: null, message: error.message });
+    res.json({ code: 1001, data: null, message: '获取产检时间表失败，请稍后重试' });
   }
 });
 
@@ -120,6 +123,15 @@ router.put('/checkup-schedule/:item_id/complete', (req, res) => serialize(async 
     if (!pregnancy_id) {
       logger.warn('checkup-schedule', 'PUT /:item_id/complete - missing pregnancy_id');
       return res.json({ code: 1001, data: null, message: '缺少pregnancy_id参数' });
+    }
+
+    // P3-75（2026-12-22）：pregnancy_id 只判空、不验存在 —— 真 server 实测传不存在的档案时，
+    //   INSERT 撞外键，回 HTTP 500 + SQLite 原文「插入失败: FOREIGN KEY constraint failed」。
+    //   与 POST /schedule-date（P3-73）同口径：先在 pregnancy 表里确认档案存在再往下走。
+    const pregRow = await db.queryOne('SELECT id FROM pregnancy WHERE id = ?', [pregnancy_id]);
+    if (!pregRow) {
+      logger.warn('checkup-schedule', `PUT /:item_id/complete - pregnancy not found: ${pregnancy_id}`);
+      return res.json({ code: 1001, data: null, message: '孕期档案不存在' });
     }
 
     // 先定位条目（后面的「陈旧标记」校验要用它当基准）
@@ -182,7 +194,7 @@ router.put('/checkup-schedule/:item_id/complete', (req, res) => serialize(async 
         logger.info('checkup-schedule', `PUT /:item_id/complete - updated existing record (id=${checkupId})`);
       } catch (updateErr) {
         logger.error('checkup-schedule', 'PUT /:item_id/complete update error', updateErr);
-        return res.status(500).json({ code: 1001, data: null, message: '更新失败: ' + updateErr.message });
+        return res.status(500).json({ code: 1001, data: null, message: '更新完成状态失败，请稍后重试' });
       }
     } else {
       // 新建记录 - 使用JS计算的日期避免sql.js兼容问题
@@ -203,7 +215,7 @@ router.put('/checkup-schedule/:item_id/complete', (req, res) => serialize(async 
         logger.info('checkup-schedule', `PUT /:item_id/complete - inserted new record (id=${checkupId})`);
       } catch (insertErr) {
         logger.error('checkup-schedule', 'PUT /:item_id/complete insert error', insertErr);
-        return res.status(500).json({ code: 1001, data: null, message: '插入失败: ' + insertErr.message });
+        return res.status(500).json({ code: 1001, data: null, message: '标记完成失败，请稍后重试' });
       }
     }
 
@@ -215,7 +227,7 @@ router.put('/checkup-schedule/:item_id/complete', (req, res) => serialize(async 
     });
   } catch (error) {
     logger.error('checkup-schedule', 'PUT /:item_id/complete unexpected error', error);
-    res.status(500).json({ code: 1001, data: null, message: error.message || '服务器内部错误' });
+    res.status(500).json({ code: 1001, data: null, message: '服务器内部错误，请稍后重试' });
   }
 }));
 
@@ -352,7 +364,7 @@ router.delete('/checkup-schedule/:item_id/complete', (req, res) => serialize(asy
     });
   } catch (error) {
     logger.error('checkup-schedule', 'DELETE /:item_id/complete unexpected error', error);
-    res.status(500).json({ code: 1001, data: null, message: error.message || '服务器内部错误' });
+    res.status(500).json({ code: 1001, data: null, message: '服务器内部错误，请稍后重试' });
   }
 }));
 
@@ -447,7 +459,7 @@ router.get('/checkup-schedule/dates', async (req, res) => {
     res.json({ code: 0, data: dates });
   } catch (error) {
     logger.error('checkup-schedule', 'GET /dates error', error);
-    res.json({ code: 1002, data: null, message: error.message });
+    res.json({ code: 1002, data: null, message: '获取产检日期失败，请稍后重试' });
   }
 });
 

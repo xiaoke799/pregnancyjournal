@@ -505,6 +505,38 @@ const RETIRED_CS005_GBS = 'GBS(B族链球菌)筛查(新指南推荐提前至24-2
     && dvF.cs_012 === '2026-08-01' && dvF.cs_013 === '2026-09-01',
     JSON.stringify(dvF).slice(0, 200));
 
+// ---------- T11 其余入口错误口径（P3-75） ----------
+  // 修前实测（真 server）：PUT /checkup-schedule/cs_004/complete?pregnancy_id=<不存在> →
+  //   HTTP 500、message="插入失败: FOREIGN KEY constraint failed"（SQLite 原文直接回给前端）；
+  //   同文件 5 处 catch / 写失败分支仍是 message: error.message / '更新失败: ' + updateErr.message /
+  //   '插入失败: ' + insertErr.message / '服务器内部错误' 兜底。
+  const noPregPut = await req('PUT', '/api/v1/checkup-schedule/cs_013/complete?pregnancy_id=no-such-pregnancy-p3-75');
+  const noPregMsg = String((noPregPut.json && noPregPut.json.message) || '');
+  check('T11a PUT complete 的 pregnancy_id 不存在 → code:1001「孕期档案不存在」，不再回 HTTP 500 + SQLite 原文 FOREIGN KEY constraint failed',
+    !!noPregPut.json && noPregPut.json.code === 1001 && noPregMsg === '孕期档案不存在'
+    && !/FOREIGN KEY|constraint failed/i.test(noPregMsg),
+    `HTTP ${noPregPut.status} code=${noPregPut.json && noPregPut.json.code} message=${noPregMsg}`);
+
+  // T11b 回归：合法 pregnancy_id + 合法条目仍能标记完成并撤销（cs_014，用后即撤，不影响 T10 的 dates 断言）
+  const put14 = await req('PUT', '/api/v1/checkup-schedule/cs_014/complete?pregnancy_id=' + encodeURIComponent(pid));
+  const del14 = await req('DELETE', '/api/v1/checkup-schedule/cs_014/complete?pregnancy_id=' + encodeURIComponent(pid));
+  check('T11b 回归：合法 PUT complete → code:0 且回 checkup_id，随后 DELETE 撤销 → code:0',
+    !!put14.json && put14.json.code === 0 && !!(put14.json.data && put14.json.data.checkup_id)
+    && !!del14.json && del14.json.code === 0,
+    `PUT code=${put14.json && put14.json.code} id=${put14.json && put14.json.data && put14.json.data.checkup_id} / DELETE code=${del14.json && del14.json.code}`);
+
+  // T11c 源码静态：本文件所有响应的 message 都不再拼 error.message / *Err.message 原文
+  const checkupRouteSrc = fs.readFileSync(path.join(NODE_DIR, 'routes/checkup-schedule.js'), 'utf8');
+  const rawMsgHits = checkupRouteSrc.split('\n')
+    .filter((l) => /message\s*:/.test(l) && !/logger\./.test(l) && /\.message\b/.test(l));
+  check('T11c 源码静态：checkup-schedule.js 响应 message 不再拼 error.message / updateErr.message / insertErr.message 原文',
+    rawMsgHits.length === 0,
+    rawMsgHits.slice(0, 3).map((l) => l.trim().slice(0, 90)).join(' | ') || '0 处');
+  const logErrCount = (checkupRouteSrc.match(/logger\.error\(/g) || []).length;
+  check('T11d 源码静态：写失败 / catch 仍 logger.error 留痕（不是靠吞异常换来的干净文案）',
+    logErrCount >= 6,
+    `logger.error 出现 ${logErrCount} 次`);
+
   // ---------- 收尾 ----------
   const pass = results.filter(r => r.pass).length;
   const fail = results.length - pass;
