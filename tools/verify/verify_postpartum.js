@@ -387,6 +387,35 @@ function localDate(offsetDays = 0) {
   }
 
   // ========================================================================
+  console.log('\n########## J2. 月子文案医学口径（P3-94：分周提示 + 4 条提醒，改文案先对依据）##########');
+  // ========================================================================
+  {
+    const FE = path.join(NODE_DIR, '../../../frontend/src');
+    const tipsSrc = fs.readFileSync(path.join(FE, 'data/postpartum-tips.ts'), 'utf-8');
+    const pageSrc = fs.readFileSync(path.join(FE, 'views/PostpartumView.vue'), 'utf-8');
+    // 第 1 周：血性恶露 3~4 天 → 4~6 周干净；就医阈值「1 小时湿透一片产褥垫」
+    check('分周提示第 1 周含血性恶露时间线「最初 3~4 天」', /最初 3~4 天恶露鲜红/.test(tipsSrc));
+    check('分周提示第 1 周含恶露总时长「约 4~6 周干净」', /约 4~6 周干净/.test(tipsSrc));
+    check('分周提示第 1 周含就医阈值「1 小时湿透一片产褥垫」', /1 小时湿透一片产褥垫/.test(tipsSrc));
+    check('分周提示第 2 周写明浆液性恶露约 10 天', /浆液性恶露，约持续 10 天/.test(tipsSrc));
+    check('分周提示第 3–4 周写明白色恶露 + 剖宫产术后 3~4 周出血警示', /剖宫产妈妈若突然大量鲜红出血/.test(tipsSrc));
+    check('分周提示第 5–6 周 42 天复查含血压体重 / 盆底 / 宝宝全面体格检查',
+      /妈妈测血压体重/.test(tipsSrc) && /盆底功能/.test(tipsSrc) && /全面体格检查/.test(tipsSrc));
+    check('[反例] 不再出现旧简写「宝宝测体重身长」', !/宝宝测体重身长/.test(tipsSrc));
+
+    check('提醒标题改为「月子里要留意的信号」', /<h4>月子里要留意的信号<\/h4>/.test(pageSrc));
+    check('[反例] 不再写「月子里的三个提醒」', !/月子里的三个提醒/.test(pageSrc));
+    check('提醒含产后访视（出院后 1 周内社区医生上门）', /出院后 1 周内社区医生通常会上门做产后访视/.test(pageSrc));
+    check('提醒含产后血栓信号（单侧腿肿痛 / 胸痛呼吸困难 → 急诊）',
+      /一侧小腿或大腿肿胀/.test(pageSrc) && /突发胸痛、胸闷、呼吸困难/.test(pageSrc) && /立即去急诊/.test(pageSrc));
+    check('提醒含体温 ≥ 38℃ 与恶露阈值', /体温 ≥ 38℃/.test(pageSrc) && /1 小时湿透一片产褥垫/.test(pageSrc));
+    check('提醒含情绪低落超过两周 + 伤害自己念头', /情绪持续低落超过两周/.test(pageSrc) && /伤害自己的念头/.test(pageSrc));
+    check('分娩日期输入框 max 用后端 today（缺省才退回浏览器日期）',
+      /:max="summary\?\.today \|\| today"/.test(pageSrc));
+    check('[反例] 分娩日期输入框不再裸用浏览器 today', !/:max="today"/.test(pageSrc));
+  }
+
+  // ========================================================================
   console.log('\n########## K. 断言器自检：它真的会红 ##########');
   // ========================================================================
   {
