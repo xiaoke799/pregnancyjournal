@@ -44,6 +44,10 @@ let _app = null;
 // 正在 bind 的 Promise（startListener 返回的那个）：同一时刻连点两次「开启」时第二次等同一个结果，
 // 不能因为 _srv 已建就回 already:true —— 那会在第一次其实 EADDRINUSE 时也报成功（P3-44）。
 let _starting = null;
+// 取消当前在途的 startListener（P3-65）：开启请求还在等 listen / UDP 发现 bind 时用户点了关闭，
+// stopListener() 必须把 await 它的请求原地收尾成 { ok:false, reason:'stopped' }，并把 _starting 清掉；
+// 否则 listen 回调永远不来（close 先于 listening），_starting 卡死 ⇒ 之后每次「开启」都挂死。
+let _startCancel = null;
 const _state = { lastError: null, blocked: 0, lastBlockedIp: '', lastBlockedAt: null };
 
 // ============ 来源判定 ============
@@ -240,10 +244,11 @@ function startListener() {
   const finish = (r) => {
     if (settled) return;
     settled = true;
-    if (_starting === p) _starting = null;
+    if (_starting === p) { _starting = null; _startCancel = null; }
     resolveFn(r);
   };
   _starting = p;
+  _startCancel = () => finish({ ok: false, reason: 'stopped' });
   let srv = null;
   try {
     const http = require('http');
@@ -251,6 +256,9 @@ function startListener() {
     _srv = srv;
     // 上传/导出这类长请求不被默认 2 分钟超时切断
     srv.setTimeout(120000);
+    // 启动途中被 stopListener() 关掉（bind 尚未完成 / 发现还在起）：等这次 start 的请求必须收到
+    // 「已取消」，不能因为 listening 事件不再到来而永远挂着（P3-65）
+    srv.on('close', () => finish({ ok: false, reason: 'stopped' }));
     srv.on('error', (e) => {
       // 端口被占时**不能拖垮主服务**：网关那条照常可用，只是 App 连不上。
       _state.lastError = e.message;
@@ -259,6 +267,8 @@ function startListener() {
       finish({ ok: false, reason: 'listen-failed' });
     });
     srv.listen(port, '0.0.0.0', () => {
+      // 期间已被 stopListener() 关掉：不要再报「已开启」，也不要去拉发现（P3-65）
+      if (_srv !== srv) return finish({ ok: false, reason: 'stopped' });
       _state.lastError = null;
       const st = readSetting();
       log.startup('手机客户端通道已开启', { port, allow_public: st.allow_public });
@@ -270,7 +280,11 @@ function startListener() {
       try { dp = lanDiscovery.start(); } catch (e) { dp = Promise.resolve({ ok: false, reason: 'exception' }); }
       Promise.resolve(dp)
         .catch(() => ({ ok: false, reason: 'exception' }))
-        .then(() => finish({ ok: true, port }));
+        .then(() => {
+          // 等发现 bind 的这段时间里通道被关了：如实回「已取消」，不能回 ok:true（P3-65）
+          if (_srv !== srv) return finish({ ok: false, reason: 'stopped' });
+          finish({ ok: true, port });
+        });
     });
   } catch (e) {
     _state.lastError = e.message;
@@ -284,9 +298,13 @@ function startListener() {
 function stopListener() {
   // 发现先关：端口关了还回包，客户端会拿到一个连不上的地址
   lanDiscovery.stop();
+  // 开启请求还在等 listen / 发现 bind：先把在途的那次 start 以「已取消」收尾并清掉 _starting（P3-65）
+  if (_startCancel) _startCancel();
   if (!_srv) return;
   try {
-    _srv.close(() => log.startup('手机客户端通道已关闭'));
+    // 只在这期间没有新监听接手时才记「已关闭」：否则迟到的 close 回调会把日志写成
+    // 「已开启」之后又冒一行「已关闭」（P3-65 复测里真实出现过）
+    _srv.close(() => { if (!_srv) log.startup('手机客户端通道已关闭'); });
   } catch (e) {
     log.warn('设备通道', `关闭失败: ${e.message}`);
   }

@@ -450,6 +450,61 @@ async function waitUp(base) {
     ok('空闲端口：stop() 后 listening 回 false', !!b.parsed && b.parsed.s2 && b.parsed.s2.listening === false, b.parsed && b.parsed.s2);
   }
 
+  // ---------- 通道开关：开启还在途时点关闭，不卡死 _starting / 不谎报已开启（P3-65） ----------
+  // 复现（2026-12-22）：enable() 刚调用 srv.listen()（异步 bind）、用户立刻点关闭 ⇒ stopListener()
+  // 在 listening 事件回来之前 close() 掉：listen 回调永远不来、'close' 也没有接收者 ⇒ 等 startListener
+  // 的 Promise 永远挂着；_starting 卡在已 resolve 不了的那一个 ⇒ 之后每次「开启」都挂死直到重启。
+  // 子进程 + 独立 STORAGE_DIR：不在本进程 require db/config，不碰仓库 data 目录。
+  {
+    const dcPath = path.join(SERVER_DIR, 'services', 'device-channel.js');
+    const dbPath = path.join(SERVER_DIR, 'db.js');
+    const dcTcp = await freePort();
+    const dcUdp = freeUdpPortNear(dcTcp);
+    const dcData = path.join(os.tmpdir(), `pj-dc-race-${process.pid}-${dcTcp}`);
+    const stub = [
+      `const db = require(${JSON.stringify(dbPath)});`,
+      `const dc = require(${JSON.stringify(dcPath)});`,
+      "(async () => {",
+      "  await db.initDb();",
+      "  dc.attach((req, res) => { res.end('ok'); });",
+      "  const pick = () => { const s = dc.status(); return { enabled: s.enabled, listening: s.listening, discover: { listening: s.discover.listening, last_error: s.discover.last_error }, last_error: s.last_error }; };",
+      "  const race = (p) => Promise.race([p, new Promise((r) => setTimeout(() => r({ ok: false, reason: 'timeout' }), 1500))]);",
+      "  const p = dc.enable({ by: 'probe', consent: true });",
+      "  dc.disable({ by: 'probe' });",
+      "  const first = await race(p);",
+      "  const s1 = pick();",
+      "  const second = await race(dc.enable({ by: 'probe2', consent: true }));",
+      "  const s2 = pick();",
+      "  dc.disable({ by: 'probe2' });",
+      "  const s3 = pick();",
+      "  console.log(JSON.stringify({ first, s1, second, s2, s3 }));",
+      "  process.exit(0);",
+      "})().catch((e) => { console.error(e && e.stack || e); process.exit(2); });",
+    ].join('\n');
+    const rr = spawnSync(process.execPath, ['-e', stub], {
+      env: Object.assign({}, process.env, {
+        STORAGE_DIR: dcData, PJ_DEVICE_PORT: String(dcTcp), PJ_DISCOVER_PORT: String(dcUdp),
+      }),
+      encoding: 'utf8', timeout: 20000,
+    });
+    try { fs.rmSync(dcData, { recursive: true, force: true }); } catch (e) { /* ignore */ }
+    let dcr = null;
+    try { dcr = JSON.parse(String(rr.stdout || '').trim().split('\n').filter((l) => l.startsWith('{')).pop()); } catch (e) { /* 断言里报 */ }
+    ok('通道竞态子进程跑通', rr.status === 0 && !!dcr,
+      { status: rr.status, out: String(rr.stdout || '').slice(-300), err: String(rr.stderr || '').slice(-300) });
+    ok('开启还在 bind 时立刻关闭：enable() 不再挂死，resolve 为 ok:false + reason=stopped',
+      !!dcr && dcr.first && dcr.first.ok === false && dcr.first.reason === 'stopped', dcr && dcr.first);
+    ok('被取消后状态如实：enabled=false、端口未监听、UDP 发现未监听',
+      !!dcr && dcr.s1 && dcr.s1.enabled === false && dcr.s1.listening === false
+        && dcr.s1.discover && dcr.s1.discover.listening === false, dcr && dcr.s1);
+    ok('取消后再次「开启」能正常成功（_starting 没卡死），端口与发现都真在听',
+      !!dcr && dcr.second && dcr.second.ok === true && dcr.s2 && dcr.s2.enabled === true
+        && dcr.s2.listening === true && dcr.s2.discover && dcr.s2.discover.listening === true,
+      dcr && { second: dcr.second, s2: dcr.s2 });
+    ok('收尾关闭后状态回到 enabled=false / listening=false',
+      !!dcr && dcr.s3 && dcr.s3.enabled === false && dcr.s3.listening === false, dcr && dcr.s3);
+  }
+
   // ---------- 分块上传清理：按「最后活动」算 TTL + 每小时定时清（P3-21） ----------
   // 2026-12-21：prune() 原来只看会话目录 mtime（= 建会话 / 写 meta 的时刻）：传了 23 小时、
   // 刚续上一块也会被当成过期删掉；而且 server.js 只在启动时调一次 prune()，NAS 长跑几个月

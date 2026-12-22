@@ -291,7 +291,9 @@ router.post('/devices/channel', requireBrowserUser, guardSameSite, async (req, r
           ? '未配置端口，无法开启'
           : r.reason === 'listen-failed'
             ? '开启失败：端口可能已被占用，请查看应用日志'
-            : '开启失败：请查看应用日志';
+            : r.reason === 'stopped'
+              ? '开启已取消：通道已关闭，需要时请重新开启'
+              : '开启失败：请查看应用日志';
         return res.json({ code: 1004, data: r.status || null, message: failMsg });
       }
       try { require('../services/device-audit').record('channel_on', { by, allow_public: body.allow_public === true, ip: req.ip }); } catch (e) { /* ignore */ }
