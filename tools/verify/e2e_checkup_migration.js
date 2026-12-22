@@ -420,6 +420,91 @@ const RETIRED_CS005_GBS = 'GBS(B族链球菌)筛查(新指南推荐提前至24-2
   check('T9j 复用路径下 cs_002 显示完成，日期用记录自己的日期', !!s9e && s9e.is_completed === true && s9e.completed_at === '2026-07-20',
     s9e ? `completed_at=${s9e.completed_at}` : 'N/A');
 
+// ---------- T10 schedule-date 入参校验（P3-73） ----------
+  // 修前实测（真 server）：date 传 '2026-02-30'（不存在的日历日）/ 'abc' / '2026-8-1' / 数字 / 布尔 /
+  // 数组 全回 code:0 并原样落库（数组被 sql.js 绑成 {"0":234,"1":8,"2":1} 对象）；传对象回 code:1002
+  // 且响应里没有 message 字段；schedule_id 传不存在的 'no_such_item' / 5000 字符照写（孤儿行）；
+  // pregnancy_id 不存在回 SQLite 原文 "FOREIGN KEY constraint failed"。
+  const JH = { 'Content-Type': 'application/json' };
+  const postDate = (body) => req('POST', '/api/v1/checkup-schedule/schedule-date', {
+    headers: JH, body: JSON.stringify(body),
+  });
+  const datesNow = async () => {
+    const r = await req('GET', '/api/v1/checkup-schedule/dates?pregnancy_id=' + encodeURIComponent(pid));
+    return (r.json && r.json.data) || {};
+  };
+
+  // T10a 基准（回归）：合法请求仍成功，读回一致
+  const dOk = await postDate({ pregnancy_id: pid, schedule_id: 'cs_013', date: '2026-09-01' });
+  const dv0 = await datesNow();
+  check('T10a 合法 schedule-date 仍写入成功且读回一致（回归）',
+    !!dOk.json && dOk.json.code === 0 && dv0.cs_013 === '2026-09-01',
+    `code=${dOk.json && dOk.json.code} message=${dOk.json && dOk.json.message} cs_013=${JSON.stringify(dv0.cs_013)}`);
+
+  // T10b 非法日历日 / 非日期 / 非 YYYY-MM-DD → code:1001，不覆盖已有合法日期
+  for (const [label, val] of [
+    ['2026-02-30（不存在的日历日）', '2026-02-30'],
+    ['abc（非日期字符串）', 'abc'],
+    ['2026-8-1（非 YYYY-MM-DD 零填充）', '2026-8-1'],
+  ]) {
+    const r = await postDate({ pregnancy_id: pid, schedule_id: 'cs_013', date: val });
+    const dvm = await datesNow();
+    check(`T10b 非法 date ${label} 被拒 code:1001 且不落库`,
+      !!r.json && r.json.code === 1001 && typeof r.json.message === 'string' && dvm.cs_013 === '2026-09-01',
+      `code=${r.json && r.json.code} message=${r.json && r.json.message} cs_013=${JSON.stringify(dvm.cs_013)}`);
+  }
+
+  // T10c 非字符串 date（对象 / 数组 / 数字 / 布尔）→ 统统 code:1001 + 带中文 message，不落库
+  const nsBad = [];
+  const nsDetail = [];
+  for (const [label, val] of [['对象', { a: 1 }], ['数组', [2026, 9, 1]], ['数字', 20260901], ['布尔', true]]) {
+    const r = await postDate({ pregnancy_id: pid, schedule_id: 'cs_014', date: val });
+    const okOne = !!r.json && r.json.code === 1001 && typeof r.json.message === 'string' && r.json.message.length > 0;
+    if (!okOne) nsBad.push(label);
+    nsDetail.push(`${label}:code=${r.json && r.json.code},hasMsg=${!!(r.json && typeof r.json.message === 'string')}`);
+  }
+  const dv1 = await datesNow();
+  check('T10c 非字符串 date（对象 / 数组 / 数字 / 布尔）统统 code:1001 + 带中文 message，不落库',
+    nsBad.length === 0 && dv1.cs_014 === undefined,
+    nsDetail.join(' | ') + ` cs_014=${JSON.stringify(dv1.cs_014)}`);
+
+  // T10d schedule_id 不在当前排期表 → code:1001「产检项目不存在」，不写孤儿行
+  const badSid = await postDate({ pregnancy_id: pid, schedule_id: 'no_such_item', date: '2026-09-02' });
+  const dv2 = await datesNow();
+  check('T10d schedule_id 不在当前排期表 → code:1001 产检项目不存在（不写孤儿行）',
+    !!badSid.json && badSid.json.code === 1001
+    && /产检项目不存在/.test(String(badSid.json.message || '')) && dv2.no_such_item === undefined,
+    `code=${badSid.json && badSid.json.code} message=${String(badSid.json && badSid.json.message).slice(0, 60)} 孤儿行=${JSON.stringify(dv2.no_such_item)}`);
+
+  // T10e schedule_id 5000 字符 → code:1001，报错不把 5000 字符回显
+  const longSidKey = 'x'.repeat(5000);
+  const longSid = await postDate({ pregnancy_id: pid, schedule_id: longSidKey, date: '2026-09-03' });
+  const dv3 = await datesNow();
+  check('T10e schedule_id 传 5000 字符 → code:1001，且 message 不回显 5000 字符、不落库',
+    !!longSid.json && longSid.json.code === 1001
+    && String(longSid.json.message || '').length <= 80 && dv3[longSidKey] === undefined,
+    `code=${longSid.json && longSid.json.code} message.length=${String(longSid.json && longSid.json.message || '').length} 落库=${dv3[longSidKey] !== undefined}`);
+
+  // T10f pregnancy_id 不存在 → code:1001「孕期档案不存在」，不透出 SQLite 原文
+  const ghost = await postDate({ pregnancy_id: 'no-such-pregnancy-p3-73', schedule_id: 'cs_013', date: '2026-09-04' });
+  check('T10f pregnancy_id 不存在 → code:1001「孕期档案不存在」，不透出 SQLite 原文 FOREIGN KEY constraint failed',
+    !!ghost.json && ghost.json.code === 1001 && ghost.json.message === '孕期档案不存在',
+    `code=${ghost.json && ghost.json.code} message=${ghost.json && ghost.json.message}`);
+
+  // T10g pregnancy_id 非字符串（数组）→ code:1001，不透出 SQLite 原文
+  const arrPid = await postDate({ pregnancy_id: ['x'], schedule_id: 'cs_013', date: '2026-09-05' });
+  check('T10g pregnancy_id 非字符串（数组）→ code:1001，不透出 SQLite 原文',
+    !!arrPid.json && arrPid.json.code === 1001 && !/FOREIGN KEY|constraint/i.test(String(arrPid.json.message || '')),
+    `code=${arrPid.json && arrPid.json.code} message=${arrPid.json && arrPid.json.message}`);
+
+  // T10h 以上非法尝试一条都没进库：dates 只剩前面合法写入的 cs_012 / cs_013
+  const dvF = await datesNow();
+  const keysF = Object.keys(dvF).sort();
+  check('T10h 非法尝试一条都没进库：dates 只剩合法项 cs_012 / cs_013',
+    JSON.stringify(keysF) === JSON.stringify(['cs_012', 'cs_013'])
+    && dvF.cs_012 === '2026-08-01' && dvF.cs_013 === '2026-09-01',
+    JSON.stringify(dvF).slice(0, 200));
+
   // ---------- 收尾 ----------
   const pass = results.filter(r => r.pass).length;
   const fail = results.length - pass;

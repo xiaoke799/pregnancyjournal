@@ -357,13 +357,42 @@ router.delete('/checkup-schedule/:item_id/complete', (req, res) => serialize(asy
 }));
 
 // 设置产检实际完成日期
+// P3-73（2026-12-22）：入参原先零校验 —— 真 server 实测：`date` 传 '2026-02-30'（不存在的日历日）/
+//   'abc' / '2026-8-1' / 20260901（数字）/ true / [2026,8,1]（数组）都回 code:0 并原样落库
+//   （数组被 sql.js 绑成 {"0":234,"1":8,"2":1} 对象、true 落成 "1"）；传对象时 catch 回 code:1002 且
+//   响应里连 message 字段都没有（sql.js 抛的是字符串，error.message === undefined，JSON.stringify 会丢掉该键）；
+//   `schedule_id` 传不存在的 'no_such_item' 或 5000 字符也照写（孤儿行：产检页不显示，导出/推送仍会扫到）；
+//   `pregnancy_id` 不存在时把 SQLite 原文 "FOREIGN KEY constraint failed" 回给客户端。
+//   现在：三个字段都必须是字符串；date 过 config.isValidDate（与 POST /checkups 同一判据）；
+//   schedule_id 必须在当前排期表里（与 PUT /:item_id/complete「产检项目不存在」同口径）；
+//   pregnancy_id 必须在 pregnancy 表里（与 pregnancy.js / postpartum.js「孕期档案不存在」同口径）；
+//   不合法一律 code:1001 + 中文原因、不落库；catch 只进日志，回固定文案，不再透出 error.message。
 router.post('/checkup-schedule/schedule-date', async (req, res) => {
   try {
-    const { pregnancy_id, schedule_id, date } = req.body;
+    const body = req.body || {};
+    const { pregnancy_id, schedule_id, date } = body;
     logger.info('checkup-schedule', `POST /schedule-date - pregnancy_id=${pregnancy_id}, schedule_id=${schedule_id}, date=${date}`);
     if (!pregnancy_id || !schedule_id || !date) {
       logger.warn('checkup-schedule', 'POST /schedule-date - missing required params');
       return res.json({ code: 1001, data: null, message: '参数缺失' });
+    }
+    if (typeof pregnancy_id !== 'string' || typeof schedule_id !== 'string' || typeof date !== 'string') {
+      logger.warn('checkup-schedule', 'POST /schedule-date - non-string params');
+      return res.json({ code: 1001, data: null, message: '参数格式不正确：pregnancy_id / schedule_id / date 须为字符串' });
+    }
+    if (!config.isValidDate(date)) {
+      logger.warn('checkup-schedule', `POST /schedule-date - invalid date: ${date}`);
+      return res.json({ code: 1001, data: null, message: 'date 不是合法日期（应为 YYYY-MM-DD）' });
+    }
+    const scheduleItem = getSchedule().find(s => s && s.id === schedule_id);
+    if (!scheduleItem) {
+      logger.warn('checkup-schedule', `POST /schedule-date - schedule item not found: ${schedule_id.slice(0, 60)}`);
+      return res.json({ code: 1001, data: null, message: '产检项目不存在: ' + schedule_id.slice(0, 60) });
+    }
+    const preg = await db.queryOne('SELECT id FROM pregnancy WHERE id = ?', [pregnancy_id]);
+    if (!preg) {
+      logger.warn('checkup-schedule', `POST /schedule-date - pregnancy not found: ${pregnancy_id}`);
+      return res.json({ code: 1001, data: null, message: '孕期档案不存在' });
     }
 
     // 确保 schedule_dates 表存在
@@ -390,7 +419,7 @@ router.post('/checkup-schedule/schedule-date', async (req, res) => {
     res.json({ code: 0, data: { schedule_id, date }, message: '设置成功' });
   } catch (error) {
     logger.error('checkup-schedule', 'POST /schedule-date error', error);
-    res.json({ code: 1002, data: null, message: error.message });
+    res.json({ code: 1002, data: null, message: '设置失败，请稍后重试' });
   }
 });
 
