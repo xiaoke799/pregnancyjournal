@@ -44,6 +44,8 @@ const env = {
   LOG_DIR: path.join(T, 'logs'),
   STATIC_DIR: path.join(ROOT, 'app/ui'),
   TRIM_DATA_ACCESSIBLE_PATHS: AUTH_DIR,
+  // /app-config/check-path 读的是 TRIM_DATA_SHARE_PATHS（JSON 数组形态，与 /app-config/paths 同款）
+  TRIM_DATA_SHARE_PATHS: JSON.stringify([{ path: AUTH_DIR, label: '授权目录' }]),
 };
 
 function req(method, urlPath, body = null) {
@@ -310,6 +312,50 @@ function why(r) {
     const rArr = await req('GET', '/api/v1/files/browse?path=' + encodeURIComponent(goodDir) + '&path=/etc');
     check('重复 ?path（数组）不抛 TypeError：按虚拟根返回',
       !!(rArr.json && rArr.json.code === 0 && rArr.json.data && rArr.json.data.path === '/'), why(rArr));
+
+    // —— /app-config/check-path 路径闸门（P3-60）——
+    // 设置向导的「测试目录是否可写」：原来只做 path.resolve 的字符串前缀判断，不看软链 ⇒
+    // ① 授权目录里一条指向目录外的软链（cp-link-out）会被当成「可写」并真往目录外写探针文件；
+    // ② 软链下还不存在的子目录会在目录外 mkdir 出真实目录；
+    // ③ 非字符串 path（数组/数字）把 Node 内部 TypeError 原文（The "paths[0]" argument…）回给前端。
+    console.log('\n########## 2b. /app-config/check-path（设置向导寻址）##########');
+    const cpOk = await req('POST', '/api/v1/app-config/check-path', { path: AUTH_DIR });
+    check('授权目录本身：可寻址且可写（正向对照）',
+      !!(cpOk.json && cpOk.json.code === 0 && cpOk.json.data && cpOk.json.data.exists === true && cpOk.json.data.is_writable === true),
+      why(cpOk));
+    const cpLink = path.join(AUTH_DIR, 'cp-link-out');
+    try { fs.rmSync(cpLink, { recursive: true, force: true }); } catch (e) { /* ignore */ }
+    let cpLinkOk = false;
+    try {
+      fs.symlinkSync(outsideDir, cpLink, process.platform === 'win32' ? 'junction' : 'dir');
+      cpLinkOk = true;
+    } catch (e) { console.log('  [跳过] 建不了软链: ' + e.message); }
+    if (cpLinkOk) {
+      const rCpLink = await req('POST', '/api/v1/app-config/check-path', { path: cpLink });
+      check('拒绝: 授权目录内软链指向目录外（不得跟过去测写权限）',
+        !!(rCpLink.json && rCpLink.json.code === 1001 && rCpLink.json.message === '不允许访问该路径，超出授权范围'),
+        why(rCpLink));
+      const escaped = path.join(outsideDir, 'check-path-escaped');
+      const rCpEsc = await req('POST', '/api/v1/app-config/check-path', { path: path.join(cpLink, 'check-path-escaped') });
+      const escapedMade = fs.existsSync(escaped);
+      const outsideNew = fs.readdirSync(outsideDir).filter((n) => n === 'check-path-escaped' || n.startsWith('.write_test_'));
+      check('拒绝: 软链下的不存在子目录（不得在目录外 mkdir / 写探针文件）',
+        !!(rCpEsc.json && rCpEsc.json.code === 1001) && !escapedMade && outsideNew.length === 0,
+        escapedMade ? '⚠️ 在授权目录外建了目录！' : why(rCpEsc));
+    }
+    const cpNew = path.join(AUTH_DIR, 'check-path-new-sub');
+    fs.rmSync(cpNew, { recursive: true, force: true });
+    const rCpNew = await req('POST', '/api/v1/app-config/check-path', { path: cpNew });
+    check('授权目录内不存在的子目录仍可寻址并创建（正向对照，realpath 复核不误伤）',
+      !!(rCpNew.json && rCpNew.json.code === 0 && rCpNew.json.data
+        && rCpNew.json.data.exists === false && rCpNew.json.data.is_writable === true) && fs.existsSync(cpNew),
+      why(rCpNew));
+    const rCpArr = await req('POST', '/api/v1/app-config/check-path', { path: [AUTH_DIR] });
+    const cpArrMsg = String((rCpArr.json && rCpArr.json.message) || '');
+    check('拒绝: path 非字符串（数组）回中文 1001，不回 Node TypeError 原文',
+      !!(rCpArr.json && rCpArr.json.code === 1001 && rCpArr.json.message === 'path 参数必须是非空字符串')
+        && !/paths\[0\]|must be of type string/.test(cpArrMsg),
+      why(rCpArr));
 
     console.log('\n########## 3. /export/download-dir（导出产物下载）##########');
     for (const d of [outsideDir, '/etc', T]) {

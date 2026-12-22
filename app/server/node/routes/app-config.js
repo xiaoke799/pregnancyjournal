@@ -7,6 +7,7 @@ const fs = require('fs');
 const path = require('path');
 // 🔴 多语句「读-改-写」共用进程内写队列，见 services/write-queue.js / CS-26
 const { serialize } = require('../services/write-queue');
+const logger = require('../logger');
 
 router.get('/app-config/setup_status', async (req, res) => {
   try {
@@ -251,69 +252,112 @@ router.post('/app-config/setup', (req, res) => serialize(async () => {
   }
 }));
 
+// /app-config/check-path 的允许根目录（设置向导「测试目录是否可写」用）。
+// 与其它 NAS 路径接口同一口径：TRIM_DATA_SHARE_PATHS 支持 JSON 数组（[{path,label}]）或
+// path.delimiter 分隔的清单。分隔符必须用 path.delimiter —— 写死 ':' 会把 Windows 盘符
+// C:\... 从冒号处切成两段（P3-54 同款），本机回归里连授权目录自己都过不了闸门。
+function _checkPathRoots() {
+  const roots = [];
+  const raw = process.env.TRIM_DATA_SHARE_PATHS || '';
+  if (raw) {
+    let parsedList = null;
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) parsedList = parsed;
+    } catch (e) { /* 不是 JSON：按分隔符清单解析 */ }
+    if (parsedList) {
+      for (const p of parsedList) roots.push(typeof p === 'string' ? p : (p && p.path) || '');
+    } else {
+      for (const p of raw.split(path.delimiter)) roots.push(p.trim());
+    }
+  }
+  roots.push(path.join(process.cwd(), 'data'));
+  return roots.filter(Boolean).map((p) => path.resolve(p));
+}
+
+// 候选路径的真实形态：存在就 realpath；不存在就沿父目录找到最近一个存在的祖先取 realpath，
+// 再把剩下的段拼回去。只对整条路径做 realpath 不够——「软链/还不存在的子目录」会抛 ENOENT，
+// 退回字面路径判断等于放行（见下面路由的注释）。
+function _realWithAncestor(p) {
+  let cur = path.resolve(p);
+  const tail = [];
+  for (;;) {
+    try {
+      const real = fs.realpathSync(cur);
+      return tail.length ? path.join(real, ...tail.reverse()) : real;
+    } catch (e) {
+      const parent = path.dirname(cur);
+      if (parent === cur) return path.resolve(p);
+      tail.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+// 包含判断：相等也算在内；Windows 折大小写（与 checkup 的 _inRoots/_isNasPathSafe 同口径）
+function _isUnderOrEqual(child, root) {
+  const fold = process.platform === 'win32' ? (s) => s.toLowerCase() : (s) => s;
+  const c = fold(String(child || ''));
+  const r = fold(String(root || ''));
+  if (!r) return false;
+  if (c === r) return true;
+  const base = r.endsWith(path.sep) ? r : r + path.sep;
+  return c.startsWith(base);
+}
+
+function _writeErrText(e) {
+  const code = String((e && e.code) || '');
+  if (code === 'ENOSPC' || code === 'EDQUOT') return '磁盘空间不足，无法写入';
+  if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') return '没有写入权限（目录只读或无权限）';
+  if (code === 'ENOTDIR') return '路径不是目录';
+  if (code === 'ENOENT') return '目录不存在或父目录不可用';
+  return '目录不可写';
+}
+
+// 设置向导：测试一个目录是否存在、是否可写（会落一个 .write_test_* 探针文件后立即删除）。
+// 🔴 路径闸门必须解析软链（2026-12-22 P3-60）：原来只做 path.resolve 的字符串前缀判断，
+//    授权目录里放一条指向目录外的软链（NAS 上很常见：相册/共享目录挂到别的盘），
+//    `check-path <授权目录>/link-out` 字面合法 ⇒ 实际往目录外写探针文件并回「可写」；
+//    `check-path <授权目录>/link-out/新目录` 更会在目录外 mkdir 建出真实目录。
+//    现在两侧（根目录 + 候选路径）都取真实路径复判，探针只落在授权范围内。
 router.post('/app-config/check-path', (req, res) => {
   try {
-    const { path: checkPath } = req.body;
-    if (!checkPath) {
+    const { path: checkPath } = req.body || {};
+    if (checkPath === undefined || checkPath === null || checkPath === '') {
       return res.json({ code: 1001, data: null, message: '缺少path参数' });
+    }
+    // 非字符串（数组/数字/对象）：path.resolve 会抛 Node 内部 TypeError（带 paths[0] 原文），直接回中文拒绝
+    if (typeof checkPath !== 'string' || !checkPath.trim()) {
+      return res.json({ code: 1001, data: null, message: 'path 参数必须是非空字符串' });
     }
 
     const resolvedPath = path.resolve(checkPath);
-    // 兼容两种 TRIM_DATA_SHARE_PATHS 格式：冒号分隔字符串（fnOS标准）和 JSON 数组
-    const allowedRoots = [];
-    const rawPaths = process.env.TRIM_DATA_SHARE_PATHS || '';
-    if (rawPaths) {
-      // 尝试 JSON 解析（app-config/paths 接口使用此格式）
-      try {
-        const parsed = JSON.parse(rawPaths);
-        if (Array.isArray(parsed)) {
-          for (const p of parsed) {
-            allowedRoots.push(typeof p === 'string' ? p : (p.path || ''));
-          }
-        }
-      } catch {
-        // JSON 解析失败，按冒号分隔处理（export.js 使用此格式）
-        for (const p of rawPaths.split(':')) {
-          if (p.trim()) allowedRoots.push(p.trim());
-        }
-      }
+    const roots = _checkPathRoots();
+    // ① 字面判断：明显越界的不必付 realpath 的代价
+    if (!roots.some((root) => _isUnderOrEqual(resolvedPath, root))) {
+      return res.json({ code: 1001, data: null, message: '不允许访问该路径，超出授权范围' });
     }
-    // 也允许应用数据目录
-    allowedRoots.push(path.join(process.cwd(), 'data'));
-    const isAllowed = allowedRoots.some(root => {
-      if (!root) return false;
-      const resolvedRoot = path.resolve(root);
-      return resolvedPath === resolvedRoot || resolvedPath.startsWith(resolvedRoot + path.sep);
-    });
-    if (!isAllowed) {
+    // ② 软链复判：真实路径必须仍落在某个根的真实路径内（根自身可能是软链，两侧都解析）
+    const realPath = _realWithAncestor(resolvedPath);
+    if (!roots.some((root) => _isUnderOrEqual(realPath, _realWithAncestor(root)))) {
       return res.json({ code: 1001, data: null, message: '不允许访问该路径，超出授权范围' });
     }
 
-    const exists = fs.existsSync(checkPath);
+    const exists = fs.existsSync(resolvedPath);
     let isWritable = false;
     let errorMsg = null;
 
-    if (exists) {
-      try {
-        const testFile = path.join(checkPath, '.write_test_' + Date.now());
-        fs.writeFileSync(testFile, 'test');
-        fs.unlinkSync(testFile);
-        isWritable = true;
-      } catch (e) {
-        isWritable = false;
-        errorMsg = e.message;
-      }
-    } else {
-      try {
-        fs.mkdirSync(checkPath, { recursive: true });
-        const testFile = path.join(checkPath, '.write_test_' + Date.now());
-        fs.writeFileSync(testFile, 'test');
-        fs.unlinkSync(testFile);
-        isWritable = true;
-      } catch (e) {
-        isWritable = false;
-        errorMsg = e.message;
-      }
+    try {
+      if (!exists) fs.mkdirSync(resolvedPath, { recursive: true });
+      const testFile = path.join(resolvedPath, '.write_test_' + Date.now());
+      fs.writeFileSync(testFile, 'test');
+      fs.unlinkSync(testFile);
+      isWritable = true;
+    } catch (e) {
+      // 原始 errno 文案带服务端绝对路径，只进日志，不回给前端
+      isWritable = false;
+      errorMsg = _writeErrText(e);
+      logger.warn('配置', `check-path 写入测试失败: ${e.message}`);
     }
 
     res.json({
