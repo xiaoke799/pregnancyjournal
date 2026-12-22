@@ -1105,6 +1105,14 @@ async function reloadFromFile() {
   } finally {
     unlockDb();
   }
+  // 换库成功 ≠ 新库可用：若恢复的是一个结构版本高于当前应用的库（降级安装后恢复新版本备份）、
+  // 或新库上的 Schema / 迁移失败，applySchemaAndMigrate 已把 _dbHealth.ok 标成 false。
+  // 这时必须抛错让调用方回滚（/export/restore-db 的 catch 会拷回 pre_restore 并重载）——
+  // 不抛的话恢复接口会回报「恢复成功，已立即生效」，而实际内存库处于「未就绪、请勿继续录入」。
+  if (!_dbHealth.ok) {
+    log.error('数据库', `重新载入的数据库未就绪：${_dbHealth.reason}`);
+    throw new Error(`数据库未就绪：${_dbHealth.reason}`);
+  }
   log.db('已从文件重新载入数据库（内存与磁盘一致）');
   return true;
 }

@@ -123,6 +123,34 @@ const fkOf = (db) => { const r = db.getDb().exec('PRAGMA foreign_keys'); return 
   ok('恢复后 preserved_path 仍保留（原损坏文件可回查）', !!h4.preserved_path && h4.preserved_path === health.preserved_path && fs.existsSync(h4.preserved_path), String(h4.preserved_path));
   ok('恢复后备份里的记录可读（内存已切到恢复后的库）', !!d2.queryOne("SELECT id FROM pregnancy WHERE id = 'restored-good'"));
 
+  // ================= 场景 4c：恢复到「当前应用读不懂」的新版本库 ⇒ reloadFromFile 必须抛错（P3-69） =================
+  console.log('\n=== 场景4c：结构版本高于当前应用的库，reloadFromFile 必须抛错让调用方回滚 ===');
+  {
+    // 造一个完好的库，只是 PRAGMA user_version = 999（降级安装后恢复新版本备份的真实形态）
+    const initSqlJs = require(path.join(SERVER_DIR, 'node_modules', 'sql.js'));
+    const SQL = await initSqlJs();
+    const g = new SQL.Database();
+    g.run('CREATE TABLE pregnancy (id TEXT PRIMARY KEY, due_date TEXT)');
+    g.run("INSERT INTO pregnancy VALUES ('from-future','2027-01-01')");
+    g.run('PRAGMA user_version = 999');
+    fs.writeFileSync(path.join(dirB, 'future.db'), Buffer.from(g.export()));
+  }
+  const futureProbe = d2.probeDbFile(fs.readFileSync(path.join(dirB, 'future.db')));
+  ok('新版本库能通过 probeDbFile 预检（完好但版本更高，预检不拦，靠 reloadFromFile 兜）', futureProbe === null, String(futureProbe));
+  fs.copyFileSync(path.join(dirB, 'future.db'), path.join(dirB, 'pj.db'));
+  let reloadErr = null;
+  try { await d2.reloadFromFile(); } catch (e) { reloadErr = e.message; }
+  ok('恢复到新版本库时 reloadFromFile 抛错（接口不再回报恢复成功）', reloadErr !== null && /未就绪/.test(reloadErr), String(reloadErr));
+  const h4c = d2.getDbHealth();
+  ok('抛错后 health.ok = false 且 reason 指明结构版本过高', h4c.ok === false && /结构版本/.test(String(h4c.reason)), JSON.stringify(h4c));
+  // 模拟恢复路由的回滚分支：把恢复前的正常库拷回 → 再次 reloadFromFile 应成功并复位健康
+  fs.copyFileSync(goodSrc, path.join(dirB, 'pj.db'));
+  let rollbackErr = null;
+  try { await d2.reloadFromFile(); } catch (e) { rollbackErr = e.message; }
+  const h4cBack = d2.getDbHealth();
+  ok('回滚重载正常库成功，health 复位为健康', rollbackErr === null && h4cBack.ok === true && h4cBack.reason === null, rollbackErr + ' / ' + JSON.stringify(h4cBack));
+  ok('回滚后恢复前的记录可读', !!d2.queryOne("SELECT id FROM pregnancy WHERE id = 'restored-good'"));
+
   // ================= 场景 5：损坏库 + 有备份 ⇒ 自动回退 =================
   console.log('\n=== 场景5：损坏库但有整库备份（#2 自动回退）===');
   const dirC = path.join(ROOT, 'c');
