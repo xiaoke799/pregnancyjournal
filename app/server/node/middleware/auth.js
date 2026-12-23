@@ -41,6 +41,22 @@ function extractDeviceToken(req) {
   return typeof t === 'string' ? t.trim() : '';
 }
 
+/**
+ * 设备令牌（手机 App）不开放的网页端管理/导出面（P3-19 决定 B）。
+ *
+ * 手机端日常只做记录同步与上传；整份数据导出、备份下载、目录浏览属于
+ * 网页端能力，不能让一枚设备令牌拿到整份孕期数据打包口子。
+ * 路径匹配不区分大小写、允许尾斜杠，并按前缀边界判断避免误伤同名前缀路由。
+ */
+function isDeviceExportForbidden(reqPath) {
+  let p = String(reqPath || '').split('?')[0].split('#')[0].toLowerCase();
+  p = p.replace(/\/+$/, '');
+  return p === '/api/v1/export' || p.startsWith('/api/v1/export/')
+    || p === '/api/v1/backup' || p.startsWith('/api/v1/backup/')
+    || p === '/api/v1/browse-dir' || p === '/api/v1/trust-dir'
+    || p === '/api/v1/restore/preview';
+}
+
 function authMiddleware(req, res, next) {
   // 网关 Header 可能被重复发送变成数组（Node 对部分头会合并）；直接 .trim() 会 500
   const uid = _cleanHeaderText(_headerString(req, 'x-trim-userid'), 128);
@@ -135,6 +151,13 @@ function authMiddleware(req, res, next) {
     }
     // 认证通了就把这个 IP 的失败计数清零：正常设备偶尔超时一次，不该越攒越多。
     try { require('../services/device-guard').succeed(req.ip); } catch (e) { /* ignore */ }
+    if (isDeviceExportForbidden(req.path)) {
+      return res.status(403).json({
+        code: 403,
+        data: null,
+        message: '该功能仅支持网页端使用：设备令牌不能访问导出、备份或目录浏览接口',
+      });
+    }
     req.state = {
       user_id: `device:${dev.id}`,
       // 固定 false：设备端不参与任何管理员操作，见上面第 3 条
@@ -280,3 +303,4 @@ module.exports = authMiddleware;
 module.exports.requireAdmin = requireAdmin;
 module.exports.requireBrowserUser = requireBrowserUser;
 module.exports.isDirectLocal = isDirectLocal;
+module.exports.isDeviceExportForbidden = isDeviceExportForbidden;
