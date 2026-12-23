@@ -31,6 +31,23 @@ const lanInfo = require('./lan-info');
 
 const PER_IP_MS = 1000;
 const GLOBAL_PER_SEC = 20;
+const MAX_TRACKED_IPS = 256;
+const MAX_ERR_CHARS = 300;
+const BAD_TEXT = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/;
+const BAD_TEXT_G = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g;
+
+function _safeErr(e) {
+  const s = e && typeof e.message === 'string' ? e.message : String(e || '未知错误');
+  return Array.from(s.replace(BAD_TEXT_G, ' ').trim()).slice(0, MAX_ERR_CHARS).join('').trim() || '未知错误';
+}
+
+function _validPort(p) {
+  return typeof p === 'number' && Number.isSafeInteger(p) && p >= 1 && p <= 65535;
+}
+
+function _validSourceIp(ip) {
+  return typeof ip === 'string' && ip.length > 0 && ip.length <= 64 && !BAD_TEXT.test(ip) && !/\s/.test(ip);
+}
 
 let _sock = null;
 let _bound = false;      // 收到 listening 事件（bind 真成功）才算在听；_sock 非空只代表对象建好了
@@ -53,37 +70,58 @@ function _allowedSource(ip) {
 }
 
 function _rateOk(ip, now) {
+  if (!_validSourceIp(ip)) return false;
+  if (typeof now !== 'number' || !Number.isFinite(now)) return false;
   const last = _lastReplyByIp.get(ip) || 0;
   if (now - last < PER_IP_MS) return false;
   if (now - _globalWindow.at > 1000) _globalWindow = { at: now, count: 0 };
   if (_globalWindow.count >= GLOBAL_PER_SEC) return false;
-  _lastReplyByIp.set(ip, now);
-  _globalWindow.count += 1;
-  // 来源表别无限长（一台机器一个 key，正常只有几个）
-  if (_lastReplyByIp.size > 256) {
+  // 来源表硬上限 256：旧实现只删「超过 60 秒没见」的项，攻击者换着源 IP 打过来时
+  // 表只会一路涨（每项都是一个永不释放的 key）；满员先清过期项，再按插入序淘汰最旧项。
+  if (!_lastReplyByIp.has(ip) && _lastReplyByIp.size >= MAX_TRACKED_IPS) {
     for (const [k, t] of _lastReplyByIp) {
       if (now - t > 60000) _lastReplyByIp.delete(k);
     }
+    while (_lastReplyByIp.size >= MAX_TRACKED_IPS) {
+      const oldest = _lastReplyByIp.keys().next().value;
+      if (oldest === undefined) break;
+      _lastReplyByIp.delete(oldest);
+    }
   }
+  _lastReplyByIp.set(ip, now);
+  _globalWindow.count += 1;
   return true;
+}
+
+function _resetRateState() {
+  _lastReplyByIp.clear();
+  _globalWindow = { at: 0, count: 0 };
 }
 
 function _payload(sourceIp) {
   // 地址按"和提问者同网段优先"排好：手机就在这个 Wi-Fi 里，同 /24 那条一定排第一，
   // 客户端不用挨个试、也不用白等一次超时。
-  const urls = lanInfo.urls(config.DEVICE_PORT, sourceIp);
-  return Buffer.from(JSON.stringify({
-    app: 'pregnancyjournal',
-    v: 1,
-    hostname: lanInfo.snapshot().hostname,
-    device_port: config.DEVICE_PORT,
-    discover_port: config.DISCOVER_PORT,
-    lan: urls.lan,
-    tailnet: urls.tailnet,
-    // 明确告诉客户端"你现在这个位置该走哪条"：同一 Wi-Fi → lan；从组网过来 → tailnet
-    preferred: lanInfo.preferredForSource(sourceIp),
-    pairing_required: true,
-  }), 'utf8');
+  let urls;
+  try { urls = lanInfo.urls(config.DEVICE_PORT, sourceIp); } catch (e) { urls = { lan: [], tailnet: [] }; }
+  const snapshot = (() => { try { return lanInfo.snapshot(); } catch (e) { return { hostname: '' }; } })();
+  const preferred = (() => { try { return lanInfo.preferredForSource(sourceIp); } catch (e) { return null; } })();
+  try {
+    return Buffer.from(JSON.stringify({
+      app: 'pregnancyjournal',
+      v: 1,
+      hostname: typeof snapshot.hostname === 'string' ? snapshot.hostname : '',
+      device_port: _validPort(config.DEVICE_PORT) ? config.DEVICE_PORT : 0,
+      discover_port: _validPort(config.DISCOVER_PORT) ? config.DISCOVER_PORT : 0,
+      lan: Array.isArray(urls.lan) ? urls.lan : [],
+      tailnet: Array.isArray(urls.tailnet) ? urls.tailnet : [],
+      // 明确告诉客户端"你现在这个位置该走哪条"：同一 Wi-Fi → lan；从组网过来 → tailnet
+      preferred: preferred === 'lan' || preferred === 'tailnet' ? preferred : null,
+      pairing_required: true,
+    }), 'utf8');
+  } catch (e) {
+    log.warn('发现', `构造响应失败: ${_safeErr(e)}`);
+    return null;
+  }
 }
 
 /**
@@ -100,14 +138,19 @@ function start() {
   const port = config.DISCOVER_PORT;
   if (_pending) return _pending.promise;
   if (_sock) return Promise.resolve({ ok: true, already: true, port });
-  if (!port) return Promise.resolve({ ok: false, reason: 'disabled' });
-  if (!config.DEVICE_PORT) return Promise.resolve({ ok: false, reason: 'no-device-port' });
+  if (port === 0) return Promise.resolve({ ok: false, reason: 'disabled' });
+  if (!_validPort(port)) {
+    _lastError = '发现端口配置无效（应为 1..65535 的整数）';
+    log.warn('发现', `启动失败: ${_lastError}`);
+    return Promise.resolve({ ok: false, reason: 'bad-port' });
+  }
+  if (!_validPort(config.DEVICE_PORT)) return Promise.resolve({ ok: false, reason: 'no-device-port' });
   let sock = null;
   try {
     sock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
   } catch (e) {
-    _lastError = e.message || String(e);
-    log.warn('发现', `启动失败: ${e.message}`);
+    _lastError = _safeErr(e);
+    log.warn('发现', `启动失败: ${_lastError}`);
     return Promise.resolve({ ok: false, reason: 'exception' });
   }
   let settled = false;
@@ -126,34 +169,40 @@ function start() {
 
   sock.on('message', (msg, rinfo) => {
     try {
-      if (!msg || msg.length > 256) return;              // 只认极短的探询包
+      if (!msg || typeof msg.length !== 'number' || msg.length > 256) return; // 只认极短的探询包
+      if (!rinfo || typeof rinfo !== 'object' || typeof rinfo.address !== 'string') return;
+      if (!Number.isSafeInteger(rinfo.port) || rinfo.port < 1 || rinfo.port > 65535) return;
       if (!/pj/i.test(msg.toString('utf8'))) return;
-      const ip = String((rinfo && rinfo.address) || '').replace(/^::ffff:/, '');
+      const rawAddr = rinfo.address;
+      const ip = rawAddr.replace(/^::ffff:/, '').trim();
+      if (!_validSourceIp(ip)) return;
       if (!_allowedSource(ip)) return;
       const now = Date.now();
       if (!_rateOk(ip, now)) return;
+      const payload = _payload(ip);
+      if (!payload) return;
       // ⚠️ 回调不能省：Node 的 dgram send 在「没给回调」时，同步失败会被 doSend 里
       //    `if (err && callback)` 静默吞掉（也不 emit 'error'）—— 多网卡 / 容器网桥的 NAS 上
       //    对某个来源回包失败（ENETUNREACH 等）时日志里一个字都没有。
       //    给了回调：错误只进这里（限频 WARN），不会变成 socket 'error' 事件把发现监听关掉。
-      sock.send(_payload(ip), rinfo.port, rinfo.address, (err) => {
+      sock.send(payload, rinfo.port, rawAddr, (err) => {
         if (!err) return;
         _sendFail += 1;
         if (_sendFail === 1 || _sendFail % 50 === 0) {
-          log.warn('发现', `回包失败（累计 ${_sendFail} 次）: ${(err && err.message) || err}`);
+          log.warn('发现', `回包失败（累计 ${_sendFail} 次）: ${_safeErr(err)}`);
         }
       });
     } catch (e) {
       // 发现失败绝不能影响主服务：这条通道是"顺手好用"，不是必需品
-      log.warn('发现', `回包失败: ${e.message}`);
+      log.warn('发现', `回包失败: ${_safeErr(e)}`);
     }
   });
   sock.on('error', (e) => {
     // bind 失败（端口被占 / 无权限）或运行期出错：摘掉引用、记下原因，status() 如实反映。
     // 只记「当前这套接字」的错：已被 stop() 摘掉的旧套接字，迟到的 error 不留脏状态。
     const isCurrent = _sock === sock || (_pending && _pending.sock === sock);
-    if (isCurrent) _lastError = e.message || String(e);
-    log.warn('发现', `UDP ${port} 出错（局域网自动发现不可用，手输地址仍可配对）: ${e.message}`);
+    if (isCurrent) _lastError = _safeErr(e);
+    log.warn('发现', `UDP ${port} 出错（局域网自动发现不可用，手输地址仍可配对）: ${_safeErr(e)}`);
     if (_sock === sock) { _sock = null; _bound = false; }
     try { sock.close(); } catch (_) { /* ignore */ }
     finish({ ok: false, reason: 'bind-failed' });
@@ -169,8 +218,8 @@ function start() {
     // 只绑 UDP，不占 TCP 端口；绑定失败不影响设备端口（两者独立）
     sock.bind(port, '0.0.0.0');
   } catch (e) {
-    _lastError = e.message || String(e);
-    log.warn('发现', `启动失败: ${e.message}`);
+    _lastError = _safeErr(e);
+    log.warn('发现', `启动失败: ${_lastError}`);
     try { sock.close(); } catch (_) { /* ignore */ }
     finish({ ok: false, reason: 'exception' });
     return promise;
@@ -197,8 +246,11 @@ function status() {
     // 「在听」= 已 bind 成功（listening 事件回来过），不只是「套接字对象建好了」（P3-52）
     listening: !!_sock && _bound,
     port: config.DISCOVER_PORT,
-    last_error: _lastError || null,
+    last_error: _lastError ? _safeErr(_lastError) : null,
   };
 }
 
-module.exports = { start, stop, status, _payload };
+module.exports = {
+  start, stop, status, _payload,
+  _rateOk, _lastReplyByIp, _resetRateState, _validPort, _safeErr,
+};

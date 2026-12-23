@@ -14,6 +14,9 @@
  *    但**老文件不会被重新写**，所以必须有一次主动迁移。
  *
  * 【口径】目录 0700、普通文件 0600、符号链接一律跳过（链过去的东西不归我们管）。
+ * 根目录本身若是指向别处的软链也跳过（否则会递归 chmod 到别人的目录）；
+ * 根目录是文件系统根 `/` 时拒绝（防参数写错把整盘改成 0700）。
+ * marker 只认普通文件：软链/目录一律不读不写；写 marker 用 O_NOFOLLOW（可用时）。
  * Windows 上 chmod 语义不同（也没有 0700 这一说），直接跳过。
  *
  * 【只跑一次】迁移结论写进 marker 文件（内容是版本号），同版本不重复扫：
@@ -25,23 +28,82 @@ const path = require('path');
 
 const DIR_MODE = 0o700;
 const FILE_MODE = 0o600;
+const MAX_VERSION_CHARS = 64;
+
+const BAD_TEXT = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g;
+
+function _normalizeVersion(v) {
+  if (typeof v !== 'string' && !(typeof v === 'number' && Number.isFinite(v))) return '0';
+  const s = Array.from(String(v).replace(BAD_TEXT, ' ').trim()).slice(0, MAX_VERSION_CHARS).join('').trim();
+  return s || '0';
+}
+
+function _refusedRoot(root) {
+  if (typeof root !== 'string' || !root.trim() || root.indexOf('\0') !== -1) return 'bad-root';
+  let resolved;
+  try { resolved = path.resolve(root.trim()); } catch (e) { return 'bad-root'; }
+  // 文件系统根 / 盘符根：递归 chmod 会波及整盘，必是调用方参数错了
+  if (resolved === path.parse(resolved).root) return 'refuse-root';
+  return null;
+}
+
+function _errText(e) {
+  const s = e && typeof e.message === 'string' ? e.message : String(e || '');
+  return s.replace(BAD_TEXT, ' ').trim().slice(0, 200);
+}
+
+function _markerIsSymlink(markerPath) {
+  try {
+    return fs.lstatSync(markerPath).isSymbolicLink();
+  } catch (e) {
+    return false; // 不存在/读不到 ⇒ 交给后续读取逻辑判断
+  }
+}
 
 function normalizeDataPerms(options = {}) {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    return { skipped: true, reason: 'bad-options' };
+  }
   const root = options.root;
-  const markerPath = options.markerPath || path.join(root || '.', '.perms-normalized');
-  const version = String(options.version || '0');
-  const log = options.log || { info() {}, warn() {} };
-
-  if (!root || process.platform !== 'linux') {
-    return { skipped: true, reason: process.platform !== 'linux' ? 'not-linux' : 'no-root' };
+  const rootBad = _refusedRoot(root);
+  if (typeof root !== 'string' || !root.trim() || root.indexOf('\0') !== -1) {
+    return { skipped: true, reason: 'no-root' };
+  }
+  if (rootBad === 'refuse-root') return { skipped: true, reason: 'refuse-root' };
+  const markerRaw = options.markerPath;
+  if (markerRaw !== undefined && (typeof markerRaw !== 'string' || !markerRaw.trim() || markerRaw.indexOf('\0') !== -1)) {
+    return { skipped: true, reason: 'bad-marker' };
+  }
+  if (process.platform !== 'linux') {
+    return { skipped: true, reason: 'not-linux' };
+  }
+  let rootStat = null;
+  try { rootStat = fs.lstatSync(root); } catch (e) { rootStat = null; }
+  if (rootStat && rootStat.isSymbolicLink()) {
+    return { skipped: true, reason: 'root-symlink' };
   }
   if (!fs.existsSync(root)) return { skipped: true, reason: 'no-dir' };
 
-  try {
-    if (fs.readFileSync(markerPath, 'utf8').trim() === version) {
-      return { skipped: true, reason: 'already-done' };
-    }
-  } catch (e) { /* 没跑过 / 读不到 ⇒ 继续扫 */ }
+  const markerPath = markerRaw ? markerRaw : path.join(root, '.perms-normalized');
+  const version = _normalizeVersion(options.version);
+  const srcLog = (options.log && typeof options.log === 'object') ? options.log : {};
+  const log = {
+    info: typeof srcLog.info === 'function' ? srcLog.info.bind(srcLog) : function () {},
+    warn: typeof srcLog.warn === 'function' ? srcLog.warn.bind(srcLog) : function () {},
+  };
+
+  const markerSymlink = _markerIsSymlink(markerPath);
+  if (!markerSymlink) {
+    try {
+      const total = path.resolve(root);
+      if (path.resolve(markerPath) === total) {
+        return { skipped: true, reason: 'bad-marker' };
+      }
+      if (fs.readFileSync(markerPath, 'utf8').trim() === version) {
+        return { skipped: true, reason: 'already-done' };
+      }
+    } catch (e) { /* 没跑过 / 读不到 ⇒ 继续扫 */ }
+  }
 
   const stat = { dirs: 0, files: 0, changed: 0, failed: 0 };
   // 根目录自己也要归一到 0700：只改「里面」的话，`<TRIM_PKGVAR>/data` 会停在 0775，
@@ -65,13 +127,17 @@ function normalizeDataPerms(options = {}) {
       continue;
     }
     for (const ent of entries) {
+      if (!ent || typeof ent.name !== 'string' || !ent.name) { stat.failed++; continue; }
       const full = path.join(dir, ent.name);
       // 符号链接一律不碰：chmod 会跟到目标上，把别人目录里的东西改掉
       if (ent.isSymbolicLink()) continue;
-      if (ent.isDirectory()) {
+      let lst = null;
+      try { lst = fs.lstatSync(full); } catch (e) { stat.failed++; continue; }
+      if (!lst || lst.isSymbolicLink()) continue;
+      if (lst.isDirectory()) {
         stat.dirs++;
         try {
-          if ((fs.statSync(full).mode & 0o777) !== DIR_MODE) {
+          if ((lst.mode & 0o777) !== DIR_MODE) {
             fs.chmodSync(full, DIR_MODE);
             stat.changed++;
           }
@@ -79,10 +145,10 @@ function normalizeDataPerms(options = {}) {
         stack.push(full);
         continue;
       }
-      if (!ent.isFile()) continue;
+      if (!lst.isFile()) continue;
       stat.files++;
       try {
-        if ((fs.statSync(full).mode & 0o777) !== FILE_MODE) {
+        if ((lst.mode & 0o777) !== FILE_MODE) {
           fs.chmodSync(full, FILE_MODE);
           stat.changed++;
         }
@@ -95,15 +161,28 @@ function normalizeDataPerms(options = {}) {
   //    「永久已完成」，以后每次启动都跳过 —— 而那 3 个文件是什么，谁也没再看见过。
   //    写成 `版本:partial`，下次启动比对不上就会重扫（重扫只是多走一遍目录）。
   const partial = stat.failed > 0;
-  try {
-    fs.writeFileSync(markerPath, (partial ? version + ':partial' : version) + '\n', { mode: FILE_MODE });
-    try { fs.chmodSync(markerPath, FILE_MODE); } catch (e) { /* ignore */ }
-  } catch (e) {
-    log.warn('权限', `权限归一 marker 写入失败（下次启动会再扫一遍）: ${e.message}`);
+  if (!markerSymlink) {
+    const text = (partial ? version + ':partial' : version) + '\n';
+    let fd = null;
+    try {
+      // O_NOFOLLOW：即使 marker 在检查后被换成软链，open 也会失败而不是写穿到目标文件
+      const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC
+        | (fs.constants.O_NOFOLLOW || 0);
+      fd = fs.openSync(markerPath, flags, FILE_MODE);
+      fs.writeFileSync(fd, text);
+      fd = null;
+      try { fs.chmodSync(markerPath, FILE_MODE); } catch (e) { /* ignore */ }
+    } catch (e) {
+      log.warn('权限', `权限归一 marker 写入失败（下次启动会再扫一遍）: ${_errText(e)}`);
+    } finally {
+      if (fd !== null) { try { fs.closeSync(fd); } catch (e) { /* ignore */ } }
+    }
+  } else {
+    log.warn('权限', '权限归一 marker 是符号链接，已跳过读写（下次启动会再扫一遍）');
   }
   if (partial) log.warn('权限', `权限归一部分失败：${stat.failed} 项改不动，下次启动会重试`);
 
   return { skipped: false, ...stat };
 }
 
-module.exports = { normalizeDataPerms };
+module.exports = { normalizeDataPerms, _normalizeVersion, _refusedRoot, _markerIsSymlink };

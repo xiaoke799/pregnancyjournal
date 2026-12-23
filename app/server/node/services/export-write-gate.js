@@ -19,17 +19,22 @@
  * 🔴 降级原则与 /permission-status、probeDiskUsage 一致：
  *    **查不到就放行**，由系统 ACL 兜底；只有明确回「不可写」才拒。
  *    绝不因为「非 fnOS / socket 不通」把正常导出挡死 —— 那是把参考实现当成了硬依赖。
+ *    但「查得到 ALC 行、形状却不对」不放行：`explicit` 只认布尔 true，
+ *    `aclRow` 只认普通对象且 `writable` 必须严格为 true（缺字段/字符串/数组一律拒绝）。
  *
  * @param {{explicit?: boolean, aclRow?: {writable?: boolean}|null}} input
  * @returns {{allow: boolean, reason: 'explicit'|'degraded'|'denied'|'writable'}}
  */
 function decideWriteGate(input) {
-  const { explicit, aclRow } = input || {};
-  if (explicit) return { allow: true, reason: 'explicit' };
-  if (!aclRow) return { allow: true, reason: 'degraded' };
+  const { explicit, aclRow } = (input && typeof input === 'object' && !Array.isArray(input)) ? input : {};
+  if (explicit === true) return { allow: true, reason: 'explicit' };
+  if (aclRow === null || aclRow === undefined) return { allow: true, reason: 'degraded' };
+  if (typeof aclRow !== 'object' || Array.isArray(aclRow)) return { allow: false, reason: 'denied' };
   if (aclRow.writable === true) return { allow: true, reason: 'writable' };
   return { allow: false, reason: 'denied' };
 }
+
+const MAX_WALK_DEPTH = 64;
 
 /**
  * 最近的「已存在」祖先（含自身）。
@@ -39,24 +44,32 @@ function decideWriteGate(input) {
  * 于是「新建一个子目录导出」这种最正常的用法会被自己的闸门挡死。
  * 所以要看的是「父目录我能不能写」。
  *
+ * 非法 target（空串/对象/含 NUL）返回 null，调用方应视为「查不到」走降级；
+ * 向上回溯最多 64 层（旧实现 8 层，深层未建目录会拿原路径去问 ACL 而误拒）。
+ *
  * @param {string} target
  * @param {{existsSync?: Function, dirname?: Function, resolve?: Function}} [deps] 便于测试注入
+ * @returns {string|null}
  */
 function nearestExisting(target, deps) {
+  if (typeof target !== 'string' || !target.trim() || target.indexOf('\0') !== -1) return null;
   const fs = require('fs');
   const p = require('path');
-  const exists = (deps && deps.existsSync) || fs.existsSync;
-  const dirname = (deps && deps.dirname) || p.dirname;
-  const resolve = (deps && deps.resolve) || p.resolve;
+  const d = (deps && typeof deps === 'object') ? deps : {};
+  const exists = typeof d.existsSync === 'function' ? d.existsSync : fs.existsSync;
+  const dirname = typeof d.dirname === 'function' ? d.dirname : p.dirname;
+  const resolve = typeof d.resolve === 'function' ? d.resolve : p.resolve;
 
-  let cur = resolve(target);
-  for (let i = 0; i < 8; i++) {
+  let cur;
+  try { cur = resolve(target.trim()); } catch (e) { return null; }
+  for (let i = 0; i < MAX_WALK_DEPTH; i++) {
     try { if (exists(cur)) return cur; } catch (e) { /* 权限/竞态，继续往上 */ }
-    const up = dirname(cur);
-    if (up === cur) break;
+    let up;
+    try { up = dirname(cur); } catch (e) { return null; }
+    if (typeof up !== 'string' || !up || up === cur) break;
     cur = up;
   }
-  return resolve(target);
+  return cur;
 }
 
-module.exports = { decideWriteGate, nearestExisting };
+module.exports = { decideWriteGate, nearestExisting, MAX_WALK_DEPTH };

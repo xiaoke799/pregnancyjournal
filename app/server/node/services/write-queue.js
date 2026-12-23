@@ -14,7 +14,18 @@
  */
 let _chain = Promise.resolve();
 
+/**
+ * 把一次写任务排到队列尾部。
+ * 非函数直接拒绝而不污染队列：`Promise.then(null)` 会静默沿用上一个任务的结果，
+ * 调用方拿到一个「成功但没执行任何写」的假结果比抛错更难排查。
+ * @template T
+ * @param {() => T | Promise<T>} fn
+ * @returns {Promise<T>}
+ */
 function serialize(fn) {
+  if (typeof fn !== 'function') {
+    return Promise.reject(new TypeError('serialize 需要传入函数'));
+  }
   const p = _chain.then(fn, fn); // 前一个失败也要继续执行下一个
   _chain = p.then(() => {}, () => {});
   return p;
