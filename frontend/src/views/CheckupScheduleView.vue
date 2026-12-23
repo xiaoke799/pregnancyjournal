@@ -1322,23 +1322,34 @@ async function recognizePreviewReport() {
   if (!report || ocrLoading.value) return
   ocrLoading.value = true
   ocrError.value = ''
+  // 请求可能跑 10–60 秒：期间用户可能关掉弹窗，或点开了另一份报告。
+  // 回来时只有「还停在同一份报告上」才动界面状态（否则旧结果会串到新报告上、
+  // 或把新报告正在 loading 的按钮提前关掉）；列表行对象上的缓存始终回填。
+  const isActive = () => !!previewReport.value && previewReport.value.id === report.id
   try {
     const force = !!ocrText.value
     const res: any = await checkupApi.ocrReport(report.id, force)
     if (res && res.code === 0 && res.data) {
-      ocrText.value = res.data.text || ''
-      ocrError.value = ocrText.value ? '' : '没有识别到文字，请换一张更清晰的图片'
+      const text = res.data.text || ''
       // 同步回列表行：下次再点开这份报告不用再等
-      report.ocr_text = ocrText.value
-      report.ocr_status = ocrText.value ? 'done' : report.ocr_status
-      if (ocrText.value) message.success('识别完成')
+      report.ocr_text = text
+      report.ocr_status = text ? 'done' : report.ocr_status
+      if (!isActive()) {
+        if (text) message.success('识别完成')
+        return
+      }
+      ocrText.value = text
+      ocrError.value = text ? '' : '没有识别到文字，请换一张更清晰的图片'
+      if (text) message.success('识别完成')
       else message.info('没有识别到文字，请换一张更清晰的图片')
     }
   } catch (e: any) {
-    ocrError.value = e?.message || '识别失败'
-    message.error(ocrError.value)
+    if (isActive()) {
+      ocrError.value = e?.message || '识别失败'
+      message.error(ocrError.value)
+    }
   } finally {
-    ocrLoading.value = false
+    if (isActive()) ocrLoading.value = false
   }
 }
 

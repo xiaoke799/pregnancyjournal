@@ -148,21 +148,28 @@ function decodeImage(srcPath) {
   const buf = fs.readFileSync(srcPath);
   const ext = path.extname(srcPath).toLowerCase();
   let w, h, rgba;
-  if (ext === '.jpg' || ext === '.jpeg' || ext === '.jpe' || ext === '.jfif') {
-    const jpeg = require('jpeg-js');
-    const img = jpeg.decode(buf, { useTArray: true, formatAsRGBA: true, maxMemoryUsageInMB: 512 });
-    w = img.width; h = img.height; rgba = Buffer.from(img.data.buffer, img.data.byteOffset, img.data.byteLength);
-    const orient = _readExifOrientation(buf);
-    if (orient && orient !== 1) {
-      const r = _rotateRgba(rgba, w, h, orient);
-      w = r.w; h = r.h; rgba = r.data;
+  try {
+    if (ext === '.jpg' || ext === '.jpeg' || ext === '.jpe' || ext === '.jfif') {
+      const jpeg = require('jpeg-js');
+      const img = jpeg.decode(buf, { useTArray: true, formatAsRGBA: true, maxMemoryUsageInMB: 512 });
+      w = img.width; h = img.height; rgba = Buffer.from(img.data.buffer, img.data.byteOffset, img.data.byteLength);
+      const orient = _readExifOrientation(buf);
+      if (orient && orient !== 1) {
+        const r = _rotateRgba(rgba, w, h, orient);
+        w = r.w; h = r.h; rgba = r.data;
+      }
+    } else if (ext === '.png') {
+      const { PNG } = require('pngjs');
+      const img = PNG.sync.read(buf);
+      w = img.width; h = img.height; rgba = img.data;
+    } else {
+      throw new Error(`暂不支持该图片格式识别（${ext || '未知'}），请上传 JPG / PNG 图片`);
     }
-  } else if (ext === '.png') {
-    const { PNG } = require('pngjs');
-    const img = PNG.sync.read(buf);
-    w = img.width; h = img.height; rgba = img.data;
-  } else {
-    throw new Error(`暂不支持该图片格式识别（${ext || '未知'}），请上传 JPG / PNG 图片`);
+  } catch (e) {
+    const msg = String((e && e.message) || '');
+    if (/^暂不支持|^图片超过|^图片解码失败/.test(msg)) throw e;
+    // 损坏 / 截断 / 改了后缀的假图片：解码库的英文内部报错不回给用户，统一成中文口径
+    throw new Error('图片解码失败');
   }
   if (!w || !h) throw new Error('图片解码失败');
   // RGBA → RGB

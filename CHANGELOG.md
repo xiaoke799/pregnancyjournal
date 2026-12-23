@@ -33,8 +33,12 @@
   `ort-wasm-simd-threaded.mjs/.wasm`，其余 108MB 的 wasm 变体 / 浏览器构建 / `lib` 全裁）；
   `smoke_deps.js` 新增「记录单 OCR 真跑」冒烟（样张 `tools/verify/fixtures/ocr/sample-checkup.png`）；
   `build.ps1` 打包前校验三份模型文件与 wasm 入口在包内。
-- 护栏 `tools/verify/verify_report_ocr.js`（37 项，真 server + 真 OCR 子进程：识别 / 落库 / 缓存 / force /
-  webp 与 PDF 口径 / 并发合并 / 老库补列 / 源码静态），接入 `report-ocr` 规则。
+- 护栏 `tools/verify/verify_report_ocr.js`（52 项，真 server + 真 OCR 子进程：识别 / 落库 / 缓存 / force /
+  webp 与 PDF 口径 / 并发合并 / 老库补列 / 源码静态；补齐 force 重跑撞坏原件不覆盖好结果、
+  EXIF Orientation=6 竖拍 JPEG 自动转正、`PJ_MEDIA_OCR_TIMEOUT_MS` 超时口径与队列恢复、>30MB 与假图解码守卫），
+  接入 `report-ocr` 规则。补漏：备份/恢复列白名单 `TABLE_COLUMNS.checkup_report` 补上 `ocr_text / ocr_status / ocr_at`
+  （否则恢复一次备份识别结果会被永久清空，`verify_backup_schema_coverage` 守）；损坏/改后缀假图统一提示
+  「图片解码失败」；前端慢请求回来时若已关弹窗或切到另一份报告，不再把旧结果写进当前界面。
 
 **自建客户端通道（为 Android / iOS 铺路）**
 
