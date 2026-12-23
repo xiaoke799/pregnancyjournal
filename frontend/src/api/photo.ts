@@ -4,11 +4,16 @@ import client from './client'
 import { getApiBase } from '@/utils/api-base'
 
 export const photoApi = {
-  /** 上传照片/视频。onProgress：上传进度百分比回调（视频常有几十 MB，界面靠它显示「在传、传到哪了」） */
-  upload: (formData: FormData, onProgress?: (pct: number) => void) =>
+  /** 上传照片/视频。onProgress：上传进度百分比回调（视频常有几十/几百 MB，界面靠它显示「在传、传到哪了」） */
+  upload: (
+    formData: FormData,
+    onProgress?: (pct: number) => void,
+    options: { timeoutMs?: number } = {},
+  ) =>
     client.post('/photos', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
-      timeout: 120000,
+      // 大视频按体积动态放宽超时（AlbumView 传 timeoutMs）；其余调用保持 2 分钟
+      timeout: options.timeoutMs ?? 120000,
       onUploadProgress: (e: any) => {
         if (onProgress && e && e.total) onProgress(Math.round((e.loaded / e.total) * 100))
       },

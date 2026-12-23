@@ -3,7 +3,8 @@
  *
  * 【为什么要有这条通道】
  * 手机端传照片、产检报告、视频时走的是**一次 POST 到底**的 multipart：4G 上 30MB 原图
- * 传了 80% 断了，只能从头再来；切后台被系统杀掉、地铁里信号跳一下，同样全废。
+ * 传了 80% 断了，只能从头再来；相册视频现在单文件上限 500MB（约 4K 短视频），
+ * 切后台被系统杀掉、地铁里信号跳一下，同样全废。
  * 网页端在同一个 Wi-Fi 下体会不到这个问题，手机端是常态。
  *
  * 【形状】四步，全部要签名（设备端口上本来就每请求必签）：
@@ -44,11 +45,11 @@ const crypto = require('crypto');
 const config = require('../config');
 const logger = require('../logger');
 
-/** 单文件上限：与 photo.js 的 multer fileSize 保持一致（改一处要改两处，测试会盯） */
-const MAX_BYTES = 100 * 1024 * 1024;
+/** 单文件上限：与 photo.js 的 multer fileSize 保持一致（photo.js 直接引用本常量，改这里即可） */
+const MAX_BYTES = 500 * 1024 * 1024;
 /** 推荐的块大小：4MB。手机端按这个切，弱网下重传代价可控 */
 const CHUNK_SIZE = 4 * 1024 * 1024;
-/** 单块硬上限：比推荐值留一倍余量，防止有人一块塞 100MB 打爆内存 */
+/** 单块硬上限：比推荐值留一倍余量，防止有人一块塞超大字节打爆内存 */
 const MAX_CHUNK_BYTES = 8 * 1024 * 1024;
 
 /**
@@ -57,12 +58,12 @@ const MAX_CHUNK_BYTES = 8 * 1024 * 1024;
  * 闸门驳回，前面好几块白传了。init 只是 fail-fast，收尾 `attachStaged` 仍按真实闸门再验一次。
  */
 const TARGET_MAX_BYTES = {
-  photo: 100 * 1024 * 1024,
+  photo: 500 * 1024 * 1024,
   diary_image: 5 * 1024 * 1024,
   checkup_report: 50 * 1024 * 1024,
 };
 
-/** 未声明目标 / 目标不在表里时，回退到通用 100MB 上限。 */
+/** 未声明目标 / 目标不在表里时，回退到通用 500MB 上限。 */
 function capForTarget(target) {
   const t = String(target || '').trim();
   return TARGET_MAX_BYTES[t] || MAX_BYTES;
@@ -178,7 +179,7 @@ function _fsFailure(e, what, opts) {
 /**
  * 建一个上传会话。
  * @param {string} [target] 目标口子：'photo' | 'diary_image' | 'checkup_report'；
- *   不传或认不出时回退通用 100MB。init 按该口子的真实上限 fail-fast。
+ *   不传或认不出时回退通用 500MB。init 按该口子的真实上限 fail-fast。
  * @returns {{ upload_id:string, offset:number, chunk_size:number, max_bytes:number }}
  */
 function create({ deviceId, filename, mime, size, sha256, target }) {
@@ -405,7 +406,7 @@ let _pruneTimer = null;
 /**
  * 每小时清一次过期会话 / 暂存文件。**模块加载即启动**，幂等。
  * 为什么不放在 server.js：server.js 只在启动时调一次 prune()，而 NAS 进程可能几个月不重启；
- * 断在 80% 的会话（最大 100MB）和收尾后没入库的暂存照片会一直躺在 DATA_DIR 里。
+ * 断在 80% 的会话（最大 500MB）和收尾后没入库的暂存照片会一直躺在 DATA_DIR 里。
  * unref()：定时器不拖住进程退出（CLI / 测试里 require 本模块也不会挂住）。
  */
 function startPruneTimer(intervalMs = PRUNE_INTERVAL_MS) {
@@ -425,7 +426,7 @@ function stopPruneTimer() {
 /**
  * 给三个上传接口共用的挂钩：请求里带 `X-PJ-Staged-Upload` 就把分块攒好的文件塞进 `req.file`。
  *
- * @param opts.maxBytes 该接口自己的上限（日记插图 5MB、报告 50MB、相册 100MB）
+ * @param opts.maxBytes 该接口自己的上限（日记插图 5MB、报告 50MB、相册 500MB）
  * @param opts.check    额外的类型判定，返回 {ok:true} 或 {ok:false, message}
  * @returns true = 已接管（调用方不要再跑 multer）；false = 不是分块收尾，照旧走 multer
  */

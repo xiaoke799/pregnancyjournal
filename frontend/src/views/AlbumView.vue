@@ -326,12 +326,13 @@
                 <n-progress type="line" :percentage="uploadProgress" :height="8" :border-radius="4"
                   color="#c44680" rail-color="#f1ebf2" :show-indicator="false" />
                 <div class="upload-progress-text">
-                  {{ uploadFileLabel }}正在上传 {{ uploadProgress }}% —— 视频较大时请稍等，不要关闭页面
+                  {{ uploadFileLabel }}正在上传 {{ uploadProgress }}% —— 视频较大时请连接 Wi-Fi、不要关闭页面
                 </div>
               </div>
               <div class="format-hint">
                 <div><span class="fh-label">照片</span>JPG、PNG、WebP、GIF、BMP、HEIC/HEIF —— iPhone 拍的 HEIC 会自动转成 JPG 保存（原图保留）</div>
-                <div><span class="fh-label">视频</span>MP4、MOV、WebM、M4V 等常见格式，单个文件最大 100MB</div>
+                <div><span class="fh-label">视频</span>MP4、MOV、WebM、M4V 等常见格式，单个文件最大 500MB</div>
+                <div class="fh-muted">大视频请连接 Wi-Fi 上传并保持页面打开；手机 App 走分块上传，弱网断了可续传</div>
                 <div class="fh-muted">iPhone 录的 HEVC 视频（.MOV）在电脑浏览器上放不出来，手机上或下载后可正常观看；TIFF 图片暂不支持（浏览器无法预览）</div>
               </div>
             </div>
@@ -1297,7 +1298,7 @@ function onFileSelect(e: Event) {
 /**
  * 提交上传（2026-12-11 支持多张）。
  * 逐张**串行**发：① 一张失败不影响其余；② 进度条能明确说「第 3/5 个」；
- * ③ 100MB 上限在发之前就判，超限的那张跳过并记账，不拦着其余几张。
+ * ③ 500MB 上限在发之前就判，超限的那张跳过并记账，不拦着其余几张。
  */
 async function handleUploadSubmit(): Promise<boolean> {
   // 上传在途时忽略重复点击（按钮已 loading，这里再兜一层，防回车/脚本触发重入）
@@ -1305,7 +1306,7 @@ async function handleUploadSubmit(): Promise<boolean> {
   // ⚠️ 这里的每个提前退出都必须给人话提示 —— 静默 return 会让用户觉得"点了没反应"
   //    （2026-09-26 用户实测：上传视频点击后毫无反馈。复现脚本 repro_album_video_upload.js：
   //      ① 无孕期档案时静默 return（请求不发、零提示）；② 上传全程按钮无 loading；
-  //      ③ 超 100MB 被后端拒绝，但原因被 catch 吞掉只显示"上传失败"。）
+  //      ③ 超 500MB 被后端拒绝，但原因被 catch 吞掉只显示"上传失败"。）
   if (!uploadFiles.value.length) { message.warning('请先选择要上传的文件'); return false }
   if (!pregnancyStore.currentPregnancy) {
     // 直链/刷新进来时档案可能还没加载：补取一次；仍没有则明确提示（不再静默返回）
@@ -1319,7 +1320,7 @@ async function handleUploadSubmit(): Promise<boolean> {
   }
 
   const files = uploadFiles.value
-  const MAX_UPLOAD_MB = 100
+  const MAX_UPLOAD_MB = 500
   const pregnancyId = pregnancyStore.currentPregnancy.id
   // 孕周按「所选照片日期」算（不是今天）：补传旧照片/改日期时按今天算会把周数标错
   const uploadDateStr = uploadDate.value || dayjs().format('YYYY-MM-DD')
@@ -1354,7 +1355,9 @@ async function handleUploadSubmit(): Promise<boolean> {
       if (uploadNote.value) formData.append('note', uploadNote.value)
       if (uploadTags.value) formData.append('tags', uploadTags.value)
       try {
-        await photoApi.upload(formData, (pct) => { uploadProgress.value = pct })
+        // 按体积动态放宽超时：500MB 在较慢 Wi-Fi 上单次上传也要几分钟，固定 2 分钟会误报超时
+        const timeoutMs = Math.max(120000, 120000 + Math.ceil(file.size / (1024 * 1024)) * 1500)
+        await photoApi.upload(formData, (pct) => { uploadProgress.value = pct }, { timeoutMs })
         done += 1
       } catch (e: any) {
         failedFiles.push(file)
@@ -1392,7 +1395,7 @@ async function handleUploadSubmit(): Promise<boolean> {
 /** 把 axios 的英文错误翻成人话（原来只显示一句泛泛的"上传失败"，原因被吞掉） */
 function humanizeUploadError(e: any): string {
   const raw = String(e?.message || '')
-  if (/timeout/i.test(raw)) return '上传超时，请重试或先压缩文件'
+  if (/timeout/i.test(raw)) return '上传超时，请检查网络后重试（大视频建议连接 Wi-Fi）'
   if (/network/i.test(raw)) return '网络中断，未传完'
   return raw || '未知原因'
 }

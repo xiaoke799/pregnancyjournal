@@ -510,11 +510,11 @@ function state(deviceId, sourceIp) {
     // 走这里列出的上传接口，传完再把「服务端返回的引用」写进业务行。
     // 客户端不要硬编码这些路径 —— 以后换落点只改这里。
     // 各口子的体积上限必须与路由里的真实闸门一致（改一处要同步另一处，校验套件盯着）：
-    //   · 相册照片：routes/photo.js multer + staged 均 100MB；
+    //   · 相册照片：routes/photo.js multer + staged 均 500MB（取自 chunked-upload.MAX_BYTES）；
     //   · 日记插图：routes/daily-record.js multer + staged 均 5MB；
     //   · 检查单报告：routes/checkup.js multer + staged 均 50MB。
     upload: {
-      photos: { path: '/api/v1/photos', field: 'file', max_mb: 100, then: '直接用返回的 data 行（服务端已入库）' },
+      photos: { path: '/api/v1/photos', field: 'file', max_mb: 500, then: '直接用返回的 data 行（服务端已入库）' },
       diary_image: { path: '/api/v1/daily-records/diary-image', field: 'file', max_mb: 5, then: '把返回的 data.url 放进 diary_entry.image_urls 或正文 <img src>' },
       checkup_report: { path: '/api/v1/checkups/:checkup_id/reports', field: 'file', max_mb: 50, then: '表单字段 checkup_type / report_category / sub_item' },
       // 路径列（pregnancy_photo.file_path / thumbnail_path）只接受相册/媒体目录内的已存在文件；

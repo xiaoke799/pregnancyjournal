@@ -1428,6 +1428,7 @@ out.push('【自定义记录条目】');
   check('日记 / 记录插图上传前自动压缩：>5MB 缩放重编码为 JPEG（≤5MB 原样不重编码），两处入口都接入且不再硬拦 5MB',
     compressSrc.includes('DIARY_IMAGE_MAX_BYTES = 5 * 1024 * 1024')
     && compressSrc.includes('DIARY_IMAGE_MAX_INPUT_BYTES = 200 * 1024 * 1024')
+    && compressSrc.includes('DIARY_IMAGE_DECODE_TIMEOUT_MS = 120000')
     && compressSrc.includes('export function fitImageDimensions')
     && compressSrc.includes('export async function prepareDiaryImage')
     && compressSrc.includes("canvasToJpegBlob(canvas, quality)")
@@ -1573,10 +1574,10 @@ out.push('【自定义记录条目】');
       "class SimpleFile { constructor(parts, name, opts) { this.parts = parts; this.name = String(name || ''); this.type = (opts && opts.type) || ''; this.size = parts.reduce((n, p) => n + (typeof p === 'string' ? p.length : (p && p.size) || 0), 0); } }",
       "global.File = SimpleFile;",
       "global.window = global;",
-      "let mockDecodeFail = false;",
+      "let mockDecodeFail = false; let mockHang = false; let mockDrawThrow = false;",
       "global.URL = { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} };",
-      "global.Image = class { constructor() { this.naturalWidth = 4000; this.naturalHeight = 3000; } set src(v) { setTimeout(() => { if (mockDecodeFail) { this.onerror && this.onerror(new Error('decode')); } else { this.onload && this.onload(); } }, 0); } };",
-      "global.document = { createElement: () => { const c = { width: 0, height: 0, getContext: () => ({ fillStyle: '', fillRect() {}, drawImage() {} }), toBlob(cb, type, q) { const size = Math.round(this.width * this.height * q * 0.35); setTimeout(() => cb({ size, type }), 0); } }; return c; } };",
+      "global.Image = class { constructor() { this.naturalWidth = 4000; this.naturalHeight = 3000; this._src = ''; global.__lastImg = this; } set src(v) { this._src = v; if (!v) return; setTimeout(() => { if (mockHang) return; if (mockDecodeFail) { this.onerror && this.onerror(new Error('decode')); } else { this.onload && this.onload(); } }, 0); } };",
+      "global.document = { createElement: () => { const c = { width: 0, height: 0, getContext: () => ({ fillStyle: '', fillRect() {}, drawImage() { if (mockDrawThrow) throw new Error('draw failed'); } }), toBlob(cb, type, q) { const size = Math.round(this.width * this.height * q * 0.35); setTimeout(() => cb({ size, type }), 0); } }; return c; } };",
       "(async () => {",
       "ck('weight-unit：默认 kg（显示一位小数、格式化带单位；空值/非法值返回 null 不崩）',",
       "  m.weightUnit.value === 'kg' && m.weightDisplay(60.5) === 60.5 && m.formatWeightDisplay(60.5) === '60.5 kg'",
@@ -1617,8 +1618,13 @@ out.push('【自定义记录条目】');
       "const r1b = await m.prepareDiaryImage({ size: 60 * 1024 * 1024, name: 'IMG_60MB.JPG', type: 'image/jpeg' });",
       "ck('image-compress：30~200MB 的高像素原图也能自动压缩（60MB 原图 → <=5MB JPEG，不再被 30MB 硬拦）',",
       "  r1b.compressed === true && r1b.size <= 5 * 1024 * 1024 && r1b.width === 2560 && r1b.height === 1920 && r1b.file.name === 'IMG_60MB.jpg');",
+      "ck('image-compress：压缩完成后主动释放原图（img.src 清空，避免大图位图内存滞留）', global.__lastImg && global.__lastImg._src === '');",
       "mockDecodeFail = true; let errHeic = ''; try { await m.prepareDiaryImage({ size: 6 * 1024 * 1024, name: 'x.heic', type: 'image/heic' }); } catch (e) { errHeic = String(e && e.message || e); } mockDecodeFail = false;",
       "ck('image-compress：浏览器解不开的 HEIC 大图 → 给可读错误（换图/先用相册压缩），不静默失败', /HEIC/.test(errHeic) && /无法直接压缩/.test(errHeic));",
+      "mockHang = true; let errTimeout = ''; try { await m.prepareDiaryImage({ size: 6 * 1024 * 1024, name: 'slow.jpg', type: 'image/jpeg' }, { decodeTimeoutMs: 20 }); } catch (e) { errTimeout = String(e && e.message || e); } mockHang = false;",
+      "ck('image-compress：解码超时给可读错误（不会一直卡在加载中）', /读取超时/.test(errTimeout) && /裁剪或压缩/.test(errTimeout));",
+      "mockDrawThrow = true; let errDraw = ''; try { await m.prepareDiaryImage({ size: 6 * 1024 * 1024, name: 'weird.jpg', type: 'image/jpeg' }); } catch (e) { errDraw = String(e && e.message || e); } mockDrawThrow = false;",
+      "ck('image-compress：画布绘制失败给可读错误（不把浏览器英文异常直接抛给用户）', /尺寸过大或格式异常/.test(errDraw) && !/draw failed/.test(errDraw));",
       "let errHuge = ''; try { await m.prepareDiaryImage({ size: 220 * 1024 * 1024, name: 'huge.jpg', type: 'image/jpeg' }); } catch (e) { errHuge = String(e && e.message || e); }",
       "ck('image-compress：超过 200MB 的原图直接拒绝（不塞进 canvas 解码）', /200MB/.test(errHuge) && /图片太大/.test(errHuge));",
       "console.log('__HELPER_RESULTS__' + JSON.stringify(results));",

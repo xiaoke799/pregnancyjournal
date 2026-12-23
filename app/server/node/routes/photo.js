@@ -69,7 +69,8 @@ try {
 
 const upload = multer({
   dest: UPLOAD_TMP_DIR,
-  limits: { fileSize: 100 * 1024 * 1024 },
+  // 单文件上限统一取自 chunked-upload.MAX_BYTES（相册照片/视频 500MB），避免两处漂移
+  limits: { fileSize: staged.MAX_BYTES },
 });
 
 // 把 multer 的错误（体积/异常）转成 JSON，避免前端只看到「服务器内部错误」
@@ -81,14 +82,16 @@ function uploadSingle(field) {
     // 业务逻辑（去重 / HEIC 转码 / 缩略图 / 入库），不再走 multipart。
     // 见 services/chunked-upload.js 的 attachStaged。
     if (staged.attachStaged(req, res, next, {
-      maxBytes: 100 * 1024 * 1024,
+      maxBytes: staged.MAX_BYTES,
       check: (f) => (_isAllowedMedia(f)
         ? { ok: true }
         : { ok: false, message: `不支持的文件类型(${f.mimetype || '未知'})` }),
     })) return;
     mw(req, res, (err) => {
       if (err) {
-        const msg = err.code === 'LIMIT_FILE_SIZE' ? '文件过大，最大支持 100MB' : (err.message || '文件上传失败');
+        const msg = err.code === 'LIMIT_FILE_SIZE'
+          ? `文件过大，最大支持 ${Math.floor(staged.MAX_BYTES / 1048576)}MB`
+          : (err.message || '文件上传失败');
         logger.warn('photo', `上传失败: ${msg}`);
         return res.json({ code: 1001, data: null, message: msg });
       }

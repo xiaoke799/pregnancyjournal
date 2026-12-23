@@ -620,7 +620,7 @@ async function waitUp(base) {
   // ---------- 分块上传清理：按「最后活动」算 TTL + 每小时定时清（P3-21） ----------
   // 2026-12-21：prune() 原来只看会话目录 mtime（= 建会话 / 写 meta 的时刻）：传了 23 小时、
   // 刚续上一块也会被当成过期删掉；而且 server.js 只在启动时调一次 prune()，NAS 长跑几个月
-  // 不重启 ⇒ 断在 80% 的会话（最大 100MB）和没入库的暂存照片会一直留在 DATA_DIR。
+  // 不重启 ⇒ 断在 80% 的会话（最大 500MB）和没入库的暂存照片会一直留在 DATA_DIR。
   // 子进程 + 独立 STORAGE_DIR：不在本进程 require config/db，不碰仓库 data 目录。
   {
     const PRUNE_DIR = path.join(os.tmpdir(), `pj-chunk-prune-${process.pid}`);
@@ -998,16 +998,16 @@ async function waitUp(base) {
       && st.body.data.tombstone_keep_days > 0, st.body && st.body.data);
     ok('state 告诉客户端照片/日记走哪个上传口', !!(st.body && st.body.data.upload
       && st.body.data.upload.photos && st.body.data.upload.diary_image), st.body && st.body.data.upload);
-    // 各口子声明的体积上限必须与路由真实闸门一致（photo 100 / 日记 5 / 报告 50 MB），
+    // 各口子声明的体积上限必须与路由真实闸门一致（photo 500 / 日记 5 / 报告 50 MB），
     // 否则客户端照着错的上限传，到收尾才被拒（弱网白传一张大图）。
     const up = st.body && st.body.data.upload;
     ok('上传口声明的体积上限与路由闸门一致',
-      !!up && up.photos.max_mb === 100 && up.diary_image.max_mb === 5 && up.checkup_report.max_mb === 50,
+      !!up && up.photos.max_mb === 500 && up.diary_image.max_mb === 5 && up.checkup_report.max_mb === 50,
       up && { photos: up.photos.max_mb, diary_image: up.diary_image.max_mb, checkup_report: up.checkup_report.max_mb });
     ok('state 广播了分块上传（客户端据此决定大文件怎么传）',
       !!(st.body && st.body.data.upload && st.body.data.upload.chunked
         && st.body.data.upload.chunked.chunk_size > 0
-        && st.body.data.upload.chunked.max_mb === 100),
+        && st.body.data.upload.chunked.max_mb === 500),
       st.body && st.body.data.upload && st.body.data.upload.chunked);
 
     // ---------- 文件引用：路径不得自造 ----------
@@ -1293,11 +1293,11 @@ async function waitUp(base) {
     const gwUpload = await gw(BASE, 'POST', '/api/v1/uploads', { filename: 'x.png', size: 10, sha256: 'c'.repeat(64) });
     ok('分块：网关请求 403（只给已配对客户端）', gwUpload.status === 403, gwUpload.status);
 
-    // 体积闸门：声明 101MB / 单块超限
+    // 体积闸门：声明 501MB / 单块超限
     const tooBig = await dev(port, 'POST', '/uploads', {
-      filename: 'huge.bin', mime: 'application/octet-stream', size: 101 * 1024 * 1024, sha256: 'd'.repeat(64),
+      filename: 'huge.bin', mime: 'application/octet-stream', size: 501 * 1024 * 1024, sha256: 'd'.repeat(64),
     }, token);
-    ok('分块：超过 100MB 直接拒', tooBig.status === 413, tooBig.status);
+    ok('分块：超过 500MB 直接拒', tooBig.status === 413, tooBig.status);
     const init5 = await dev(port, 'POST', '/uploads', {
       filename: 'huge2.bin', mime: 'application/octet-stream', size: 90 * 1024 * 1024, sha256: 'e'.repeat(64),
     }, token);
@@ -1569,11 +1569,16 @@ async function waitUp(base) {
     }, token);
     ok('分块：检查单报告 60MB 超 50MB 闸门，init 即拒', reportBig.status === 413, reportBig.status);
 
+    const photoBig = await dev(port, 'POST', '/uploads', {
+      filename: 'big.mp4', mime: 'video/mp4', size: 501 * MB, sha256: 'a'.repeat(64), target: 'photo',
+    }, token);
+    ok('分块：相册照片/视频 501MB 超 500MB 闸门，init 即拒', photoBig.status === 413, photoBig.status);
+
     const photoOk = await dev(port, 'POST', '/uploads', {
       filename: 'big.png', mime: 'image/png', size: 60 * MB, sha256: 'a'.repeat(64), target: 'photo',
     }, token);
-    ok('分块：相册照片 60MB 在 100MB 内放行，max_bytes 对应相册口子',
-      photoOk.body && photoOk.body.code === 0 && photoOk.body.data.max_bytes === 100 * MB, photoOk.body);
+    ok('分块：相册照片 60MB 在 500MB 内放行，max_bytes 对应相册口子',
+      photoOk.body && photoOk.body.code === 0 && photoOk.body.data.max_bytes === 500 * MB, photoOk.body);
     if (photoOk.body && photoOk.body.data && photoOk.body.data.upload_id) {
       await dev(port, 'DELETE', `/uploads/${photoOk.body.data.upload_id}`, null, token);
     }
@@ -1590,8 +1595,8 @@ async function waitUp(base) {
     const unknownTarget = await dev(port, 'POST', '/uploads', {
       filename: 'x.bin', mime: 'application/octet-stream', size: 60 * MB, sha256: 'c'.repeat(64), target: 'weird',
     }, token);
-    ok('分块：认不出的目标回退通用 100MB 上限',
-      unknownTarget.body && unknownTarget.body.code === 0 && unknownTarget.body.data.max_bytes === 100 * MB, unknownTarget.body);
+    ok('分块：认不出的目标回退通用 500MB 上限',
+      unknownTarget.body && unknownTarget.body.code === 0 && unknownTarget.body.data.max_bytes === 500 * MB, unknownTarget.body);
     if (unknownTarget.body && unknownTarget.body.data && unknownTarget.body.data.upload_id) {
       await dev(port, 'DELETE', `/uploads/${unknownTarget.body.data.upload_id}`, null, token);
     }
