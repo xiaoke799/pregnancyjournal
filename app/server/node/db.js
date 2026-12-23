@@ -188,7 +188,8 @@ CREATE TABLE IF NOT EXISTS daily_record (
   bust REAL,
   waist REAL,
   hip REAL,
-  -- 产检 / B 超测量（2026-12-22 补全遗漏的记录字段）：宫高 / 腹围 / 胎位 / 宫颈长度 / 羊水指数 / 脐动脉S/D / 胎儿估重
+  -- 产检 / B 超测量（2026-12-22 补全，2026-12-23 增孕囊平均直径）：孕囊平均直径 / 宫高 / 腹围 / 胎位 / 宫颈长度 / 羊水指数 / 脐动脉S/D / 胎儿估重
+  gestational_sac REAL,
   fundal_height REAL,
   abdominal_girth REAL,
   fetal_position TEXT,
@@ -807,7 +808,8 @@ function migrateDb() {
       progesterone: null,          // 孕酮 ng/mL（2026-12-22 新增，早孕激素化验记录项）
       estradiol: null,             // 雌二醇 pg/mL（2026-12-22 新增）
       lh: null,                    // 促黄体生成素 mIU/mL（2026-12-22 新增）
-      // 产检 / B 超测量（2026-12-22 补全遗漏的记录字段）
+      // 产检 / B 超测量（2026-12-22 补全遗漏的记录字段；2026-12-23 增孕囊）
+      gestational_sac: null,       // B超孕囊平均直径 mm（孕早期）
       fundal_height: null,         // 宫高 cm
       abdominal_girth: null,       // 腹围 cm
       fetal_position: null,        // 胎位（头位/臀位/横位/斜位）

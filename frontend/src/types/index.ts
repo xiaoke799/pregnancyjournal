@@ -33,7 +33,8 @@ export interface DailyRecord {
   bust: number | null
   waist: number | null
   hip: number | null
-  /** 产检 / B 超测量（2026-12-22 补全）：宫高/腹围(cm)、胎位、宫颈长度(mm)、羊水指数(cm)、脐动脉S/D、胎儿估重(g) */
+  /** 产检 / B 超测量（2026-12-22 补全；2026-12-23 增孕囊）：孕囊平均直径(mm)、宫高/腹围(cm)、胎位、宫颈长度(mm)、羊水指数(cm)、脐动脉S/D、胎儿估重(g) */
+  gestational_sac: number | null
   fundal_height: number | null
   abdominal_girth: number | null
   fetal_position: string | null

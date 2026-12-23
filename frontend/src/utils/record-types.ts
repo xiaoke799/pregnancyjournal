@@ -32,6 +32,7 @@ export const allCategories: CategoryDef[] = [
   { type: 'waist', icon: '📏', label: '三围', color: '#14b8a6', addable: true },
   // 产检 / B 超测量（2026-12-22 补全遗漏的记录字段）：宫高 / 腹围 / 胎位 / 宫颈长度 / 羊水指数 / 脐动脉S/D / 胎儿估重。
   // 顺序仍与 RecordView quickTypes / AddRecordDialog recordTypes 保持同一相对顺序（有三处顺序一致性断言守着）。
+  { type: 'gestational_sac', icon: '🫧', label: '孕囊', color: '#ec4899', addable: true },
   { type: 'fundal_height', icon: '📐', label: '宫高', color: '#0ea5e9', addable: true },
   { type: 'abdominal_girth', icon: '🎯', label: '腹围', color: '#14b8a6', addable: true },
   { type: 'fetal_position', icon: '👶', label: '胎位', color: '#6366f1', addable: true },
@@ -99,7 +100,7 @@ export const recordTypeGroups: RecordTypeGroup[] = [
   {
     key: 'checkup',
     label: '产检 · B超',
-    types: ['fundal_height', 'abdominal_girth', 'fetal_position', 'cervical_length', 'amniotic_fluid_index', 'umbilical_sd', 'fetal_weight_est'],
+    types: ['gestational_sac', 'fundal_height', 'abdominal_girth', 'fetal_position', 'cervical_length', 'amniotic_fluid_index', 'umbilical_sd', 'fetal_weight_est'],
   },
   {
     key: 'lab',

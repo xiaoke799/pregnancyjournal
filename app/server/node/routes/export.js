@@ -528,7 +528,7 @@ const TABLE_COLUMNS = {
   // 永久置空（verify_backup_schema_coverage 会当场拦）。
   checkup_report: ['id','checkup_id','checkup_type','filename','file_path','file_type','mime_type','file_size','report_category','sub_item','ocr_text','ocr_status','ocr_at','created_at','updated_at'],
   lab_result: ['id','checkup_id','category','item_name','value','unit','reference_min','reference_max','status','updated_at','created_at'],
-  daily_record: ['id','pregnancy_id','record_date','weight','fetal_heart_rate','body_temperature','bust','waist','hip','fundal_height','abdominal_girth','fetal_position','cervical_length','amniotic_fluid_index','umbilical_sd','fetal_weight_est','blood_glucose_fasting','blood_glucose_1h','blood_glucose_2h','mood','mood_note','stool','stool_record','note','blood_pressure_systolic','blood_pressure_diastolic','sleep_hours','sleep_quality','symptoms','exercise_type','exercise_duration','exercise_intensity','diet_note','medication','edema_level','vaginal_discharge','skin_condition','urination_frequency','hcg_value','hcg_weeks','progesterone','estradiol','lh','hemoglobin','tsh','ferritin','vitamin_d','hba1c','bile_acid','uric_acid','uric_acid_period','supplement_record','intimacy_note','plan_text','plan_date','is_plan_done','water_intake','habit_text','contraction_count','contraction_interval','contraction_duration','contraction_pain','fetal_movement_count','fetal_movement_duration','intimacy_record','custom_records','created_at','updated_at'],
+  daily_record: ['id','pregnancy_id','record_date','weight','fetal_heart_rate','body_temperature','bust','waist','hip','gestational_sac','fundal_height','abdominal_girth','fetal_position','cervical_length','amniotic_fluid_index','umbilical_sd','fetal_weight_est','blood_glucose_fasting','blood_glucose_1h','blood_glucose_2h','mood','mood_note','stool','stool_record','note','blood_pressure_systolic','blood_pressure_diastolic','sleep_hours','sleep_quality','symptoms','exercise_type','exercise_duration','exercise_intensity','diet_note','medication','edema_level','vaginal_discharge','skin_condition','urination_frequency','hcg_value','hcg_weeks','progesterone','estradiol','lh','hemoglobin','tsh','ferritin','vitamin_d','hba1c','bile_acid','uric_acid','uric_acid_period','supplement_record','intimacy_note','plan_text','plan_date','is_plan_done','water_intake','habit_text','contraction_count','contraction_interval','contraction_duration','contraction_pain','fetal_movement_count','fetal_movement_duration','intimacy_record','custom_records','created_at','updated_at'],
   // 月子每日恢复记录：列必须与 db.js 建表字段一一对应。
   // 漏登记 = 恢复备份后这些列被永久置空（CS-05），verify_backup_schema_coverage 会拦。
   postpartum_record: ['id','pregnancy_id','record_date','lochia_amount','lochia_color','wound_pain','breast_condition','body_temperature','weight','sleep_hours','mood','note','created_at','updated_at'],
@@ -2053,6 +2053,7 @@ const CSV_FIELDS = [
   { key: 'estradiol', label: '雌二醇(pg/mL)' },
   { key: 'lh', label: '促黄体生成素(mIU/mL)' },
   // 产检 / B超测量（2026-12-22 补全遗漏的记录字段）
+  { key: 'gestational_sac', label: '孕囊平均直径(mm)' },
   { key: 'fundal_height', label: '宫高(cm)' },
   { key: 'abdominal_girth', label: '腹围(cm)' },
   { key: 'fetal_position', label: '胎位' },

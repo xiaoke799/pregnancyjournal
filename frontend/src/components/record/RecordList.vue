@@ -245,6 +245,7 @@ function hasDataForType(type: string): boolean {
     case 'progesterone': return !!r.progesterone
     case 'estradiol': return !!r.estradiol
     case 'lh': return !!r.lh
+    case 'gestational_sac': return !!r.gestational_sac
     case 'fundal_height': return !!r.fundal_height
     case 'abdominal_girth': return !!r.abdominal_girth
     case 'fetal_position': return !!(r.fetal_position && r.fetal_position !== '')
@@ -386,6 +387,8 @@ function getPreview(type: string): string {
       return r.estradiol ? `${r.estradiol} pg/mL` : ''
     case 'lh':
       return r.lh ? `${r.lh} mIU/mL` : ''
+    case 'gestational_sac':
+      return r.gestational_sac ? `${r.gestational_sac} mm` : ''
     case 'fundal_height':
       return r.fundal_height ? `${r.fundal_height} cm` : ''
     case 'abdominal_girth':

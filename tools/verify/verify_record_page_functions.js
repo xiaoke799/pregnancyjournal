@@ -111,6 +111,8 @@ const TYPES = [
   { key: '雌二醇', write: { estradiol: 320 }, numeric: ['estradiol'], str: [] },
   { key: '促黄体生成素', write: { lh: 1.2 }, numeric: ['lh'], str: [] },
   // 产检 / B超测量 + 孕期常见化验（2026-12-22 第二弹：补全遗漏的记录字段）
+  // 2026-12-23 新增：B超孕囊平均直径（孕早期）
+  { key: '孕囊', write: { gestational_sac: 18 }, numeric: ['gestational_sac'], str: [] },
   { key: '宫高', write: { fundal_height: 26.5 }, numeric: ['fundal_height'], str: [] },
   { key: '腹围', write: { abdominal_girth: 92.5 }, numeric: ['abdominal_girth'], str: [] },
   { key: '胎位', write: { fetal_position: '头位' }, numeric: [], str: ['fetal_position'] },
@@ -380,7 +382,7 @@ function killTree(pid) {
   //    **加/删 daily_record 的列时必须同步改这里**（2026-09-30 加 exercise_intensity：50 → 51；
   //    2026-12-22 加 progesterone / estradiol / lh：51 → 54；
   //    同日第二弹补 产检/B超 7 项 + 孕检化验 6 项：54 → 67）。
-  const EXPECTED_COLS = 68;
+  const EXPECTED_COLS = 69;
   check(`解析出 ${cols.length} 个列（期望 ${EXPECTED_COLS}）`, cols.length === EXPECTED_COLS, `实得 ${cols.length}`);
   const numeric = quoted(mNumeric), insertCols = quoted(mInsert), updateCols = quoted(mFields);
 

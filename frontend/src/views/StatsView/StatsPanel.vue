@@ -185,7 +185,10 @@
           format: girthText,
         })" />
 
-      <!-- 产检 / B超测量（2026-12-22 补全遗漏的记录字段）：宫高 / 腹围 / 宫颈长度 / 羊水指数 / 脐动脉S/D / 胎儿估重 -->
+      <!-- 产检 / B超测量（2026-12-22 补全；2026-12-23 增孕囊）：孕囊平均直径 / 宫高 / 腹围 / 宫颈长度 / 羊水指数 / 脐动脉S/D / 胎儿估重 -->
+      <MetricCard v-if="hasData('gestational_sac')" title="孕囊变化" unit="mm" :color="categoryColor('gestational_sac')"
+        :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('gestational_sac')"
+        :table-data="tableData('gestational_sac', 'gestational_sac')" />
       <MetricCard v-if="hasData('fundal_height')" title="宫高变化" unit="cm" :color="categoryColor('fundal_height')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('fundal_height')"
         :table-data="tableData('fundal_height', 'fundal_height')" />
@@ -955,6 +958,7 @@ function hasData(metric: string): boolean {
     case 'temp': return any((r) => num(r, 'body_temperature'))
     // 三围：胸/腰/臀任一项有值即出图（三条曲线各自独立，缺的那条自然断开）
     case 'girth': return any((r) => num(r, 'bust') || num(r, 'waist') || num(r, 'hip'))
+    case 'gestational_sac': return any((r) => num(r, 'gestational_sac'))
     case 'fundal_height': return any((r) => num(r, 'fundal_height'))
     case 'abdominal_girth': return any((r) => num(r, 'abdominal_girth'))
     case 'cervical_length': return any((r) => num(r, 'cervical_length'))
@@ -984,6 +988,7 @@ const CARD_METRICS = [
   'temp', 'girth',
   // 产检 / B超测量（2026-12-22 补）
   'fundal_height', 'abdominal_girth', 'cervical_length', 'amniotic_fluid_index', 'umbilical_sd', 'fetal_weight_est',
+  'gestational_sac',
   'sleep', 'water', 'exercise', 'fhr', 'fm', 'contraction',
 ]
 const SUMMARY_KINDS = [

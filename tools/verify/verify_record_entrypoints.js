@@ -287,6 +287,9 @@ for (const t of LAB_TYPES) {
 out.push('');
 out.push('【补全遗漏的记录字段：产检/B超测量 7 项 + 孕期常见化验 6 项】');
 const EXTRA_TYPES = [
+  { type: 'gestational_sac', label: '孕囊', kind: 'num', unit: 'mm',
+    qf: 'sacForm', modal: 'showSacModal', modalTitle: '孕囊记录', saveFn: 'saveSac', resetFn: 'resetSacForm',
+    submit: 'gestational_sac: sacForm.value.value' },
   { type: 'fundal_height', label: '宫高', kind: 'num', unit: 'cm',
     qf: 'fundalForm', modal: 'showFundalModal', modalTitle: '宫高记录', saveFn: 'saveFundal', resetFn: 'resetFundalForm',
     submit: 'fundal_height: fundalForm.value.value' },
@@ -965,8 +968,8 @@ out.push('【「当天备注」语义（按天共享一列）】');
 // ⚠️ 原来写死 20，是因为胎动/宫缩各占 1 处；抽成共享组件后两份模板合并成 1 处 ⇒ 总数必然少 1。
 //    这是**模板复用**带来的减少，不是「有弹窗缺了备注」——缺了会由下面 NOTE_FORMS/共享组件两条断言抓到。
 const NOTE_LABELS = count('view', /当天备注（可选）/g) + count('quick', /当天备注（可选）/g);
-check(`记录页小弹窗备注标签统一为「当天备注（可选）」共 35 处（内联 34 + 共享 1）`,
-  NOTE_LABELS === 35, '实得 ' + NOTE_LABELS + '（RecordView ' + count('view', /当天备注（可选）/g) + ' + 共享 ' + count('quick', /当天备注（可选）/g) + '）');
+check(`记录页小弹窗备注标签统一为「当天备注（可选）」共 36 处（内联 35 + 共享 1）`,
+  NOTE_LABELS === 36, '实得 ' + NOTE_LABELS + '（RecordView ' + count('view', /当天备注（可选）/g) + ' + 共享 ' + count('quick', /当天备注（可选）/g) + '）');
 check('RecordView 没有残留旧标签「备注（可选）」', !/<label>备注（可选）<\/label>/.test(src.view));
 // 传 undefined 会被后端整列跳过 ⇒ 用户删掉备注保存后又"长回来"。必须显式传字符串（空串=清空）
 check('RecordView 的 note 写入一律显式传字符串（可清空）',
@@ -1717,6 +1720,7 @@ out.push('\n【D. AddRecordDialog 表单提示医学口径（P3-102）】');
     estradiol: ['参考范围因孕周和检测方法不同而异'],
     lh: ['孕期检测多用于辅助判断'],
     fundal_height: ['耻骨联合上缘'],
+    gestational_sac: ['B超', '平均直径', '医生解读为准'],
     abdominal_girth: ['经肚脐绕腹一周'],
     fetal_position: ['30 周前臀位多可自行转为头位', '是否入盆'],
     cervical_length: ['16~24 周', '≥25mm', '早产风险'],

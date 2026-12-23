@@ -398,6 +398,15 @@
           <div class="form-hint">孕期检测多用于辅助判断，请以检验报告单和医生解读为准</div>
         </template>
 
+        <!-- B超孕囊 -->
+        <template v-if="selectedType === 'gestational_sac'">
+          <div class="form-group">
+            <label>孕囊平均直径 (mm)</label>
+            <n-input-number v-model:value="formData.gestational_sac" :min="0" :max="120" :step="0.1" placeholder="如：18" style="width: 100%" />
+          </div>
+          <div class="form-hint">B超孕囊（妊娠囊）平均直径（mm）：取长、宽、高三径平均值，孕 5~6 周约 5~15mm；不同医院测量口径不同，以 B 超报告单和医生解读为准</div>
+        </template>
+
         <!-- 宫高 -->
         <template v-if="selectedType === 'fundal_height'">
           <div class="form-group">
@@ -782,6 +791,7 @@ const recordTypes = [
   // 缺了这一项会导致「编辑三围」打开的是空白表单且保存失败。
   { value: 'waist', icon: '📏', label: '三围' },
   // 产检 / B 超测量（2026-12-22 补全遗漏的记录字段）
+  { value: 'gestational_sac', icon: '🫧', label: '孕囊' },
   { value: 'fundal_height', icon: '📐', label: '宫高' },
   { value: 'abdominal_girth', icon: '🎯', label: '腹围' },
   { value: 'fetal_position', icon: '👶', label: '胎位' },
@@ -948,6 +958,7 @@ const formData = ref({
   estradiol: null as number | null,
   lh: null as number | null,
   // 产检 / B超测量 + 孕期常见化验（2026-12-22 补全遗漏的记录字段）
+  gestational_sac: null as number | null,
   fundal_height: null as number | null,
   abdominal_girth: null as number | null,
   fetal_position: '' as string,
@@ -1217,6 +1228,9 @@ watch(() => props.show, (val) => {
           break
         case 'lh':
           formData.value.lh = r.lh ?? null
+          break
+        case 'gestational_sac':
+          formData.value.gestational_sac = r.gestational_sac ?? null
           break
         case 'fundal_height':
           formData.value.fundal_height = r.fundal_height ?? null
@@ -1558,6 +1572,10 @@ async function saveRecord() {
         if (!formData.value.lh) { message.warning('请输入促黄体生成素值'); saving.value = false; return }
         data.lh = formData.value.lh
         break
+      case 'gestational_sac':
+        if (!formData.value.gestational_sac) { message.warning('请输入孕囊平均直径'); saving.value = false; return }
+        data.gestational_sac = formData.value.gestational_sac
+        break
       case 'fundal_height':
         if (!formData.value.fundal_height) { message.warning('请输入宫高值'); saving.value = false; return }
         data.fundal_height = formData.value.fundal_height
@@ -1774,6 +1792,7 @@ function resetForm() {
     progesterone: null,
     estradiol: null,
     lh: null,
+    gestational_sac: null,
     fundal_height: null,
     abdominal_girth: null,
     fetal_position: '',

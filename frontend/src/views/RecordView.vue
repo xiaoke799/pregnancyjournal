@@ -661,6 +661,17 @@
       <template #action><n-button @click="showLhModal=false">取消</n-button><n-button type="primary" :loading="saving" @click="saveLh">保存</n-button></template>
     </n-modal>
 
+    <!-- B超孕囊记录弹窗（早孕超声） -->
+    <n-modal v-model:show="showSacModal" preset="card" title="孕囊记录" style="max-width:440px;width:94vw;" :mask-closable="true" @after-leave="resetSacForm">
+      <div class="quick-form">
+        <div class="qf-group"><label>日期</label><n-date-picker v-model:formatted-value="sacForm.date" type="date" value-format="yyyy-MM-dd" style="width:100%" /></div>
+        <div class="qf-group"><label>孕囊平均直径 (mm)</label><n-input-number v-model:value="sacForm.value" :min="0" :max="120" :step="0.1" placeholder="如：18" style="width:100%" /></div>
+        <div class="form-hint-text">B 超孕囊（妊娠囊）平均直径（mm），孕早期用于核对孕周；不同医院测量口径不同，以 B 超报告单和医生解读为准</div>
+        <div class="qf-group"><label>当天备注（可选）</label><n-input v-model:value="sacForm.note" placeholder="如：卵黄囊、胎芽、胎心等医生记录" /></div>
+      </div>
+      <template #action><n-button @click="showSacModal=false">取消</n-button><n-button type="primary" :loading="saving" @click="saveSac">保存</n-button></template>
+    </n-modal>
+
     <!-- 宫高记录弹窗（产检测量） -->
     <n-modal v-model:show="showFundalModal" preset="card" title="宫高记录" style="max-width:440px;width:94vw;" :mask-closable="true" @after-leave="resetFundalForm">
       <div class="quick-form">
@@ -1190,6 +1201,7 @@ const showHcgModal = ref(false)
 const showProgModal = ref(false)
 const showEstModal = ref(false)
 const showLhModal = ref(false)
+const showSacModal = ref(false)
 const showFundalModal = ref(false)
 const showGirthModal = ref(false)
 const showPositionModal = ref(false)
@@ -1328,6 +1340,7 @@ const progForm = ref({ date: '', value: null as number | null, note: '' })
 const estForm = ref({ date: '', value: null as number | null, note: '' })
 const lhForm = ref({ date: '', value: null as number | null, note: '' })
 // 产检 / B超测量 + 孕期常见化验（2026-12-22 补全遗漏的记录字段）
+const sacForm = ref({ date: '', value: null as number | null, note: '' })
 const fundalForm = ref({ date: '', value: null as number | null, note: '' })
 const girthForm = ref({ date: '', value: null as number | null, note: '' })
 const positionForm = ref({ date: '', value: '头位' as string, note: '' })
@@ -1369,6 +1382,7 @@ const quickTypes = [
   { value: 'temperature', icon: 'thermometer', label: '体温' },
   { value: 'waist', icon: '📏', label: '三围' },
   // 产检 / B 超测量（2026-12-22 补全遗漏的记录字段）：宫高 / 腹围 / 胎位 / 宫颈长度 / 羊水指数 / 脐动脉S/D / 胎儿估重
+  { value: 'gestational_sac', icon: '🫧', label: '孕囊' },
   { value: 'fundal_height', icon: '📐', label: '宫高' },
   { value: 'abdominal_girth', icon: '🎯', label: '腹围' },
   { value: 'fetal_position', icon: '👶', label: '胎位' },
@@ -1498,6 +1512,7 @@ const previewItems = computed<PreviewItem[]>(() => {
   if (r.estradiol) items.push({ type: 'estradiol', icon: '🌸', label: '雌二醇', value: r.estradiol + ' pg/mL', color: '#ec4899' })
   if (r.lh) items.push({ type: 'lh', icon: '🧫', label: '促黄体生成素', value: r.lh + ' mIU/mL', color: '#f97316' })
   // 产检 / B超测量 + 孕期常见化验（2026-12-22 补全遗漏字段）
+  if (r.gestational_sac) items.push({ type: 'gestational_sac', icon: '🫧', label: '孕囊', value: r.gestational_sac + ' mm', color: '#ec4899' })
   if (r.fundal_height) items.push({ type: 'fundal_height', icon: '📐', label: '宫高', value: r.fundal_height + ' cm', color: '#0ea5e9' })
   if (r.abdominal_girth) items.push({ type: 'abdominal_girth', icon: '🎯', label: '腹围', value: r.abdominal_girth + ' cm', color: '#14b8a6' })
   if (r.fetal_position) items.push({ type: 'fetal_position', icon: '👶', label: '胎位', value: r.fetal_position, color: '#6366f1' })
@@ -1592,7 +1607,7 @@ const NOTE_FORMS: Record<string, any> = {
   water: waterForm, exercise: exerciseForm,
   intimacy: intimacyForm, hcg: hcgForm, progesterone: progForm, estradiol: estForm, lh: lhForm, uric_acid: uaForm, edema: edemaForm,
   // 产检 / B超测量 + 孕期常见化验（2026-12-22 补全遗漏字段）
-  fundal_height: fundalForm, abdominal_girth: girthForm, fetal_position: positionForm, cervical_length: cervixForm, amniotic_fluid_index: afiForm, umbilical_sd: sdForm, fetal_weight_est: efwForm, hemoglobin: hbForm, tsh: tshForm, ferritin: ferritinForm, vitamin_d: vitdForm, hba1c: hba1cForm, bile_acid: bileForm,
+  gestational_sac: sacForm, fundal_height: fundalForm, abdominal_girth: girthForm, fetal_position: positionForm, cervical_length: cervixForm, amniotic_fluid_index: afiForm, umbilical_sd: sdForm, fetal_weight_est: efwForm, hemoglobin: hbForm, tsh: tshForm, ferritin: ferritinForm, vitamin_d: vitdForm, hba1c: hba1cForm, bile_acid: bileForm,
   discharge: dischargeForm, skin: skinForm, urination: urinationForm, medication: medForm,
 }
 // 胎动 / 宫缩不在这里：它们的表单在共享组件里，备注由组件通过 :note 预填（见 quickLogNote）
@@ -1626,6 +1641,7 @@ function openQuickAdd(type: string) {
     case 'progesterone': resetProgForm(); progForm.value.date = d; showProgModal.value = true; break
     case 'estradiol': resetEstForm(); estForm.value.date = d; showEstModal.value = true; break
     case 'lh': resetLhForm(); lhForm.value.date = d; showLhModal.value = true; break
+    case 'gestational_sac': resetSacForm(); sacForm.value.date = d; showSacModal.value = true; break
     case 'fundal_height': resetFundalForm(); fundalForm.value.date = d; showFundalModal.value = true; break
     case 'abdominal_girth': resetGirthForm(); girthForm.value.date = d; showGirthModal.value = true; break
     case 'fetal_position': resetPositionForm(); positionForm.value.date = d; showPositionModal.value = true; break
@@ -1981,6 +1997,7 @@ function resetHcgForm() { hcgForm.value = { date: '', value: null, weeks: null, 
 function resetProgForm() { progForm.value = { date: '', value: null, note: '' } }
 function resetEstForm() { estForm.value = { date: '', value: null, note: '' } }
 function resetLhForm() { lhForm.value = { date: '', value: null, note: '' } }
+function resetSacForm() { sacForm.value = { date: '', value: null, note: '' } }
 function resetFundalForm() { fundalForm.value = { date: '', value: null, note: '' } }
 function resetGirthForm() { girthForm.value = { date: '', value: null, note: '' } }
 function resetPositionForm() { positionForm.value = { date: '', value: '头位', note: '' } }
@@ -2168,6 +2185,16 @@ async function saveLh() {
 }
 
 // 产检 / B超测量 + 孕期常见化验（2026-12-22 补全遗漏字段）
+async function saveSac() {
+  if (!sacForm.value.value) { message.warning('请输入孕囊平均直径'); return }
+  const ok = await doUpsert({
+    record_date: sacForm.value.date,
+    gestational_sac: sacForm.value.value,
+    note: sacForm.value.note,
+  })
+  if (ok) showSacModal.value = false
+}
+
 async function saveFundal() {
   if (!fundalForm.value.value) { message.warning('请输入宫高值'); return }
   const ok = await doUpsert({
