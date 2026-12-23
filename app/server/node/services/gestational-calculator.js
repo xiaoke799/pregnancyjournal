@@ -37,7 +37,8 @@ function todayUtcMidnight() {
 
 function addDays(dateStr, days) {
   const date = parseDate(dateStr);
-  if (!date || !Number.isFinite(days)) return null;
+  // 孕期日期只按整天推算：1.5 天这类小数会让 UTC 零点带半天，格式化成日期时被静默截断
+  if (!date || typeof days !== 'number' || !Number.isInteger(days)) return null;
   return formatDate(new Date(date.getTime() + days * DAY_MS));
 }
 
@@ -99,6 +100,9 @@ function daysUntilDue(dueDateStr, refDateStr) {
  * @returns {{lmp: string|null, due: string|null, error: string|null}}
  */
 function derivePregnancyDates(input = {}) {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    return { lmp: null, due: null, error: '日期参数格式无效' };
+  }
   const lmpIn = input.last_period_date;
   const conIn = input.conception_date;
   const dueIn = input.due_date;
@@ -116,13 +120,30 @@ function derivePregnancyDates(input = {}) {
     if (!config.isValidDate(v)) return { lmp: null, due: null, error: `${k} 不是合法日期（应为 YYYY-MM-DD）` };
   }
 
+  const hasLmp = lmpIn !== undefined && lmpIn !== null && lmpIn !== '';
+  const hasCon = conIn !== undefined && conIn !== null && conIn !== '';
+  const hasDue = dueIn !== undefined && dueIn !== null && dueIn !== '';
+  const dueFromLmp = hasLmp ? calculateDueDateFromLmp(lmpIn) : null;
+  const dueFromCon = hasCon ? calculateDueDateFromConception(conIn) : null;
+  // 三个字段是同一套 280/266 天口径的三个面：同时给出时必须互相自洽，
+  // 不能让「只取 LMP、悄悄丢掉用户填的预产期」变成静默改数据。
+  if (dueFromLmp && dueFromCon && dueFromLmp !== dueFromCon) {
+    return { lmp: null, due: null, error: '提供的日期不一致：末次月经与受孕日推算的预产期不一致' };
+  }
+  if (hasDue && dueFromLmp && dueIn !== dueFromLmp) {
+    return { lmp: null, due: null, error: '提供的日期不一致：末次月经与预产期不相符' };
+  }
+  if (hasDue && dueFromCon && dueIn !== dueFromCon) {
+    return { lmp: null, due: null, error: '提供的日期不一致：受孕日与预产期不相符' };
+  }
+
   let lmp = null;
   let due = null;
-  if (lmpIn) {
+  if (hasLmp) {
     lmp = lmpIn;
-    due = calculateDueDateFromLmp(lmpIn);
-  } else if (conIn) {
-    due = calculateDueDateFromConception(conIn);
+    due = dueFromLmp;
+  } else if (hasCon) {
+    due = dueFromCon;
     lmp = calculateLmpFromDueDate(due);
   } else {
     due = dueIn;
@@ -140,6 +161,8 @@ module.exports = {
   getTrimester,
   daysUntilDue,
   derivePregnancyDates,
+  addDays,
+  subtractDays,
   // 供测试/其他模块复用同一判据
   parseDate,
 };

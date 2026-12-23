@@ -17,6 +17,8 @@ const pathGuard = require('../services/path-guard');
 const staged = require('../services/chunked-upload');
 // 会话（胎动计数 / 宫缩计时）→ 当天记录的汇总写回 + 明细查询
 const rollup = require('../services/daily-rollup');
+// P3-120：记录写读口径纯函数（严格数字 / 日期归一 / custom_records / 写体预检）
+const dailyRules = require('../services/daily-record-rules');
 
 // ===== 版本标记：部署后可通过日志确认是否加载了最新代码 =====
 // ⚠️ 不要在这里写死版本号（曾因写死旧版本号导致「升级没生效」的误判）；
@@ -49,25 +51,19 @@ const NUMERIC_FIELDS = [
 ];
 
 function normalizeNumericFields(row) {
-  if (!row || typeof row !== 'object') return row;
-  for (const f of NUMERIC_FIELDS) {
-    const v = row[f];
-    if (typeof v === 'string') {
-      const s = v.trim();
-      if (s !== '' && !isNaN(Number(s))) row[f] = Number(s);
-    }
-  }
-  return row;
+  return dailyRules.normalizeNumericFields(row, NUMERIC_FIELDS);
 }
 
 /** 单条记录出口统一走这里 */
 function shape(record) {
-  return normalizeNumericFields(record) || null;
+  if (!dailyRules.isPlainObject(record)) return null;
+  return normalizeNumericFields(record);
 }
 
 /** 列表出口统一走这里 */
 function shapeList(records) {
-  return Array.isArray(records) ? records.map(r => normalizeNumericFields(r)) : [];
+  if (!Array.isArray(records)) return [];
+  return records.filter(dailyRules.isPlainObject).map(r => normalizeNumericFields(r));
 }
 
 /**
@@ -83,24 +79,27 @@ const CUSTOM_RECORDS_MAX_KEYS = 60;
 const CUSTOM_RECORDS_TEXT_MAX = 500;
 const CUSTOM_RECORDS_KEY_RE = /^[A-Za-z0-9_]{1,40}$/;
 function sanitizeCustomRecords(raw) {
-  if (raw == null || raw === '') return null;
-  let obj = raw;
-  if (typeof raw === 'string') {
-    try { obj = JSON.parse(raw); } catch (e) { return null; }
+  return dailyRules.sanitizeCustomRecords(raw);
+}
+
+/** 写请求预检：非普通对象 / 脏数值 / 对象型文本 / NUL 统一在这里挡下（POST 与 PUT 共用）。 */
+function acceptWriteBody(req, res) {
+  const prepared = dailyRules.prepareWriteBody(req.body, NUMERIC_FIELDS);
+  if (!prepared.ok) {
+    res.json({ code: 1001, data: null, message: prepared.error });
+    return false;
   }
-  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
-  const out = {};
-  let n = 0;
-  for (const [k, v] of Object.entries(obj)) {
-    if (n >= CUSTOM_RECORDS_MAX_KEYS) break;
-    if (!CUSTOM_RECORDS_KEY_RE.test(k)) continue;
-    if (typeof v === 'number' && isFinite(v)) { out[k] = v; n++; }
-    else if (typeof v === 'string') {
-      const s = v.trim();
-      if (s && s.length <= CUSTOM_RECORDS_TEXT_MAX) { out[k] = s; n++; }
-    }
+  req.body = prepared.body;
+  return true;
+}
+
+function requirePregnancyId(raw, res) {
+  const pid = dailyRules.normalizePregnancyId(raw);
+  if (!pid) {
+    res.json({ code: 1001, data: null, message: 'pregnancy_id 为必填项' });
+    return null;
   }
-  return n > 0 ? JSON.stringify(out) : null;
+  return pid;
 }
 
 const DIARY_BASE = path.join(config.PHOTOS_DIR, 'diary');
@@ -180,8 +179,10 @@ function uploadDiaryImage(req, res, next) {
         ? '图片过大，最大支持 5MB（可先压缩或改用其它图片）'
         : err.code === 'LIMIT_UNEXPECTED_FILE'
           ? '图片上传失败：上传字段不匹配（这是程序问题，请反馈）'
-          : (err.message || '图片上传失败');
-      logger.warn('daily-record', `日记插图上传失败: ${msg}`);
+          : (typeof err.message === 'string' && /^不支持/.test(err.message))
+            ? err.message
+            : '图片上传失败，请稍后重试';
+      logger.warn('daily-record', `日记插图上传失败: ${err.message || msg}`);
       return res.json({ code: 1001, data: null, message: msg });
     }
     // 设备通道：落盘后复核 sha256（网页端直接放行，见 upload-verify.js）
@@ -198,7 +199,8 @@ router.post('/daily-records/diary-image', uploadDiaryImage, async (req, res) => 
     }
     // 先 rename 出临时目录再处理：此后任何一步失败，残留下都只可能留在 .upload-tmp
     // （启动即清），不会在最终目录里留下半截隐私文件。
-    const ext = path.extname(req.file.originalname || '') || '.jpg';
+    const extRaw = path.extname(req.file.originalname || '').toLowerCase();
+    const ext = DIARY_IMG_EXTS.includes(extRaw) ? extRaw : '.jpg';
     if (!fs.existsSync(DIARY_BASE)) fs.mkdirSync(DIARY_BASE, { recursive: true });
     // HEIC/HEIF → 转成同名 .jpg 再返回（浏览器解不开 HEIC；原图保留）
     let filename = `${db.generateId()}${ext}`;
@@ -227,7 +229,7 @@ router.post('/daily-records/diary-image', uploadDiaryImage, async (req, res) => 
     // 进程可能几个月不重启，而临时目录里躺着的是隐私图片。
     try { if (req.file && req.file.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path); } catch (_) { /* ignore */ }
     logger.error('daily-record', `POST /diary-image error: ${e.message}`);
-    res.json({ code: 1001, data: null, message: e.message });
+    res.json({ code: 1001, data: null, message: '图片上传失败，请稍后重试' });
   }
 });
 
@@ -235,8 +237,12 @@ router.get('/daily-records/diary/:filename', (req, res) => {
   try {
     const filename = req.params.filename;
     logger.info('daily-record', `GET /diary/${filename}`);
-    if (filename.includes('..') || filename.includes('/') || filename.includes('\\')) {
-      logger.warn('daily-record', `GET /diary/${filename} - illegal filename`);
+    if (typeof filename !== 'string' || !filename || filename.length > 255
+        || filename.includes('..') || filename.includes('/') || filename.includes('\\')
+        || /[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\ufeff]/.test(filename)
+        || path.basename(filename) !== filename
+        || !DIARY_IMG_EXTS.includes(path.extname(filename).toLowerCase())) {
+      logger.warn('daily-record', 'GET diary image - illegal filename');
       return res.status(403).json({ code: 1001, data: null, message: '非法的文件名' });
     }
     const filePath = path.join(DIARY_BASE, filename);
@@ -262,12 +268,13 @@ router.get('/daily-records/diary/:filename', (req, res) => {
     res.sendFile(filePath);
   } catch (e) {
     logger.error('daily-record', `GET /diary/${filename} error: ${e.message}`);
-    res.status(500).json({ code: 1001, data: null, message: e.message });
+    res.status(500).json({ code: 1001, data: null, message: '读取图片失败，请稍后重试' });
   }
 });
 
 router.post('/daily-records', (req, res) => {
   try {
+    if (!acceptWriteBody(req, res)) return;
     let { pregnancy_id, record_date } = req.body;
     const rawRecordDate = record_date; // 保存原始值用于日志追踪
 
@@ -275,40 +282,28 @@ router.post('/daily-records', (req, res) => {
     // 默认 INFO 级别不落盘；确需排查时设 LOG_LEVEL=DEBUG
     logger.debug('daily-record', `RAW BODY: ${JSON.stringify(req.body)}`);
 
-    // 容错：确保 record_date 最终为有效 YYYY-MM-DD（任何异常都不应阻止保存）
-    if (!record_date || typeof record_date !== 'string') {
-      logger.info('daily-record', `record_date修复: raw=${JSON.stringify(rawRecordDate)}(type=${typeof rawRecordDate}) → 使用今天(缺失/非字符串)`);
-      record_date = config.localToday();
-    } else if (!config.isValidDate(record_date)) {
-      const parsed = new Date(record_date);
-      if (!isNaN(parsed.getTime())) {
-        // 用本地日期还原：toISOString 是 UTC，东八区凌晨会把日期减一天
-        const fixed = config.localToday(parsed);
-        logger.info('daily-record', `record_date修复: raw=${JSON.stringify(rawRecordDate)} → ${fixed}(Date解析)`);
-        record_date = fixed;
-      } else {
-        // 🔴 完全无法解析的日期**不能静默记到今天**：用户以为记在 3 月 5 日，
-        // 实际落在今天，且界面不会有任何提示 —— 这类「悄悄改数据」比报错更难发现。
-        // 与列表接口同口径：非法就拒绝；缺省（未传）才用今天。
-        logger.warn('daily-record', `record_date 非法，拒绝写入: raw=${JSON.stringify(rawRecordDate)}`);
-        return res.json({ code: 1001, data: null, message: `record_date 不是合法日期：${JSON.stringify(rawRecordDate)}（应为 YYYY-MM-DD）` });
-      }
+    // 日期归一：缺失 → 今天；可规范化的格式 → 补零；非法 / 2 月 30 日 → 拒绝，绝不静默滚动或改今天
+    const dateRes = dailyRules.resolveRecordDate(record_date, config.localToday());
+    if (!dateRes.ok) {
+      logger.warn('daily-record', `record_date 非法，拒绝写入: raw=${JSON.stringify(rawRecordDate)}`);
+      return res.json({ code: 1001, data: null, message: dateRes.error });
+    }
+    if (dateRes.repaired) {
+      logger.info('daily-record', `record_date修复: raw=${JSON.stringify(rawRecordDate)} → ${dateRes.value}`);
+    }
+    record_date = dateRes.value;
+    pregnancy_id = requirePregnancyId(pregnancy_id, res);
+    if (!pregnancy_id) {
+      logger.warn('daily-record', 'POST /daily-records - missing/invalid pregnancy_id');
+      return;
     }
 
     // 记录非空字段摘要
     const nonNullFields = Object.keys(req.body).filter(k => req.body[k] != null && k !== 'pregnancy_id' && k !== 'record_date');
     logger.info('daily-record', `POST pregnancy_id=${pregnancy_id}, record_date=${record_date} (raw=${JSON.stringify(rawRecordDate)}), 非空字段=[${nonNullFields.join(',')}]`);
 
-    if (!pregnancy_id) {
-      logger.warn('daily-record', `POST /daily-records - missing pregnancy_id`);
-      return res.json({ code: 1001, data: null, message: 'pregnancy_id 为必填项' });
-    }
-
-    // 注：record_date 已在上方经过三层容错处理（缺失→今天 / 格式异常→解析修复 / 解析失败→强制今天）
-    // 此处不再二次调用 isValidDate 校验（该函数在某些环境下可能误判合法日期如 "2026-06-14"）
-
     const existing = db.queryOne(
-      'SELECT id FROM daily_record WHERE pregnancy_id = ? AND record_date = ?',
+      'SELECT * FROM daily_record WHERE pregnancy_id = ? AND record_date = ?',
       [pregnancy_id, record_date]
     );
 
@@ -426,22 +421,23 @@ router.post('/daily-records', (req, res) => {
     logger.info('daily-record', `POST /daily-records - 新记录插入成功 (id=${id})`);
     res.json({ code: 0, data: shape(record), message: 'success' });
   } catch (e) {
-    // 错误时记录完整上下文（请求体关键字段 + SQL错误信息）
-    const errFields = Object.keys(req.body).filter(k => req.body[k] != null);
-    logger.error('daily-record', `POST /daily-records 异常: ${e.message}, bodyKeys=[${errFields.join(',')}], record_date=${JSON.stringify(req.body.record_date)}, stack=${(e.stack||'').substring(0,200)}`);
-    res.json({ code: 1001, data: null, message: e.message });
+    // 错误时记录完整上下文（请求体关键字段 + SQL错误信息），响应只回固定中文，避免泄漏内部 SQL/路径
+    const errFields = dailyRules.isPlainObject(req.body) ? Object.keys(req.body).filter(k => req.body[k] != null) : [];
+    logger.error('daily-record', `POST /daily-records 异常: ${e.message}, bodyKeys=[${errFields.join(',')}], stack=${(e.stack||'').substring(0,200)}`);
+    res.json({ code: 1001, data: null, message: '保存记录失败，请稍后重试' });
   }
 });
 
 router.get('/daily-records', (req, res) => {
   try {
-    const { pregnancy_id, start_date, end_date } = req.query;
-    logger.info('daily-record', `GET /daily-records - pregnancy_id=${pregnancy_id}, date_range=[${start_date||'any'}~${end_date||'any'}], page=${req.query.page ?? 1}, page_size=${req.query.page_size ?? 20}`);
-
+    const start_date = req.query.start_date;
+    const end_date = req.query.end_date;
+    const pregnancy_id = requirePregnancyId(req.query.pregnancy_id, res);
     if (!pregnancy_id) {
-      logger.warn('daily-record', 'GET /daily-records - missing pregnancy_id');
-      return res.json({ code: 1001, data: null, message: 'pregnancy_id 为必填项' });
+      logger.warn('daily-record', 'GET /daily-records - missing/invalid pregnancy_id');
+      return;
     }
+    logger.info('daily-record', `GET /daily-records - pregnancy_id=${pregnancy_id}, date_range=[${start_date||'any'}~${end_date||'any'}], page=${req.query.page ?? 1}, page_size=${req.query.page_size ?? 20}`);
 
     let where = 'WHERE pregnancy_id = ?';
     const params = [pregnancy_id];
@@ -451,6 +447,9 @@ router.get('/daily-records', (req, res) => {
     }
     if (end_date && !config.isValidDate(end_date)) {
       return res.json({ code: 1001, data: null, message: 'end_date 格式无效，应为 YYYY-MM-DD' });
+    }
+    if (start_date && end_date && start_date > end_date) {
+      return res.json({ code: 1001, data: null, message: 'start_date 不能晚于 end_date' });
     }
     if (start_date) {
       where += ' AND record_date >= ?';
@@ -470,34 +469,39 @@ router.get('/daily-records', (req, res) => {
     );
 
     logger.info('daily-record', `GET /daily-records - found ${records.length} records, total=${total.count}`);
+    const items = shapeList(records);
     res.json({
       code: 0,
-      data: { items: shapeList(records), list: shapeList(records), total: total.count, page: pg.page, page_size: pg.pageSize },
+      data: { items, list: items, total: total.count, page: pg.page, page_size: pg.pageSize },
       message: 'success'
     });
   } catch (e) {
     logger.error('daily-record', `GET /daily-records error: ${e.message}`);
-    res.json({ code: 1001, data: null, message: e.message });
+    res.json({ code: 1001, data: null, message: '获取记录列表失败，请稍后重试' });
   }
 });
 
 router.get('/daily-records/by-date/:record_date', (req, res) => {
   try {
-    const { pregnancy_id } = req.query;
-    logger.info('daily-record', `GET /daily-records/by-date/${req.params.record_date} - pregnancy_id=${pregnancy_id}`);
+    const pregnancy_id = requirePregnancyId(req.query.pregnancy_id, res);
     if (!pregnancy_id) {
-      logger.warn('daily-record', 'GET /daily-records/by-date - missing pregnancy_id');
-      return res.json({ code: 1001, data: null, message: 'pregnancy_id 为必填项' });
+      logger.warn('daily-record', 'GET /daily-records/by-date - missing/invalid pregnancy_id');
+      return;
     }
+    const dateStr = req.params.record_date;
+    if (!config.isValidDate(dateStr)) {
+      return res.json({ code: 1001, data: null, message: 'record_date 格式无效，应为 YYYY-MM-DD' });
+    }
+    logger.info('daily-record', `GET /daily-records/by-date/${dateStr} - pregnancy_id=${pregnancy_id}`);
     const record = db.queryOne(
       'SELECT * FROM daily_record WHERE pregnancy_id = ? AND record_date = ?',
-      [pregnancy_id, req.params.record_date]
+      [pregnancy_id, dateStr]
     );
     logger.info('daily-record', `GET /daily-records/by-date - record ${record ? 'found' : 'not found'}`);
     res.json({ code: 0, data: shape(record), message: 'success' });
   } catch (e) {
     logger.error('daily-record', `GET /daily-records/by-date error: ${e.message}`);
-    res.json({ code: 1001, data: null, message: e.message });
+    res.json({ code: 1001, data: null, message: '获取记录失败，请稍后重试' });
   }
 });
 
@@ -525,26 +529,45 @@ router.get('/daily-records/by-date/:record_date', (req, res) => {
  */
 router.get('/daily-records/session-daily', (req, res) => {
   try {
-    const { pregnancy_id, start_date, end_date } = req.query;
-    if (!pregnancy_id) return res.json({ code: 1001, data: null, message: 'pregnancy_id 为必填项' });
+    const pregnancy_id = requirePregnancyId(req.query.pregnancy_id, res);
+    if (!pregnancy_id) return;
+    const start_date = req.query.start_date;
+    const end_date = req.query.end_date;
+    if (start_date && !config.isValidDate(start_date)) {
+      return res.json({ code: 1001, data: null, message: 'start_date 格式无效，应为 YYYY-MM-DD' });
+    }
+    if (end_date && !config.isValidDate(end_date)) {
+      return res.json({ code: 1001, data: null, message: 'end_date 格式无效，应为 YYYY-MM-DD' });
+    }
+    if (start_date && end_date && start_date > end_date) {
+      return res.json({ code: 1001, data: null, message: 'start_date 不能晚于 end_date' });
+    }
     const map = rollup.getDailyRepresentative(pregnancy_id, start_date || null, end_date || null);
     res.json({ code: 0, data: map, message: 'success' });
   } catch (e) {
     logger.error('daily-record', `GET /daily-records/session-daily error: ${e.message}`);
-    res.json({ code: 1001, data: null, message: e.message });
+    res.json({ code: 1001, data: null, message: '获取胎动宫缩统计失败，请稍后重试' });
   }
 });
 
 router.get('/daily-records/session-detail', (req, res) => {
   try {
-    const { pregnancy_id, date } = req.query;
-    if (!pregnancy_id) return res.json({ code: 1001, data: null, message: 'pregnancy_id 为必填项' });
-    const dateStr = date && config.isValidDate(date) ? date : config.localToday();
+    const pregnancy_id = requirePregnancyId(req.query.pregnancy_id, res);
+    if (!pregnancy_id) return;
+    const rawDate = req.query.date;
+    let dateStr;
+    if (rawDate === undefined || rawDate === null || rawDate === '') {
+      dateStr = config.localToday();
+    } else if (!config.isValidDate(rawDate)) {
+      return res.json({ code: 1001, data: null, message: 'date 格式无效，应为 YYYY-MM-DD' });
+    } else {
+      dateStr = rawDate;
+    }
     const detail = rollup.getSessionDetail(pregnancy_id, dateStr);
     res.json({ code: 0, data: detail, message: 'success' });
   } catch (e) {
     logger.error('daily-record', `GET /daily-records/session-detail error: ${e.message}`);
-    res.json({ code: 1001, data: null, message: e.message });
+    res.json({ code: 1001, data: null, message: '获取会话明细失败，请稍后重试' });
   }
 });
 
@@ -555,34 +578,40 @@ router.get('/daily-records/:record_date', (req, res, next) => {
   //    只放行真正的日期（YYYY-MM-DD），其余交给后续路由处理。
   if (!/^\d{4}-\d{2}-\d{2}$/.test(req.params.record_date)) return next();
   try {
-    const { pregnancy_id } = req.query;
-    logger.info('daily-record', `GET /daily-records/${req.params.record_date} - pregnancy_id=${pregnancy_id}`);
-    if (!pregnancy_id) {
-      logger.warn('daily-record', 'GET /daily-records/:date - missing pregnancy_id');
-      return res.json({ code: 1001, data: null, message: 'pregnancy_id 为必填项' });
+    const dateStr = req.params.record_date;
+    if (!config.isValidDate(dateStr)) {
+      return res.json({ code: 1001, data: null, message: 'record_date 格式无效，应为 YYYY-MM-DD' });
     }
+    const pregnancy_id = requirePregnancyId(req.query.pregnancy_id, res);
+    if (!pregnancy_id) {
+      logger.warn('daily-record', 'GET /daily-records/:date - missing/invalid pregnancy_id');
+      return;
+    }
+    logger.info('daily-record', `GET /daily-records/${dateStr} - pregnancy_id=${pregnancy_id}`);
 
     const record = db.queryOne(
       'SELECT * FROM daily_record WHERE pregnancy_id = ? AND record_date = ?',
-      [pregnancy_id, req.params.record_date]
+      [pregnancy_id, dateStr]
     );
 
     if (!record) {
-      logger.warn('daily-record', `GET /daily-records/${req.params.record_date} - record not found`);
+      logger.warn('daily-record', `GET /daily-records/${dateStr} - record not found`);
       return res.json({ code: 1001, data: null, message: '记录不存在' });
     }
 
-    logger.info('daily-record', `GET /daily-records/${req.params.record_date} - record found`);
+    logger.info('daily-record', `GET /daily-records/${dateStr} - record found`);
     res.json({ code: 0, data: shape(record), message: 'success' });
   } catch (e) {
     logger.error('daily-record', `GET /daily-records/:date error: ${e.message}`);
-    res.json({ code: 1001, data: null, message: e.message });
+    res.json({ code: 1001, data: null, message: '获取记录失败，请稍后重试' });
   }
 });
 
 router.put('/daily-records/:record_id', (req, res) => {
   try {
-    const recordId = req.params.record_id;
+    if (!acceptWriteBody(req, res)) return;
+    const recordId = typeof req.params.record_id === 'string' ? req.params.record_id.trim() : '';
+    if (!recordId) return res.json({ code: 1001, data: null, message: '记录不存在' });
     logger.info('daily-record', `PUT /daily-records/${recordId} - fields=${Object.keys(req.body).join(',')}`);
     const existing = db.queryOne('SELECT * FROM daily_record WHERE id = ?', [recordId]);
     if (!existing) {
@@ -627,7 +656,7 @@ router.put('/daily-records/:record_id', (req, res) => {
     res.json({ code: 0, data: shape(updated), message: 'success' });
   } catch (e) {
     logger.error('daily-record', `PUT /daily-records/${req.params.record_id} error`, e);
-    res.json({ code: 1001, data: null, message: e.message });
+    res.json({ code: 1001, data: null, message: '更新记录失败，请稍后重试' });
   }
 });
 
@@ -646,7 +675,7 @@ router.delete('/daily-records/:record_id', (req, res) => {
     res.json({ code: 0, data: null, message: '删除成功' });
   } catch (e) {
     logger.error('daily-record', `DELETE /daily-records/${req.params.record_id} error`, e);
-    res.json({ code: 1001, data: null, message: e.message });
+    res.json({ code: 1001, data: null, message: '删除记录失败，请稍后重试' });
   }
 });
 

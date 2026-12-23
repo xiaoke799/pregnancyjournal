@@ -11,11 +11,26 @@
  * 统一夹到 [1, maxSize]，页码夹到 >= 1；返回值里带着解析后的 page/pageSize，
  * 响应体直接回传它们，前端看到的和实际生效的永远一致。
  */
-function paging(query = {}, { defaultSize = 20, maxSize = 200 } = {}) {
-  const rawPage = parseInt(query.page, 10);
-  const rawSize = parseInt(query.page_size != null ? query.page_size : query.pageSize, 10);
-  const page = Number.isFinite(rawPage) && rawPage >= 1 ? rawPage : 1;
-  const pageSize = Number.isFinite(rawSize) && rawSize >= 1 ? Math.min(rawSize, maxSize) : defaultSize;
+function _toPositiveInt(v) {
+  if (typeof v === 'number') return Number.isSafeInteger(v) && v >= 1 ? v : null;
+  if (typeof v !== 'string') return null;
+  const s = v.trim();
+  if (!/^\d+$/.test(s)) return null;
+  const n = Number(s);
+  if (n >= 1 && Number.isSafeInteger(n)) return n;
+  if (n >= 1) return Number.MAX_SAFE_INTEGER; // 超长数字串按超大值处理，交给上层 cap 夹取
+  return null;
+}
+
+function paging(query = {}, { defaultSize = 20, maxSize = 200, maxPage = 1000000 } = {}) {
+  const q = query && typeof query === 'object' && !Array.isArray(query) ? query : {};
+  const defSize = Number.isSafeInteger(defaultSize) && defaultSize >= 1 ? defaultSize : 20;
+  const capSize = Number.isSafeInteger(maxSize) && maxSize >= 1 ? maxSize : 200;
+  const capPage = Number.isSafeInteger(maxPage) && maxPage >= 1 ? maxPage : 1000000;
+  const rawPage = _toPositiveInt(q.page);
+  const rawSize = _toPositiveInt(q.page_size != null ? q.page_size : q.pageSize);
+  const page = rawPage !== null ? (rawPage > capPage ? capPage : rawPage) : 1;
+  const pageSize = rawSize !== null ? Math.min(rawSize, capSize) : defSize;
   return { page, pageSize, limit: pageSize, offset: (page - 1) * pageSize };
 }
 
