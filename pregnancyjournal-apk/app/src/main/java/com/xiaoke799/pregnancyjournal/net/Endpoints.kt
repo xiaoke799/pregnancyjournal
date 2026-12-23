@@ -174,9 +174,45 @@ object Endpoints {
         // （多网卡、家里两个网段、甚至一条虚拟网卡漏进来），只有其中一条真能连。
         // 整类冷却会连同能连的那条一起被压后，于是每条请求都要先白等一次超时。
         val now = System.currentTimeMillis()
-        val ordered = head + tail
+        val rawOrdered = head + tail
+        // 蜂窝上（lanLikely=false）私有局域网地址根本不可达：直接不放进候选，而不是「排到最后」。
+        // P3-93 真机实测（M2011K2C，Wi-Fi → 蜂窝）：候选 [组网, 局域网] ⇒ 组网因为「还有下一条」
+        // 建连只等 3 秒，正好撞在 tsnet 切网重建 DERP/WireGuard 握手的窗口上必超时；接着给不可达的
+        // 192.168.x 吃满 8 秒（它是最后一条）—— 整轮白等 11 秒，切网到首个成功轮次要 12–14 秒。
+        // 拿掉局域网后只剩 [组网]，单候选的建连超时是 8 秒（ApiClient.callRaw 的 hasNext=false）。
+        // 真机复测（2026-12-23 14:03–14:10，3 轮）切网→首个 err=null 轮次 9.31/9.62/9.65/9.38 秒，
+        // 其中组网单次建连 7802–7875ms，紧贴 8 秒上限（tsnet 侧 netcheck 2.3s + DERP 重连 4.1s +
+        // wg 握手 3s，见 P3-93 证据）；再往下要 ApiClient 侧给单候选组网更长的建连超时。
+        // 只配了局域网、没有任何组网候选时保持原样，别把唯一候选也拿掉。
+        val ordered = if (!lanLikely) {
+            val withoutPrivateLan = rawOrdered.filterNot { isPrivateLanBase(it) }
+            if (withoutPrivateLan.isNotEmpty()) withoutPrivateLan else rawOrdered
+        } else {
+            rawOrdered
+        }
         val (up, down) = ordered.partition { (downUntil[it] ?: 0L) <= now }
         return up + down
+    }
+
+    /** 只在家里 Wi-Fi 上才可能到达的私有地址（RFC1918 / link-local / loopback / .local） */
+    private fun isPrivateLanBase(base: String): Boolean {
+        val host = hostOf(base)?.lowercase()?.trim('[', ']') ?: return false
+        if (host == "localhost" || host.endsWith(".local") || host.endsWith(".lan")) return true
+        if (host.contains(':')) {
+            return host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd")
+        }
+        val p = host.split('.')
+        if (p.size != 4) return false
+        val a = p[0].toIntOrNull() ?: return false
+        val b = p[1].toIntOrNull() ?: return false
+        return when (a) {
+            10 -> true
+            127 -> true
+            169 -> b == 254
+            172 -> b in 16..31
+            192 -> b == 168
+            else -> false
+        }
     }
 
     /** 这条地址连不上：冷却一分钟，期间排到最后（不是永远拉黑，网络会变） */
