@@ -44,12 +44,33 @@ function ok(res, data, message = 'success') {
 }
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const NUMBER_RE = /^-?\d+(?:\.\d+)?$/;
 
-/** UTC 日历天差（只按年月日算，绕开时区/夏令时） */
+/** UTC 日历天差（只按年月日算，绕开时区/夏令时）；非法日期返回 null 不猜。 */
 function dayDiff(from, to) {
+  if (!config.isValidDate(from) || !config.isValidDate(to)) return null;
   const [y1, m1, d1] = from.split('-').map(Number);
   const [y2, m2, d2] = to.split('-').map(Number);
   return Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86400000);
+}
+
+/**
+ * 严格数值解析：只接受有限 number 或纯十进制数字字符串。
+ * `Number(true) === 1`、`Number('0x5') === 5`、`Number(' ') === 0` 都不该被当成用户填的数字。
+ */
+function parseStrictNumber(raw) {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim();
+  if (!s || !NUMBER_RE.test(s)) return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** pregnancy_id 只接受非空字符串；数组/对象等非法入参不要丢给 db 层再报内部错。 */
+function parsePregnancyId(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw.trim();
 }
 
 /**
@@ -59,19 +80,20 @@ function dayDiff(from, to) {
 function shape(row) {
   if (!row || typeof row !== 'object') return row;
   for (const f of NUMERIC_FIELDS) {
-    if (typeof row[f] === 'string' && row[f].trim() !== '' && !isNaN(Number(row[f]))) {
-      row[f] = Number(row[f]);
+    if (typeof row[f] === 'string' && row[f].trim() !== '') {
+      const n = Number(row[f]);
+      if (Number.isFinite(n)) row[f] = n;
     }
   }
   return row;
 }
 
 function getPregnancy(pregnancyId) {
-  if (!pregnancyId) return null;
+  if (typeof pregnancyId !== 'string' || !pregnancyId) return null;
   return db.queryOne('SELECT * FROM pregnancy WHERE id = ?', [pregnancyId]);
 }
 
-/** 计算倒计时；delivery_date 缺失时返回全 null，不猜。 */
+/** 计算倒计时；delivery_date 缺失或库里是坏日期时返回全 null，不猜。 */
 function countdown(pregnancy, today) {
   const out = {
     total_days: TOTAL_DAYS,
@@ -81,7 +103,10 @@ function countdown(pregnancy, today) {
     progress_percent: 0,
   };
   if (!pregnancy || !pregnancy.delivery_date) return out;
-  const idx = dayDiff(pregnancy.delivery_date, today) + 1;
+  if (!config.isValidDate(pregnancy.delivery_date) || !config.isValidDate(today)) return out;
+  const diff = dayDiff(pregnancy.delivery_date, today);
+  if (diff === null) return out;
+  const idx = diff + 1;
   out.day_index = idx;
   if (idx < 1) {
     out.phase = 'before';
@@ -105,32 +130,33 @@ function checkField(key, raw) {
     case 'breast_condition':
       return BREAST_CONDITIONS.includes(raw) ? { value: raw } : { error: `乳房情况只能是 ${BREAST_CONDITIONS.join('/')}` };
     case 'wound_pain': {
-      const n = Number(raw);
-      if (!Number.isInteger(n) || n < 0 || n > 10) return { error: '伤口疼痛应为 0–10 的整数' };
+      const n = parseStrictNumber(raw);
+      if (n === null || !Number.isInteger(n) || n < 0 || n > 10) return { error: '伤口疼痛应为 0–10 的整数' };
       return { value: n };
     }
     case 'body_temperature': {
-      const n = Number(raw);
-      if (!isFinite(n) || n < 30 || n > 45) return { error: '体温应在 30–45 ℃ 之间' };
+      const n = parseStrictNumber(raw);
+      if (n === null || n < 30 || n > 45) return { error: '体温应在 30–45 ℃ 之间' };
       return { value: Math.round(n * 10) / 10 };
     }
     case 'weight': {
-      const n = Number(raw);
-      if (!isFinite(n) || n < 20 || n > 300) return { error: '体重应在 20–300 kg 之间' };
+      const n = parseStrictNumber(raw);
+      if (n === null || n < 20 || n > 300) return { error: '体重应在 20–300 kg 之间' };
       return { value: Math.round(n * 10) / 10 };
     }
     case 'sleep_hours': {
-      const n = Number(raw);
-      if (!isFinite(n) || n < 0 || n > 24) return { error: '睡眠时长应在 0–24 小时之间' };
+      const n = parseStrictNumber(raw);
+      if (n === null || n < 0 || n > 24) return { error: '睡眠时长应在 0–24 小时之间' };
       return { value: Math.round(n * 10) / 10 };
     }
     case 'mood': {
-      const n = Number(raw);
-      if (!Number.isInteger(n) || n < 1 || n > 5) return { error: '心情应为 1–5 的整数' };
+      const n = parseStrictNumber(raw);
+      if (n === null || !Number.isInteger(n) || n < 1 || n > 5) return { error: '心情应为 1–5 的整数' };
       return { value: n };
     }
     case 'note': {
-      const s = String(raw).trim();
+      if (typeof raw !== 'string') return { error: '备注应为文本' };
+      const s = raw.trim();
       if (s.length > 500) return { error: '备注最多 500 字' };
       return { value: s || null };
     }
@@ -144,7 +170,9 @@ function checkField(key, raw) {
 // ==========================================================================
 router.get('/postpartum/summary', (req, res) => {
   try {
-    const pregnancy = getPregnancy(req.query.pregnancy_id);
+    const pregnancyId = parsePregnancyId(req.query.pregnancy_id);
+    if (!pregnancyId) return fail(res, '缺少有效的 pregnancy_id');
+    const pregnancy = getPregnancy(pregnancyId);
     if (!pregnancy) return fail(res, '孕期档案不存在');
 
     const today = config.localToday();
@@ -176,7 +204,7 @@ router.get('/postpartum/summary', (req, res) => {
     });
   } catch (e) {
     logger.error('postpartum', `GET /postpartum/summary error: ${e.message}`);
-    fail(res, e.message);
+    fail(res, '获取月子概览失败，请稍后重试');
   }
 });
 
@@ -185,13 +213,20 @@ router.get('/postpartum/summary', (req, res) => {
 // ==========================================================================
 router.put('/postpartum/profile', (req, res) => serialize(async () => {
   try {
-    const { pregnancy_id, delivery_date, delivery_type } = req.body || {};
-    const pregnancy = getPregnancy(pregnancy_id);
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+    const { pregnancy_id, delivery_date, delivery_type } = body;
+    const pregnancyId = parsePregnancyId(pregnancy_id);
+    if (!pregnancyId) return fail(res, '缺少有效的 pregnancy_id');
+    const pregnancy = getPregnancy(pregnancyId);
     if (!pregnancy) return fail(res, '孕期档案不存在');
 
     if (delivery_date !== undefined && delivery_date !== null && delivery_date !== '') {
       if (!config.isValidDate(delivery_date)) return fail(res, '分娩日期不合法（应为 YYYY-MM-DD）');
       if (delivery_date > config.localToday()) return fail(res, '分娩日期不能晚于今天');
+      // 分娩不可能早于末次月经：LMP 合法时挡掉这种明显矛盾，避免倒计时变成几百天。
+      if (config.isValidDate(pregnancy.last_period_date) && delivery_date < pregnancy.last_period_date) {
+        return fail(res, `分娩日期不能早于末次月经日期（${pregnancy.last_period_date}）`);
+      }
     }
     if (delivery_type !== undefined && delivery_type !== null && delivery_type !== '') {
       if (!DELIVERY_TYPES.includes(delivery_type)) {
@@ -225,7 +260,7 @@ router.put('/postpartum/profile', (req, res) => serialize(async () => {
     });
   } catch (e) {
     logger.error('postpartum', `PUT /postpartum/profile error: ${e.message}`);
-    fail(res, e.message);
+    fail(res, '保存分娩信息失败，请稍后重试');
   }
 }));
 
@@ -234,7 +269,9 @@ router.put('/postpartum/profile', (req, res) => serialize(async () => {
 // ==========================================================================
 router.get('/postpartum/records', (req, res) => {
   try {
-    const pregnancy = getPregnancy(req.query.pregnancy_id);
+    const pregnancyId = parsePregnancyId(req.query.pregnancy_id);
+    if (!pregnancyId) return fail(res, '缺少有效的 pregnancy_id');
+    const pregnancy = getPregnancy(pregnancyId);
     if (!pregnancy) return fail(res, '孕期档案不存在');
 
     let limit = Number(req.query.limit || 30);
@@ -248,7 +285,7 @@ router.get('/postpartum/records', (req, res) => {
     ok(res, rows);
   } catch (e) {
     logger.error('postpartum', `GET /postpartum/records error: ${e.message}`);
-    fail(res, e.message);
+    fail(res, '获取月子记录失败，请稍后重试');
   }
 });
 
@@ -257,7 +294,9 @@ router.get('/postpartum/records', (req, res) => {
 // ==========================================================================
 router.get('/postpartum/records/:record_date', (req, res) => {
   try {
-    const pregnancy = getPregnancy(req.query.pregnancy_id);
+    const pregnancyId = parsePregnancyId(req.query.pregnancy_id);
+    if (!pregnancyId) return fail(res, '缺少有效的 pregnancy_id');
+    const pregnancy = getPregnancy(pregnancyId);
     if (!pregnancy) return fail(res, '孕期档案不存在');
     const recordDate = String(req.params.record_date || '');
     if (!DATE_RE.test(recordDate) || !config.isValidDate(recordDate)) {
@@ -271,7 +310,7 @@ router.get('/postpartum/records/:record_date', (req, res) => {
     ok(res, shape(row || null));
   } catch (e) {
     logger.error('postpartum', `GET /postpartum/records/:date error: ${e.message}`);
-    fail(res, e.message);
+    fail(res, '获取月子记录失败，请稍后重试');
   }
 });
 
@@ -280,8 +319,10 @@ router.get('/postpartum/records/:record_date', (req, res) => {
 // ==========================================================================
 router.put('/postpartum/records/:record_date', (req, res) => serialize(async () => {
   try {
-    const body = req.body || {};
-    const pregnancy = getPregnancy(body.pregnancy_id);
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+    const pregnancyId = parsePregnancyId(body.pregnancy_id);
+    if (!pregnancyId) return fail(res, '缺少有效的 pregnancy_id');
+    const pregnancy = getPregnancy(pregnancyId);
     if (!pregnancy) return fail(res, '孕期档案不存在');
 
     const recordDate = String(req.params.record_date || '');
@@ -294,6 +335,9 @@ router.put('/postpartum/records/:record_date', (req, res) => serialize(async () 
     // 这类行永远回到不了正确的倒计时里，属于幻觉数据。UI 用 v-if 挡了入口，
     // 但 API 直连能写 —— 闸门放在后端，前端挡不住的地方由这里兜住。
     if (!pregnancy.delivery_date) return fail(res, '请先填写分娩日期，再记录月子');
+    if (!config.isValidDate(pregnancy.delivery_date)) {
+      return fail(res, '分娩日期数据异常，请先重新填写分娩信息');
+    }
     if (recordDate < pregnancy.delivery_date) {
       return fail(res, `分娩（${pregnancy.delivery_date}）之前的日期不记月子`);
     }
@@ -323,6 +367,9 @@ router.put('/postpartum/records/:record_date', (req, res) => serialize(async () 
       return ok(res, shape(fresh));
     }
 
+    // 空对象/只有未知字段时不能插一条全 NULL 的“幽灵记录”，让列表多出一个打不开的日期。
+    if (!Object.keys(values).length) return fail(res, '请至少填写一项恢复记录');
+
     // 新增：没传的字段落 NULL
     const cols = ['id', 'pregnancy_id', 'record_date', ...FIELDS];
     const placeholders = cols.map(() => '?').join(', ');
@@ -338,7 +385,7 @@ router.put('/postpartum/records/:record_date', (req, res) => serialize(async () 
     ok(res, shape(fresh));
   } catch (e) {
     logger.error('postpartum', `PUT /postpartum/records error: ${e.message}`);
-    fail(res, e.message);
+    fail(res, '保存月子记录失败，请稍后重试');
   }
 }));
 
@@ -347,7 +394,9 @@ router.put('/postpartum/records/:record_date', (req, res) => serialize(async () 
 // ==========================================================================
 router.delete('/postpartum/records/:record_date', (req, res) => serialize(async () => {
   try {
-    const pregnancy = getPregnancy(req.query.pregnancy_id);
+    const pregnancyId = parsePregnancyId(req.query.pregnancy_id);
+    if (!pregnancyId) return fail(res, '缺少有效的 pregnancy_id');
+    const pregnancy = getPregnancy(pregnancyId);
     if (!pregnancy) return fail(res, '孕期档案不存在');
     const recordDate = String(req.params.record_date || '');
     if (!DATE_RE.test(recordDate) || !config.isValidDate(recordDate)) {
@@ -362,7 +411,7 @@ router.delete('/postpartum/records/:record_date', (req, res) => serialize(async 
     ok(res, { record_date: recordDate, deleted: true });
   } catch (e) {
     logger.error('postpartum', `DELETE /postpartum/records error: ${e.message}`);
-    fail(res, e.message);
+    fail(res, '删除月子记录失败，请稍后重试');
   }
 }));
 

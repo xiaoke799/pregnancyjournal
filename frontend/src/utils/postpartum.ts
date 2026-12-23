@@ -18,16 +18,20 @@ import dayjs from 'dayjs'
 /** 月子总天数（42 天） */
 export const POSTPARTUM_TOTAL_DAYS = 42
 
-/** `YYYY-MM-DD` → 该日的 UTC 毫秒数；非法返回 null（不猜）。 */
+/** `YYYY-MM-DD` → 该日的 UTC 毫秒数；非法 / 不存在的日历日期返回 null（不猜）。 */
 function utcDayMs(dateStr: string | null | undefined): number | null {
-  if (!dateStr) return null
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateStr))
+  if (typeof dateStr !== 'string') return null
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr)
   if (!m) return null
   const y = Number(m[1])
   const mo = Number(m[2])
   const d = Number(m[3])
-  if (!y || mo < 1 || mo > 12 || d < 1 || d > 31) return null
-  return Date.UTC(y, mo - 1, d)
+  if (y < 1 || mo < 1 || mo > 12 || d < 1 || d > 31) return null
+  const ms = Date.UTC(y, mo - 1, d)
+  const dt = new Date(ms)
+  // 回读比对：Date.UTC 会把 2026-02-30 滚成 3 月，也会把 0099 年当成 1999 年。
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null
+  return ms
 }
 
 /** 浏览器当前本地日期（`YYYY-MM-DD`），仅在没有后端 `today` 时兜底。 */
@@ -54,8 +58,8 @@ export function postpartumDayIndex(
   return Math.round((target - start) / 86400000) + 1
 }
 
-/** 距出月子还剩几天（第 42 天为 0，超出 42 天也算 0，不显示负数）。 */
+/** 距出月子还剩几天（第 42 天为 0，超出 42 天也算 0；未分娩/非法值不显示负数或 NaN）。 */
 export function postpartumDaysLeft(dayIndex: number | null): number | null {
-  if (dayIndex === null) return null
-  return Math.max(0, POSTPARTUM_TOTAL_DAYS - dayIndex)
+  if (typeof dayIndex !== 'number' || !Number.isFinite(dayIndex)) return null
+  return Math.min(POSTPARTUM_TOTAL_DAYS, Math.max(0, POSTPARTUM_TOTAL_DAYS - dayIndex))
 }

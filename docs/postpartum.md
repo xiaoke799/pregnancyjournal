@@ -48,6 +48,24 @@
 | PUT | `/api/v1/postpartum/records/:record_date` | 写入/覆盖某一天（支持部分字段） |
 | DELETE | `/api/v1/postpartum/records/:record_date?pregnancy_id=` | 删除某一天（删不存在的日期返回 1001） |
 
+### 四之二、输入/日期口径加固（2026-12-23 P3-116）
+
+- **数值字段严格解析**：`wound_pain` / `body_temperature` / `weight` / `sleep_hours` / `mood`
+  只接受有限 number 或纯十进制数字字符串（前后空格可 trim）；拒绝布尔、数组、对象、空白串、
+  十六进制（`0x40`）、科学计数（`1e1`）与 `Infinity`，不再依赖 `Number(raw)` 的隐式转换。
+- **备注只收文本**：`note` 必须为字符串（trim 后最多 500 字），数字/对象不再被 `String(raw)`
+  静默转成 `"123"` / `"[object Object]"`。
+- **不落幽灵记录**：新建记录时若 `{}` 或只有未知字段（即「至少填写一项」都没有），返回 1001，
+  不插全 NULL 行；已有记录传空对象仍保持 no-op 返回原记录。
+- **分娩日期关系**：`delivery_date` 除不得晚于今天、不得是非法日历日期外，还不得早于合法的
+  `last_period_date`（末次月经）；库里若已有坏日期，概览按 `phase=unknown` / 全 null 返回（不猜、不出 NaN），
+  写月子记录会返回「分娩日期数据异常」。
+- **参数类型**：`pregnancy_id` 只接受非空字符串（数组/对象/缺失统一 1001「缺少有效的 pregnancy_id」）。
+- **错误脱敏**：6 条路由的 catch 只记服务端日志，响应给固定中文文案，不再透传 `e.message`。
+- **前端日期口径**：`utils/postpartum.ts` 的 `utcDayMs` 正则锚定整串并回读比对 UTC 年月日，
+  `2026-02-30` / `2026-04-31` / 平年 `2/29` / `0099` 年回卷 / 带时间或后缀串一律返回 null；
+  `postpartumDaysLeft` 对 NaN/Infinity 返回 null，未分娩负数天数封顶 42（与后端 `days_left` 一致）。
+
 ## 五、页面
 
 `/#/postpartum`：
@@ -102,6 +120,10 @@
   全面体格检查；出院后 1 周内社区医生上门做产后访视（《国家基本公共卫生服务规范（第三版）》孕产妇健康管理服务规范）。
 
 ## 六、验证
+
+`node tools/verify/verify_postpartum_hardening.js` —— P3-116 加固 81 项：严格数值/文本解析、
+空记录拒绝、坏分娩日期兜底、LMP 关系校验、参数类型、6 条路由错误脱敏、前端严格日历日期与天数封顶。
+新增断言做过 Red / Break 变异测试（见 `docs/open-findings.md` P3-116 证据）。
 
 `node tools/verify/verify_postpartum.js` —— 真后端 92 项：倒计时口径、upsert 覆盖、
 单日读回（有记录 / 无记录返回 null / 非法日期）、补记历史日期不影响今天、最近列表倒序、
