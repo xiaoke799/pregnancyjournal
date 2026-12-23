@@ -44,6 +44,10 @@ foreach ($f in @("recipes.json","food_safety_v3.json","checkup_schedule.json",
                  "fetal_development.json")) {
     if (-not (Test-Path (Join-Path $ServerDir "data\$f"))) { $errors += "缺少后端静态数据: data/$f" }
 }
+# 记录单 OCR（2026-12-23）：PP-OCRv4 模型 + 字典随包发布（零上云，运行时不下载），缺一个就整块不可用
+foreach ($f in @("models\ocr\det.onnx","models\ocr\rec.onnx","models\ocr\keys.txt")) {
+    if (-not (Test-Path (Join-Path $ServerDir $f))) { $errors += "缺少 OCR 模型/字典: $f" }
+}
 # server.js 声明的全部路由文件
 $serverJs = Get-Content (Join-Path $ServerDir "server.js") -Raw
 $routeFiles = [regex]::Matches($serverJs, "'\./routes/([a-z_-]+)'") | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique
@@ -445,7 +449,11 @@ if (-not (Test-Path (Join-Path $verify "app.tgz"))) { $vErrors += "包外缺少 
 $inner = @(& tar -tzf "$verify\app.tgz")
 foreach ($f in @("server\node\server.js","server\node\websocket.js","server\node\data\recipes.json",
                  "server\node\data\food_safety_v3.json","server\node\node_modules\express\package.json",
-                 "server\node\node_modules\sql.js\package.json")) {
+                 "server\node\node_modules\sql.js\package.json",
+                 "server\node\models\ocr\det.onnx","server\node\models\ocr\rec.onnx","server\node\models\ocr\keys.txt",
+                 "server\node\node_modules\onnxruntime-web\dist\ort.node.min.js",
+                 "server\node\node_modules\onnxruntime-web\dist\ort-wasm-simd-threaded.mjs",
+                 "server\node\node_modules\onnxruntime-web\dist\ort-wasm-simd-threaded.wasm")) {
     if ($inner -notcontains ($f -replace '\\','/')) { $vErrors += "包内缺少: $f" }
 }
 foreach ($r in $routeFiles) {

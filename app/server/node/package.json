@@ -16,6 +16,7 @@
     "jpeg-js": "^0.4.4",
     "mime-types": "^2.1.35",
     "multer": "^2.4.0",
+    "onnxruntime-web": "^1.31.1",
     "pdf-lib": "^1.17.1",
     "pdfkit": "^0.19.0",
     "pngjs": "^6.0.0",

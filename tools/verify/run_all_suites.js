@@ -57,6 +57,9 @@ const SUITES = [
   // 排期数据口径（2026-12-21）：cs_004 说明写「最佳时间22-26周」而条目周窗是 20-24 周；
   // 本套守排期 json 的结构 / 周窗自洽 / description 里的「X-Y周」必须落在本条周窗内
   [path.join(UP, 'verify_checkup_schedule_data.js'), '产检排期数据口径', ''],
+  // 记录单 OCR（2026-12-23）：NAS 本地识别（onnxruntime-web WASM + PP-OCRv4 模型），
+  // 真 server + 真 OCR 子进程：识别/缓存/force/落库/PDF 与格式不支持口径/并发合并/老库补列
+  [path.join(UP, 'verify_report_ocr.js'), '记录单 OCR（本地识别）', '约 45 秒'],
   [path.join(UP, 'e2e_backup_field_coverage.js'), '备份字段覆盖', ''],
   [path.join(UP, 'verify_backup_schema_coverage.js'), '备份表结构覆盖核对', ''],
   [path.join(UP, 'e2e_backup_all_fields.js'), '备份全字段往返', ''],

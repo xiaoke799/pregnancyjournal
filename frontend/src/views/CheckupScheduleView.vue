@@ -415,11 +415,47 @@
         />
         <img v-else :src="previewUrl" :alt="previewReport?.filename || ''" class="report-preview-image" />
       </div>
+      <!-- 记录单 OCR（2026-12-23）：NAS 本地识别，不上云。只给图片报告；PDF 后端会回明确中文提示。
+           点「识别文字」→ 等服务端（2 核 NAS 10–60 秒）→ 下方出可复制文本。
+           识别结果仅供参考：手写体认不出，数字/药品名请对照原图核对。 -->
+      <div v-if="previewReport && !isPdfReport(previewReport)" class="report-ocr-panel">
+        <div class="report-ocr-head">
+          <span class="report-ocr-title">识别文字</span>
+          <span v-if="ocrLoading" class="report-ocr-status">正在识别，约需 10–60 秒，请稍候…</span>
+          <span v-else-if="ocrError" class="report-ocr-error">{{ ocrError }}</span>
+          <span v-else-if="ocrText" class="report-ocr-hint">识别结果仅供参考，请对照原图核对</span>
+          <span v-else class="report-ocr-hint">只在 NAS 本地识别，不会上传到云端</span>
+          <n-button
+            v-if="ocrText && !ocrLoading"
+            size="tiny"
+            type="primary"
+            ghost
+            @click="recognizePreviewReport"
+          >重新识别</n-button>
+        </div>
+        <textarea
+          v-if="ocrText"
+          class="report-ocr-text"
+          readonly
+          rows="6"
+          :value="ocrText"
+          aria-label="记录单识别文字结果"
+        ></textarea>
+      </div>
       <template #action>
         <div class="report-preview-actions">
           <span class="report-preview-hint">
             {{ previewReport ? (isPdfReport(previewReport) ? 'PDF 文档 · ' : '图片 · ') + formatSize(previewReport.file_size || 0) : '' }}
           </span>
+          <n-button
+            v-if="previewReport && !isPdfReport(previewReport) && !ocrText"
+            size="small"
+            type="primary"
+            :loading="ocrLoading"
+            :disabled="ocrLoading"
+            @click="recognizePreviewReport"
+          >{{ ocrLoading ? '识别中…' : '识别文字' }}</n-button>
+          <n-button v-if="ocrText && !ocrLoading" size="small" @click="copyOcrText">复制全部</n-button>
           <!-- 删除只在这里出现（缩略图上不再有），并且必须二次确认 —— 手机误触一次就丢一份产检原图 -->
           <n-button v-if="previewReport" size="small" type="error" ghost @click="confirmDeletePreviewReport">删除</n-button>
           <a v-if="previewReport" :href="previewDownloadUrl" class="report-preview-download" :download="previewReport.filename">下载原件</a>
@@ -552,6 +588,8 @@ interface ReportItem {
   sub_item?: string; created_at: string
   /** 后端读时归一字段：旧版后端没有，所以全部 optional，前端要能自己兜底 */
   mime_type?: string; is_pdf?: boolean; is_image?: boolean; kind?: string
+  /** 记录单 OCR（2026-12-23）：NAS 本地识别的文本 / 状态（done|failed）/ 时间 */
+  ocr_text?: string | null; ocr_status?: string | null; ocr_at?: string | null
 }
 
 interface NasEntry { name: string; path: string; type: 'dir' | 'file'; size: number; mtime: number }
@@ -850,7 +888,18 @@ const showReportPreview = ref(false)
 const previewReport = ref<ReportItem | null>(null)
 const previewUrl = computed(() => previewReport.value ? checkupApi.getReportPreviewUrl(previewReport.value.id) : '')
 const previewDownloadUrl = computed(() => previewReport.value ? checkupApi.getReportDownloadUrl(previewReport.value.id) : '')
-watch(showReportPreview, (open) => { if (!open) previewReport.value = null })
+// 记录单 OCR（2026-12-23）：预览弹窗里点「识别文字」的状态（结果服务端缓存，打开时从行上带出来）
+const ocrLoading = ref(false)
+const ocrText = ref('')
+const ocrError = ref('')
+watch(showReportPreview, (open) => {
+  if (!open) {
+    previewReport.value = null
+    ocrLoading.value = false
+    ocrText.value = ''
+    ocrError.value = ''
+  }
+})
 
 /** 计算距离预计日期还有多少天 */
 function daysUntilExpected(dateStr: string): number {
@@ -1257,7 +1306,50 @@ function handleExportWeekly() {
 /** 点缩略图 → 应用内预览；「下载原件」才走 ?download=1。 */
 function openReport(report: ReportItem) {
   previewReport.value = report
+  ocrText.value = report.ocr_text || ''
+  ocrError.value = ''
+  ocrLoading.value = false
   showReportPreview.value = true
+}
+
+/**
+ * 记录单 OCR（2026-12-23）：NAS 本地识别，不上云。
+ * 已有结果点「重新识别」会带 force=1 重跑；2 核 NAS 首识别 10–60 秒，
+ * 期间按钮 loading 且不可重复点（后端也有 in-flight 合并兜底）。
+ */
+async function recognizePreviewReport() {
+  const report = previewReport.value
+  if (!report || ocrLoading.value) return
+  ocrLoading.value = true
+  ocrError.value = ''
+  try {
+    const force = !!ocrText.value
+    const res: any = await checkupApi.ocrReport(report.id, force)
+    if (res && res.code === 0 && res.data) {
+      ocrText.value = res.data.text || ''
+      ocrError.value = ocrText.value ? '' : '没有识别到文字，请换一张更清晰的图片'
+      // 同步回列表行：下次再点开这份报告不用再等
+      report.ocr_text = ocrText.value
+      report.ocr_status = ocrText.value ? 'done' : report.ocr_status
+      if (ocrText.value) message.success('识别完成')
+      else message.info('没有识别到文字，请换一张更清晰的图片')
+    }
+  } catch (e: any) {
+    ocrError.value = e?.message || '识别失败'
+    message.error(ocrError.value)
+  } finally {
+    ocrLoading.value = false
+  }
+}
+
+async function copyOcrText() {
+  if (!ocrText.value) return
+  try {
+    await navigator.clipboard.writeText(ocrText.value)
+    message.success('已复制识别文字')
+  } catch (e) {
+    message.warning('复制失败，请长按/手动选择文字复制')
+  }
 }
 
 /**
@@ -1972,6 +2064,18 @@ async function saveCheckupResult() {
 .report-preview-hint { font-size: 12px; color: var(--ck-ink-3); margin-right: auto; }
 .report-preview-download { font-size: 13px; color: var(--ck-accent); text-decoration: none; }
 .report-preview-download:hover { text-decoration: underline; }
+    /* ====== 记录单 OCR（2026-12-23）====== */
+    .report-ocr-panel { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--ck-surface-2); }
+    .report-ocr-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .report-ocr-title { font-size: 13px; font-weight: 600; color: var(--ck-ink-1); }
+    .report-ocr-hint { font-size: 12px; color: var(--ck-ink-3); margin-right: auto; }
+    .report-ocr-status { font-size: 12px; color: var(--ck-accent); margin-right: auto; }
+    .report-ocr-error { font-size: 12px; color: #d03050; margin-right: auto; }
+    .report-ocr-text {
+      display: block; width: 100%; margin-top: 8px; padding: 8px 10px;
+      font-size: 13px; line-height: 1.6; color: var(--ck-ink-1); background: var(--ck-surface);
+      border: 1px solid var(--ck-line-1); border-radius: 6px; resize: vertical; white-space: pre-wrap;
+    }
 .thumb-cat-tag {
   position: absolute; top: 0; left: 0; right: 0;
   background: linear-gradient(transparent, rgba(0,0,0,.55));

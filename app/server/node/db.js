@@ -155,6 +155,11 @@ CREATE TABLE IF NOT EXISTS checkup_report (
   file_size INTEGER DEFAULT 0,
   report_category TEXT DEFAULT '其他',
   sub_item TEXT,
+  -- 记录单 OCR（2026-12-23）：NAS 本地识别出的纯文本与状态。
+  -- ocr_status: 'done' | 'failed' | NULL（没识别过）；ocr_text 只存成功结果（识别一次永久缓存）。
+  ocr_text TEXT,
+  ocr_status TEXT,
+  ocr_at TEXT,
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -645,6 +650,10 @@ const _CHECKUP_ID_TABLES = {
 )`,
   },
   checkup_report: {
+    // ⚠️ cols 只列「老库也一定有的列」：重建前要先 SELECT 这些列做摘要、搬完再比一次。
+    //    DDL 里的 ocr_text/ocr_status/ocr_at 是 2026-12-23 新增的，老库没有 → 绝不能进 cols，
+    //    否则 INSERT ... SELECT 会报 no such column，把整次外键修复打回退路（_fkEnforceAllowed=false）。
+    //    重建后的新列留 NULL，随后 migrateDb() 里已存在就跳过。
     cols: ['id', 'checkup_id', 'checkup_type', 'filename', 'file_path', 'file_type',
       'mime_type', 'file_size', 'report_category', 'sub_item', 'created_at'],
     ddl: `CREATE TABLE checkup_report__rebuild (
@@ -658,6 +667,9 @@ const _CHECKUP_ID_TABLES = {
   file_size INTEGER DEFAULT 0,
   report_category TEXT DEFAULT '其他',
   sub_item TEXT,
+  ocr_text TEXT,
+  ocr_status TEXT,
+  ocr_at TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 )`,
   },
@@ -833,8 +845,12 @@ function migrateDb() {
     },
     // 检查报告（2026-12-16 纳入手机端同步）：老库补 updated_at，
     // 供增量拉取（updated_at >= since）与「判冲突」使用；回填走 created_at。
+    // 2026-12-23 起再加三列：记录单 OCR 的纯文本 / 状态 / 时间（老库 ADD COLUMN，默认 NULL）。
     checkup_report: {
       updated_at: null,
+      ocr_text: null,
+      ocr_status: null,
+      ocr_at: null,
     },
     // 设备端口请求签名（0.0.39）：老库补 sign_key，补出来是 NULL ⇒
     // 那台设备在中间件里会被拒（要求重新配对），不会变成"没 key 就免签"的后门。

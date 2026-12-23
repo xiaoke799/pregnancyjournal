@@ -187,6 +187,18 @@ function tmpFile(n) { return path.join(tmp, n); }
     catch (e) { rec(name, false, e.message); }
   }
 
+  // ---------- ⑨ 记录单 OCR（onnxruntime-web WASM + PP-OCRv4 模型，2026-12-23） ----------
+  // 只看"ort.node.min.js 在不在"不够：wasm / mjs / onnxruntime-common 任一被裁剪删错，
+  // 症状都是 OCR 子进程起不来；这里直接拿仓库样张真跑一遍（约 2 秒）。
+  try {
+    const ocr = require(path.join(NODE_DIR, 'services', 'ocr-engine'));
+    const sample = path.join(__dirname, '..', 'verify', 'fixtures', 'ocr', 'sample-checkup.png');
+    if (!fs.existsSync(sample)) throw new Error('缺少 OCR 冒烟样张: ' + sample);
+    const r = await ocr.recognize(sample);
+    const ok = /产检|血压|胎心/.test(r.text) && r.lines.length >= 5;
+    rec('记录单 OCR 真跑（onnxruntime-web + PP-OCRv4）', ok, `${r.lines.length} 行, ${r.ms}ms`);
+  } catch (e) { rec('记录单 OCR 真跑（onnxruntime-web + PP-OCRv4）', false, e.message); }
+
   // ---------- 汇总 ----------
   fs.rmSync(tmp, { recursive: true, force: true });
   const fail = results.filter((r) => !r.ok);

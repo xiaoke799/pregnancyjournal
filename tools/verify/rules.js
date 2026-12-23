@@ -178,6 +178,14 @@ const RULES = [
     why: '单份检查单的存储与查看：file_type 归一（写死 === image 恒假）、PDF 文件头校验、写库失败回滚、inline 白名单与投毒 MIME、预览/下载两种口径',
   },
   {
+    id: 'report-ocr',
+    // 2026-12-23：记录单 OCR（NAS 本地识别，零上云）。模型/字典随包 + 一次性子进程（串行队列 + 超时）
+    // + 文本落库缓存（force 重跑）+ 并发合并只跑一次 + 格式/PDF 明确口径；改其中任一处都要跑这套。
+    match: /^(app\/server\/node\/(db\.js|routes\/checkup\.js|services\/(ocr-engine|media-exec|media-worker-child)\.js|models\/ocr\/.*)|frontend\/src\/(api\/checkup\.ts|views\/CheckupScheduleView\.vue)|tools\/verify\/verify_report_ocr\.js)$/i,
+    suites: ['verify_report_ocr'],
+    why: '记录单 OCR：引擎只走本地模型不联网、子进程失败 fail-open、识别文本落库/缓存/并发合并、webp 与 PDF 的中文提示口径、老库自动补 ocr_* 三列',
+  },
+  {
     id: 'routes',
     match: /^app\/server\/node\/routes\/[^/]+\.js$/i,
     suites: ['verify_api_contracts'],

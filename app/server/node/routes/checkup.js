@@ -666,6 +666,90 @@ router.get('/checkups/:id/reports', async (req, res) => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// 记录单 OCR（2026-12-23）—— 在 NAS 本地把检查单图片识别成文字，不上云。
+//
+//   POST /api/v1/checkups/reports/:id/ocr[?force=1]
+//
+// 路径与 DELETE /checkups/reports/:id、GET /checkups/reports/:id/download 同形（只凭报告 id）。
+// 【为什么是同步返回、不挂长任务心跳】
+//   2 核 NAS 上单张 10–60s（子进程超时上限 180s），离 300s 的网关读超时还有富余；
+//   同步请求最简单，也省得在前端做任务轮询。识别完写回 checkup_report.ocr_text，
+//   下次点开直接命中缓存（不重新跑），?force=1 才重跑。
+// 【为什么放路由里而不是 service】
+//   只有这一个调用方；子进程纪律（一次性子进程 + 串行队列 + 超时）全在
+//   services/media-exec.js 的 runOcr 里，路由只做归属校验与结果落库。
+// 【失败口径】内容问题（格式不支持/太大/超时）给具体中文提示；
+//   其余（模型缺失/子进程起不来）只给笼统提示，细节进日志，不把服务端路径回给客户端。
+// ---------------------------------------------------------------------------
+const _ocrInflight = new Map(); // reportId -> Promise：同一份报告并发点两次只跑一次
+
+function _ocrUserMessage(reason) {
+  const msg = String(reason || '');
+  if (/^暂不支持|^图片超过|^图片解码失败/.test(msg)) return msg;
+  if (/超时/.test(msg)) return '识别超时，请稍后重试或换一张更小的图片';
+  return '识别失败，请稍后重试';
+}
+
+router.post('/checkups/reports/:id/ocr', async (req, res) => {
+  try {
+    const report = await db.queryOne('SELECT * FROM checkup_report WHERE id = ?', [req.params.id]);
+    if (!report) return res.json({ code: 1001, data: null, message: '报告不存在' });
+
+    const meta = reportMeta.classifyReport(report);
+    if (meta.kind !== 'image') {
+      return res.json({ code: 1001, data: null, message: '目前只支持图片记录单识别（PDF 请截图或上传图片）' });
+    }
+    const force = req.query.force === '1';
+    if (!force && report.ocr_status === 'done' && report.ocr_text) {
+      return res.json({ code: 0, data: { text: report.ocr_text, at: report.ocr_at || null, cached: true }, message: 'success' });
+    }
+
+    const resolvedPath = path.resolve(report.file_path);
+    // 路径锚定：与下载接口同一道闸（file_path 可能被 import/restore 投毒成任意路径）
+    if (!pathGuard.isAllowed(resolvedPath) || !fs.existsSync(resolvedPath)) {
+      return res.json({ code: 1001, data: null, message: '报告原件不存在' });
+    }
+
+    let job = _ocrInflight.get(report.id);
+    // owner = 真正把这次 OCR 跑起来的那一个请求：只有它负责落库 + 记日志；
+    // 并发跟跑的请求拿同一份结果原样返回即可（否则同一次识别会写两遍库、打两条「完成」日志）。
+    let owner = false;
+    if (!job) {
+      owner = true;
+      job = mediaExec.runOcr(resolvedPath).finally(() => { _ocrInflight.delete(report.id); });
+      _ocrInflight.set(report.id, job);
+    }
+    const r = await job;
+    if (!r || !r.ok) {
+      const reason = (r && r.reason) || 'unknown';
+      if (owner) {
+        logger.warn('checkup', `报告 OCR 失败 ${report.id}: ${reason}`);
+        try {
+          // 只在还没有成功文本时记 failed：force 重跑失败不覆盖上一次的好结果
+          await db.run(
+            "UPDATE checkup_report SET ocr_status = 'failed', ocr_at = datetime('now') WHERE id = ? AND (ocr_text IS NULL OR ocr_text = '')",
+            [report.id]
+          );
+        } catch (e) { /* 状态写失败不影响返回 */ }
+      }
+      return res.json({ code: 1001, data: null, message: _ocrUserMessage(reason) });
+    }
+    const text = String(r.text || '');
+    if (owner) {
+      await db.run(
+        "UPDATE checkup_report SET ocr_text = ?, ocr_status = 'done', ocr_at = datetime('now') WHERE id = ?",
+        [text, report.id]
+      );
+      logger.info('checkup', `报告 OCR 完成 ${report.id}: ${text.length} 字, ${r.ms || 0}ms`);
+    }
+    res.json({ code: 0, data: { text, lines: r.lines || [], ms: r.ms || 0, cached: false }, message: 'success' });
+  } catch (e) {
+    logger.warn('checkup', `POST /checkups/reports/:id/ocr error: ${e.message}`);
+    res.json({ code: 1001, data: null, message: '识别失败，请稍后重试' });
+  }
+});
+
 router.get('/checkups/reports/:id/download', async (req, res) => {
   try {
     const report = await db.queryOne('SELECT * FROM checkup_report WHERE id = ?', [req.params.id]);

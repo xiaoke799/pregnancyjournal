@@ -1,0 +1,403 @@
+/**
+ * 记录单 OCR 引擎（纯本地、纯 JS + WASM，不上云、不依赖 Python / 原生库）
+ * ============================================================================
+ * 模型：PP-OCRv4 mobile（det 4.5MB + rec 10.3MB，ONNX），来自 RapidOCR / PaddleOCR
+ *       仓库内 models/ocr/{det.onnx,rec.onnx,keys.txt}；推理走 onnxruntime-web 的
+ *       单线程 WASM 后端（Node 可直接 require，见文件末尾 _loadOrt）。
+ *
+ * 【为什么自己写前后处理、不引第三方 npm 封装】
+ *   项目的依赖裁剪（tools/build/prune_node_modules.js）按 require 链判死活，
+ *   一个包的浏览器构建 / 多余 wasm 全会被削；自己写 30 行预处理 + 连通域找框，
+ *   比带进来一个含 opencv 绑定、多语言字典、多后端的包可控得多。
+ *
+ * 【边界（先写清楚，别让用户以为万能）】
+ *   · 只认印刷体（医院打印的记录单 / 化验单）；医生手写基本认不出，照旧手填。
+ *   · 只支持 JPEG / PNG（上传链路里 HEIC 已转 JPEG；WebP/GIF/BMP/PDF 返回明确错误）。
+ *   · 不做 180°/90° 旋转矫正（clf 模型没带），拍反了的单子请用户转正再传。
+ *   · 内存：12MP 图解码约 48MB RGBA；模型 + wasm + 中间张量峰值 200–400MB。
+ *     所以本模块**只能**在 media-exec.js 拉起的一次性子进程里跑（op:'ocr'），
+ *     绝不能在主进程直接 require 后调用（见 media-exec.js 头注释的实测）。
+ *
+ * 【口径】
+ *   det：长边缩到 ≤960、32 的倍数，ImageNet 归一化；概率图 0.3 阈值 → 8 连通域 →
+ *        最小外接矩形用「连通域 bbox」近似 → 按 DB 的 unclip 公式外扩 → 映射回原图。
+ *   rec：按框从**原图**裁剪、高 48 等比缩放（宽上限 960）、归一化到 [-1,1]；
+ *        CTC 贪心解码；字典 = keys.txt（6623 行）+ 末尾一个空格，index 0 是 blank；
+ *        单行置信度 = 选中字符概率均值，<0.5 丢弃（与 RapidOCR 默认 text_score 一致）。
+ *   排序：按行聚类（y 中心差 < 半行高视作同一行），行内按 x 排；最终 join('\n')。
+ */
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const { pathToFileURL } = require('url');
+
+const MODEL_DIR = path.join(__dirname, '..', 'models', 'ocr');
+const DET_MODEL = path.join(MODEL_DIR, 'det.onnx');
+const REC_MODEL = path.join(MODEL_DIR, 'rec.onnx');
+const DICT_FILE = path.join(MODEL_DIR, 'keys.txt');
+
+const DET_MAX_SIDE = 960;      // det 输入长边上限（再大 2 核 NAS 上耗时线性涨）
+const DET_THRESH = 0.3;        // 概率图二值化阈值
+const DET_BOX_THRESH = 0.5;    // 框内平均概率下限
+const DET_UNCLIP_RATIO = 1.6;  // DB unclip 外扩系数
+const REC_HEIGHT = 48;
+const REC_MAX_W = 960;
+const REC_MIN_SCORE = 0.5;
+const MAX_INPUT_BYTES = 30 * 1024 * 1024; // 与 image-thumb 的上限一致
+
+let _ort = null;
+let _ortError = null;
+function _loadOrt() {
+  if (_ort || _ortError) return _ort;
+  try {
+    const nm = path.join(__dirname, '..', 'node_modules');
+    const ort = require(path.join(nm, 'onnxruntime-web'));
+    const dist = path.join(nm, 'onnxruntime-web', 'dist');
+    // ⚠️ Windows 下 wasm 必须给 file:// URL（Node 的动态 import 不认盘符路径）；
+    //    而更旧的 1.17 里 wasmPaths 还是纯字符串目录 —— 这里锁 1.31.x（package.json）。
+    ort.env.wasm.numThreads = 1;
+    ort.env.wasm.wasmPaths = {
+      mjs: pathToFileURL(path.join(dist, 'ort-wasm-simd-threaded.mjs')).href,
+      wasm: pathToFileURL(path.join(dist, 'ort-wasm-simd-threaded.wasm')).href,
+    };
+    ort.env.logLevel = 'error';
+    _ort = ort;
+  } catch (e) {
+    _ortError = e;
+  }
+  return _ort;
+}
+
+let _dict = null;
+function _loadDict() {
+  if (_dict) return _dict;
+  const raw = fs.readFileSync(DICT_FILE, 'utf8').replace(/\r/g, '');
+  const chars = raw.split('\n').filter((s) => s.length > 0);
+  // index 0 = blank，1..N = 字典字符，最后多一个空格（PaddleOCR use_space_char=True 的口径）
+  _dict = ['', ...chars, ' '];
+  return _dict;
+}
+
+// ---------------------------------------------------------------------------
+// 图片解码 → {width, height, rgb(Uint8Array w*h*3)}
+// ---------------------------------------------------------------------------
+function _readExifOrientation(jpeg) {
+  try {
+    let off = 2;
+    while (off + 4 <= jpeg.length) {
+      if (jpeg[off] !== 0xff) { off += 1; continue; }
+      const marker = jpeg[off + 1];
+      const size = (jpeg[off + 2] << 8) + jpeg[off + 3];
+      if (marker === 0xe1) {
+        const seg = jpeg.subarray(off + 4, off + 2 + size);
+        if (seg.length > 14 && seg[0] === 0x45 && seg[1] === 0x78 && seg[2] === 0x69 && seg[3] === 0x66) {
+          const tiff = seg.subarray(6);
+          const le = tiff[0] === 0x49;
+          const u16 = (o) => (le ? tiff[o] | (tiff[o + 1] << 8) : (tiff[o] << 8) | tiff[o + 1]);
+          const u32 = (o) => (le
+            ? (tiff[o] | (tiff[o + 1] << 8) | (tiff[o + 2] << 16) | (tiff[o + 3] << 24)) >>> 0
+            : ((tiff[o] << 24) | (tiff[o + 1] << 16) | (tiff[o + 2] << 8) | tiff[o + 3]) >>> 0);
+          const ifd0 = u32(4);
+          if (ifd0 + 2 > tiff.length) return 1;
+          const count = u16(ifd0);
+          for (let i = 0; i < count && i < 64; i++) {
+            const e = ifd0 + 2 + i * 12;
+            if (e + 12 > tiff.length) break;
+            if (u16(e) === 0x0112) return u16(e + 8);
+          }
+        }
+        return 1;
+      }
+      if (marker === 0xda || marker === 0xd9) break; // 进入图像数据
+      off += 2 + size;
+    }
+  } catch (e) { /* 坏 EXIF 当没有 */ }
+  return 1;
+}
+
+function _rotateRgba(data, w, h, orientation) {
+  if (orientation === 1) return { data, w, h };
+  const out = Buffer.alloc(w * h * 4);
+  let nw = w, nh = h;
+  if (orientation === 6 || orientation === 8) { nw = h; nh = w; }
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let nx, ny;
+      switch (orientation) {
+        case 2: nx = w - 1 - x; ny = y; break;
+        case 3: nx = w - 1 - x; ny = h - 1 - y; break;
+        case 4: nx = x; ny = h - 1 - y; break;
+        case 5: nx = y; ny = x; break;
+        case 6: nx = h - 1 - y; ny = x; break;
+        case 7: nx = h - 1 - y; ny = w - 1 - x; break;
+        case 8: nx = y; ny = w - 1 - x; break;
+        default: nx = x; ny = y;
+      }
+      const si = (y * w + x) * 4;
+      const di = (ny * nw + nx) * 4;
+      out[di] = data[si]; out[di + 1] = data[si + 1]; out[di + 2] = data[si + 2]; out[di + 3] = data[si + 3];
+    }
+  }
+  return { data: out, w: nw, h: nh };
+}
+
+function decodeImage(srcPath) {
+  const stat = fs.statSync(srcPath);
+  if (stat.size > MAX_INPUT_BYTES) throw new Error('图片超过 30MB，无法识别');
+  const buf = fs.readFileSync(srcPath);
+  const ext = path.extname(srcPath).toLowerCase();
+  let w, h, rgba;
+  if (ext === '.jpg' || ext === '.jpeg' || ext === '.jpe' || ext === '.jfif') {
+    const jpeg = require('jpeg-js');
+    const img = jpeg.decode(buf, { useTArray: true, formatAsRGBA: true, maxMemoryUsageInMB: 512 });
+    w = img.width; h = img.height; rgba = Buffer.from(img.data.buffer, img.data.byteOffset, img.data.byteLength);
+    const orient = _readExifOrientation(buf);
+    if (orient && orient !== 1) {
+      const r = _rotateRgba(rgba, w, h, orient);
+      w = r.w; h = r.h; rgba = r.data;
+    }
+  } else if (ext === '.png') {
+    const { PNG } = require('pngjs');
+    const img = PNG.sync.read(buf);
+    w = img.width; h = img.height; rgba = img.data;
+  } else {
+    throw new Error(`暂不支持该图片格式识别（${ext || '未知'}），请上传 JPG / PNG 图片`);
+  }
+  if (!w || !h) throw new Error('图片解码失败');
+  // RGBA → RGB
+  const rgb = new Uint8Array(w * h * 3);
+  for (let i = 0, j = 0; i < rgba.length; i += 4, j += 3) {
+    rgb[j] = rgba[i]; rgb[j + 1] = rgba[i + 1]; rgb[j + 2] = rgba[i + 2];
+  }
+  return { width: w, height: h, rgb };
+}
+
+// ---------------------------------------------------------------------------
+// det 预处理 / 后处理
+// ---------------------------------------------------------------------------
+const MEAN = [0.485, 0.456, 0.406];
+const STD = [0.229, 0.224, 0.225];
+
+function _detTensor(rgb, w, h, dw, dh) {
+  // 把 w×h 的双线性缩放到 dw×dh，归一化成 CHW float32
+  const out = new Float32Array(3 * dw * dh);
+  const sx = w / dw, sy = h / dh;
+  for (let y = 0; y < dh; y++) {
+    const fy = Math.min(h - 1, Math.max(0, (y + 0.5) * sy - 0.5));
+    const y0 = Math.floor(fy), y1 = Math.min(h - 1, y0 + 1), wy = fy - y0;
+    for (let x = 0; x < dw; x++) {
+      const fx = Math.min(w - 1, Math.max(0, (x + 0.5) * sx - 0.5));
+      const x0 = Math.floor(fx), x1 = Math.min(w - 1, x0 + 1), wx = fx - x0;
+      const p00 = (y0 * w + x0) * 3, p01 = (y0 * w + x1) * 3, p10 = (y1 * w + x0) * 3, p11 = (y1 * w + x1) * 3;
+      const di = y * dw + x;
+      for (let c = 0; c < 3; c++) {
+        const v = (rgb[p00 + c] * (1 - wx) + rgb[p01 + c] * wx) * (1 - wy)
+          + (rgb[p10 + c] * (1 - wx) + rgb[p11 + c] * wx) * wy;
+        out[di + c * dw * dh] = (v / 255 - MEAN[c]) / STD[c];
+      }
+    }
+  }
+  return out;
+}
+
+/** 连通域 + bbox → unclip 扩框（坐标在 det 输入尺度上） */
+function _detectBoxes(prob, pw, ph, threshold) {
+  const visited = new Uint8Array(pw * ph);
+  const stack = new Int32Array(pw * ph);
+  const boxes = [];
+  for (let start = 0; start < prob.length; start++) {
+    if (visited[start] || prob[start] <= threshold) continue;
+    let sp = 0; stack[sp++] = start; visited[start] = 1;
+    let minX = pw, maxX = 0, minY = ph, maxY = 0, count = 0, sum = 0;
+    while (sp > 0) {
+      const idx = stack[--sp];
+      const x = idx % pw, y = (idx / pw) | 0;
+      count++; sum += prob[idx];
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = y + dy; if (ny < 0 || ny >= ph) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx; if (nx < 0 || nx >= pw) continue;
+          const ni = ny * pw + nx;
+          if (!visited[ni] && prob[ni] > threshold) { visited[ni] = 1; stack[sp++] = ni; }
+        }
+      }
+    }
+    if (count < 3) continue;
+    const score = sum / count;
+    if (score < DET_BOX_THRESH) continue;
+    const bw = maxX - minX + 1, bh = maxY - minY + 1;
+    if (bw < 3 || bh < 3) continue;
+    if (Math.max(bw, bh) / Math.min(bw, bh) > 80) continue; // 细长噪声
+    // DB unclip：d = area * ratio / perimeter，四边各外扩 d
+    const d = (bw * bh * DET_UNCLIP_RATIO) / (2 * (bw + bh));
+    boxes.push({
+      x0: Math.max(0, minX - d), y0: Math.max(0, minY - d),
+      x1: Math.min(pw, maxX + 1 + d), y1: Math.min(ph, maxY + 1 + d),
+      score,
+    });
+  }
+  return boxes;
+}
+
+// ---------------------------------------------------------------------------
+// rec 预处理 / CTC 解码
+// ---------------------------------------------------------------------------
+function _recTensor(rgb, w, h, box) {
+  const x0 = Math.max(0, Math.min(w - 1, Math.floor(box.x0)));
+  const x1 = Math.max(x0 + 1, Math.min(w, Math.ceil(box.x1)));
+  const y0 = Math.max(0, Math.min(h - 1, Math.floor(box.y0)));
+  const y1 = Math.max(y0 + 1, Math.min(h, Math.ceil(box.y1)));
+  const cw = x1 - x0, ch = y1 - y0;
+  let tw = Math.round((cw * REC_HEIGHT) / ch);
+  if (tw < 16) tw = 16;
+  if (tw > REC_MAX_W) tw = REC_MAX_W;
+  const out = new Float32Array(3 * REC_HEIGHT * tw);
+  const plane = REC_HEIGHT * tw;
+  for (let y = 0; y < REC_HEIGHT; y++) {
+    const sy = y0 + ((y + 0.5) * ch) / REC_HEIGHT - 0.5;
+    const fy = Math.min(y1 - 1, Math.max(y0, sy));
+    const yy0 = Math.floor(fy), yy1 = Math.min(h - 1, yy0 + 1), wy = fy - yy0;
+    for (let x = 0; x < tw; x++) {
+      const sx = x0 + ((x + 0.5) * cw) / tw - 0.5;
+      const fx = Math.min(x1 - 1, Math.max(x0, sx));
+      const xx0 = Math.floor(fx), xx1 = Math.min(w - 1, xx0 + 1), wx = fx - xx0;
+      const p00 = (yy0 * w + xx0) * 3, p01 = (yy0 * w + xx1) * 3, p10 = (yy1 * w + xx0) * 3, p11 = (yy1 * w + xx1) * 3;
+      const di = y * tw + x;
+      for (let c = 0; c < 3; c++) {
+        const v = (rgb[p00 + c] * (1 - wx) + rgb[p01 + c] * wx) * (1 - wy)
+          + (rgb[p10 + c] * (1 - wx) + rgb[p11 + c] * wx) * wy;
+        out[di + c * plane] = v / 127.5 - 1;
+      }
+    }
+  }
+  return { data: out, width: tw };
+}
+
+function _ctcDecode(probs, steps, classes, dict) {
+  let text = '';
+  let prev = -1;
+  let scoreSum = 0;
+  let nChar = 0;
+  for (let t = 0; t < steps; t++) {
+    const base = t * classes;
+    let best = 0, bestV = probs[base];
+    for (let c = 1; c < classes; c++) {
+      const v = probs[base + c];
+      if (v > bestV) { bestV = v; best = c; }
+    }
+    if (best !== 0 && best !== prev) {
+      if (best < dict.length) text += dict[best];
+      scoreSum += bestV;
+      nChar++;
+    }
+    prev = best;
+  }
+  return { text: text.trim(), score: nChar > 0 ? scoreSum / nChar : 0, nChar };
+}
+
+// ---------------------------------------------------------------------------
+// 主入口
+// ---------------------------------------------------------------------------
+/**
+ * 识别一张记录单图片。
+ * @param {string} srcPath 本地绝对路径（jpg/png）
+ * @param {{detLimit?:number}} [opts]
+ * @returns {Promise<{ok:true, text:string, lines:Array<{text:string,box:number[],score:number}>, width:number, height:number, ms:number, timings:object}>}
+ *          失败抛 Error（调用方 media-exec 会折成 {ok:false, reason}）
+ */
+async function recognize(srcPath, opts = {}) {
+  const t0 = Date.now();
+  const ort = _loadOrt();
+  if (!ort) throw new Error('OCR 运行时不可用: ' + (_ortError ? _ortError.message : '未知原因'));
+  if (!fs.existsSync(DET_MODEL) || !fs.existsSync(REC_MODEL) || !fs.existsSync(DICT_FILE)) {
+    throw new Error('OCR 模型文件缺失（models/ocr）');
+  }
+
+  const tDec0 = Date.now();
+  const img = decodeImage(srcPath);
+  const { width: W, height: H, rgb } = img;
+  const timings = { decode: Date.now() - tDec0 };
+
+  // ---- det 尺度 ----
+  const limit = Number(opts.detLimit) > 0 ? Number(opts.detLimit) : DET_MAX_SIDE;
+  const scale = Math.min(1, limit / Math.max(W, H));
+  const dw = Math.max(32, Math.round((W * scale) / 32) * 32);
+  const dh = Math.max(32, Math.round((H * scale) / 32) * 32);
+
+  const tDet0 = Date.now();
+  const detSession = await ort.InferenceSession.create(DET_MODEL, { executionProviders: ['wasm'] });
+  const detInput = new ort.Tensor('float32', _detTensor(rgb, W, H, dw, dh), [1, 3, dh, dw]);
+  const detOut = await detSession.run({ x: detInput });
+  const detName = detSession.outputNames[0];
+  const detMap = detOut[detName].data;
+  const detDims = detOut[detName].dims; // [1,1,dh,dw]
+  const pw = detDims[3], ph = detDims[2];
+  await detSession.release();
+  const boxesOnDet = _detectBoxes(detMap, pw, ph, DET_THRESH);
+  // 映射回原图坐标（两个方向各自的比例，别用同一个 scale 算 y）
+  const sx = W / pw, sy = H / ph;
+  const boxes = boxesOnDet.map((b) => ({
+    x0: Math.max(0, Math.floor(b.x0 * sx)), y0: Math.max(0, Math.floor(b.y0 * sy)),
+    x1: Math.min(W, Math.ceil(b.x1 * sx)), y1: Math.min(H, Math.ceil(b.y1 * sy)),
+  })).filter((b) => (b.x1 - b.x0) >= 6 && (b.y1 - b.y0) >= 8);
+  timings.det = Date.now() - tDet0;
+
+  // ---- rec ----
+  const tRec0 = Date.now();
+  const dict = _loadDict();
+  const recSession = await ort.InferenceSession.create(REC_MODEL, { executionProviders: ['wasm'] });
+  const recOutName = recSession.outputNames[0];
+  const lines = [];
+  for (const b of boxes) {
+    const { data, width: tw } = _recTensor(rgb, W, H, b);
+    const recIn = new ort.Tensor('float32', data, [1, 3, REC_HEIGHT, tw]);
+    const recOut = await recSession.run({ x: recIn });
+    const o = recOut[recOutName];
+    const dims = o.dims; // [1, T, C]
+    const steps = dims[1], classes = dims[2];
+    const dec = _ctcDecode(o.data, steps, classes, dict);
+    if (!dec.text || dec.score < REC_MIN_SCORE) continue;
+    lines.push({ text: dec.text, box: [b.x0, b.y0, b.x1, b.y1], score: Number(dec.score.toFixed(3)) });
+  }
+  await recSession.release();
+  timings.rec = Date.now() - tRec0;
+
+  // ---- 阅读顺序：按行聚类（y 中心差 < 半行高 → 同一行），行内按 x 排 ----
+  lines.sort((a, b) => (a.box[1] + a.box[3]) / 2 - (b.box[1] + b.box[3]) / 2 || a.box[0] - b.box[0]);
+  const rows = [];
+  for (const ln of lines) {
+    const cy = (ln.box[1] + ln.box[3]) / 2;
+    const lh = ln.box[3] - ln.box[1];
+    const row = rows.find((r) => Math.abs(r.cy - cy) < Math.min(r.lh, lh) * 0.6);
+    if (row) {
+      row.items.push(ln);
+      row.cy = (row.cy * (row.items.length - 1) + cy) / row.items.length;
+      row.lh = Math.max(row.lh, lh);
+    } else {
+      rows.push({ cy, lh, items: [ln] });
+    }
+  }
+  rows.sort((a, b) => a.cy - b.cy);
+  const ordered = [];
+  const rowTexts = [];
+  for (const r of rows) {
+    r.items.sort((a, b) => a.box[0] - b.box[0]);
+    for (const it of r.items) ordered.push(it);
+    rowTexts.push(r.items.map((it) => it.text).join('  '));
+  }
+
+  return {
+    ok: true,
+    text: rowTexts.join('\n'),
+    lines: ordered,
+    width: W,
+    height: H,
+    ms: Date.now() - t0,
+    timings,
+  };
+}
+
+module.exports = { recognize, decodeImage, _loadDict, _loadOrt };

@@ -50,6 +50,22 @@ async function run(job) {
       }
       return r;
     }
+    case 'ocr': {
+      // 记录单 OCR（2026-12-23）：PP-OCRv4 mobile + onnxruntime-web WASM，纯本地。
+      // 必须在这个一次性子进程里跑：解码 + wasm 堆峰值 200–400MB，留在主进程就还不回去
+      // （与 HEIC 同一条实测依据）。只传文本和框，不回传像素。
+      const engine = require(path.join(__dirname, 'ocr-engine'));
+      const r = await engine.recognize(job.src, job.opts || {});
+      return {
+        ok: true,
+        text: r.text,
+        lines: r.lines,
+        width: r.width,
+        height: r.height,
+        ms: r.ms,
+        timings: r.timings,
+      };
+    }
     default:
       return { ok: false, error: `未知任务: ${job && job.op}` };
   }

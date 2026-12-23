@@ -10,6 +10,32 @@
 
 ### 新增 / Added
 
+**记录单 OCR：NAS 本地识别（2026-12-23，零上云）**
+
+- 产检报告预览弹窗新增「识别文字」：在 NAS 本机把记录单图片（JPG/PNG，≤30MB）识别成纯文字，
+  结果显示在预览旁（可全选、一键复制），方便对照原图把血压、体重、宫高、胎心、血红蛋白等抄进记录。
+  **数据不出 NAS**：模型随包发布，运行时不下载、不调用任何外部服务。
+- 引擎：PP-OCRv4 mobile（det 4.5MB + rec 10.4MB + 字典 6.6K 行）ONNX，用 `onnxruntime-web` 的
+  单线程 SIMD WASM 在 Node 里直接推理（不引入 Python、不引入原生 `.node` 库）。自写检测前后处理、
+  连通域找框 + DB unclip、CTC 贪心解码、按行聚类排序，输出整页文本 + 逐行 text/box/score。
+  本机实测 1000×1300 样张约 1.3–1.7s / 11 行全对；12MP JPEG 约 2s。
+- 资源纪律：识别放进 `media-exec` 的一次性重内存子进程（`op:'ocr'`，与缩略图/HEIC 共用串行队列），
+  超时 180s（`PJ_MEDIA_OCR_TIMEOUT_MS` 可调）；父进程不背 wasm 堆（子进程峰值约 300MB 上下，退出即还）。
+- 接口 `POST /api/v1/checkups/reports/:id/ocr[?force=1]`（同步）：只收图片记录单，PDF / 不支持的格式 /
+  超大 / 超时都给明确中文提示；成功把文本写进 `checkup_report.ocr_text`（`ocr_status='done'`、`ocr_at`），
+  再点默认直接回缓存（`cached:true`），`?force=1` 才重跑；同一份报告并发点两次只跑一个子进程（跟跑者不重复落库/记日志）。
+  失败不覆盖已有文本（`failed` 只在没有成功文本时记）。
+- 数据库：`checkup_report` 新增 `ocr_text / ocr_status / ocr_at` 三列；新库在 SCHEMA 里，老库由
+  `migrateDb()` 自动 `ADD COLUMN`（默认 NULL，不动既有数据；外键重建的 `cols` 列表刻意不含 ocr_*，老库没这列）。
+- 前端：`CheckupScheduleView.vue` 预览弹窗加「识别文字 / 重新识别 / 复制全部」与结果面板；
+  `api/checkup.ts` 新增 `ocrReport(reportId, force)`（单独 200s 超时，不走全局短超时）。
+- 构建：`prune_node_modules.js` 给 `onnxruntime-web` 加白名单规则（只留 `dist/ort.node.min.js` +
+  `ort-wasm-simd-threaded.mjs/.wasm`，其余 108MB 的 wasm 变体 / 浏览器构建 / `lib` 全裁）；
+  `smoke_deps.js` 新增「记录单 OCR 真跑」冒烟（样张 `tools/verify/fixtures/ocr/sample-checkup.png`）；
+  `build.ps1` 打包前校验三份模型文件与 wasm 入口在包内。
+- 护栏 `tools/verify/verify_report_ocr.js`（37 项，真 server + 真 OCR 子进程：识别 / 落库 / 缓存 / force /
+  webp 与 PDF 口径 / 并发合并 / 老库补列 / 源码静态），接入 `report-ocr` 规则。
+
 **自建客户端通道（为 Android / iOS 铺路）**
 
 - 独立端口 `PJ_DEVICE_PORT`（默认 7801），与统一网关并行：网关继续服务浏览器（飞牛登录态），

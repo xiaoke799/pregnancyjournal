@@ -70,6 +70,16 @@ export const checkupApi = {
   getReportDownloadUrl: (reportId: string) =>
     `${getApiBase()}/checkups/reports/${encodeURIComponent(reportId)}/download?download=1`,
   deleteReport: (reportId: string) => client.delete(`/checkups/reports/${reportId}`),
+  /**
+   * 记录单 OCR（2026-12-23）：NAS 本地识别报告图片里的文字（PP-OCR，不上云）。
+   * 2 核 NAS 上首次识别要 10–60 秒，单请求超时放宽到 200s（后端子进程上限 180s，会先于前端超时返回）；
+   * 识别结果服务端缓存（checkup_report.ocr_text），force=true 才重跑。
+   */
+  ocrReport: (reportId: string, force = false) =>
+    client.post(`/checkups/reports/${encodeURIComponent(reportId)}/ocr`, null, {
+      timeout: 200000,
+      params: force ? { force: 1 } : undefined,
+    }),
 
   // 产检检查结果（文字结论 + 数值项，2026-12-23 新增；不需要改表，复用 prenatal_checkup / lab_result）
   getResult: (checkupId: string, pregnancyId: string) =>

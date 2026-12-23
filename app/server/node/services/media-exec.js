@@ -36,6 +36,8 @@ const CHILD = path.join(__dirname, 'media-worker-child.js');
 const MARK = '__PJ_MEDIA_RESULT__';
 const THUMB_TIMEOUT_MS = Number(process.env.PJ_MEDIA_THUMB_TIMEOUT_MS || 90000);
 const HEIC_TIMEOUT_MS = Number(process.env.PJ_MEDIA_HEIC_TIMEOUT_MS || 120000);
+// OCR（2026-12-23）：2 核 NAS 上 12MP 图实测 >10s；给足 180s，超时杀进程按失败返回（不阻断上传）
+const OCR_TIMEOUT_MS = Number(process.env.PJ_MEDIA_OCR_TIMEOUT_MS || 180000);
 
 // 串行队列：同一时刻最多一个解码子进程（见文件头「并发」）
 let _chain = Promise.resolve();
@@ -204,6 +206,34 @@ async function convertHeic(srcPath, opts = {}) {
   return r;
 }
 
+/**
+ * 记录单 OCR（子进程，op:'ocr'）—— PP-OCRv4 mobile + onnxruntime-web WASM，纯本地。
+ * 与缩略图/HEIC 共用同一条串行队列（同一时刻只允许一个重内存子进程）。
+ * 永不 reject：失败一律折成 {ok:false, reason}，由路由决定怎么告诉用户。
+ * @returns {Promise<{ok:boolean, text?:string, lines?:Array, width?:number, height?:number, ms?:number, timings?:object, reason?:string, error?:string}>}
+ */
+async function runOcr(srcPath, opts = {}) {
+  if (process.env.PJ_MEDIA_IN_PROCESS === '1') {
+    _stats.in_process += 1;
+    try {
+      const r = await require('./ocr-engine').recognize(srcPath, opts);
+      return { ok: true, text: r.text, lines: r.lines, width: r.width, height: r.height, ms: r.ms, timings: r.timings };
+    } catch (e) {
+      return { ok: false, reason: e.message };
+    }
+  }
+  const r = await _enqueue({ op: 'ocr', src: srcPath, opts }, OCR_TIMEOUT_MS);
+  if (r && r.reason) {
+    // 进程层面失败（起不来 / 超时 / 结果丢了）记一条；内容级失败（格式不支持等）由路由原样返回
+    logger.warn('OCR', `识别子进程失败: ${path.basename(String(srcPath))} —— ${r.reason}`);
+  }
+  // 子进程里 engine.recognize 抛的错会走 media-worker-child 的 {ok:false, error}
+  if (r && r.ok === false && r.error && !r.reason) {
+    return { ok: false, reason: r.error };
+  }
+  return r;
+}
+
 /** 运行期观测值（供 /api/health 与水位探针读取） */
 function stats() {
   return {
@@ -233,4 +263,4 @@ function _resetStats() {
   _stats.last_ms = 0; _stats.peak_child_mb = 0; _stats.in_process = 0;
 }
 
-module.exports = { makeThumbnail, convertHeic, stats, _drain, _resetStats };
+module.exports = { makeThumbnail, convertHeic, runOcr, stats, _drain, _resetStats };

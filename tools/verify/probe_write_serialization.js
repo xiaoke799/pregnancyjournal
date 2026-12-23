@@ -115,6 +115,11 @@ const assert = (c, n, e) => { c ? ok(n, e) : ng(n, e); };
         + '进队列会把几分钟的文件复制锁进串行写队列，反而阻塞所有写',
       'checkup-schedule.js|/checkup-schedule/schedule-date':
         'CREATE TABLE IF NOT EXISTS + ON CONFLICT upsert，两条都幂等，无读-改-写',
+      'checkup.js|/checkups/reports/:id/ocr':
+        '记录单 OCR（2026-12-23）：两条 UPDATE 分属互斥分支（失败只记 failed / 成功才写文本），'
+        + '都是单语句、无显式事务、无读-改-写（不依赖「先读再写」的中间态）；耗时的 OCR 子进程'
+        + '已用 _ocrInflight 按报告 id 合并（同一份报告并发只跑一次），不进写队列是为了不把'
+        + '秒级识别锁进串行写队列、堵住其它写（与 export.js /restore 同理）',
     };
     const candidates = [];
     for (const f of fs.readdirSync(routeDir).filter((x) => x.endsWith('.js'))) {
