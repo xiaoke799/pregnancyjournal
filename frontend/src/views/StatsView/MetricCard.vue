@@ -1,10 +1,10 @@
 <template>
-  <div class="metric-card">
+  <div class="metric-card" role="group" :aria-labelledby="titleId" tabindex="-1">
     <div class="card-head">
-      <h3 class="card-title">{{ title }}</h3>
+      <h3 :id="titleId" class="card-title">{{ title }}</h3>
       <div class="head-right">
         <span v-if="metaText" class="card-meta">{{ metaText }}</span>
-        <span class="card-unit">{{ unit }}</span>
+        <span v-if="unit" class="card-unit">{{ unit }}</span>
       </div>
     </div>
 
@@ -22,15 +22,15 @@
     </div>
 
     <!-- 汇总数字：一眼看清「现在多少 / 平均多少 / 涨了还是降了 / 越界几次」 -->
-    <div v-if="summaryItems.length" class="summary-strip">
-      <div v-for="(s, i) in summaryItems" :key="i" class="sum-item" :class="{ 'sum-item--warn': s.warn }">
+    <div v-if="summaryItems.length" class="summary-strip" role="list" aria-label="汇总数字">
+      <div v-for="s in summaryItems" :key="s.label" class="sum-item" :class="{ 'sum-item--warn': s.warn }" role="listitem">
         <span class="sum-label">{{ s.label }}</span>
         <span class="sum-value">{{ s.value }}</span>
       </div>
     </div>
 
-    <!-- 只有 1 个点：图上就是一个孤零零的圆点，不说清楚会让人以为"曲线画坏了" -->
-    <div v-if="validCount === 1" class="card-note">只有 1 次记录，画出的是单点，还看不出走势</div>
+    <!-- 只有 1 天有值：图上就是一个孤零零的圆点，不说清楚会让人以为"曲线画坏了" -->
+    <div v-if="validDayCount === 1" class="card-note">只有 1 天记录，画出的是单点，还看不出走势</div>
 
     <!-- 折线图 -->
     <div class="chart-wrap" ref="chartWrapRef" :class="{ 'has-zoom': showZoom }">
@@ -38,31 +38,39 @@
            静态 import 会让 ECharts（505 KB raw / 170 KB gzip）进统计页的**首屏依赖链**，
            而统计页有十几张 MetricCard —— 用户滚到第 3 张时，第 10 张的图也已经建好了（纯浪费）。
            ChartContainer 让每张图各自「进入视口才下载 + 才建图」。 -->
-      <ChartContainer v-if="chartOption" :option="chartOption" :dark="appStore.effectiveDark" class="echart" />
-      <div v-else class="no-data">数据不足，无法绘制图表</div>
+      <ChartContainer
+        v-if="chartOption"
+        :option="chartOption"
+        :dark="appStore.effectiveDark"
+        height="100%"
+        :aria-label="chartAriaLabel"
+        class="echart"
+      />
+      <div v-else class="no-data">{{ noChartText || '数据不足，无法绘制图表' }}</div>
     </div>
 
     <!-- 数据表格 -->
     <div class="table-section">
-      <div class="table-toggle" @click="showTable = !showTable">
-        <span>{{ showTable ? '▾ 收起' : '▸ 数据列表 (' + tableData.length + '条)' }}</span>
-      </div>
-      <div v-show="showTable" class="table-body">
-        <table class="data-table">
+      <button type="button" class="table-toggle" :aria-expanded="showTable" :aria-controls="tableId" @click="showTable = !showTable">
+        <span class="table-toggle-icon" aria-hidden="true">{{ showTable ? '▾' : '▸' }}</span>
+        <span>{{ showTable ? '收起' : '数据列表 (' + tableData.length + '条)' }}</span>
+      </button>
+      <div v-show="showTable" :id="tableId" class="table-body">
+        <table class="data-table" :aria-label="`${title}数据列表`">
           <thead>
             <tr>
-              <th>日期</th>
-              <th>数值</th>
-              <th v-if="hasExtra">补充</th>
-              <th v-if="hasNote">备注</th>
+              <th scope="col">日期</th>
+              <th scope="col">数值</th>
+              <th v-if="hasExtra" scope="col">补充</th>
+              <th v-if="hasNote" scope="col">备注</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="(row, i) in tableData" :key="i">
+            <tr v-for="row in tableData" :key="row.fullDate || row.date">
               <td class="col-date">{{ row.date }}</td>
               <!-- 数值不再整列刷成曲线色：血压卡那列全是红色，正常值看着也像异常。
                  只有越界的行才标红（warn 由面板按参考区间算好传进来）。 -->
-            <td class="col-value" :class="{ 'col-value--warn': row.warn }">{{ row.value }}</td>
+              <td class="col-value" :class="{ 'col-value--warn': row.warn }">{{ row.value }}</td>
               <td v-if="hasExtra" class="col-extra">{{ row.extra || '-' }}</td>
               <td v-if="hasNote" class="col-note">{{ row.note || '-' }}</td>
             </tr>
@@ -74,7 +82,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, getCurrentInstance } from 'vue'
 import { useAppStore } from '@/stores/app'
 import { chartPalette } from '@/utils/chart-theme'
 import { judgeValue, type RefRange } from '@/utils/metric-ranges'
@@ -115,19 +123,29 @@ const props = defineProps({
    * 跨年记录时「01/05」到底哪一年，靠轴标签是看不出来的。
    */
   fullDates: { type: Array as () => string[], default: () => [] },
+  /** 没有可画曲线时的说明（默认「数据不足，无法绘制图表」；运动/宫缩这类只填了非时长字段时用） */
+  noChartText: { type: String, default: '' },
 })
 
+const cardUid = getCurrentInstance()?.uid ?? Math.floor(Math.random() * 1e6)
+const titleId = `metric-title-${cardUid}`
+const tableId = `metric-table-${cardUid}`
 const showTable = ref(false)
 const chartWrapRef = ref<HTMLDivElement>()
 
 const hasExtra = computed(() => props.tableData.some((r: any) => r.extra))
 const hasNote = computed(() => props.tableData.some((r: any) => r.note))
 
-// ====== 汇总数字 ======
+function isFiniteNumber(v: unknown): boolean {
+  if (v == null) return false
+  if (typeof v === 'string' && v.trim() === '') return false
+  return Number.isFinite(Number(v))
+}
+
 /** 只统计非空值；取不到有效数据时返回 null（该序列不参与汇总） */
 function statsOf(arr: (number | null)[]) {
   const nums = (arr || [])
-    .filter((v) => v != null && v !== ('' as any) && !isNaN(Number(v)))
+    .filter((v) => isFiniteNumber(v))
     .map(Number)
   if (!nums.length) return null
   const first = nums[0]
@@ -144,8 +162,16 @@ function statsOf(arr: (number | null)[]) {
 
 /** 整数原样显示，小数保留 1 位（避免 62.300000000000004 这类浮点噪声） */
 function fmt(n: number): string {
-  if (n == null || isNaN(n)) return '--'
+  if (n == null || !Number.isFinite(n)) return '--'
   return Number.isInteger(n) ? String(n) : (Math.round(n * 10) / 10).toFixed(1)
+}
+
+/** 提示框内容会拼进 ECharts 的 HTML tooltip：自定义记录名/单位是用户输入，必须转义 */
+function escapeHtml(v: unknown): string {
+  return String(v ?? '').replace(/[&<>"']/g, (ch) => {
+    const map: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
+    return map[ch] || ch
+  })
 }
 
 /**
@@ -158,8 +184,8 @@ const seriesList = computed(() => {
   const out: Array<{ name: string; v: (number | null)[]; fieldIdx: number }> = [
     { name: props.legend[0] || props.title, v: props.values, fieldIdx: 0 },
   ]
-  if (props.values2?.some((v) => v != null)) out.push({ name: props.legend[1] || '第二项', v: props.values2, fieldIdx: 1 })
-  if (props.values3?.some((v) => v != null)) out.push({ name: props.legend[2] || '第三项', v: props.values3, fieldIdx: 2 })
+  if (props.values2?.some((v) => isFiniteNumber(v))) out.push({ name: props.legend[1] || '第二项', v: props.values2, fieldIdx: 1 })
+  if (props.values3?.some((v) => isFiniteNumber(v))) out.push({ name: props.legend[2] || '第三项', v: props.values3, fieldIdx: 2 })
   return out
 })
 
@@ -193,7 +219,7 @@ const outlierDays = computed(() => {
     const r = rangeOf(s.fieldIdx)
     if (!r) return
     s.v.forEach((v, i) => {
-      if (v == null) return
+      if (!isFiniteNumber(v)) return
       const verdict = judgeValue(r, Number(v))
       if (verdict === 'high' || verdict === 'low') days.add(props.dates[i] || `#${i}`)
     })
@@ -240,31 +266,51 @@ const summaryItems = computed(() => {
   return items
 })
 
-/** 有效点数：用来判断"这点数据够不够看出趋势" */
-const validCount = computed(() =>
-  seriesList.value.reduce((n, s) => n + s.v.filter((v) => v != null).length, 0),
-)
+/** 有效天数（按日期去重）：用来判断"这点数据够不够看出趋势"。
+ *  血压同一天记了收缩压+舒张压，只算 1 天；否则单日一条 120/80 会被当 2 个点。 */
+const validDayCount = computed(() => {
+  const days = new Set<string>()
+  seriesList.value.forEach((s) => {
+    s.v.forEach((v, i) => {
+      if (!isFiniteNumber(v)) return
+      days.add(props.fullDates?.[i] || props.dates[i] || `#${i}`)
+    })
+  })
+  return days.size
+})
 
 /**
  * 卡片头的小字：「起止日期 · N 条」。
- * 取的是**该指标真正有值的首末两条**（不是坐标轴范围），所以一眼能看出这张图覆盖了哪一段、
- * 以及"看起来空"到底是没数据、还是数据在所选时段之外。
+ * 取的是**该指标真正有值的首末两条**（不是坐标轴范围），跨年时用完整日期避免歧义。
  */
 const metaText = computed(() => {
-  const td = (props.tableData || []) as Array<{ date: string }>
+  const td = (props.tableData || []) as Array<{ date: string; fullDate?: string }>
   if (!td.length) return ''
-  if (td.length === 1) return `${td[0].date} · 1 条`
-  return `${td[0].date}~${td[td.length - 1].date} · ${td.length} 条`
+  const first = td[0].fullDate || td[0].date
+  if (td.length === 1) return `${first} · 1 条`
+  const last = td[td.length - 1].fullDate || td[td.length - 1].date
+  return `${first}~${last} · ${td.length} 条`
+})
+
+/** 供 ChartContainer 传给读屏软件：标题 + 起止/条数 + 关键汇总数字 */
+const chartAriaLabel = computed(() => {
+  const parts = [`${props.title}趋势图`]
+  if (metaText.value) parts.push(metaText.value)
+  const items = summaryItems.value.slice(0, 6).map((s) => `${s.label} ${s.value}`)
+  if (items.length) parts.push(items.join('，'))
+  else if (validDayCount.value) parts.push(`共 ${validDayCount.value} 天有效记录`)
+  return parts.join('，')
 })
 
 /**
  * 是否给「可见的缩放条」。
- * ⚠️ 只在点多（>40）时出现，且**默认显示全部（start:0 / end:100）**。
- *    老实现是 `type:'inside'` 且默认只显示末尾约 20 个点 —— 于是血糖这类每 45 天测一次的指标
- *    6 个点全被挪到视窗外，整张图空白，看起来像"数据丢了"（数据其实都在）。
- *    另外把 `zoomOnMouseWheel` 关掉：否则鼠标停在图上滚轮会变成缩放，长页面滚不下去。
+ * ⚠️ 只在**数据点**多（>40）时出现，且**默认显示全部（start:0 / end:100）**。
+ *    之前按「坐标轴天数」判断：时段 90 天里只测了 2 次血糖也会挂一条缩放条；
+ *    反过来只测 1 次但日期多也浪费控件。现在按每条曲线真实非空点数判断。
  */
-const showZoom = computed(() => props.dates.length > 40)
+const showZoom = computed(() =>
+  seriesList.value.some((s) => s.v.filter((v) => isFiniteNumber(v)).length > 40),
+)
 
 // ====== 参考区间 / 越界点 ======
 /**
@@ -341,7 +387,7 @@ function buildMarkPoint(data: (number | null)[], range: RefRange | null) {
   if (!range) return undefined
   const pts: any[] = []
   data.forEach((v, i) => {
-    if (v == null) return
+    if (!isFiniteNumber(v)) return
     const verdict = judgeValue(range, Number(v))
     if (verdict !== 'high' && verdict !== 'low') return
     pts.push({ name: props.dates[i], coord: [props.dates[i], v], value: v })
@@ -382,7 +428,9 @@ function buildSeries(data: (number | null)[], name: string, lineColor: string, i
     type: 'line',
     data,
     smooth: true,
-    symbol: props.dates.length > 20 ? 'none' : 'circle',
+    // 是否画点看这条线**真实有效点数**，不看坐标轴天数：稀疏指标在长时段里只有 2~3 个值，
+    // 若按天数隐藏 symbol，图上就只剩一段几乎看不见的线，找不到点在哪。
+    symbol: data.filter((v) => isFiniteNumber(v)).length > 20 ? 'none' : 'circle',
     symbolSize: 6,
     lineStyle: { width: 2.5, color: lineColor },
     itemStyle: { color: lineColor },
@@ -411,16 +459,16 @@ const chartOption = computed(() => {
   const series = []
   series.push(buildSeries(props.values, props.legend[0] || props.title, props.color, 0))
 
-  if (props.values2?.some(v => v != null)) {
+  if (props.values2?.some(v => isFiniteNumber(v))) {
     const c2 = colors[1] || adjustColor(props.color, 40)
     series.push(buildSeries(props.values2, props.legend[1] || '', c2, 1))
   }
-  if (props.values3?.some(v => v != null)) {
+  if (props.values3?.some(v => isFiniteNumber(v))) {
     const c3 = colors[2] || adjustColor(props.color, -40)
     series.push(buildSeries(props.values3, props.legend[2] || '', c3, 2))
   }
 
-  if (series.every(s => s.data.every(v => v == null))) return null
+  if (series.every(s => s.data.every(v => !isFiniteNumber(v)))) return null
 
   /**
    * 只有一个值（或所有值几乎相同）时，`scale: true` 会退化成「0 到最大值附近」的宽轴：
@@ -435,7 +483,7 @@ const chartOption = computed(() => {
     const mult = m <= 1 ? 1 : m <= 2 ? 2 : m <= 2.5 ? 2.5 : m <= 5 ? 5 : 10
     return mult * base
   }
-  const nums = series.flatMap((s) => s.data).filter((v: any) => v != null).map(Number)
+  const nums = series.flatMap((s) => s.data).filter((v: any) => isFiniteNumber(v)).map(Number)
   let yMin: number | undefined
   let yMax: number | undefined
   if (nums.length) {
@@ -467,19 +515,20 @@ const chartOption = computed(() => {
         if (!first) return ''
         // 轴标签只有 MM/DD（挤不下年），提示框里给完整日期
         const full = props.fullDates?.[first.dataIndex] || first.axisValue || ''
-        let html = `<strong>${full}</strong>`
+        let html = `<strong>${escapeHtml(full)}</strong>`
         for (const p of params) {
-          if (p.value == null) continue
+          if (!isFiniteNumber(p.value)) continue
           // 画图顺序 ≠ 字段顺序（中间那条线可能整段没数据），先换算回字段再取区间
           const fieldIdx = seriesList.value[p.seriesIndex ?? 0]?.fieldIdx ?? 0
           const range = rangeOf(fieldIdx)
           const verdict = range ? judgeValue(range, Number(p.value)) : 'ok'
           const tail = verdict === 'high'
-            ? ` <span style="color:#ef4444">${range?.highText || '偏高'}</span>`
+            ? ` <span style="color:#ef4444">${escapeHtml(range?.highText || '偏高')}</span>`
             : verdict === 'low'
-              ? ` <span style="color:#3b82f6">${range?.lowText || '偏低'}</span>`
+              ? ` <span style="color:#3b82f6">${escapeHtml(range?.lowText || '偏低')}</span>`
               : ''
-          html += `<br/>${p.marker} ${p.seriesName}: <b>${fmt(Number(p.value))}</b> ${props.unit}${tail}`
+          const unitPart = props.unit ? ` ${escapeHtml(props.unit)}` : ''
+          html += `<br/>${p.marker} ${escapeHtml(p.seriesName)}: <b>${fmt(Number(p.value))}</b>${unitPart}${tail}`
         }
         return html
       },
@@ -576,7 +625,15 @@ function adjustColor(hex: string, amount: number): string {
   background: var(--bg-card, #ffffff);
   border-radius: 14px;
   padding: 16px;
-  box-shadow: 0 1px 4px rgba(0,0,0,.06);
+  box-shadow: var(--shadow-sm);
+  scroll-margin-top: 16px;
+}
+.metric-card:focus {
+  outline: none;
+}
+.metric-card:focus-visible {
+  outline: 2px solid var(--primary-color, #c44680);
+  outline-offset: 2px;
 }
 .card-head {
   display: flex;
@@ -601,13 +658,13 @@ function adjustColor(hex: string, amount: number): string {
   flex-shrink: 0;
 }
 .card-meta {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-hint, #94a3b8);
   white-space: nowrap;
 }
 .card-hint {
-  font-size: 11px;
-  line-height: 1.45;
+  font-size: 12px;
+  line-height: 1.5;
   color: var(--text-hint, #94a3b8);
   margin: -6px 0 10px;
 }
@@ -617,7 +674,7 @@ function adjustColor(hex: string, amount: number): string {
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-hint, #94a3b8);
   margin: -4px 0 10px;
 }
@@ -633,12 +690,12 @@ function adjustColor(hex: string, amount: number): string {
 .ref-tip { opacity: 0.8; }
 /* 单点提示：和图表留同一点距离，别显得像错误 */
 .card-note {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-hint, #94a3b8);
   margin: -4px 0 8px;
 }
 .card-unit {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-hint, #94a3b8);
   background: var(--bg-color-2, #f1f5f9);
   padding: 2px 8px;
@@ -662,7 +719,7 @@ function adjustColor(hex: string, amount: number): string {
   border: 1px solid var(--divider-color, #f1ebf2);
 }
 .sum-label {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-hint, #6b6480);
   white-space: nowrap;
 }
@@ -707,8 +764,16 @@ function adjustColor(hex: string, amount: number): string {
 /* 表格 */
 .table-section { margin-top: 8px; border-top: 1px solid var(--bg-color-2, #f1f5f9); }
 .table-toggle {
-  text-align: center;
-  padding: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 4px;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
   font-size: 12px;
   font-weight: 600;
   color: var(--text-hint, #94a3b8);
@@ -716,6 +781,12 @@ function adjustColor(hex: string, amount: number): string {
   user-select: none;
 }
 .table-toggle:hover { color: var(--primary-color, #c44680); }
+.table-toggle:focus-visible {
+  outline: 2px solid var(--primary-color, #c44680);
+  outline-offset: -2px;
+  border-radius: 8px;
+}
+.table-toggle-icon { font-size: 14px; line-height: 1; }
 
 .table-body { overflow-x: auto; padding-top: 4px; }
 .data-table {
@@ -746,7 +817,7 @@ function adjustColor(hex: string, amount: number): string {
 .data-table .col-value { font-weight: 700; font-variant-numeric: tabular-nums; color: var(--text-color, #1f1730); }
 .data-table .col-value--warn { color: var(--error-ink, #b32d2d); }
 .data-table .col-extra { color: var(--text-secondary, #64748b); }
-.data-table .col-note { max-width: 120px; overflow: hidden; text-overflow: ellipsis; color: var(--text-hint, #94a3b8); font-size: 11px; }
+.data-table .col-note { max-width: 120px; overflow: hidden; text-overflow: ellipsis; color: var(--text-hint, #94a3b8); font-size: 12px; }
 .data-table tr:hover td { background: var(--bg-color-2, #f8fafc); }
 
 @media (max-width: 768px) {
@@ -754,8 +825,8 @@ function adjustColor(hex: string, amount: number): string {
   .chart-wrap { height: 180px; }
   .chart-wrap.has-zoom { height: 226px; }
   .card-title { font-size: 14px; }
-  .card-meta { font-size: 10px; }
-  .card-hint { font-size: 10px; margin: -4px 0 8px; }
-  .card-ref { font-size: 10px; }
+  .card-meta { font-size: 12px; }
+  .card-hint { font-size: 12px; margin: -4px 0 8px; }
+  .card-ref { font-size: 12px; }
 }
 </style>

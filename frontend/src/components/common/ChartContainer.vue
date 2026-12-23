@@ -21,12 +21,12 @@
  * 【降级策略】—— 三条，缺一不可：
  *   · 浏览器不支持 IntersectionObserver ⇒ 直接加载（不能因为优化导致图出不来）；
  *   · 组件卸载前就滚过去了 ⇒ 立刻加载（IntersectionObserver 在卸载后不会再回调）；
- *   · 加载失败 ⇒ 显示占位文字，不静默空白（CS-10：共享组件里禁 v-else 兜底静默空白）。
+ *   · 加载失败 ⇒ 显示占位文字 + 重试按钮，不静默空白（CS-10：共享组件里禁 v-else 兜底静默空白）。
  *
  * 用法：
- *   <ChartContainer :option="chartOption" height="260px" />
+ *   <ChartContainer :option="chartOption" height="260px" aria-label="体重趋势图" />
  */
-import { ref, onMounted, onBeforeUnmount, shallowRef, defineComponent, h } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, shallowRef, defineComponent, h } from 'vue'
 import { chartPalette } from '@/utils/chart-theme'
 
 const props = withDefaults(
@@ -37,7 +37,7 @@ const props = withDefaults(
     height?: string
     /** 是否需要自动随容器尺寸变化重绘 */
     autoresize?: boolean
-    /** 深色模式 —— 决定占位/加载态的配色 */
+    /** 深色模式 —— 占位/加载态的配色走全局令牌，保留此项兼容旧调用 */
     dark?: boolean
     /** 无障碍描述（canvas 图表对读屏软件不可见，给个替代文本） */
     ariaLabel?: string
@@ -47,12 +47,16 @@ const props = withDefaults(
 
 /** 图表是否已可见（触发加载） */
 const visible = ref(false)
-/** ECharts 实例 */
+/** ECharts 实例（由 vue-echarts 内部管理；这里保留槽位兼容卸载清理） */
 const chartRef = shallowRef<any>(null)
 /** 根容器元素 */
 const rootRef = ref<HTMLElement | null>(null)
 /** 加载失败时的提示 */
 const loadError = ref('')
+/** 动态 import 进行中，防止重复触发 */
+const chartLoading = ref(false)
+/** 图表已渲染：根容器才暴露为 img 语义，避免错误/加载态被读屏当成图片 */
+const chartShown = computed(() => visible.value && chartReady.value && !loadError.value)
 
 let observer: IntersectionObserver | null = null
 let disposed = false
@@ -65,7 +69,8 @@ let disposed = false
  *    组件里必须 `await` 完再注册 use([...])，否则渲染器没装上会白屏。
  */
 async function ensureChart() {
-  if (chartRef.value || loadError.value) return
+  if (chartRef.value || chartReady.value || chartLoading.value) return
+  chartLoading.value = true
   try {
     const [{ use }, { default: VChart }, charts, components, renderers] = await Promise.all([
       import('echarts/core'),
@@ -103,8 +108,16 @@ async function ensureChart() {
     })
     chartReady.value = true
   } catch (e: any) {
-    loadError.value = e?.message || '图表加载失败'
+    loadError.value = e?.message || '图表资源加载失败'
+  } finally {
+    chartLoading.value = false
   }
+}
+
+/** 失败后允许原地重试，不必刷新整页 */
+function retryLoad() {
+  loadError.value = ''
+  ensureChart()
 }
 
 /** 动态拿到的 vue-echarts 组件 */
@@ -147,26 +160,34 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="rootRef" class="chart-container" :style="{ height }">
+  <div
+    ref="rootRef"
+    class="chart-container"
+    :style="{ height }"
+    :role="chartShown ? 'img' : undefined"
+    :aria-label="chartShown ? (ariaLabel || '趋势图表') : undefined"
+    :aria-busy="visible && !chartReady && !loadError ? 'true' : undefined"
+  >
     <!-- 已可见且图表库就绪 -->
     <component
       :is="ChartComponent"
-      v-if="visible && chartReady && !loadError"
+      v-if="chartShown"
       :key="'echart'"
       :option="currentOption()"
       :autoresize="autoresize"
       class="chart-inner"
     />
-    <!-- 加载失败：给一句人话，不静默空白 -->
-    <div v-else-if="loadError" class="chart-fallback chart-fallback--error" role="alert">
-      <span>图表加载失败：{{ loadError }}</span>
+    <!-- 加载失败：给一句人话 + 可原地重试，不静默空白 -->
+    <div v-else-if="loadError" class="chart-fallback chart-fallback--error">
+      <span class="chart-error-text" role="alert">图表加载失败：{{ loadError }}</span>
+      <button type="button" class="chart-retry-btn" @click="retryLoad">重试</button>
     </div>
     <!-- 还没滚到：占位保持高度，避免布局跳动 -->
     <div v-else-if="!visible" class="chart-fallback chart-fallback--idle" aria-hidden="true">
-      <span class="chart-hint">{{ dark ? '向下滚动加载图表' : '向下滚动加载图表' }}</span>
+      <span class="chart-hint">滚动到此处加载图表</span>
     </div>
     <!-- 可见但图表库还在下载 -->
-    <div v-else class="chart-fallback" aria-hidden="true">
+    <div v-else class="chart-fallback chart-fallback--loading" role="status" aria-live="polite">
       <span class="chart-hint">图表加载中…</span>
     </div>
   </div>
@@ -185,8 +206,10 @@ onBeforeUnmount(() => {
 
 .chart-fallback {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 8px;
   width: 100%;
   height: 100%;
   border-radius: var(--radius-md, 12px);
@@ -194,11 +217,38 @@ onBeforeUnmount(() => {
   color: var(--text-hint, #94a3b8);
   font-size: 13px;
   text-align: center;
-  padding: 0 16px;
+  padding: 8px 16px;
+  box-sizing: border-box;
 }
 
 .chart-fallback--error {
   color: var(--error-ink, #e64646);
   background: var(--bg-tint-danger, rgba(230, 70, 70, 0.08));
+}
+
+.chart-error-text {
+  line-height: 1.5;
+}
+
+.chart-retry-btn {
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 10px;
+  border: 1px solid var(--error-ink, #e64646);
+  background: var(--bg-card, #fff);
+  color: var(--error-ink, #e64646);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.chart-retry-btn:hover {
+  background: var(--bg-tint-danger, rgba(230, 70, 70, 0.08));
+}
+
+.chart-retry-btn:focus-visible {
+  outline: 2px solid var(--error-ink, #e64646);
+  outline-offset: 2px;
 }
 </style>

@@ -1,20 +1,26 @@
 <template>
-  <div class="summary-card">
+  <div class="summary-card" role="group" :aria-labelledby="titleId">
     <div class="sm-head">
-      <span class="sm-title">
-        <span class="sm-dot" :style="{ background: color }"></span>{{ title }}
-      </span>
+      <h3 :id="titleId" class="sm-title">
+        <span class="sm-dot" :style="{ background: color }" aria-hidden="true"></span>{{ title }}
+      </h3>
       <span class="sm-days">{{ days }} 天有记录</span>
     </div>
 
-    <div v-if="rows.length" class="sm-rows">
-      <div v-for="r in rows" :key="r.label" class="sm-row">
+    <div v-if="rows.length" class="sm-rows" role="list" aria-label="取值分布">
+      <div
+        v-for="r in rows"
+        :key="r.label"
+        class="sm-row"
+        role="listitem"
+        :aria-label="`${r.label}：${r.count} 次，占 ${r.percent}%`"
+      >
         <span class="sm-label" :title="r.label">{{ r.label }}</span>
-        <span class="sm-bar">
+        <span class="sm-bar" aria-hidden="true">
           <span class="sm-bar-fill" :style="{ width: r.percent + '%', background: color }"></span>
         </span>
-        <span class="sm-pct">{{ r.percent }}%</span>
-        <span class="sm-count">{{ r.count }}</span>
+        <span class="sm-pct" aria-hidden="true">{{ r.percent }}%</span>
+        <span class="sm-count" aria-hidden="true">{{ r.count }}</span>
       </div>
     </div>
     <div v-else class="sm-hint">
@@ -36,6 +42,8 @@
  *   `[{name}]` / `{count}` / 纯文本三种形状，按形状分支写死很容易在数据变形状时静默算错。
  *   统一口径（有记录的天数 + 可枚举取值的频次）永远不会给出**错误**的数字。
  */
+import { getCurrentInstance } from 'vue'
+
 defineProps<{
   title: string
   color: string
@@ -46,6 +54,8 @@ defineProps<{
   /** 没有分布行时的提示文案（可选；不传沿用默认的「记了 N 天…」） */
   hint?: string
 }>()
+
+const titleId = `summary-title-${getCurrentInstance()?.uid ?? Math.floor(Math.random() * 1e6)}`
 </script>
 
 <style scoped>
@@ -58,15 +68,16 @@ defineProps<{
   margin-bottom: 12px;
 }
 .sm-head {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px;
   margin-bottom: 12px;
 }
 .sm-title {
+  margin: 0;
   font-size: 15px; font-weight: 600; color: var(--text-color, #1e293b);
   display: flex; align-items: center; gap: 8px;
 }
 .sm-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
-.sm-days { font-size: 13px; color: var(--text-secondary, #64748b); font-variant-numeric: tabular-nums; }
+.sm-days { font-size: 13px; color: var(--text-secondary, #64748b); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .sm-rows { display: flex; flex-direction: column; gap: 8px; }
 .sm-row { display: flex; align-items: center; gap: 10px; }
 .sm-label {
@@ -84,8 +95,12 @@ defineProps<{
 }
 /* 占比：条形长度是"感觉"，百分比是"读数" —— 只看条会误判两个相近的取值 */
 .sm-pct {
-  width: 40px; flex: none; text-align: right; font-size: 11px;
-  color: var(--text-hint, #94a3b8); font-variant-numeric: tabular-nums;
+  width: 40px; flex: none; text-align: right; font-size: 12px;
+  color: var(--text-secondary, #64748b); font-variant-numeric: tabular-nums;
 }
-.sm-hint { font-size: 13px; color: var(--text-hint, #94a3b8); }
+.sm-hint { font-size: 12px; line-height: 1.5; color: var(--text-secondary, #64748b); }
+
+@media (prefers-reduced-motion: reduce) {
+  .sm-bar-fill { transition: none; }
+}
 </style>

@@ -1,12 +1,13 @@
 <template>
   <div class="stats-view">
+    <h1 class="sr-only">数据统计</h1>
     <StatsPanel size="page" @open-day="openDay" />
   </div>
 </template>
 
 <script setup lang="ts">
 /**
- * 独立「统计」页 —— 只负责套一层页面外壳（最大宽度 / 内边距）。
+ * 独立「统计」页 —— 只负责套一层页面外壳（最大宽度 / 内边距）与页面级 h1。
  * 卡片清单、时段切换、汇总数字全部来自 views/StatsView/StatsPanel.vue，
  * 与记录页的「统计」标签共用同一份实现。
  *
@@ -29,6 +30,18 @@ function openDay(date: string) {
   margin: 0 auto;
   padding: 16px;
   min-height: 100%;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 /* 移动端 */

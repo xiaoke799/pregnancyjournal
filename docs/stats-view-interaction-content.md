@@ -1,0 +1,98 @@
+# 统计页组件族（StatsView / StatsPanel / MetricCard / SummaryCard / ChartContainer）打磨记录（P3-113）
+
+> 范围：`frontend/src/views/StatsView.vue`、`frontend/src/views/StatsView/StatsPanel.vue`、`MetricCard.vue`、`SummaryCard.vue`、`frontend/src/components/common/ChartContainer.vue` 的数据加载、状态机、统计口径、无障碍、触控与样式。
+> 新套件：`tools/verify/verify_stats_view.js`（196 条：源码静态断言 + `isRecordDateInPeriod` / `finiteNumber` / `contractionText` / `statsOf` / `fmt` / `escapeHtml` 行为抽测，支持 `PJ_STATS_*` 指反例副本）。
+> 非目标：不改后端（已有 `paging.js maxSize=200` 与 `daily-record` 的 `total` 响应）、不改 `pregnancyjournal-apk`、不碰并行会话在途文件（含 `tools/verify/rules.js` / `run_all_suites.js` / `CHANGELOG.md`）。
+
+## 一、改了什么（43 点）
+
+### A. StatsPanel 数据加载 / 状态机 / 统计口径（1~15）
+
+| # | 问题（修前） | 改法（修后） | 证据 |
+|---|---|---|---|
+| 1 | `dailyRecordApi.list(pid, { page_size: 1000 })` 被后端 `paging.js` 静默夹到 200，且忽略 `data.total`：孕期记录超过 200 天时最早记录被截掉，「孕期全部」缺数据、`weightExtraStats` 首条基线也错 | 新增 `STATS_PAGE_SIZE = 200` / `MAX_RECORD_PAGES = 20` 与 `fetchAllRecords(pid)`：按 `page` 循环请求，读到 `list.length < 200` 或 `rows.length >= total`；读取 `total`，最终 `rows.length < total` 或无 `total` 且触达页数上限时显式抛错，绝不把不完整数据当全部；结果按 `record_date` 升序 | suite B（分页 7 条） |
+| 2 | 切档案 / 列表与 session 并发返回无序，旧请求晚回会覆盖新档案数据 | `requestSeq` 自增，`loadData` 在每个 `await` 后核对 `seq !== requestSeq` 即丢弃过期结果；`finally` 仅当前 seq 复位 loading | suite B（请求序号 4 条 + `requestSeq++`） |
+| 3 | 挂载时 `ensurePregnancyId` 写回 `currentPregnancy` 触发 watcher，`loadData` 对同一 pid 发两遍；当前档案被清空时 watcher 不清理旧图表 | `runningPid` 去重，watcher 在 `loading && (runningPid === id 或 runningPid 为空)` 时直接返回；watcher 处理空 id：increment seq、清数据、清 alert、按 store 状态给 `profileMissing` 或 `loadError` | suite B（watch 去重/空 id 3 条） |
+| 4 | 切档案不清 `allRecords` / `sessionDaily`；失败时旧图表区仍按 `records.length > 0` 渲染；无档案时 `if (!pid) return` 让页面显示「暂无数据」 | 新增 `clearStatsData()`；切换 pid / 失败 / 无 pid 时清空记录与 session、重置 `loadedPid`；模板图表区加 `!loadError` 守卫；无 pid 时区分 `profileMissing`（真没档案）与 `pregnancyStore.loadError`（加载失败并给可重试错误） | suite B（清理/错误 8 条） |
+| 5 | 空态只有「该时段暂无记录」/「暂无数据」，无档案用户不知道去哪设置，独立页真无记录用户不知道去哪记 | 新增 `emptyText` 三态文案；`profileMissing` 给 `router-link to="/settings"`「去设置孕周」，独立页 `size === 'page' && allRecords.length === 0` 给 `to="/record"`「去记录今天」；`periodLabel` 无档案时显示「还没有孕期档案」 | suite B（空态/入口 5 条） |
+| 6 | 近 N 天只比较 `record_date >= start`，没有今天上界，未来日期误填/脏数据会混进近 7/30/90 天 | 抽出纯函数 `isRecordDateInPeriod(recordDate, days, today)`：含今天往前数 N 天且 `d <= today`；`records` 用 `dayjs().format('YYYY-MM-DD')` 作 today；非法日期串不算近 N 天、`days=null` 全保留 | suite C/I（源码 3 条 + 行为 6 条） |
+| 7 | `chartRecords` 会话覆盖只在会话字段非空时赋值，会话缺时长/间隔时保留 daily_record 旧值，违背注释「三项同源」 | 会话存在时显式赋值：`fetal_movement_duration`、`contraction_duration`、`contraction_interval` 缺省写 `null`，避免次数来自本次会话、时长来自旧值 | suite C（3 条） |
+| 8 | 时段摘要固定 `MM/DD`，跨年记录 `12/20 ~ 01/05` 看起来像倒序 | `periodLabel` 按首末年份集合决定格式：跨年用 `YYYY/MM/DD`，同年保持 `MM/DD` | suite C |
+| 9 | `weightExtraStats` 只判 `weight != null && !== ''`，空串/NaN/Infinity 会被 `Number` 参与基线；卡片未说明「孕期增重」不是孕前体重 | 体重统一走 `finiteNumber(row.weight)` 过滤；体重卡新增 `hint`「孕期增重按孕期第一条体重记录起算，不受所选时段影响」 | suite C（2 条） |
+| 10 | 自定义文本型统计用 `raw.length > 12 ? raw.slice(0,12)+'…' : raw` 当 key，前 12 字相同的不同长文本被错误合并 | key 改完整 `raw`；超长标签由 SummaryCard `.sm-label` 省略号 + `title` 展示全文 | suite C |
+| 11 | 运动卡 `hasData('exercise')` 对只填类型/强度的记录为 true，但曲线全 null → 显示笼统的「数据不足，无法绘制图表」 | 运动卡新增 `hint` 与 `no-chart-text`，明确曲线按运动时长绘制、只填类型/强度的记录看下方数据列表（保留既有 `filter` 前缀与字段约定） | suite C |
+| 12 | 宫缩卡 `hasData` 对只有 `contraction_count` 为 true，但表格按 `mainField='contraction_duration'` 过滤会把 count-only 行丢掉，形成空图 + 0 行 | 新增 `contractionText(r)` 与表格 `filter`（duration 或 count 任一有效）；数值列显示「40 秒（3 次）」/「2 次」；`no-chart-text` 说明只记次数时无趋势线 | suite C/I（源码 4 条 + 行为 4 条） |
+| 13 | `chartValues` / `num` / 越界 / `customCharts` / 三围过滤使用 `isNaN(Number(v))`，空白串、Infinity 被误当有效值（`Number('')=0`） | 抽出 `finiteNumber(v)`（null/空白/NaN/Infinity → null，保留 0 与数值字符串），统一用于 `chartValues`、`num`、`countAlertDays`、`alertRows`、`customCharts`、`girthText`、`contractionText` | suite C/I（源码 4 条 + 行为 2 条） |
+| 14 | `TableCol` 只有 `MM-DD`，跨年时卡片头起止无法分辨年份 | `TableCol` 增 `fullDate?: string`（来自 `r.record_date`）；表格仍显示紧凑 `MM-DD`，卡片头用 `fullDate` 展示完整日期 | suite C + F |
+| 15 | 胎心提醒胶囊写「胎心异常 N 天」，偏诊断化，与血压/血糖的「越界」口径不一致 | 改「胎心越界 N 天」，不改变 `REF_RANGES.fetalHeartRate` 判读逻辑 | suite D + 行为 I |
+
+### B. StatsPanel 提醒 / 无障碍 / 样式与触控（16~23）
+
+| # | 问题（修前） | 改法（修后） | 证据 |
+|---|---|---|---|
+| 16 | 越界明细固定 `slice(0, 8)`，底部只写「另有 N 条未展开」没有入口；切时段不收起明细/展开态 | 新增 `showAllAlerts`，`visibleAlertRows` 在展开时返回全部；新增 `.alert-rest-toggle` 按钮；`switchPeriod` 与 `clearStatsData` 重置 `showAlertList` / `showAllAlerts` | suite D（5 条） |
+| 17 | 提醒明细行按钮没有描述性名称；「看是哪几天」无 `aria-expanded`/`aria-controls`；明细区无 id | 新增 `alertRowLabel(o)`（日期/指标/数值/单位/偏高偏低/查看当天记录）绑定 `aria-label`；「看是哪几天」补 `aria-expanded` + `aria-controls="stats-alert-list"`；明细容器加 `id`；展开全部按钮补 `aria-expanded` | suite D（5 条） |
+| 18 | 面板根无 region 语义；标题 id 与面板无关联；时段 tabs 缺 `type="button"` / `aria-pressed` / 组名 | 根加 `role="region" :aria-labelledby="panelTitleId"`，标题绑定 `:id`；tabs 包 `role="group" aria-label="统计时段"`，按钮补 `type="button"` 与 `:aria-pressed="period === p.value"` | suite D（5 条） |
+| 19 | 加载态无 `role=status` / `aria-live`，spinner 未隐藏；失败态/全隐藏态用 `n-button size="tiny"` 触控与焦点不达标且依赖 naive-ui | 加载区 `role="status" aria-live="polite"`、spinner `aria-hidden`；错误区 `role="alert"`、重试改原生 `<button type="button" class="stats-retry-btn" :disabled="loading" @click="loadData">重试</button>`（保留既有断言子串）；全隐藏态改 `.stats-all-hidden-btn` 原生按钮；移除 `NButton` 与 `naive-ui` import | suite D（8 条） |
+| 20 | 空态 emoji 未隐藏、无引导入口；空态只有文字 | emoji 加 `aria-hidden="true"`；新增 `.empty-link`（44px 主按钮样式）与 `/settings`、`/record` 两个按状态显示的入口 | suite D（3 条） |
+| 21 | `focusMetric` 固定 smooth 滚动、不尊重 `prefers-reduced-motion`、不移动焦点 | 检测 `matchMedia('(prefers-reduced-motion: reduce)')` 选择 `auto`/`smooth`；滚动后 `el.focus?.({ preventScroll: true })`；MetricCard 根 `tabindex="-1"` 承接焦点；卡片加 `scroll-margin-top: 16px` | suite D（3 条） |
+| 22 | 时段 active 硬写粉色渐变 + `color: white`，深色主题不可控；全部交互控件缺 focus-visible，tabs/胶囊/明细/重试触控高度偏小 | active 改 `var(--primary-color)` + `var(--text-inverse)`；时段/管理/重试/全隐藏/空态链接/提醒胶囊/看明细/明细行/展开全部均加 focus-visible 与 `min-height: 44px`（含 mobile 保持 44px）；头部阴影改 `var(--shadow-sm)` | suite E（12 条） |
+| 23 | 提醒说明/明细/提示文字 11px 偏小；`cardFlash` 与 spinner 动画不尊重减少动效 | 说明/明细/按钮字号提升到 12px，正文辅助色改 `--text-secondary`；新增 `@media (prefers-reduced-motion: reduce)`：关过渡、card-flash 改静态 error 描边、spinner 停转 | suite E（4 条） |
+
+### C. MetricCard 数据口径 / 安全 / 无障碍（24~35）
+
+| # | 问题（修前） | 改法（修后） | 证据 |
+|---|---|---|---|
+| 24 | `validCount` 按序列点数求和，血压一天收缩+舒张算 2，导致单日记录不显示「只有 1 次记录」提示 | 改 `validDayCount` 按 `fullDates || dates` 去重；提示文案改「只有 1 天记录，画出的是单点，还看不出走势」 | suite F（3 条） |
+| 25 | `showZoom = props.dates.length > 40` 按坐标轴天数，稀疏指标只有 2 点也可能出现缩放条 | 改 `seriesList.value.some((s) => s.v.filter((v) => isFiniteNumber(v)).length > 40)` | suite F（2 条） |
+| 26 | 圆点显示按 `props.dates.length > 20`，长时段稀疏指标只有 2~3 点却隐藏 symbol，图上几乎看不到点 | 改为按该序列 `data.filter((v) => isFiniteNumber(v)).length > 20 ? 'none' : 'circle'` | suite F |
+| 27 | ECharts tooltip 用 HTML 字符串直接拼 `full` / `seriesName` / `unit` / `highText` / `lowText`，自定义记录名称与单位来自用户输入 → HTML 注入/破版 | 新增 `escapeHtml`（转义 `& < > " '`），tooltip 的日期、序列名、单位、偏高/偏低文案全部转义；`p.marker` 保留 ECharts HTML | suite F/I（源码 5 条 + 行为 3 条） |
+| 28 | 自定义数值型记录无单位时仍渲染空 `<span class="card-unit">`；tooltip 无单位仍拼多余空格 | 单位标签加 `v-if="unit"`；tooltip 用 `unitPart = props.unit ? \` ${escapeHtml(props.unit)}\` : ''` | suite F（2 条） |
+| 29 | ChartContainer 声明 `ariaLabel` 但从未使用；MetricCard 给 ChartContainer 默认 260px 高度，覆盖 `.echart { height: 100% }`（移动端 180px 溢出/压住表格） | MetricCard 计算 `chartAriaLabel`（标题+起止条数+汇总数字）传入；`<ChartContainer height="100%" :aria-label="chartAriaLabel">`；ChartContainer 显示态根容器绑定 `role="img"` 与 `aria-label` | suite F + H |
+| 30 | 卡片头元信息用表格 `MM-DD` 日期，跨年无法辨认起止年份 | `metaText` 用 `row.fullDate || row.date` 展示完整起止日期 | suite F（2 条） |
+| 31 | 数据表折叠是 `<div class="table-toggle" @click>`：不可键盘操作、无 aria 状态/关联；表头无 scope；表格无名称；图标未隐藏 | 改 `<button type="button" class="table-toggle" :aria-expanded="showTable" :aria-controls="tableId">`；表体 `:id="tableId"`；表格 `:aria-label="`${title}数据列表`"`；th 加 `scope="col"`；图标 `aria-hidden`；`.table-toggle` 44px + focus-visible | suite F（10 条） |
+| 32 | `summaryItems` 与 `tableData` 用 index 当 key；汇总条无列表语义 | 汇总 key 改 `s.label`、表格行 key 改 `row.fullDate || row.date`；汇总条 `role="list"` + label，item `role="listitem"` | suite F（4 条） |
+| 33 | `statsOf` / `outlierDays` / `buildMarkPoint` 只判 `!= null`，空串会被 `Number('')=0` 误判 | 统一 `isFiniteNumber` 过滤空串/纯空白/NaN/Infinity；用于 `statsOf`、`outlierDays`、`seriesList` 判定、`buildMarkPoint`、`chartOption` 空序列/数值范围判断、`fmt` | suite F/I（源码 4 条 + 行为 7 条） |
+| 34 | 运动/宫缩无曲线时只能显示默认「数据不足，无法绘制图表」，无法说明口径差异 | 新增 `noChartText` prop（默认空 → 模板兜底「数据不足，无法绘制图表」）；StatsPanel 传具体说明 | suite F + C |
+| 35 | 卡片根无分组语义/不可接焦点；meta/hint/ref/note/sum-label/col-note 10~11px 偏小；阴影硬编码 | 根加 `role="group" :aria-labelledby="titleId" tabindex="-1"`；样式提升到 12px、阴影 `var(--shadow-sm)`、focus-visible、scroll-margin、mobile 不再 10px | suite F（5 条） |
+
+### D. SummaryCard 语义与可读性（36~39）
+
+| # | 问题（修前） | 改法（修后） | 证据 |
+|---|---|---|---|
+| 36 | 标题是 `<span class="sm-title">` 非 heading，卡片无分组名 | 改 `<h3 :id="titleId" class="sm-title">`，卡片根 `role="group" :aria-labelledby="titleId"`，CSS 重置 margin | suite G（2 条） |
+| 37 | 分布行无列表语义、读屏只念散乱文字；装饰点/条/百分比/次数未隐藏；行标签不完整 | `.sm-rows` `role="list"`，`.sm-row` `role="listitem"` + `aria-label`（标签/次数/占比）；dot、bar、pct、count 设 `aria-hidden` | suite G（4 条） |
+| 38 | 百分比 11px 且用低对比 `--text-hint`；标题行不换行/天数可换行 | 百分比与提示改 12px + `--text-secondary`；`.sm-head` 允许换行，`.sm-days` nowrap | suite G（3 条） |
+| 39 | 条形宽度 0.6s 过渡不尊重减少动效；既有精确 hint 文案需保持 | 新增 reduced-motion 关闭 `.sm-bar-fill` transition；保留既有精确 hint mustache 字符串 | suite G（3 条） |
+
+### E. ChartContainer / StatsView（40~43）
+
+| # | 问题（修前） | 改法（修后） | 证据 |
+|---|---|---|---|
+| 40 | `ariaLabel` prop 未绑定；图表显示后读屏仍无法知道内容；加载/错误态可能被当图片 | 新增 `chartShown` computed（visible && chartReady && !loadError），根容器仅在显示态绑 `role="img"` + `aria-label`（默认「趋势图表」），加载态绑 `aria-busy` | suite H（4 条） |
+| 41 | 加载失败只有文本、无重试且 `ensureChart` 遇 `loadError` 直接 return 永远无法恢复；动态 import 可能被重复触发 | 新增 `chartLoading` 防重入；`retryLoad()` 先清 `loadError` 再 `ensureChart`；错误态文案 `role="alert"` + 原生 `.chart-retry-btn`「重试」；加载态改 `role="status" aria-live="polite"`；`.chart-retry-btn` 44px + focus-visible | suite H（10 条） |
+| 42 | 占位文案 `dark ? '向下滚动加载图表' : '向下滚动加载图表'` 两分支相同；idle 占位仍 `aria-hidden` | 文案统一中性的「滚动到此处加载图表」；idle 保持 `aria-hidden="true"`；保留既有动态 import 与 IntersectionObserver 降级（不支持直接加载） | suite H（5 条） |
+| 43 | 独立统计页无 h1，只有 StatsPanel 的 h2，页面标题层级断档 | StatsView 增 `<h1 class="sr-only">数据统计</h1>` 与 `.sr-only` 样式；StatsPanel 保留根据 `size` 切换 h2/h3，供记录页内嵌复用 | suite A（5 条） |
+
+## 二、改前 / 改后证据
+
+- 文件（修前 → 修后；修后均为 LF / CR=0）：
+  - `frontend/src/views/StatsView.vue`：1,138 B / 38 行 → 1,371 B / 50 行；sha256 `F7310E878C54551AEEDF62F70CE7649207D237A79E2BC02F69BFF8B21619EC32`
+  - `frontend/src/views/StatsView/StatsPanel.vue`：62,799 B / 1,326 行 → 73,938 B / 1,622 行；sha256 `B04A7A78E6F467905062DFF91B76849DA347EB6AF00EAB4704B3EB694CDBD0ED`
+  - `frontend/src/views/StatsView/MetricCard.vue`：30,387 B / 761 行（CRLF）→ 32,688 B / 832 行（LF）；sha256 `34471A36E60EF99EC31C7B4FE6FCDAEB7323A6EC9510F13588338C25BA64B6C9`
+  - `frontend/src/views/StatsView/SummaryCard.vue`：3,840 B / 91 行 → 4,434 B / 105 行；sha256 `3A66FE5ACC80C71270B79EC9397247D3BD9C7FBAC14EE33CE91881C507460F66`
+  - `frontend/src/components/common/ChartContainer.vue`：7,219 B / 204 行 → 8,783 B / 253 行；sha256 `20888B302DDD7189248E890F0CCA302A0A6279A5791C37EC477D553324F440FB`
+  - `tools/verify/verify_stats_view.js`：新增 24,305 B / 340 行 / LF；sha256 `7D5C211507D31466280B072F5494AB32C5F95382D62F56A83DAB379B74BF7B6F`
+- **Red Check**：将 5 个修前备份（`.tmp/p3-113-pre-*.vue`）通过 `PJ_STATS_VIEW/PANEL/CARD/SUMMARY/CHART` 指给新套件 → **15 通过 / 181 失败**（exit 1；旧文件缺少行为抽测函数、分页/状态/无障碍/转义等断言按预期红，日志 `tools/verify/.tmp/p3-113-red-run.txt`）；修复版 → **196 通过 / 0 失败**（exit 0，日志 `tools/verify/.tmp/p3-113-green-run.txt`）。
+- **Break Check**：向修复版副本逐条注入 12 处回退（B01 分页回 `page_size:1000`、B02 去掉今天上界、B03 胎心异常措辞、B04 明细只显示前 8 条、B05 请求序号不自增、B06 自定义文本 12 字截断 key、B07 切档案不清旧数据、B08 tooltip 序列名不转义、B09 缩放条按日期数、B10 图表去 height=100%、B11 汇总卡标题改回 span、B12 ChartContainer 不绑 aria-label）→ **12/12 全部被捕获**（逐条 exit 1，日志 `tools/verify/.tmp/p3-113-break-run.txt`）。
+- **verify_stats_view**：196 通过 / 0 失败。
+- **既有套件**：`verify_record_entrypoints` 261 通过 / 0 失败；`verify_chart_lazy_loading` 13 通过 / 0 失败；`verify_dark_mode` 13 通过 / 0 失败；`verify_template_vars` PASS（35 组件 / 3329 模板表达式）；`verify_stable_list_keys` 3 通过 / 0 失败；`verify_naive_vmodel` 23 通过 / 0 失败。
+- **@vue/compiler-sfc**：5 个改动 Vue 文件的 `parse` + `compileScript` + `compileTemplate` 全部通过（5/5 OK）。
+- **verify_frontend_types**：vue-tsc 退出码 2，唯一错误仍为并行在途基线 `src/components/settings/AuditCard.vue(14,52) TS2322`；本轮 5 个组件无新增类型错误。
+- **无头浏览器统计异步加载**：gate 选中 `shot_record_stats_async` → 6 通过 / 0 失败（18s，真实打开记录页点「统计」验证 echarts 按需加载后能画出来）。
+- **gate**：私有 index 仅含本轮 8 个文件运行 `node tools/verify/gate.js --staged`，exit 0 —— **11/11 套件全绿 492 项**（shot_record_stats_async 6、verify_record_entrypoints 261、verify_chart_lazy_loading 13、verify_template_vars PASS、verify_render 15 页 44s PASS、verify_week_text 39、verify_stable_list_keys 3、verify_state_block 49、verify_harness_discipline 71/0/1 skip、verify_inflight_baseline 42、verify_rule_coverage 8/8）；`verify_frontend_types` 仅余已登记的并行在途基线 `AuditCard.vue(14,52) TS2322`（FAIL(1) 不拦截本次提交）。另跑 `node tools/verify/gate.js --self` → 2/2 全绿 18 项，脚本语法检查包含新套件 `verify_stats_view.js`。日志：`.tmp/p3-113-gate.txt` / `.tmp/p3-113-gate-self.txt`。
+
+## 三、Not run 与遗留
+
+- **Not run**：`npm run build` / 全量回归 / 打包部署（并行在途期禁构建；阶段 B 统一验收）；真机与手机 WebView 实测（阶段 B）；`verify_record_page_functions`（会起真实后端服务，当前工作区并行脏后端文件多，不在本轮扰动，已有静态断言由 `verify_stats_view` 覆盖；gate 已用 `shot_record_stats_async` 跑真实记录页统计异步加载）。补验条件：下次构建后打开 `#/stats` 与记录页「统计」标签，核对：① >200 条记录时「孕期全部」数据完整与孕期增重基线正确；② 无档案 / 加载失败 / 空时段三态与入口；③ 胎心越界措辞、明细展开全部、切时段收起；④ 运动/宫缩只填类型或次数时图表说明与表格行；⑤ 提醒胶囊滚动落点/焦点、44px 触控、reduced-motion；⑥ 自定义记录名含 `<>&"` 时 tooltip 不破版；⑦ 图表显示态读屏描述与失败后原地重试。
+- **遗留**：① 新套件 `verify_stats_view.js` 尚未登记进 `tools/verify/rules.js` / `run_all_suites.js`（两文件并行在途，待收束后补登记）；② `verify_render` 使用既有 `app/ui` 构建产物，不含本轮源码改动；③ `tools/verify/verify_record_page_functions.js` 的 StatsPanel 相关断言未实跑（见 Not run）；④ `pregnancyjournal-apk` 的统计页副本属 :40 任务范围未改。

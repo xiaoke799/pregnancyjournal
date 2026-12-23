@@ -1,11 +1,12 @@
 <template>
-  <div ref="panelRoot" class="stats-panel" :class="{ 'stats-panel--page': size === 'page' }">
+  <div ref="panelRoot" class="stats-panel" :class="{ 'stats-panel--page': size === 'page' }" role="region" :aria-labelledby="panelTitleId">
     <div class="stats-header">
-      <component :is="titleTag" class="stats-title">{{ title }}</component>
-      <div class="period-tabs">
+      <component :is="titleTag" :id="panelTitleId" class="stats-title">{{ title }}</component>
+      <div class="period-tabs" role="group" aria-label="统计时段">
         <button
           v-for="p in periodOptions" :key="p.value"
-          class="period-tab" :class="{ active: period === p.value }"
+          type="button" class="period-tab" :class="{ active: period === p.value }"
+          :aria-pressed="period === p.value"
           @click="switchPeriod(p.value)"
         >{{ p.label }}</button>
       </div>
@@ -26,7 +27,7 @@
           v-for="c in alertChips" :key="c.text" type="button"
           class="alert-chip" @click="focusMetric(c.metric)"
         >{{ c.text }}</button>
-        <button type="button" class="alert-more-btn" @click="showAlertList = !showAlertList">
+        <button type="button" class="alert-more-btn" :aria-expanded="showAlertList" aria-controls="stats-alert-list" @click="showAlertList = !showAlertList">
           {{ showAlertList ? '收起明细' : '看是哪几天' }}
         </button>
       </div>
@@ -36,13 +37,13 @@
       </div>
 
       <!-- 明细：光给天数不够，孕期复诊时医生问的就是"哪一天、多少" -->
-      <div v-if="showAlertList && alertRows.length" class="alert-list">
+      <div v-if="showAlertList && alertRows.length" id="stats-alert-list" class="alert-list">
         <!-- 明细不是终点：看到"12-04 餐后1h 7.8 偏高"，下一步一定是回去看那天的备注/吃了什么。
              记录页已经能读 `?date=`，这一跳就是它唯一的真实消费者。 -->
         <div class="alert-tip">点某一行可跳到那天的记录</div>
         <button
           v-for="o in visibleAlertRows" :key="o.date + o.label"
-          type="button" class="alert-item" @click="openDay(o.date)"
+          type="button" class="alert-item" :aria-label="alertRowLabel(o)" @click="openDay(o.date)"
         >
           <span class="ai-date">{{ o.date }}</span>
           <span class="ai-label">{{ o.label }}</span>
@@ -51,35 +52,41 @@
           <span class="ai-go" aria-hidden="true">›</span>
         </button>
         <div v-if="alertRows.length > ALERT_ROW_LIMIT" class="alert-rest">
-          另有 {{ alertRows.length - ALERT_ROW_LIMIT }} 条未展开（按日期倒序）
+          <span v-if="!showAllAlerts">另有 {{ alertRows.length - ALERT_ROW_LIMIT }} 条未展开（按日期倒序）</span>
+          <button
+            type="button" class="alert-rest-toggle"
+            :aria-expanded="showAllAlerts" aria-controls="stats-alert-list"
+            @click="showAllAlerts = !showAllAlerts"
+          >{{ showAllAlerts ? '收起明细' : `展开全部 ${alertRows.length} 条` }}</button>
         </div>
       </div>
       <div v-if="hasRangeData" class="alert-note">参考区间取自妊娠期高血压、高血糖诊治指南与胎心基线；血糖按<b>日常管理目标</b>判读（不是 75g OGTT 的诊断界值）。仅作提示，不替代医生判断。</div>
     </div>
 
     <!-- 加载中 -->
-    <div v-if="loading && records.length === 0" class="loading-state">
-      <span class="loading-spinner"></span> 加载中...
+    <div v-if="loading && records.length === 0" class="loading-state" role="status" aria-live="polite">
+      <span class="loading-spinner" aria-hidden="true"></span> 加载中...
     </div>
 
     <!-- 加载失败：不能说成「暂无数据」（那是让用户以为自己没记过） -->
-    <div v-if="loadError" class="stats-error">
+    <div v-if="loadError" class="stats-error" role="alert">
       <span class="stats-error-text">{{ loadError }}</span>
-      <n-button size="tiny" @click="loadData">重试</n-button>
+      <button type="button" class="stats-retry-btn" :disabled="loading" @click="loadData">重试</button>
     </div>
 
     <!-- 空状态 -->
     <div v-if="!loading && !loadError && records.length === 0" class="empty-state">
-      <span class="empty-icon">📈</span>
-      <span class="empty-text">
-        {{ period !== 'all' && allRecords.length > 0 ? '该时段暂无记录，可切换到「孕期全部」' : '暂无数据，先去记录一些吧' }}
-      </span>
+      <span class="empty-icon" aria-hidden="true">📈</span>
+      <span class="empty-text">{{ emptyText }}</span>
+      <router-link v-if="profileMissing" to="/settings" class="empty-link">去设置孕周</router-link>
+      <router-link v-else-if="size === 'page' && allRecords.length === 0" to="/record" class="empty-link">去记录今天</router-link>
     </div>
 
     <!-- 图表区域 -->
-    <div v-if="records.length > 0" class="charts-section">
+    <div v-if="!loadError && records.length > 0" class="charts-section">
       <!-- 体重（多一格「孕期增重」：从孕期第一条记录算起，与所选时段无关） -->
       <MetricCard v-if="hasData('weight')" title="体重变化" unit="kg" color="#a78bfa"
+        hint="孕期增重按孕期第一条体重记录起算，不受所选时段影响"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('weight')" :extra-stats="weightExtraStats"
         :table-data="tableData('weight', 'weight')" />
 
@@ -212,6 +219,8 @@
       <!-- ⚠️ 配色从 utils/record-types.ts 取（类目色唯一真源），不要再写字面量：
            此前这里手写 #22c55e「沿用记录列表的运动色」，改一处忘一处两页就漂。 -->
       <MetricCard v-if="hasData('exercise')" title="运动时长" unit="分钟" :color="categoryColor('exercise')"
+        hint="曲线按每次运动时长绘制；只填类型或强度的记录见下方数据列表"
+        no-chart-text="只填了运动类型或强度，没有时长可画曲线；记录见下方数据列表"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('exercise_duration')"
         :table-data="tableData('exercise', 'exercise_duration', {
           filter: (r: any) => r.exercise_duration != null || (r.exercise_type != null && r.exercise_type !== '') || (r.exercise_intensity != null && r.exercise_intensity !== ''),
@@ -239,8 +248,13 @@
       <!-- 口径同胎动：每天一个点，取当天**条数最多的那一次会话**，持续/间隔都取同一次 -->
       <MetricCard v-if="hasData('contraction')" title="宫缩持续时间" unit="秒" color="#dc2626"
         hint="每天一个点：取当天条数最多的那一次会话（持续与间隔都来自同一次，不会前后不一致）"
+        no-chart-text="只记录了宫缩次数，没有持续时间可画曲线；次数见下方数据列表"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('contraction_duration')"
-        :table-data="tableData('contraction', 'contraction_duration', { extra: 'contraction_interval', extraLabel: '间隔(分)', noteField: 'contraction_pain' })" />
+        :table-data="tableData('contraction', 'contraction_duration', {
+          filter: (r: any) => (r.contraction_duration != null && r.contraction_duration !== '') || (r.contraction_count != null && r.contraction_count !== ''),
+          format: contractionText,
+          extra: 'contraction_interval', extraLabel: '间隔(分)', noteField: 'contraction_pain',
+        })" />
 
       <!-- 自定义数值型记录条目（用户自建，2026-12-22）：趋势曲线卡（最新/平均/范围/变化 + 数据表） -->
       <MetricCard v-for="cc in customCharts" :key="'custom-' + cc.id" :data-metric="'custom-' + cc.id"
@@ -292,7 +306,7 @@
            给一句明说 + 管理入口，而不是留一片空白让人以为统计坏了 -->
       <div v-if="!hasAnyCard" class="stats-all-hidden">
         <span>当前没有可展示的统计项：记录项可能被隐藏了，或所选时段内只有被隐藏的记录。</span>
-        <n-button size="tiny" type="primary" secondary @click="showVisibilityDialog = true">管理记录项</n-button>
+        <button type="button" class="stats-all-hidden-btn" @click="showVisibilityDialog = true">管理记录项</button>
       </div>
     </div>
 
@@ -301,9 +315,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
-// 重试按钮要具名导入：本项目没有全局注册 naive-ui（见 verify_naive_vmodel）
-import { NButton } from 'naive-ui'
+import { ref, computed, onMounted, onUnmounted, watch, getCurrentInstance } from 'vue'
 import { usePregnancyStore } from '@/stores/pregnancy'
 import { dailyRecordApi } from '@/api/daily-record'
 import dayjs from 'dayjs'
@@ -333,6 +345,7 @@ const props = defineProps({
 const titleTag = computed(() => (props.size === 'page' ? 'h2' : 'h3'))
 
 const pregnancyStore = usePregnancyStore()
+const panelTitleId = `stats-panel-title-${getCurrentInstance()?.uid ?? Math.floor(Math.random() * 1e6)}`
 
 /**
  * 时段档位。
@@ -354,7 +367,9 @@ const loading = ref(false)
 const showVisibilityDialog = ref(false)
 // 加载失败要说出来；空态与失败态必须分开，否则「没加载出来」会伪装成「没记过」
 const loadError = ref('')
-/** 该孕期的全部记录（一次取回，切时段在本地过滤 —— 顺带让「孕期增重」的基准稳定） */
+/** 当前账号确实没有孕期档案（区别于加载失败） */
+const profileMissing = ref(false)
+/** 该孕期的全部记录（分页取全，切时段在本地过滤 —— 顺带让「孕期增重」的基准稳定） */
 const allRecords = ref<any[]>([])
 /**
  * 每天「次数最高的那一次会话」（日期 → 该次会话的次数/持续/间隔）。
@@ -364,12 +379,28 @@ const sessionDaily = ref<Record<string, any>>({})
 const period = ref<Period>('30d')
 const periodOptions = PERIODS
 
-/** 按所选时段过滤（近 N 天 = 含今天在内往前数 N 天，按字符串比较 YYYY-MM-DD） */
+/**
+ * 判断一条记录的日期是否落在「近 N 天」内。
+ * 口径：含今天在内往前数 N 天，上界也必须是今天 —— 未来日期的脏数据/误填不算进近 N 天。
+ * days=null 表示「孕期全部」，不过滤。抽成纯函数便于单测（verify_stats_view）。
+ */
+function isRecordDateInPeriod(recordDate: unknown, days: number | null, today: string): boolean {
+  if (days == null) return true
+  const d = String(recordDate || '')
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || !/^\d{4}-\d{2}-\d{2}$/.test(today)) return false
+  const t = new Date(`${today}T00:00:00Z`)
+  if (Number.isNaN(t.getTime())) return false
+  const span = Math.max(1, Math.floor(days))
+  const start = new Date(t.getTime() - (span - 1) * 86400000).toISOString().slice(0, 10)
+  return d >= start && d <= today
+}
+
+/** 按所选时段过滤（近 N 天 = 含今天在内往前数 N 天，且不含未来日期） */
 const records = computed(() => {
   const p = PERIODS.find((x) => x.value === period.value)
   if (!p || p.days == null) return allRecords.value
-  const start = dayjs().subtract(p.days - 1, 'day').format('YYYY-MM-DD')
-  return allRecords.value.filter((r: any) => String(r.record_date || '') >= start)
+  const today = dayjs().format('YYYY-MM-DD')
+  return allRecords.value.filter((r: any) => isRecordDateInPeriod(r.record_date, p.days, today))
 })
 
 /**
@@ -395,19 +426,21 @@ const chartRecords = computed(() => {
     const fm = rep.fetal_movement
     if (fm) {
       out.fetal_movement_count = fm.count
-      if (fm.duration_minutes != null) out.fetal_movement_duration = fm.duration_minutes
+      // 三项同源：该次会话没记时长时把日记录里的旧值清掉，避免"次数来自这次会话、时长来自旧值"
+      out.fetal_movement_duration = fm.duration_minutes != null ? fm.duration_minutes : null
     }
     const ct = rep.contraction
     if (ct) {
       out.contraction_count = ct.count
-      if (ct.duration_seconds != null) out.contraction_duration = ct.duration_seconds
-      if (ct.interval_minutes != null) out.contraction_interval = ct.interval_minutes
+      out.contraction_duration = ct.duration_seconds != null ? ct.duration_seconds : null
+      out.contraction_interval = ct.interval_minutes != null ? ct.interval_minutes : null
     }
     return out
   })
 })
 
 const periodLabel = computed(() => {
+  if (profileMissing.value) return '还没有孕期档案'
   const rows = records.value
   const head = period.value === 'all'
     ? (pregnancyStore.currentPregnancy?.last_period_date
@@ -415,9 +448,18 @@ const periodLabel = computed(() => {
         : '孕期全部记录')
     : (PERIODS.find((p) => p.value === period.value)?.short || '')
   if (!rows.length) return `${head} · 暂无记录`
-  const a = dayjs(rows[0].record_date).format('MM/DD')
-  const b = dayjs(rows[rows.length - 1].record_date).format('MM/DD')
+  // 跨年时用完整日期，避免 12/20 ~ 01/05 看起来像倒序
+  const years = new Set(rows.map((r: any) => String(r.record_date || '').slice(0, 4)))
+  const fmt = years.size > 1 ? 'YYYY/MM/DD' : 'MM/DD'
+  const a = dayjs(rows[0].record_date).format(fmt)
+  const b = dayjs(rows[rows.length - 1].record_date).format(fmt)
   return `${head} · 有记录 ${rows.length} 天（${a} ~ ${b}）`
+})
+
+const emptyText = computed(() => {
+  if (profileMissing.value) return '还没有孕期档案，先填写末次月经或预产期，再查看统计'
+  if (allRecords.value.length > 0) return '该时段暂无记录，可切换到「孕期全部」'
+  return '暂无数据，先去记录一些吧'
 })
 
 // ====== 数据加载 ======
@@ -438,54 +480,147 @@ async function ensurePregnancyId(): Promise<string | undefined> {
   return pregnancyStore.currentPregnancy?.id
 }
 
+/** 后端 paging 上限是 200（services/paging.js maxSize=200）；要取全必须按 200 一页循环 */
+const STATS_PAGE_SIZE = 200
+/** 安全上限：孕期记录 ~280 天，20 页（4000 条）足够；超限宁可明说也不能把截断当全部 */
+const MAX_RECORD_PAGES = 20
+let requestSeq = 0
+let runningPid = ''
+let loadedPid = ''
+
+function formatLoadError(e: any): string {
+  if (e?.apiMessage) return String(e.apiMessage)
+  if (e?.response?.status) return `统计加载失败（HTTP ${e.response.status}）`
+  if (e?.message && /仅读取到|未能确认/.test(String(e.message))) return String(e.message)
+  return '统计没能加载出来，可能是网络或服务暂时不可用'
+}
+
+function parseListResponse(res: any): { list: any[]; total: number | null } {
+  const data = res?.data
+  const list = Array.isArray(data?.list) ? data.list : (Array.isArray(data) ? data : [])
+  const total = Number(data?.total)
+  return { list, total: Number.isFinite(total) && total >= 0 ? total : null }
+}
+
+/**
+ * 分页取回该孕期全部记录。
+ * ⚠️ 之前 `page_size: 1000` 被后端静默夹到 200，且没读 total：
+ *    记录超过 200 天时最早的记录被截掉，「孕期全部」少数据、孕期增重基线也会错。
+ *    这里按 200 循环并核对 total；读不全就报错，不把不完整数据当「全部」展示。
+ */
+async function fetchAllRecords(pid: string): Promise<any[]> {
+  const rows: any[] = []
+  let total: number | null = null
+  let reachedEnd = false
+  for (let page = 1; page <= MAX_RECORD_PAGES; page++) {
+    const res: any = await dailyRecordApi.list(pid, { page, page_size: STATS_PAGE_SIZE })
+    if (!res || res.code !== 0) {
+      const err: any = new Error((res && res.message) || '统计加载失败')
+      err.apiMessage = (res && res.message) || '统计加载失败'
+      throw err
+    }
+    const parsed = parseListResponse(res)
+    if (parsed.total != null) total = parsed.total
+    rows.push(...parsed.list)
+    if (parsed.list.length < STATS_PAGE_SIZE) { reachedEnd = true; break }
+    if (total != null && rows.length >= total) { reachedEnd = true; break }
+  }
+  if (total != null && rows.length < total) {
+    throw new Error(`记录较多，仅读取到 ${rows.length}/${total} 条，请稍后重试`)
+  }
+  if (!reachedEnd && total == null) {
+    throw new Error('记录较多，未能确认是否读取完整，请稍后重试')
+  }
+  rows.sort((a: any, b: any) => String(a.record_date || '').localeCompare(String(b.record_date || '')))
+  return rows
+}
+
+function clearStatsData() {
+  allRecords.value = []
+  sessionDaily.value = {}
+  loadedPid = ''
+  showAlertList.value = false
+  showAllAlerts.value = false
+}
+
 async function loadData() {
-  const pid = await ensurePregnancyId()
-  if (!pid) return
+  const seq = ++requestSeq
   loading.value = true
   loadError.value = ''
   try {
-    // 不传日期区间：一次取回该孕期全部记录，时段切换不再重复请求
-    const res: any = await dailyRecordApi.list(pid, { page_size: 1000 })
-    if (res.code === 0) {
-      const data = res.data
-      const list = Array.isArray(data?.list) ? data.list : (Array.isArray(data) ? data : [])
-      list.sort((a: any, b: any) => (a.record_date || '').localeCompare(b.record_date || ''))
-      allRecords.value = list
-    } else {
-      // 后端明确报错也不能落成「暂无数据」
-      loadError.value = res.message || '统计加载失败'
+    const pid = await ensurePregnancyId()
+    if (seq !== requestSeq) return
+    if (!pid) {
+      clearStatsData()
+      runningPid = ''
+      profileMissing.value = !pregnancyStore.loadError
+      if (pregnancyStore.loadError) loadError.value = '孕期档案没能读取出来，请检查网络或服务后重试'
+      return
     }
-    // 每天「次数最高的那一次会话」——同样一次取回（胎动 / 宫缩曲线只取一个点用）。
-    // 取不到就退化成「全部用手填值」，不能因为这一个请求失败就让整页统计空白。
+    runningPid = pid
+    profileMissing.value = false
+    if (pid !== loadedPid) clearStatsData()
     try {
-      const sd: any = await dailyRecordApi.getSessionDaily(pid)
-      sessionDaily.value = (sd && sd.code === 0 && sd.data) ? sd.data : {}
-    } catch (e) {
-      console.error('[Stats] session-daily error:', e)
-      sessionDaily.value = {}
+      // 不传日期区间：分页取回该孕期全部记录，时段切换不再重复请求
+      const [list, sd] = await Promise.all([
+        fetchAllRecords(pid),
+        dailyRecordApi.getSessionDaily(pid).catch((e: any) => {
+          // 每天「次数最高的那一次会话」——取不到就退化成「全部用手填值」，
+          // 不能因为这一个请求失败就让整页统计空白。
+          console.error('[Stats] session-daily error:', e)
+          return null
+        }),
+      ])
+      if (seq !== requestSeq) return
+      const sdData = (sd && sd.code === 0 && sd.data) ? sd.data : {}
+      allRecords.value = list
+      sessionDaily.value = sdData
+      loadedPid = pid
+      profileMissing.value = false
+    } catch (e: any) {
+      if (seq !== requestSeq) return
+      console.error('[Stats] load error:', e)
+      clearStatsData()
+      loadError.value = formatLoadError(e)
     }
   } catch (e: any) {
-    // 2026-12-11（第三轮审查）：原来只 console.error ⇒ 图表区空着，用户读到的是"我没有数据"。
+    if (seq !== requestSeq) return
     console.error('[Stats] load error:', e)
-    loadError.value = e?.response?.status
-      ? `统计加载失败（HTTP ${e.response.status}）`
-      : '统计没能加载出来，可能是网络或服务暂时不可用'
+    clearStatsData()
+    loadError.value = formatLoadError(e)
   } finally {
-    loading.value = false
+    if (seq === requestSeq) {
+      loading.value = false
+      runningPid = ''
+    }
   }
 }
 
 function switchPeriod(p: Period) {
   if (period.value === p) return
   period.value = p
+  showAlertList.value = false
+  showAllAlerts.value = false
 }
 
 // ⚠️ 这里曾经带 `{ immediate: true }`：watcher 在 setup 阶段就跑一次 loadData()，
-// 紧接着 onMounted 又跑一次 —— 同一个 pid、同一个 `page_size: 1000` 的列表请求
-// 每次进统计页都打两遍（记录页和独立统计页都挂了这个组件，两个入口都中招）。
-// 去掉 immediate 后：首次加载交给 onMounted，id 后续变化（切换孕期）交给 watch，各一次。
+// 紧接着 onMounted 又跑一次 —— 同一个 pid 的列表请求每次进统计页都打两遍。
+// 现在 onMounted 负责首次加载；watch 负责后续切换孕期/id 清空，并用 runningPid 去重
+// （ensurePregnancyId 设置 currentPregnancy 时触发的那次 watch 不再重复发请求）。
 onMounted(() => { loadData(); loadCustomRecordTypes() })
-watch(() => pregnancyStore.currentPregnancy?.id, (id) => { if (id) loadData() })
+watch(() => pregnancyStore.currentPregnancy?.id, (id) => {
+  if (!id) {
+    requestSeq++
+    loading.value = false
+    runningPid = ''
+    clearStatsData()
+    profileMissing.value = !pregnancyStore.loading && !pregnancyStore.loadError
+    loadError.value = pregnancyStore.loadError ? '孕期档案没能读取出来，请检查网络或服务后重试' : ''
+    return
+  }
+  if (loading.value && (runningPid === id || !runningPid)) return
+  loadData()
+})
 
 // ====== 图表数据提取 ======
 // ⚠️ 一律走 `chartRecords`（而不是 `records`）：它只在胎动 / 宫缩两项上换成了
@@ -509,9 +644,9 @@ const chartFullDates = computed(() =>
 function countAlertDays(fields: string[], ranges: RefRange[]): number {
   return chartRecords.value.reduce((n: number, r: any) => {
     const bad = fields.some((f, i) => {
-      const v = r[f]
-      if (v == null || v === '') return false
-      const verdict = judgeValue(ranges[i], Number(v))
+      const v = finiteNumber(r[f])
+      if (v == null) return false
+      const verdict = judgeValue(ranges[i], v)
       return verdict === 'high' || verdict === 'low'
     })
     return bad ? n + 1 : n
@@ -537,7 +672,7 @@ const alertChips = computed(() => {
   }
   if (isRecordTypeVisible('fetal_heart_rate')) {
     const fhr = countAlertDays(['fetal_heart_rate'], [REF_RANGES.fetalHeartRate])
-    if (fhr) chips.push({ text: `胎心异常 ${fhr} 天`, metric: 'fhr' })
+    if (fhr) chips.push({ text: `胎心越界 ${fhr} 天`, metric: 'fhr' })
   }
   return chips
 })
@@ -567,20 +702,26 @@ const ALERT_DEFS: Array<{ type: string; field: string; range: RefRange; label: s
 /** 明细最多展开多少条：再多就变成第二张"记录列表"，统计页会失去重点 */
 const ALERT_ROW_LIMIT = 8
 const showAlertList = ref(false)
+const showAllAlerts = ref(false)
+
+function alertRowLabel(o: AlertRow): string {
+  const verdict = o.verdict === 'high' ? '偏高' : '偏低'
+  return `${o.date} ${o.label} ${o.value} ${o.unit} ${verdict}，查看当天记录`
+}
 
 const alertRows = computed<AlertRow[]>(() => {
   const rows: AlertRow[] = []
   for (const d of ALERT_DEFS) {
     if (!isRecordTypeVisible(d.type)) continue
     for (const r of chartRecords.value) {
-      const raw = r[d.field]
-      if (raw == null || raw === '') continue
-      const verdict = judgeValue(d.range, Number(raw))
+      const n = finiteNumber(r[d.field])
+      if (n == null) continue
+      const verdict = judgeValue(d.range, n)
       if (verdict === 'ok') continue
       rows.push({
         date: String(r.record_date || ''),
         label: d.label,
-        value: String(Number(raw)),
+        value: String(n),
         unit: d.unit,
         verdict,
       })
@@ -589,7 +730,9 @@ const alertRows = computed<AlertRow[]>(() => {
   return rows.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0))
 })
 
-const visibleAlertRows = computed(() => alertRows.value.slice(0, ALERT_ROW_LIMIT))
+const visibleAlertRows = computed(() =>
+  showAllAlerts.value ? alertRows.value : alertRows.value.slice(0, ALERT_ROW_LIMIT),
+)
 
 // 点胶囊 → 滚到对应卡片并闪一下。13 张卡全在页面上，靠肉眼找那一张很费劲。
 const panelRoot = ref<HTMLElement>()
@@ -599,7 +742,12 @@ let flashTimer: ReturnType<typeof setTimeout> | null = null
 function focusMetric(key: string) {
   const el = panelRoot.value?.querySelector<HTMLElement>(`[data-metric="${key}"]`)
   if (!el) return
-  el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  const reduceMotion = typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  el.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'center' })
+  // 键盘/读屏用户点完提醒胶囊后，把焦点一并带到目标卡片（卡片根节点 tabindex=-1）
+  el.focus?.({ preventScroll: true })
   flashKey.value = key
   if (flashTimer) clearTimeout(flashTimer)
   flashTimer = setTimeout(() => { flashKey.value = '' }, 1800)
@@ -650,13 +798,16 @@ const measuredRangeText = computed(() => {
   return names.join('、')
 })
 
+/** 只有有限数值才算有效（null / 空串 / 纯空白 / NaN / Infinity 都不算） */
+function finiteNumber(v: unknown): number | null {
+  if (v == null) return null
+  if (typeof v === 'string' && v.trim() === '') return null
+  const n = Number(v)
+  return Number.isFinite(n) ? n : null
+}
+
 function chartValues(field: string): (number | null)[] {
-  return chartRecords.value.map((r: any) => {
-    const v = r[field]
-    if (v == null || v === '') return null
-    const n = Number(v)
-    return isNaN(n) ? null : n
-  })
+  return chartRecords.value.map((r: any) => finiteNumber(r[field]))
 }
 
 /**
@@ -764,8 +915,7 @@ function rowsOfMood() {
  *    里面却是「数据不足，无法绘制图表」+ 0 条表格 —— 看着像页面坏了。
  */
 function num(r: any, field: string): boolean {
-  const v = r[field]
-  return v != null && v !== '' && !isNaN(Number(v))
+  return finiteNumber(r[field]) != null
 }
 
 /** 统计指标 key → 记录项 type（键名不同的几个在这里映射，用于「管理记录项」的隐藏判断） */
@@ -859,9 +1009,7 @@ const customCharts = computed(() => {
     if (!isRecordTypeVisible(t.id)) continue
     const values = chartRecords.value.map((r: any) => {
       const v = customRecordValue(r, t.id)
-      if (v === undefined || v === '') return null
-      const n = Number(v)
-      return isNaN(n) ? null : n
+      return v === undefined ? null : finiteNumber(v)
     })
     if (!values.some((v) => v != null)) continue
     const table = tableData('custom_' + t.id, 'custom', {
@@ -902,8 +1050,9 @@ const customStats = computed(() => {
       const raw = String(v).trim()
       if (!raw) continue
       days++
-      const key = raw.length > 12 ? raw.slice(0, 12) + '…' : raw
-      counts[key] = (counts[key] || 0) + 1
+      // 用完整原值做 key：前 12 字相同的两条不同长文本不能被合并成同一项。
+      // 超长标签由 SummaryCard 的 .sm-label 省略号 + title 展示全文。
+      counts[raw] = (counts[raw] || 0) + 1
     }
     if (days === 0) continue
     out.push({ id: t.id, name: t.name, color: t.color, days, rows: toRows(counts), hint: '' })
@@ -918,11 +1067,12 @@ const hasAnyCard = computed(() =>
 
 /** 体重专属汇总：孕期第一条体重 → 最新一条体重的增减（与所选时段无关，是个孕期级事实） */
 const weightExtraStats = computed(() => {
-  const rows = allRecords.value.filter((r: any) => r.weight != null && r.weight !== '')
+  const rows = allRecords.value
+    .map((r: any) => ({ d: String(r.record_date || ''), w: finiteNumber(r.weight) }))
+    .filter((x): x is { d: string; w: number } => x.w != null)
   if (rows.length < 2) return []
-  const first = Number(rows[0].weight)
-  const last = Number(rows[rows.length - 1].weight)
-  if (isNaN(first) || isNaN(last)) return []
+  const first = rows[0].w
+  const last = rows[rows.length - 1].w
   const d = last - first
   const val = Number.isInteger(d) ? String(Math.abs(d)) : Math.abs(d).toFixed(1)
   return [{ label: '孕期增重', value: (d > 0 ? '+' : d < 0 ? '−' : '±') + val + ' kg' }]
@@ -930,6 +1080,8 @@ const weightExtraStats = computed(() => {
 
 interface TableCol {
   date: string
+  /** 完整日期（YYYY-MM-DD），用于跨年时卡片头展示；表格内仍显示紧凑 MM-DD */
+  fullDate?: string
   value: string | number
   extra?: string
   note?: string
@@ -944,9 +1096,18 @@ interface TableCol {
 /** 三围的「数值」列：三条曲线的值一起列，并带短标签，避免只显示胸围看不出另外两项 */
 function girthText(r: any): string {
   const parts: Array<[string, any]> = [['胸', r.bust], ['腰', r.waist], ['臀', r.hip]]
-  const shown = parts.filter(([, v]) => v != null && v !== '')
+  const shown = parts.filter(([, v]) => finiteNumber(v) != null)
   if (!shown.length) return '--'
   return shown.map(([k, v]) => k + v).join(' / ')
+}
+
+/** 宫缩数值列：持续时间为主，次数附在括号里；只记次数时也要能显示（不能整行丢掉） */
+function contractionText(r: any): string {
+  const dur = finiteNumber(r.contraction_duration)
+  const cnt = finiteNumber(r.contraction_count)
+  const durPart = dur != null ? `${dur} 秒` : ''
+  const cntPart = cnt != null ? (dur != null ? `（${cnt} 次）` : `${cnt} 次`) : ''
+  return (durPart + cntPart) || '--'
 }
 
 function tableData(
@@ -1001,6 +1162,7 @@ function tableData(
           : (r[mainField] ?? '--')
       return {
         date: dayjs(r.record_date).format('MM-DD'),
+        fullDate: String(r.record_date || ''),
         value,
         extra: opts?.extra ? (opts?.extraFormat ? opts.extraFormat(r) : (r[opts.extra] ?? '')) : undefined,
         note: parts.length ? parts.join(' · ') : undefined,
@@ -1034,7 +1196,7 @@ function tableData(
   border-radius: 14px;
   padding: 14px 16px;
   margin-bottom: 12px;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
+  box-shadow: var(--shadow-sm);
 }
 .stats-title {
   font-size: 15px;
@@ -1045,32 +1207,43 @@ function tableData(
 .period-tabs {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   margin-bottom: 6px;
 }
 .period-tab {
-  padding: 6px 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 16px;
   border: 1.5px solid var(--border-color, #e2e8f0);
   border-radius: 20px;
   background: var(--bg-elev, #ffffff);
+  font-family: inherit;
   font-size: 13px;
   font-weight: 600;
   color: var(--text-secondary, #64748b);
   cursor: pointer;
-  transition: all 0.2s;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
 }
 .period-tab:hover { border-color: var(--primary-color, #c44680); color: var(--primary-color, #c44680); }
+.period-tab:focus-visible {
+  outline: 2px solid var(--primary-color, #c44680);
+  outline-offset: 2px;
+}
 .period-tab.active {
-  background: linear-gradient(135deg, #e879a0, #c44680);
-  color: white;
-  border-color: transparent;
+  background: var(--primary-color, #c44680);
+  color: var(--text-inverse, #ffffff);
+  border-color: var(--primary-color, #c44680);
 }
 .period-info {
   font-size: 12px;
-  color: var(--text-hint, #94a3b8);
+  color: var(--text-secondary, #64748b);
 }
 .stats-manage-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
@@ -1078,16 +1251,26 @@ function tableData(
 }
 .stats-manage-hint {
   font-size: 12px;
-  color: var(--text-hint, #94a3b8);
+  color: var(--text-secondary, #64748b);
 }
 .stats-manage-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
   border: none;
+  border-radius: 8px;
   background: transparent;
-  padding: 2px 4px;
+  padding: 0 8px;
+  font-family: inherit;
   font-size: 12px;
   font-weight: 600;
   color: var(--primary-color, #c44680);
   cursor: pointer;
+}
+.stats-manage-link:hover { color: var(--primary-color-hover, #a83b6e); }
+.stats-manage-link:focus-visible {
+  outline: 2px solid var(--primary-color, #c44680);
+  outline-offset: 2px;
 }
 .stats-all-hidden {
   display: flex;
@@ -1101,6 +1284,23 @@ function tableData(
   color: var(--text-secondary, #64748b);
   background: var(--bg-card, #ffffff);
   border-radius: 14px;
+}
+.stats-all-hidden-btn {
+  min-height: 44px;
+  padding: 0 16px;
+  border: none;
+  border-radius: 10px;
+  background: var(--primary-color, #c44680);
+  color: var(--text-inverse, #ffffff);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.stats-all-hidden-btn:hover { background: var(--primary-color-hover, #a83b6e); }
+.stats-all-hidden-btn:focus-visible {
+  outline: 2px solid var(--primary-color, #c44680);
+  outline-offset: 2px;
 }
 
 /* 本期提醒：越界项做成可换行的胶囊，窄屏也不会撑破卡片。
@@ -1119,9 +1319,12 @@ function tableData(
   flex: none;
 }
 .alert-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-size: 12px;
   font-weight: 600;
-  padding: 2px 10px;
+  padding: 4px 10px;
   border-radius: 10px;
   color: var(--error-ink, #b32d2d);
   background: var(--bg-tint-danger, #fdf2f2);
@@ -1136,22 +1339,29 @@ function tableData(
 }
 /* 胶囊现在是按钮：清掉原生按钮样式，保留胶囊外观 */
 button.alert-chip {
+  min-height: 44px;
+  padding: 0 12px;
+  box-sizing: border-box;
   cursor: pointer;
   font-family: inherit;
-  line-height: 1.6;
+  line-height: 1.5;
   transition: filter .15s ease;
 }
 button.alert-chip:hover { filter: brightness(0.97) saturate(1.1); }
 button.alert-chip:active { transform: translateY(0.5px); }
 button.alert-chip:focus-visible,
-.alert-more-btn:focus-visible {
+.alert-more-btn:focus-visible,
+.alert-rest-toggle:focus-visible {
   outline: 2px solid var(--error-ink, #b32d2d);
   outline-offset: 2px;
 }
 .alert-more-btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
   border: none;
   background: none;
-  padding: 2px 4px;
+  padding: 0 6px;
   font-size: 12px;
   font-family: inherit;
   color: var(--text-secondary, #5c5275);
@@ -1172,15 +1382,18 @@ button.alert-chip:focus-visible,
 .alert-item {
   /* 是 <button>：整行可点（跳那天的记录），所以要自己抹掉按钮的默认外观 */
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 3px 0;
+  min-height: 44px;
+  padding: 6px 4px;
+  box-sizing: border-box;
   border: 0;
+  border-radius: 6px;
   background: none;
   font-family: inherit;
   font-size: 12px;
-  line-height: 1.6;
+  line-height: 1.5;
   text-align: left;
   color: var(--text-color, #1f1730);
   cursor: pointer;
@@ -1189,7 +1402,7 @@ button.alert-chip:focus-visible,
 .alert-item:focus-visible { outline: 2px solid var(--primary-color, #c44680); outline-offset: 1px; }
 .alert-tip {
   padding-bottom: 4px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-hint, #6b6480);
 }
 .ai-go { flex: none; color: var(--text-hint, #6b6480); }
@@ -1209,11 +1422,30 @@ button.alert-chip:focus-visible,
 /* 偏高/偏低不再靠颜色区分主次：数值本身加粗，色只做提示 */
 .ai-value--high { color: var(--error-ink, #b32d2d); }
 .ai-value--low { color: var(--info-ink, #17709b); }
-.ai-verdict { flex: none; width: 28px; text-align: right; color: var(--text-hint, #6b6480); }
+.ai-verdict { flex: none; width: 32px; text-align: right; color: var(--text-hint, #6b6480); }
 .alert-rest {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
   padding-top: 4px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-hint, #6b6480);
+}
+.alert-rest-toggle {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 4px;
+  border: none;
+  background: none;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--primary-color, #c44680);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
 }
 
 /* 点胶囊跳转后的落点高亮：不加这一下，滚过去人也未必知道该看哪张卡 */
@@ -1228,9 +1460,9 @@ button.alert-chip:focus-visible,
 }
 .alert-note {
   margin-top: 6px;
-  font-size: 11px;
-  line-height: 1.5;
-  color: var(--text-hint, #94a3b8);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-secondary, #64748b);
 }
 
 .charts-section {
@@ -1242,9 +1474,9 @@ button.alert-chip:focus-visible,
 .stats-error {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   margin: 8px 0;
-  padding: 8px 10px;
+  padding: 8px 12px;
   border-radius: 10px;
   background: var(--bg-tint-danger);
   color: var(--error-ink);
@@ -1257,6 +1489,26 @@ button.alert-chip:focus-visible,
   min-width: 0;
 }
 
+.stats-retry-btn {
+  flex: none;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 10px;
+  border: 1px solid var(--error-ink);
+  background: var(--bg-card, #ffffff);
+  color: var(--error-ink);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.stats-retry-btn:hover { background: var(--bg-tint-danger); }
+.stats-retry-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.stats-retry-btn:focus-visible {
+  outline: 2px solid var(--error-ink);
+  outline-offset: 2px;
+}
+
 .loading-state,
 .empty-state {
   text-align: center;
@@ -1264,7 +1516,32 @@ button.alert-chip:focus-visible,
   color: var(--text-hint, #94a3b8);
   font-size: 14px;
 }
-.empty-icon { font-size: 40px; display: block; margin-bottom: 8px; opacity: 0.4; }
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.empty-icon { font-size: 40px; display: block; margin-bottom: 8px; opacity: 0.4; line-height: 1; }
+.empty-text { line-height: 1.6; }
+.empty-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 12px;
+  background: var(--primary-color, #c44680);
+  color: var(--text-inverse, #ffffff);
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.empty-link:hover { background: var(--primary-color-hover, #a83b6e); }
+.empty-link:focus-visible {
+  outline: 2px solid var(--primary-color, #c44680);
+  outline-offset: 2px;
+}
 .loading-spinner {
   display: inline-block;
   width: 20px;
@@ -1277,6 +1554,26 @@ button.alert-chip:focus-visible,
   margin-right: 6px;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .period-tab,
+  button.alert-chip,
+  .alert-more-btn,
+  .alert-item,
+  .alert-rest-toggle,
+  .stats-manage-link,
+  .stats-all-hidden-btn,
+  .stats-retry-btn,
+  .empty-link {
+    transition: none;
+  }
+  button.alert-chip:active { transform: none; }
+  .card-flash {
+    animation: none;
+    outline: 2px solid var(--error-ink, #b32d2d);
+  }
+  .loading-spinner { animation: none; }
+}
 
 /* ====== 独立「统计」页的大号版式（与记录页内嵌共用同一份数据/图表逻辑）====== */
 .stats-panel--page {
@@ -1293,7 +1590,7 @@ button.alert-chip:focus-visible,
   margin: 0 0 12px;
 }
 .stats-panel--page .period-tabs { margin-bottom: 8px; }
-.stats-panel--page .period-tab { padding: 7px 20px; }
+.stats-panel--page .period-tab { padding: 0 20px; min-height: 44px; }
 .stats-panel--page .charts-section { gap: 16px; }
 .stats-panel--page .loading-state,
 .stats-panel--page .empty-state {
@@ -1310,17 +1607,16 @@ button.alert-chip:focus-visible,
 @media (max-width: 768px) {
   .stats-header { padding: 12px 14px; border-radius: 12px; }
   .stats-title { font-size: 14px; }
-  .period-tab { padding: 5px 14px; font-size: 12px; }
+  .period-tab { padding: 0 12px; font-size: 12px; min-height: 44px; }
 
   .stats-panel--page .stats-header { padding: 12px 14px; border-radius: 12px; }
   .stats-panel--page .stats-title { font-size: 16px; }
-  .stats-panel--page .period-tab { padding: 6px 16px; font-size: 13px; }
+  .stats-panel--page .period-tab { padding: 0 16px; font-size: 13px; min-height: 44px; }
 
-  /* 手机上提醒胶囊是要点的：把点按区撑到 30px 上下，
-     不然小字 + 细边很难准确命中（48px 的标准在这么密的头部反而显笨） */
-  button.alert-chip { padding: 5px 12px; font-size: 12px; }
-  .alert-more-btn { padding: 6px 4px; }
-  .alert-item { font-size: 11px; gap: 6px; }
-  .ai-verdict { width: 26px; }
+  /* 手机上提醒胶囊/明细行都要点：保持 44px 最小触控高度，不因头部密集而缩到难点 */
+  button.alert-chip { padding: 0 12px; font-size: 12px; }
+  .alert-more-btn { padding: 0 6px; }
+  .alert-item { font-size: 12px; gap: 6px; }
+  .ai-verdict { width: 30px; }
 }
 </style>
