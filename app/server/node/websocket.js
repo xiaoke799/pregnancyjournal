@@ -20,6 +20,8 @@ const { randomUUID } = require('crypto');
 
 /** 文档声明的两种通道；其它值归一到 main，避免 Map 里长出无限个 key。 */
 const ALLOWED_TYPES = new Set(['main', 'timer']);
+// P3-127：单进程最大同时连接数。桌面端 + 计时器正常远低于该值，防止异常客户端把 fd/内存打满。
+const MAX_CLIENTS = 200;
 
 /**
  * 明确回一句 HTTP 再关掉 upgrade socket。
@@ -42,6 +44,10 @@ function attachWebSocketServer(server, wsPath) {
     noServer: true,
     maxPayload: 1 * 1024 * 1024,  // 1MB
   });
+  // Server 级 error 必须有监听，否则 emitter 的 'error' 会变成未捕获异常
+  wss.on('error', (err) => {
+    try { log.warn('WebSocket', `服务错误: ${err && err.message ? err.message : err}`); } catch (_) { /* ignore */ }
+  });
 
   // 连接管理
   const clients = new Map(); // type -> Set<ws>
@@ -54,7 +60,7 @@ function attachWebSocketServer(server, wsPath) {
     }
   }
 
-  server.on('upgrade', (request, socket, head) => {
+  function onUpgrade(request, socket, head) {
     // 🔴 upgrade 不经过 Express 中间件，这里的同步抛错发生在 EventEmitter 回调里：
     //    server.js 的 uncaughtException 处理器会「补落盘后 process.exit(1)」——
     //    一个畸形请求就能让整台 NAS 上的应用退出。整个处理器必须自包含、且每条
@@ -76,15 +82,22 @@ function attachWebSocketServer(server, wsPath) {
 
       // --- 认证：upgrade 事件绕过 Express authMiddleware，需在此处校验 ---
       if (config.APP_MODE === 'fnos') {
-        const uid = (request.headers['x-trim-userid'] || '').trim();
-        if (!uid) {
+        const headerUid = request.headers ? request.headers['x-trim-userid'] : '';
+        // 重复自定义头会被 Node 合并成 "a, b" 字符串；含控制字符/逗号/超长一律视为无身份
+        const uid = typeof headerUid === 'string' ? headerUid.trim() : '';
+        if (!uid || uid.length > 128 || /[\u0000-\u001f\u007f,]/.test(uid)) {
           log.warn('WebSocket', '拒绝无认证连接（缺少 X-Trim-Userid）');
           return rejectUpgrade(socket, '401 Unauthorized');
         }
       }
 
-      const rawType = url.searchParams.get('type') || 'main';
+      const rawType = String(url.searchParams.get('type') || 'main').trim().toLowerCase();
       const type = ALLOWED_TYPES.has(rawType) ? rawType : 'main';
+
+      if (wss.clients.size >= MAX_CLIENTS) {
+        log.warn('WebSocket', `连接数达到上限 ${MAX_CLIENTS}，拒绝新连接`);
+        return rejectUpgrade(socket, '503 Service Unavailable');
+      }
 
       wss.handleUpgrade(request, socket, head, (ws) => {
         const id = randomUUID().slice(0, 8);
@@ -153,7 +166,8 @@ function attachWebSocketServer(server, wsPath) {
       log.warn('WebSocket', `upgrade 处理异常：${e.message}`);
       rejectUpgrade(socket, '400 Bad Request');
     }
-  });
+  }
+  server.on('upgrade', onUpgrade);
 
   // 定期心跳（25 秒，远低于 nginx 默认 60s timeout）
   const HEARTBEAT_INTERVAL = 25000;
@@ -173,7 +187,11 @@ function attachWebSocketServer(server, wsPath) {
     }
   }, HEARTBEAT_INTERVAL);
 
-  server.on('close', () => clearInterval(heartbeat));
+  server.on('close', () => {
+    clearInterval(heartbeat);
+    try { server.removeListener('upgrade', onUpgrade); } catch (_) { /* ignore */ }
+    try { wss.close(); } catch (_) { /* ignore */ }
+  });
 
   log.startup(`WebSocket 服务附加成功，路径: ${wsPath || '/ws'}`);
 

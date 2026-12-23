@@ -5,9 +5,81 @@ const config = require('../config');
 const gestationalCalc = require('../services/gestational-calculator');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 // 🔴 多语句「读-改-写」共用进程内写队列，见 services/write-queue.js / CS-26
 const { serialize } = require('../services/write-queue');
 const logger = require('../logger');
+
+// P3-127：通用配置读写 / 设置向导 / 目录探测的入参边界。
+//   · key 只收干净字符串（≤128 码点、无控制/零宽字符），并隐藏原型链危险键与 __hidden_keys；
+//   · value 只能是字符串 / 有限数字 / 布尔，统一按 TEXT 落库；对象、数组、undefined、NaN/Infinity 拒绝；
+//   · GET /app-config 用普通对象汇总时逐键判 hidden，不再让 DB 里的 __proto__/__hidden_keys 撞栏；
+//   · setup 的 storage_dir / stage / baby_name 逐字段严校验，不再把对象/超长/控制字符交给 sql.js；
+//   · check-path 限制 path 长度/控制字符，预先识破「存在但为普通文件」，探针文件随机命名并保证清理。
+const BAD_CHAR_TEST_RE = /[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\ufeff]/;
+const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype', '__hidden_keys']);
+// 保留键：restore_code_* / secret_* 统一前缀判定（check 静态契约要求声明出现在引用前）
+const RESERVED_KEY_PREFIXES = ['restore_code', 'secret'];
+const MAX_CONFIG_KEY_LEN = 128;
+const MAX_CONFIG_VALUE_LEN = 100000;
+const MAX_CHECK_PATH_LEN = 4096;
+
+function isPlainObject(value) {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** 配置 key 归一：严格字符串、去首尾空白、限长、拒绝控制/零宽字符与危险 key；非法返回 null。 */
+function normalizeConfigKey(raw) {
+  if (typeof raw !== 'string') return null;
+  const key = raw.trim();
+  if (!key) return null;
+  if (Array.from(key).length > MAX_CONFIG_KEY_LEN) return null;
+  if (BAD_CHAR_TEST_RE.test(key)) return null;
+  if (DANGEROUS_KEYS.has(key)) return null;
+  return key;
+}
+
+/** 配置 value 归一：只收字符串 / 有限 number / boolean，统一转 TEXT；其余返回错误。 */
+function normalizeConfigValue(raw) {
+  if (typeof raw === 'string') {
+    if (raw.includes('\u0000')) return { ok: false, error: 'value 不能包含空字符' };
+    if (Array.from(raw).length > MAX_CONFIG_VALUE_LEN) return { ok: false, error: 'value 过长' };
+    return { ok: true, value: raw };
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return { ok: false, error: 'value 需为有限数字' };
+    const value = String(raw);
+    if (value.length > MAX_CONFIG_VALUE_LEN) return { ok: false, error: 'value 过长' };
+    return { ok: true, value };
+  }
+  if (typeof raw === 'boolean') return { ok: true, value: String(raw) };
+  return { ok: false, error: 'value 格式不正确（仅支持字符串、数字或布尔值）' };
+}
+
+function isReservedKey(key) {
+  if (typeof key !== 'string') return false;
+  const k = key.trim().toLowerCase();
+  return RESERVED_KEY_PREFIXES.some(p => k === p || k.startsWith(p + '_'));
+}
+
+/** 整表读取与单键读取统一隐藏：保留键 + 原型链危险键 + 保留内部统计键。 */
+function isHiddenKey(key) {
+  if (typeof key !== 'string') return true;
+  if (!key.trim()) return true;
+  const k = key.trim();
+  return isReservedKey(k) || DANGEROUS_KEYS.has(k);
+}
+
+/** setup 的文本字段校验：允许缺省/空；非空必须是字符串、无控制字符、去空白后不超码点上限。 */
+function validateSetupField(raw, label, maxLen) {
+  if (raw === undefined || raw === null || raw === '') return { ok: true, empty: true, value: '' };
+  if (typeof raw !== 'string') return { ok: false, error: `${label}格式不正确` };
+  if (BAD_CHAR_TEST_RE.test(raw)) return { ok: false, error: `${label}不能包含控制字符` };
+  const value = raw.trim();
+  if (!value) return { ok: true, empty: true, value: '' };
+  if (Array.from(value).length > maxLen) return { ok: false, error: `${label}最多 ${maxLen} 个字` };
+  return { ok: true, empty: false, value };
+}
 
 router.get('/app-config/setup_status', async (req, res) => {
   try {
@@ -94,20 +166,17 @@ router.get('/app-config/storage_dir', async (req, res) => {
 //      ② POST /app-config 能直接改哈希 —— 完全绕过「改码必须带旧码」，闸门白送（源码注释里
 //         那句「否则等于把闸门白送掉」指的正是这种形态，只是当时没堵住第二条路）。
 //    新增带 secret 语义的配置项时，键名以 `restore_code`/`secret` 开头即自动被挡（见 isReservedKey）。
-const RESERVED_KEY_PREFIXES = ['restore_code', 'secret'];
-function isReservedKey(key) {
-  const k = String(key == null ? '' : key).trim().toLowerCase();
-  return RESERVED_KEY_PREFIXES.some(p => k === p || k.startsWith(p + '_'));
-}
-
 router.get('/app-config', async (req, res) => {
   try {
     const configs = await db.queryAll('SELECT * FROM app_config ORDER BY key ASC');
     const configObj = {};
     let hidden = 0;
-    configs.forEach(c => {
+    (Array.isArray(configs) ? configs : []).forEach(c => {
+      if (!c || typeof c !== 'object') return;
       if (isReservedKey(c.key)) { hidden += 1; return; }
-      configObj[c.key] = c.value;
+      const key = c.key;
+      if (isHiddenKey(key)) { hidden += 1; return; }
+      configObj[key] = c.value;
     });
     if (hidden > 0) {
       // 只报「有几个没给你」，不给名字也不给值：调用方能判断「有东西被挡」，但拿不到是什么
@@ -121,7 +190,14 @@ router.get('/app-config', async (req, res) => {
 
 router.get('/app-config/:key', async (req, res) => {
   try {
-    const key = req.params.key;
+    const rawKey = req.params && req.params.key;
+    if (rawKey === undefined || rawKey === null || rawKey === '') {
+      return res.json({ code: 1001, data: null, message: '缺少key参数' });
+    }
+    const key = normalizeConfigKey(rawKey);
+    if (!key) {
+      return res.json({ code: 1001, data: null, message: '配置项名称无效' });
+    }
     // 与整表查询同一口径：保留键既不出现在列表里，也不许单独点读（否则列表挡了也白挡）
     if (isReservedKey(key)) {
       return res.json({ code: 1001, data: null, message: '该配置项不通过通用配置接口提供' });
@@ -140,14 +216,26 @@ router.get('/app-config/:key', async (req, res) => {
 
 router.post('/app-config', (req, res) => serialize(async () => {
   try {
-    const { key, value } = req.body;
-    if (!key) {
+    if (!isPlainObject(req.body)) {
+      return res.json({ code: 1001, data: null, message: '请求内容格式不正确' });
+    }
+    const { key: rawKey, value: rawValue } = req.body;
+    if (rawKey === undefined || rawKey === null || rawKey === '') {
       return res.json({ code: 1001, data: null, message: '缺少key参数' });
+    }
+    const key = normalizeConfigKey(rawKey);
+    if (!key) {
+      return res.json({ code: 1001, data: null, message: 'key 参数无效' });
     }
     // 🔴 写侧比读侧更要紧：能改哈希 = 能绕过「改码要旧码」，闸门就只剩一层 UI 装饰
     if (isReservedKey(key)) {
       return res.json({ code: 1001, data: null, message: '该配置项不接受通用配置接口写入，请用专用接口' });
     }
+    const normalized = normalizeConfigValue(rawValue);
+    if (!normalized.ok) {
+      return res.json({ code: 1001, data: null, message: normalized.error });
+    }
+    const value = normalized.value;
 
     const existing = await db.queryOne(
       'SELECT id FROM app_config WHERE key = ?', [key]
@@ -174,13 +262,24 @@ router.post('/app-config', (req, res) => serialize(async () => {
 
 router.post('/app-config/setup', (req, res) => serialize(async () => {
   try {
+    if (!isPlainObject(req.body)) {
+      return res.json({ code: 1001, data: null, message: '请求内容格式不正确' });
+    }
     const { storage_dir, stage, baby_name, last_period_date, due_date } = req.body;
+
+    const storageCheck = validateSetupField(storage_dir, '存储目录', 1024);
+    if (!storageCheck.ok) return res.json({ code: 1001, data: null, message: storageCheck.error });
+    const stageCheck = validateSetupField(stage, '阶段', 32);
+    if (!stageCheck.ok) return res.json({ code: 1001, data: null, message: stageCheck.error });
+    const babyCheck = validateSetupField(baby_name, '宝宝小名', 40);
+    if (!babyCheck.ok) return res.json({ code: 1001, data: null, message: babyCheck.error });
 
     // 🔴 先校验/派生再写任何东西：这条路由同样是「建档」入口，
     //    与 POST /pregnancies 必须同一口径。此前它只存用户填的那一个字段 ——
     //    向导里只填预产期 ⇒ last_period_date 为 NULL ⇒ 首页孕周恒 0 周、产检时间轴全空，
     //    且没有报错。现在两处共用 gestational-calculator.derivePregnancyDates()。
-    const hasDateInput = !!(last_period_date || due_date);
+    const hasDateInput = [last_period_date, due_date]
+      .some(v => v !== undefined && v !== null && v !== '');
     let derived = null;
     if (hasDateInput) {
       derived = gestationalCalc.derivePregnancyDates({ last_period_date, due_date });
@@ -189,37 +288,40 @@ router.post('/app-config/setup', (req, res) => serialize(async () => {
       }
     }
 
-    if (storage_dir) {
+    if (!storageCheck.empty) {
+      const cleanStorageDir = storageCheck.value;
       const existingDir = await db.queryOne(
         "SELECT id FROM app_config WHERE key = 'storage_dir'"
       );
       if (existingDir) {
-        await db.run("UPDATE app_config SET value = ? WHERE id = ?", [storage_dir, existingDir.id]);
+        await db.run("UPDATE app_config SET value = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", [cleanStorageDir, existingDir.id]);
       } else {
         const id = db.generateId();
         await db.run(
           "INSERT INTO app_config (id, key, value, created_at) VALUES (?, 'storage_dir', ?, CURRENT_TIMESTAMP)",
-          [id, storage_dir]
+          [id, cleanStorageDir]
         );
       }
     }
 
-    if (stage) {
+    if (!stageCheck.empty) {
+      const cleanStage = stageCheck.value;
       const existingStage = await db.queryOne(
         "SELECT id FROM app_config WHERE key = 'stage'"
       );
       if (existingStage) {
-        await db.run("UPDATE app_config SET value = ? WHERE id = ?", [stage, existingStage.id]);
+        await db.run("UPDATE app_config SET value = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", [cleanStage, existingStage.id]);
       } else {
         const id = db.generateId();
         await db.run(
           "INSERT INTO app_config (id, key, value, created_at) VALUES (?, 'stage', ?, CURRENT_TIMESTAMP)",
-          [id, stage]
+          [id, cleanStage]
         );
       }
     }
 
-    if (derived || baby_name) {
+    if (derived || !babyCheck.empty) {
+      const cleanBabyName = babyCheck.empty ? null : babyCheck.value;
       const pregnancyId = db.generateId();
       const existingPregnancy = await db.queryOne(
         'SELECT id FROM pregnancy LIMIT 1'
@@ -228,7 +330,7 @@ router.post('/app-config/setup', (req, res) => serialize(async () => {
       if (existingPregnancy) {
         const updates = [];
         const params = [];
-        if (baby_name) { updates.push('baby_name = ?'); params.push(baby_name); }
+        if (cleanBabyName) { updates.push('baby_name = ?'); params.push(cleanBabyName); }
         // 落库一律用派生值（已校验、已互算），不再直接写用户原始输入
         if (derived) {
           updates.push('last_period_date = ?'); params.push(derived.lmp);
@@ -243,7 +345,7 @@ router.post('/app-config/setup', (req, res) => serialize(async () => {
       } else {
         await db.run(
           'INSERT INTO pregnancy (id, baby_name, last_period_date, due_date, created_at) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)',
-          [pregnancyId, baby_name || null, derived ? derived.lmp : null, derived ? derived.due : null]
+          [pregnancyId, cleanBabyName, derived ? derived.lmp : null, derived ? derived.due : null]
         );
       }
     }
@@ -311,8 +413,10 @@ function _writeErrText(e) {
   const code = String((e && e.code) || '');
   if (code === 'ENOSPC' || code === 'EDQUOT') return '磁盘空间不足，无法写入';
   if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') return '没有写入权限（目录只读或无权限）';
-  if (code === 'ENOTDIR') return '路径不是目录';
+  if (code === 'ENOTDIR' || code === 'EEXIST') return '路径不是目录';
   if (code === 'ENOENT') return '目录不存在或父目录不可用';
+  if (code === 'ENAMETOOLONG') return '路径过长';
+  if (code === 'ELOOP') return '路径包含循环软链接';
   return '目录不可写';
 }
 
@@ -324,13 +428,21 @@ function _writeErrText(e) {
 //    现在两侧（根目录 + 候选路径）都取真实路径复判，探针只落在授权范围内。
 router.post('/app-config/check-path', (req, res) => {
   try {
-    const { path: checkPath } = req.body || {};
-    if (checkPath === undefined || checkPath === null || checkPath === '') {
+    const body = isPlainObject(req.body) ? req.body : {};
+    const rawPath = body.path;
+    if (rawPath === undefined || rawPath === null || rawPath === '') {
       return res.json({ code: 1001, data: null, message: '缺少path参数' });
     }
     // 非字符串（数组/数字/对象）：path.resolve 会抛 Node 内部 TypeError（带 paths[0] 原文），直接回中文拒绝
-    if (typeof checkPath !== 'string' || !checkPath.trim()) {
+    if (typeof rawPath !== 'string' || !rawPath.trim()) {
       return res.json({ code: 1001, data: null, message: 'path 参数必须是非空字符串' });
+    }
+    const checkPath = rawPath.trim();
+    if (Array.from(checkPath).length > MAX_CHECK_PATH_LEN) {
+      return res.json({ code: 1001, data: null, message: 'path 参数过长' });
+    }
+    if (BAD_CHAR_TEST_RE.test(checkPath)) {
+      return res.json({ code: 1001, data: null, message: 'path 参数不能包含控制字符' });
     }
 
     const resolvedPath = path.resolve(checkPath);
@@ -348,18 +460,48 @@ router.post('/app-config/check-path', (req, res) => {
     const exists = fs.existsSync(resolvedPath);
     let isWritable = false;
     let errorMsg = null;
+    let skipWrite = false;
 
-    try {
-      if (!exists) fs.mkdirSync(resolvedPath, { recursive: true });
-      const testFile = path.join(resolvedPath, '.write_test_' + Date.now());
-      fs.writeFileSync(testFile, 'test');
-      fs.unlinkSync(testFile);
-      isWritable = true;
-    } catch (e) {
-      // 原始 errno 文案带服务端绝对路径，只进日志，不回给前端
-      isWritable = false;
-      errorMsg = _writeErrText(e);
-      logger.warn('配置', `check-path 写入测试失败: ${e.message}`);
+    // 存在但不是目录：探针写入必然失败，直接给出准确口径（旧版落到 EEXIST 后只报「目录不可写」）
+    if (exists) {
+      try {
+        const st = fs.statSync(resolvedPath);
+        if (!st.isDirectory()) {
+          skipWrite = true;
+          errorMsg = '路径不是目录';
+        }
+      } catch (e) {
+        skipWrite = true;
+        errorMsg = _writeErrText(e);
+        logger.warn('配置', `check-path 目标不可访问: ${e.message}`);
+      }
+    }
+
+    if (!skipWrite) {
+      try {
+        if (!exists) fs.mkdirSync(resolvedPath, { recursive: true });
+        const testFile = path.join(
+          resolvedPath,
+          `.write_test_${process.pid}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`
+        );
+        let wrote = false;
+        try {
+          fs.writeFileSync(testFile, 'test');
+          wrote = true;
+          isWritable = true;
+        } finally {
+          // 写成功必须清掉探针；清理失败只记日志，不反悔「目录可写」的结论，也不留下 .write_test_* 垃圾
+          if (wrote) {
+            try { fs.unlinkSync(testFile); }
+            catch (e) { logger.warn('配置', `check-path 清理探针失败: ${e.message}`); }
+          }
+        }
+      } catch (e) {
+        // 原始 errno 文案带服务端绝对路径，只进日志，不回给前端
+        isWritable = false;
+        errorMsg = _writeErrText(e);
+        logger.warn('配置', `check-path 写入测试失败: ${e.message}`);
+      }
     }
 
     res.json({
@@ -378,3 +520,11 @@ router.post('/app-config/check-path', (req, res) => {
 });
 
 module.exports = router;
+module.exports._normalizeConfigKey = normalizeConfigKey;
+module.exports._normalizeConfigValue = normalizeConfigValue;
+module.exports._isReservedKey = isReservedKey;
+module.exports._isHiddenKey = isHiddenKey;
+module.exports._validateSetupField = validateSetupField;
+module.exports._isUnderOrEqual = _isUnderOrEqual;
+module.exports._realWithAncestor = _realWithAncestor;
+module.exports._dirWritable = _dirWritable;

@@ -18,6 +18,39 @@ const CONFIG = {
   enableFile: true,
 };
 
+// P3-127：日志入口的输入与降级边界。
+//   · 级别统一大写并只认白名单，脏级别不再走 `level.padEnd` 抛错后把整条日志吞掉；
+//   · 分类 / 消息压成单行并限长，避免一条含换行或超长栈的日志把单行 JSONL / 控制台打花；
+//   · meta 不允许覆盖 ts/level/cat/msg，也不接受原型链危险键；循环引用时控制台与落盘都不再抛错。
+const BAD_TEXT_TEST_RE = /[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\ufeff]/;
+const BAD_TEXT_GLOBAL_RE = /[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\ufeff]+/g;
+const MAX_CATEGORY_LEN = 60;
+const MAX_MESSAGE_LEN = 4000;
+const MAX_META_KEYS = 50;
+const RESERVED_META_KEYS = new Set(['ts', 'level', 'cat', 'msg', '__proto__', 'constructor', 'prototype']);
+
+function normalizeLevel(level) {
+  if (typeof level === 'string') {
+    const up = level.trim().toUpperCase();
+    if (Object.prototype.hasOwnProperty.call(LOG_LEVELS, up)) return up;
+  }
+  return 'INFO';
+}
+
+function cleanLogText(value, maxLen, fallback) {
+  let text;
+  if (typeof value === 'string') text = value;
+  else if (value === undefined || value === null) text = '';
+  else if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') text = String(value);
+  else {
+    try { text = String(value); } catch (_) { text = ''; }
+  }
+  text = text.replace(BAD_TEXT_GLOBAL_RE, ' ').trim();
+  const codepoints = Array.from(text);
+  if (codepoints.length > maxLen) text = codepoints.slice(0, maxLen).join('');
+  return text || fallback;
+}
+
 // ============ 状态 ============
 let _logDir = null;
 let _appLogPath = null;
@@ -35,6 +68,8 @@ let _ready = false;
  *    日志是给人看的，按服务器本地时间记录；需要精确时点再结合 date 命令判断时区。
  */
 function localTimestamp(d = new Date()) {
+  const date = (d instanceof Date && Number.isFinite(d.getTime())) ? d : new Date();
+  d = date;
   const p = (n, w = 2) => String(n).padStart(w, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${p(d.getMilliseconds(), 3)}`;
 }
@@ -95,7 +130,8 @@ function _flush() {
       try {
         line = JSON.stringify(entry) + '\n';
       } catch (e) {
-        line = JSON.stringify({ ts: entry && entry.ts, level: entry && entry.level, category: entry && entry.category, message: '[meta 无法序列化]' }) + '\n';
+        // entry 的字段名是 cat / msg（旧降级模板写成 category/message，落出来全是 undefined）
+        line = JSON.stringify({ ts: entry && entry.ts, level: entry && entry.level, cat: entry && entry.cat, msg: entry && entry.msg }) + '\n';
       }
       appLines.push(line);
       if (LOG_LEVELS[entry.level] >= LOG_LEVELS.ERROR) {
@@ -179,32 +215,44 @@ function log(level, category, message, meta) {
   // 历史事故：log.api 方法缺失，在 PDF 导出流的 doc.on('end') 回调里抛出，
   // 触发 uncaughtException → process.exit(1)，导致整个应用白板。
   try {
-  const levelVal = LOG_LEVELS[level] ?? LOG_LEVELS.INFO;
+  const lvl = normalizeLevel(level);
+  const levelVal = LOG_LEVELS[lvl];
   if (levelVal < CONFIG.level) return;
 
+  const cat = cleanLogText(category, MAX_CATEGORY_LEN, 'app');
+  const msg = cleanLogText(message, MAX_MESSAGE_LEN, '');
   const entry = {
     ts: localTimestamp(),
-    level,
-    cat: category || 'app',
-    msg: message,
+    level: lvl,
+    cat,
+    msg,
   };
 
   // 合并可选元数据（如 reqId、pregnancy_id 等）
-  if (meta && typeof meta === 'object') {
+  if (meta && typeof meta === 'object' && !Array.isArray(meta)) {
     // 移除undefined值，保留有效字段
+    let added = 0;
     for (const [k, v] of Object.entries(meta)) {
-      if (v !== undefined) entry[k] = v;
+      if (added >= MAX_META_KEYS) break;
+      if (typeof k !== 'string' || !k || k.length > 64 || BAD_TEXT_TEST_RE.test(k)) continue;
+      if (RESERVED_META_KEYS.has(k) || v === undefined) continue;
+      entry[k] = v;
+      added++;
     }
   }
 
   // 控制台输出（人类可读）
   if (CONFIG.enableConsole) {
     const ts = entry.ts.substring(11, 19); // HH:MM:SS
-    const prefix = `[${ts}] [${level.padEnd(5)}] [${category || '-'}]`;
-    if (level === 'ERROR' || level === 'WARN') {
-      console.error(prefix, message, meta ? JSON.stringify(meta) : '');
+    const prefix = `[${ts}] [${lvl.padEnd(5)}] [${cat || '-'}]`;
+    let metaText = '';
+    if (meta) {
+      try { metaText = JSON.stringify(meta); } catch (e) { metaText = '[meta 无法序列化]'; }
+    }
+    if (lvl === 'ERROR' || lvl === 'WARN') {
+      console.error(prefix, msg, metaText);
     } else {
-      console.log(prefix, message, meta ? JSON.stringify(meta) : '');
+      console.log(prefix, msg, metaText);
     }
   }
 
@@ -233,14 +281,19 @@ const logger = {
 
   // 请求日志
   request: (reqInfo) => {
-    // reqInfo: { id, method, path, status, ms, userId? }
-    const level = reqInfo.status >= 500 ? 'ERROR' : reqInfo.status >= 400 ? 'WARN' : 'INFO';
-    log(level, 'HTTP', `${reqInfo.method} ${reqInfo.path} → ${reqInfo.status} (${reqInfo.ms}ms)`, {
-      reqId: reqInfo.id,
-      status: reqInfo.status,
-      ms: reqInfo.ms,
-      userId: reqInfo.userId,
-    });
+    try {
+      // reqInfo: { id, method, path, status, ms, userId? }；null/畸形入参也不能把请求日志调用方打挂
+      const info = reqInfo && typeof reqInfo === 'object' ? reqInfo : {};
+      const status = Number.isFinite(Number(info.status)) ? Number(info.status) : 0;
+      const ms = Number.isFinite(Number(info.ms)) ? Number(info.ms) : 0;
+      const level = status >= 500 ? 'ERROR' : status >= 400 ? 'WARN' : 'INFO';
+      log(level, 'HTTP', `${cleanLogText(info.method, 16, '-')} ${cleanLogText(info.path, 2048, '-')} → ${status} (${ms}ms)`, {
+        reqId: info.id,
+        status,
+        ms,
+        userId: info.userId,
+      });
+    } catch (_) { /* 日志绝不反噬业务 */ }
   },
 
   // 数据库迁移日志
@@ -266,6 +319,10 @@ const logger = {
 
   // 手动刷出（用于测试）,
   flush: () => { if (_writeQueue.length > 0) _flush(); },
+  // 内部边界 helper（供 verify_config_ops_hardening.js 直接验证）
+  _localTimestamp: localTimestamp,
+  _normalizeLevel: normalizeLevel,
+  _cleanLogText: cleanLogText,
 };
 
 module.exports = logger;

@@ -37,6 +37,16 @@ function _skip(name) {
   return false;
 }
 
+/** SQLite 标识符引用：表名/列名来自 sqlite_master / PRAGMA，仍按规范转义双引号（P3-127）。 */
+function _quoteIdent(name) {
+  return '"' + String(name).replace(/"/g, '""') + '"';
+}
+
+/** LIKE 通配符转义：legacy 路径里的 % / _ / \ 不再被当通配符（Windows 路径常含下划线）。 */
+function _escapeLike(text) {
+  return String(text).replace(/[\\%_]/g, '\\$&');
+}
+
 /**
  * 递归复制旧数据目录，**失败必须计数**。
  * ⚠️ 原来单文件失败被 `catch {}` 吞掉、readdir 失败直接 `return 0`，
@@ -46,6 +56,22 @@ function _skip(name) {
  */
 function _copyDir(src, dest, stat) {
   const acc = stat || { copied: 0, failed: 0 };
+  const srcAbs = path.resolve(src);
+  const destAbs = path.resolve(dest);
+  if (destAbs === srcAbs || destAbs.startsWith(srcAbs + path.sep)) {
+    // 目标落在源目录内部会无限递归自我复制：直接记失败，让调用方不落迁移标记
+    acc.failed++;
+    log.warn('存储迁移', `目标目录位于源目录内部，拒绝递归复制: ${srcAbs} → ${destAbs}`);
+    return acc;
+  }
+  try {
+    // 允许 helper 直接调用：目标目录不存在时先建出来（旧版依赖调用方先 mkdir，直接调会 ENOENT）
+    fs.mkdirSync(destAbs, { recursive: true });
+  } catch (e) {
+    acc.failed++;
+    log.warn('存储迁移', `创建目标目录失败: ${destAbs}（${e.message}）`);
+    return acc;
+  }
   let entries;
   try {
     entries = fs.readdirSync(src, { withFileTypes: true });
@@ -73,11 +99,84 @@ function _copyDir(src, dest, stat) {
   return acc;
 }
 
+/**
+ * 重写数据库中所有包含旧路径前缀的字符串。
+ * 返回 { rewritten, ok }：任何 UPDATE 失败/表清单读取失败都必须把 ok 置 false（旧版把 UPDATE 异常吞掉还落标记）。
+ * 表/列名用双引号引用；LIKE 转义 % _ \；同时覆盖 POSIX 正斜杠形态与 Windows 原生反斜杠形态。
+ */
+function _rewriteDbPaths(db, legacyRoot, targetRoot) {
+  let rewritten = 0;
+  let ok = true;
+
+  const pairs = [];
+  const addPair = (from, to) => {
+    if (!from || !to || from === to) return;
+    if (pairs.some(p => p.from === from)) return;
+    pairs.push({ from, to });
+  };
+  addPair(String(legacyRoot).replace(/\\/g, '/'), String(targetRoot).replace(/\\/g, '/'));
+  addPair(String(legacyRoot), String(targetRoot));
+
+  let tables;
+  try {
+    tables = db.queryAll("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'");
+  } catch (e) {
+    log.warn('存储迁移', `读取数据表清单失败: ${e.message}`);
+    return { rewritten: 0, ok: false };
+  }
+  if (!Array.isArray(tables)) return { rewritten: 0, ok: false };
+
+  for (const t of tables) {
+    const table = t && t.name;
+    if (typeof table !== 'string' || !table) continue;
+    const qt = _quoteIdent(table);
+    let cols = [];
+    try { cols = db.queryAll(`PRAGMA table_info(${qt})`); } catch (e) { continue; }
+    if (!Array.isArray(cols)) continue;
+    for (const c of cols) {
+      const col = c && c.name;
+      if (typeof col !== 'string' || !col) continue;
+      const qc = _quoteIdent(col);
+      for (const pair of pairs) {
+        const like = '%' + _escapeLike(pair.from) + '%';
+        let n = 0;
+        try {
+          const rows = db.queryAll(
+            `SELECT COUNT(*) AS n FROM ${qt} WHERE ${qc} LIKE ? ESCAPE '\\'`,
+            [like]
+          );
+          n = Number(rows && rows[0] && rows[0].n) || 0;
+        } catch (e) {
+          // 该列不可比较（例如特殊虚拟表列）：跳过该列
+          continue;
+        }
+        if (n <= 0) continue;
+        try {
+          db.run(
+            `UPDATE ${qt} SET ${qc} = REPLACE(${qc}, ?, ?) WHERE ${qc} LIKE ? ESCAPE '\\'`,
+            [pair.from, pair.to, like]
+          );
+          rewritten += n;
+        } catch (e) {
+          ok = false;
+          log.warn('存储迁移', `重写数据库路径失败: ${table}.${col}（${e.message}）`);
+        }
+      }
+    }
+  }
+  return { rewritten, ok };
+}
+
 function migrateStorage(db) {
   try {
     const legacyRoot = path.resolve(process.cwd(), 'data');
     const targetRoot = path.resolve(config.STORAGE_DIR || legacyRoot);
     if (legacyRoot === targetRoot) return;         // 开发模式：同一目录，无需迁移
+    const relTarget = path.relative(legacyRoot, targetRoot);
+    if (relTarget && !relTarget.startsWith('..') && !path.isAbsolute(relTarget)) {
+      log.warn('存储迁移', `目标目录位于旧数据目录内部，跳过以避免递归复制: ${targetRoot}`);
+      return;
+    }
     if (fs.existsSync(path.join(targetRoot, MARKER))) return; // 已迁移过
     if (!fs.existsSync(legacyRoot)) return;        // 无旧数据
 
@@ -85,33 +184,9 @@ function migrateStorage(db) {
     const copied = _copyDir(legacyRoot, targetRoot);
     log.startup(`存储迁移: 复制 ${copied.copied} 个文件、失败 ${copied.failed} 个 ${legacyRoot} → ${targetRoot}`);
 
-    // 重写数据库中所有包含旧路径前缀的字符串
-    let rewritten = 0;
-    let rewriteOk = true;
-    const legacy = legacyRoot.replace(/\\/g, '/');
-    const target = targetRoot.replace(/\\/g, '/');
-    try {
-      const tables = db.queryAll("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'");
-      for (const t of tables) {
-        const table = t.name;
-        let cols = [];
-        try { cols = db.queryAll(`PRAGMA table_info(${table})`); } catch (e) { continue; }
-        for (const c of cols) {
-          const col = c.name;
-          try {
-            const rows = db.queryAll(`SELECT COUNT(*) AS n FROM ${table} WHERE ${col} LIKE ?`, ['%' + legacy + '%']);
-            const n = (rows && rows[0] && rows[0].n) || 0;
-            if (n > 0) {
-              db.run(`UPDATE ${table} SET ${col} = REPLACE(${col}, ?, ?) WHERE ${col} LIKE ?`, [legacy, target, '%' + legacy + '%']);
-              rewritten += n;
-            }
-          } catch (e) { /* 该列不可比较则跳过 */ }
-        }
-      }
-    } catch (e) {
-      rewriteOk = false;
-      log.warn('存储迁移', `重写数据库路径失败: ${e.message}`);
-    }
+    const rw = _rewriteDbPaths(db, legacyRoot, targetRoot);
+    const rewritten = rw.rewritten;
+    const rewriteOk = rw.ok;
     log.startup(`存储迁移: 重写 ${rewritten} 处数据库路径引用`);
 
     // ⚠️ 落迁移成功标记有个前提：**数据库路径改写必须成功**。
@@ -135,4 +210,11 @@ function migrateStorage(db) {
   }
 }
 
-module.exports = { migrateStorage };
+module.exports = {
+  migrateStorage,
+  _skip,
+  _copyDir,
+  _quoteIdent,
+  _escapeLike,
+  _rewriteDbPaths,
+};
