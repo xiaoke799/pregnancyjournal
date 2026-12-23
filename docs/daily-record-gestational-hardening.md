@@ -13,7 +13,7 @@
 | 自定义项 | A5-A12 | `custom_records` 普通对象接收任意键，`__proto__` 可钻原型链；只拦 UTF-16 长度；放行控制 / 零宽 / BOM / 双向符；数值无上限；原文无上限 | 原型污染、500 emoji 被误拒、隐藏字符入库、超大 JSON 被解析 |
 | 记录日期 | A13-A20 | POST 用 `new Date()` 修复；非字符串回落今天 | `2026-02-30` 滚成 3 月 2 日；`...T20:00:00Z` 在东八区跨到次日；数字 / 数组 / 对象写体静默变今天；`date` 查询参数非法时静默回落今天 |
 | 请求体 | A21-A25 | POST / PUT 不校验请求体、`pregnancy_id`、数值与文本字段形状 | 数组 / 对象 / 布尔 / 负数 / NUL 直进 SQLite 或报内部错误；空白 / 数组 id 绕过必填 |
-| 路由出口 | B1-B9 | 同日已有记录查询只 `SELECT id`；6 个 catch 回传 `e.message`；插图 GET 只查 `..`；上传未知错误回传 `err.message`；列表 `shapeList` 调两遍 | 无字段更新响应只剩 `{id}`；SQL / 路径 / multer 内部英文泄漏；非图片扩展名可探测；列表重复归一 |
+| 路由出口 | B1-B9 | 同日已有记录查询只 `SELECT id`；10 个路由 catch 回传 `e.message`；插图 GET 只查 `..`；上传未知错误回传 `err.message`；列表 `shapeList` 调两遍 | 无字段更新响应只剩 `{id}`；SQL / 路径 / multer 内部英文泄漏；非图片扩展名可探测；列表重复归一 |
 | 孕周预产期 | C1-C14 | `addDays` 接受小数天；`derivePregnancyDates(null/数组)` 抛 TypeError；LMP / 受孕日 / 预产期同时给出时只取 LMP、静默丢掉用户填的预产期 | 1.5 天被截断；字段矛盾时建档日期被悄悄改写 |
 | 分页 | D1-D8 | `paging(null)` 抛错；`parseInt('3abc')` 收 3；数组取首项；`page_size=-1` 直通 SQLite；`page` 无上限 | 畸形查询落到错误页 / 全表拉取风险；超大 offset 非安全整数 |
 
@@ -30,7 +30,7 @@
 4. **写体预检**：POST / PUT 必须普通对象；数值列负数与布尔 / 对象 / 数组拒绝，严格十进制串归一为 number；
    为兼容既有「PUT 任意字段通用改值」契约，数值列上的历史非十进制文本原样保留（不改读侧保留策略）；
    文本列拒绝对象 / 数组 / 布尔 / NUL。`custom_records` 仍由既有包装 `sanitizeCustomRecords` 接线，保留全部静态锚点。
-5. **路由**：同日已有记录查询取整行，空更新响应不再只有 id；所有 catch 改固定中文并保留日志；
+5. **路由**：同日已有记录查询取整行，空更新响应不再只有 id；10 个路由 catch 全部改固定中文并保留日志；
    列表 / by-date / session-daily / session-detail / `:record_date` 统一校验 `pregnancy_id` 与真实日期，并拒绝 `start_date > end_date`；
    日记插图文件名只认 `DIARY_IMG_EXTS` 白名单 + 单段 basename + 无不可见字符；上传未知错误不吐 multer 英文；
    列表 `shapeList` 过滤普通对象且 `items` / `list` 复用一份。
