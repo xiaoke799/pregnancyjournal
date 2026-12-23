@@ -158,6 +158,18 @@ router.get('/devices', requireBrowserUser, (req, res) => {
   }
 });
 
+/** GET /devices/delete-audit —— 设备侧业务删除追溯（P3-19 决定 B，仅网页端可查） */
+router.get('/devices/delete-audit', requireBrowserUser, (req, res) => {
+  try {
+    const audit = require('../services/device-delete-audit');
+    const rows = audit.listRecent({ limit: req.query.limit, deviceId: req.query.device_id });
+    res.json({ code: 0, data: rows, message: 'success' });
+  } catch (e) {
+    log.error('设备', `读取删除追溯失败: ${e.message}`);
+    res.json({ code: 1001, data: null, message: '读取删除追溯失败，请稍后重试' });
+  }
+});
+
 /** POST /pair-code —— 生成配对码 */
 router.post('/devices/pair-code', requireBrowserUser, guardSameSite, (req, res) => {
   try {

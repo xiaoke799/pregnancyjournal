@@ -165,9 +165,9 @@
 
       <!-- 体温：参考区间不在 stats 里给 —— 记录列表的「偏高」从 37.3 起算，
            而这里只画"发热"级别的阈值会让同一笔 37.4℃ 在两处得到两种说法。 -->
-      <MetricCard v-if="hasData('temp')" title="体温变化" unit="°C" color="#f97316"
-        :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('body_temperature')"
-        :table-data="tableData('temp', 'body_temperature')" />
+      <MetricCard v-if="hasData('temp')" title="体温变化" :unit="tempUnitLabel" color="#f97316"
+        :dates="chartDates" :full-dates="chartFullDates" :values="tempChartValues"
+        :table-data="tempTableData" />
 
       <!-- 三围：胸围 / 腰围 / 臀围 三条曲线同图对比（此前是三张独立卡片，看不出相互走势） -->
       <MetricCard v-if="hasData('girth')" title="三围变化" unit="cm" color="#0d9488"
@@ -211,9 +211,9 @@
         :table-data="tableData('sleep', 'sleep_hours', { extra: 'sleep_quality', extraLabel: '质量', extraFormat: (r: any) => sleepQualityLabel(r.sleep_quality) })" />
 
       <!-- 饮水 -->
-      <MetricCard v-if="hasData('water')" title="饮水量" unit="ml" color="#3b82f6"
-        :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('water_intake')"
-        :table-data="tableData('water', 'water_intake')" />
+      <MetricCard v-if="hasData('water')" title="饮水量" :unit="waterUnitLabel" color="#3b82f6"
+        :dates="chartDates" :full-dates="chartFullDates" :values="waterChartValues"
+        :table-data="waterTableData" />
 
       <!-- 运动时长（记录页/快捷弹窗都能录入，此前统计里一直缺这一项） -->
       <!-- ⚠️ 配色从 utils/record-types.ts 取（类目色唯一真源），不要再写字面量：
@@ -326,6 +326,7 @@ import { isRecordTypeVisible, hiddenRecordTypeCount } from '@/utils/record-visib
 import { customRecordTypes, customRecordValue, formatCustomRecordValue, loadCustomRecordTypes } from '@/utils/custom-record'
 import { REF_RANGES, judgeValue, type RefRange } from '@/utils/metric-ranges'
 import { weightUnitLabel, weightDisplay, formatWeightDisplay } from '@/utils/weight-unit'
+import { loadUnitPrefs, toDisplayWater, toDisplayTemp, formatWaterDisplay, formatTempDisplay, unitLabel as unitLabelOf } from '@/utils/units'
 import MetricCard from './MetricCard.vue'
 import SummaryCard from './SummaryCard.vue'
 import RecordVisibilityDialog from '@/components/record/RecordVisibilityDialog.vue'
@@ -1084,6 +1085,15 @@ const weightExtraStats = computed(() => {
 // 体重曲线 / 明细表按当前单位换算（用户反馈 1：可切 kg / 斤）
 const weightChartValues = computed(() => chartValues('weight').map(v => weightDisplay(v)))
 const weightTableData = computed(() => tableData('weight', 'weight', { format: (r: any) => formatWeightDisplay(r.weight) || '--' }))
+
+// P3-74：饮水 / 体温曲线与明细表同样按本机偏好换算（库内仍是规范 ml / ℃）
+const unitPrefs = loadUnitPrefs()
+const waterUnitLabel = unitLabelOf('water', unitPrefs)
+const tempUnitLabel = unitLabelOf('temp', unitPrefs)
+const waterChartValues = computed(() => chartValues('water_intake').map(v => toDisplayWater(v, unitPrefs.water)))
+const waterTableData = computed(() => tableData('water', 'water_intake', { format: (r: any) => formatWaterDisplay(r.water_intake, unitPrefs.water) || '--' }))
+const tempChartValues = computed(() => chartValues('body_temperature').map(v => toDisplayTemp(v, unitPrefs.temp)))
+const tempTableData = computed(() => tableData('temp', 'body_temperature', { format: (r: any) => formatTempDisplay(r.body_temperature, unitPrefs.temp) || '--' }))
 
 interface TableCol {
   date: string

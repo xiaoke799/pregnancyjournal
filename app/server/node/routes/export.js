@@ -1211,6 +1211,10 @@ router.post('/export/restore-db', async (req, res) => {
       return res.json({ code: 1001, data: null, message: `备份文件校验未通过（${precheckErr}），当前数据未做任何改动` });
     }
 
+    // P3-72：整库文件替换会连 app_config 里的恢复码哈希一起换成备份里的值；
+    // 先快照本机恢复码，重载成功后再回写（与 /restore、/restore-latest 同口径）。
+    const codeSnap = await restoreCode.snapshotForRestore();
+
     const timestamp = config.localFileTimestamp();
     const preRestore = path.join(backupsDirForPre, `pre_restore_${timestamp}.db`);
     // 回滚副本也要先落盘，否则「恢复失败回滚」会把数据退回到最多 30 秒前的状态
@@ -1224,6 +1228,7 @@ router.post('/export/restore-db', async (req, res) => {
     try {
       fs.copyFileSync(resolvedBackup, dbPath);
       await db.reloadFromFile();
+      await restoreCode.reapplyAfterRestore(codeSnap);
     } catch (e) {
       let rolledBack = false;
       try {
@@ -1242,6 +1247,7 @@ router.post('/export/restore-db', async (req, res) => {
       });
     }
     db.unlockDb();
+    db.saveDb();
 
     // 回滚副本只留最近 5 份：每恢复一次就堆一份整库，不清理会慢慢吃满持久目录
     try {

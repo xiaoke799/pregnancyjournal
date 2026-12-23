@@ -171,7 +171,7 @@
             v-model:value="weightForm.value"
             :min="weightInputBounds().min"
             :max="weightInputBounds().max"
-            :step="0.1"
+            :step="weightInputStep()"
             :placeholder="`请输入体重（${weightUnitLabel}）`"
             style="width: 100%"
           />
@@ -503,7 +503,7 @@
     <n-modal v-model:show="showTempModal" preset="card" title="记录体温" style="max-width:400px;width:92vw;" :mask-closable="true" @after-leave="resetTempForm">
       <div class="quick-form">
         <div class="qf-group"><label>日期</label><n-date-picker v-model:formatted-value="tempForm.date" type="date" value-format="yyyy-MM-dd" style="width:100%" /></div>
-        <div class="qf-group"><label>体温 (°C)</label><n-input-number v-model:value="tempForm.value" :min="35" :max="42" :step="0.1" placeholder="36.5" style="width:100%" /></div>
+        <div class="qf-group"><label>体温 ({{ tempUnitLabel }})</label><n-input-number v-model:value="tempDisplayValue" :min="tempBounds.min" :max="tempBounds.max" :step="tempBounds.step" :placeholder="tempBounds.placeholder" style="width:100%" /><div class="form-hint-text">{{ tempAdviceText }}（按 ℃ 统一保存{{ unitPrefs.temp === 'f' ? '；填「℉」会自动换算' : '；可切到「℉」直接填' }}）</div></div>
         <div class="qf-group"><label>当天备注（可选）</label><n-input v-model:value="tempForm.note" placeholder="可选" /></div>
       </div>
       <template #action><n-button @click="showTempModal=false">取消</n-button><n-button type="primary" :loading="saving" @click="saveTemp">保存</n-button></template>
@@ -527,7 +527,7 @@
     <n-modal v-model:show="showWaterModal" preset="card" title="记录饮水" style="max-width:400px;width:92vw;" :mask-closable="true" @after-leave="resetWaterForm">
       <div class="quick-form">
         <div class="qf-group"><label>日期</label><n-date-picker v-model:formatted-value="waterForm.date" type="date" value-format="yyyy-MM-dd" style="width:100%" /></div>
-        <div class="qf-group"><label>饮水量 (ml)</label><n-input-number v-model:value="waterForm.value" :min="0" :max="5000" :step="50" placeholder="今日总饮水量" style="width:100%" /></div>
+        <div class="qf-group"><label>饮水量 ({{ waterUnitLabel }})</label><n-input-number v-model:value="waterDisplayValue" :min="waterBounds.min" :max="waterBounds.max" :step="waterBounds.step" :placeholder="waterBounds.placeholder" style="width:100%" /><div class="form-hint-text">{{ waterAdviceText }}（按 ml 统一保存{{ unitPrefs.water === 'l' ? '；填「L」会自动换算 1 L = 1000 ml' : '；可切到「L」直接填' }}）</div></div>
         <div class="form-hint-text">建议孕期每日饮水 1700-2300ml</div>
         <div class="qf-group"><label>当天备注（可选）</label><n-input v-model:value="waterForm.note" placeholder="可选" /></div>
       </div>
@@ -1047,8 +1047,12 @@ import { scrollPageToTop } from '@/utils/scroll'
 import { gestationalAgeForPregnancyOn } from '@/utils/gestational'
 import {
   weightUnit, weightUnitLabel, setWeightUnit, weightDisplay, weightToKg,
-  formatWeightDisplay, weightInputBounds, WEIGHT_UNIT_OPTIONS, type WeightUnit,
+  formatWeightDisplay, weightInputBounds, weightInputStep, WEIGHT_UNIT_OPTIONS, type WeightUnit,
 } from '@/utils/weight-unit'
+import {
+  loadUnitPrefs, toDisplayWater, fromDisplayWater, toDisplayTemp, fromDisplayTemp,
+  unitLabel as unitLabelOf, waterInputBounds, tempInputBounds, waterAdvice, tempAdvice,
+} from '@/utils/units'
 // 统计面板已抽成共享组件 views/StatsView/StatsPanel.vue（本页与「统计」页共用，避免两份实现漂移）
 // 🔴 但这里必须用**异步**组件：StatsPanel → MetricCard → echarts + zrender（488KB / gzip 165KB）。
 //   它由 `v-if="activeSubTab === 'stats'"` 控制，不切到「统计」子标签就不渲染；
@@ -1252,6 +1256,22 @@ const timeOptions = Array.from({ length: 48 }, (_, i) => {
 })
 // 饮水
 const waterForm = ref({ date: '', value: null as number | null, note: '' })
+// P3-74 三项记录单位（体重 / 饮水 / 体温）：界面按本机偏好展示，入库仍是规范单位 kg / ml / ℃
+const unitPrefs = ref(loadUnitPrefs())
+const waterUnitLabel = computed(() => unitLabelOf('water', unitPrefs.value))
+const tempUnitLabel = computed(() => unitLabelOf('temp', unitPrefs.value))
+const waterBounds = computed(() => waterInputBounds(unitPrefs.value.water))
+const tempBounds = computed(() => tempInputBounds(unitPrefs.value.temp))
+const waterAdviceText = computed(() => waterAdvice(unitPrefs.value.water))
+const tempAdviceText = computed(() => tempAdvice())
+const tempDisplayValue = computed<number | null>({
+  get: () => toDisplayTemp(tempForm.value.value, unitPrefs.value.temp),
+  set: (v) => { tempForm.value.value = fromDisplayTemp(v, unitPrefs.value.temp) },
+})
+const waterDisplayValue = computed<number | null>({
+  get: () => toDisplayWater(waterForm.value.value, unitPrefs.value.water),
+  set: (v) => { waterForm.value.value = fromDisplayWater(v, unitPrefs.value.water) },
+})
 // 饮食
 const dietForm = ref({ date: '', meal: '早餐' as '早餐' | '午餐' | '晚餐' | '加餐', content: '' })
 // 运动
@@ -1822,9 +1842,9 @@ function resetSymptomForm() { symptomForm.value = { date: '', items: [] } }
 function resetSupplementForm() { supplementForm.value = { date: '', items: [] } }
 function resetHabitForm() { habitForm.value = { date: '', text: '' } }
 function resetMedicationForm() { medForm.value = { date: '', name: '', dosage: '', frequency: '', note: '' } }
-function resetTempForm() { tempForm.value = { date: '', value: null, note: '' } }
+function resetTempForm() { unitPrefs.value = loadUnitPrefs(); tempForm.value = { date: '', value: null, note: '' } }
 function resetSleepForm() { sleepForm.value = { date: '', bedtime: '', waketime: '', quality: 'fair', note: '' } }
-function resetWaterForm() { waterForm.value = { date: '', value: null, note: '' } }
+function resetWaterForm() { unitPrefs.value = loadUnitPrefs(); waterForm.value = { date: '', value: null, note: '' } }
 function resetDietForm() { dietForm.value = { date: '', meal: '早餐', content: '' } }
 function resetExerciseForm() { exerciseForm.value = { date: '', type: '散步', duration: null, intensity: '', note: '' } }
 // resetFmForm / resetContrForm 已随胎动·宫缩弹窗移入共享组件（组件每次打开自己重置）

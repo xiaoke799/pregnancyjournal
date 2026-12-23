@@ -220,12 +220,14 @@
 
         <div class="pp-grid">
           <div class="pp-field">
-            <label class="pp-label" for="pp-temp">体温（℃）</label>
-            <input id="pp-temp" v-model="form.body_temperature" class="pp-input" type="number" inputmode="decimal" min="30" max="45" step="0.1" placeholder="36.5" />
+            <label class="pp-label" for="pp-temp">体温（{{ tempUnitLabel }}）</label>
+            <input v-if="unitPrefs.temp === 'c'" id="pp-temp" v-model="tempDisplay" class="pp-input" type="number" inputmode="decimal" min="30" max="45" step="0.1" placeholder="36.5" />
+            <input v-else id="pp-temp" v-model="tempDisplay" class="pp-input" type="number" inputmode="decimal" :min="tempMin" :max="tempMax" :step="0.1" :placeholder="tempPlaceholder" />
           </div>
           <div class="pp-field">
-            <label class="pp-label" for="pp-weight">体重（kg）</label>
-            <input id="pp-weight" v-model="form.weight" class="pp-input" type="number" inputmode="decimal" min="20" max="300" step="0.1" placeholder="如 60.5" />
+            <label class="pp-label" for="pp-weight">体重（{{ weightUnitLabel }}）</label>
+            <input v-if="unitPrefs.weight === 'kg'" id="pp-weight" v-model="weightDisplayVal" class="pp-input" type="number" inputmode="decimal" min="20" max="300" step="0.1" placeholder="如 60.5" />
+            <input v-else id="pp-weight" v-model="weightDisplayVal" class="pp-input" type="number" inputmode="decimal" :min="weightMin" :max="weightMax" :step="weightStep" :placeholder="weightPlaceholder" />
           </div>
           <div class="pp-field">
             <label class="pp-label" for="pp-sleep">睡眠（小时）</label>
@@ -342,6 +344,10 @@ import { postpartumApi, type PostpartumRecord, type PostpartumSummary } from '@/
 import { usePregnancyStore } from '@/stores/pregnancy'
 import { MOOD_OPTIONS, getMoodEmoji, getMoodLabel } from '@/utils/format'
 import { postpartumDayIndex } from '@/utils/postpartum'
+import {
+  loadUnitPrefs, toDisplayTemp, fromDisplayTemp, toDisplayWeight, fromDisplayWeight,
+  formatTempDisplay, formatWeightDisplay, unitLabel as unitLabelOf,
+} from '@/utils/units'
 import { postpartumWeekTip } from '@/data/postpartum-tips'
 import StateBlock from '@/components/common/StateBlock.vue'
 
@@ -404,6 +410,42 @@ const form = reactive({
 })
 
 const selectedMoodLabel = computed(() => getMoodLabel(form.mood))
+
+// P3-74：产后 42 天的体温 / 体重同样按本机单位偏好展示与录入，库内仍存规范 ℃ / kg
+const unitPrefs = loadUnitPrefs()
+const tempUnitLabel = computed(() => unitLabelOf('temp', unitPrefs))
+const weightUnitLabel = computed(() => unitLabelOf('weight', unitPrefs))
+const tempDisplay = computed<string>({
+  get: () => {
+    const n = numOrNull(form.body_temperature)
+    const v = toDisplayTemp(n, unitPrefs.temp)
+    return v == null ? '' : String(v)
+  },
+  set: (s: string) => {
+    const n = numOrNull(s)
+    const c = fromDisplayTemp(n, unitPrefs.temp)
+    form.body_temperature = c == null ? '' : String(c)
+  },
+})
+const weightDisplayVal = computed<string>({
+  get: () => {
+    const n = numOrNull(form.weight)
+    const v = toDisplayWeight(n, unitPrefs.weight)
+    return v == null ? '' : String(v)
+  },
+  set: (s: string) => {
+    const n = numOrNull(s)
+    const kg = fromDisplayWeight(n, unitPrefs.weight)
+    form.weight = kg == null ? '' : String(kg)
+  },
+})
+const tempMin = computed(() => toDisplayTemp(30, unitPrefs.temp) ?? 30)
+const tempMax = computed(() => toDisplayTemp(45, unitPrefs.temp) ?? 45)
+const tempPlaceholder = computed(() => String(toDisplayTemp(36.5, unitPrefs.temp) ?? 36.5))
+const weightMin = computed(() => toDisplayWeight(20, unitPrefs.weight) ?? 20)
+const weightMax = computed(() => toDisplayWeight(300, unitPrefs.weight) ?? 300)
+const weightStep = computed(() => (unitPrefs.weight === 'jin' ? 0.2 : 0.1))
+const weightPlaceholder = computed(() => `如 ${toDisplayWeight(60.5, unitPrefs.weight) ?? 60.5}`)
 
 /** 按选中日期的产后天数给出分周提示；文案在 data/postpartum-tips.ts（首页共用）。
  *  第三个参数传后端 today：日期缺失/清空时也不拿浏览器日期去猜。 */
@@ -716,8 +758,8 @@ function chipsOf(r: PostpartumRecord): string[] {
   if (r.lochia_color) arr.push(r.lochia_color)
   if (r.breast_condition) arr.push(`乳房 ${r.breast_condition}`)
   if (r.wound_pain !== null && r.wound_pain !== undefined) arr.push(`疼痛 ${r.wound_pain}/10`)
-  if (r.body_temperature !== null && r.body_temperature !== undefined) arr.push(`${r.body_temperature}℃`)
-  if (r.weight !== null && r.weight !== undefined) arr.push(`${r.weight}kg`)
+  if (r.body_temperature !== null && r.body_temperature !== undefined) arr.push(formatTempDisplay(r.body_temperature, unitPrefs.temp))
+  if (r.weight !== null && r.weight !== undefined) arr.push(formatWeightDisplay(r.weight, unitPrefs.weight))
   if (r.sleep_hours !== null && r.sleep_hours !== undefined) arr.push(`睡 ${r.sleep_hours}h`)
   if (r.mood) arr.push(getMoodEmoji(r.mood))
   return arr

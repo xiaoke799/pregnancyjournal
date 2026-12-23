@@ -38,7 +38,7 @@
               v-model:value="formData.weight"
               :min="weightInputBounds().min"
               :max="weightInputBounds().max"
-              :step="0.1"
+              :step="weightInputStep()"
               :placeholder="`请输入体重（${weightUnitLabel}）`"
               style="width: 100%"
             />
@@ -311,10 +311,10 @@
         <!-- 饮水 -->
         <template v-if="selectedType === 'water'">
           <div class="form-group">
-            <label>饮水量 (ml)</label>
-            <n-input-number v-model:value="formData.waterIntake" :min="0" :max="5000" :step="100" placeholder="如：1500" style="width: 100%" />
+            <label>饮水量 ({{ waterUnitLabel }})</label>
+            <n-input-number v-model:value="waterDisplayValue" :min="waterBounds.min" :max="waterBounds.max" :step="waterBounds.step" :placeholder="waterBounds.placeholder" :title="waterAdviceText" style="width: 100%" />
           </div>
-          <div class="form-hint">孕期每日饮水建议：孕早期约 1500~1700 ml，孕中晚期约 1700 ml（《中国居民膳食指南（2022）》）；出汗多或天热可适当增加</div>
+          <div class="form-hint">孕期每日饮水建议：孕早期约 1500~1700 ml，孕中晚期约 1700 ml（《中国居民膳食指南（2022）》）；出汗多或天热可适当增加（按 ml 统一保存{{ unitPrefs.water === 'l' ? '；当前按 L 输入：约 1.5~1.7 L / 1.7 L' : '；可切到「L」直接填' }}）</div>
         </template>
 
         <!-- 排便 -->
@@ -347,10 +347,10 @@
         <!-- 体温 -->
         <template v-if="selectedType === 'temperature'">
           <div class="form-group">
-            <label>体温 (℃)</label>
-            <n-input-number v-model:value="formData.bodyTemperature" :min="35" :max="42" :step="0.1" placeholder="如：36.5" style="width: 100%" />
+            <label>体温 ({{ tempUnitLabel }})</label>
+            <n-input-number v-model:value="tempDisplayValue" :min="tempBounds.min" :max="tempBounds.max" :step="tempBounds.step" :placeholder="tempBounds.placeholder" :title="tempAdviceText" style="width: 100%" />
           </div>
-          <div class="form-hint">孕期基础体温可较平时略高（约 0.3~0.5℃）；腋温 ≥37.3℃ 建议复测，≥38℃ 或伴寒战、咽痛等不适请及时就医</div>
+          <div class="form-hint">孕期基础体温可较平时略高（约 0.3~0.5℃）；腋温 ≥37.3℃ 建议复测，≥38℃ 或伴寒战、咽痛等不适请及时就医（按 ℃ 统一保存{{ unitPrefs.temp === 'f' ? '；填「℉」会自动换算' : '；可切到「℉」直接填' }}）</div>
         </template>
 
         <!-- HCG -->
@@ -738,8 +738,12 @@ import { usePregnancyStore } from '@/stores/pregnancy'
 import { gestationalAgeForPregnancyOn } from '@/utils/gestational'
 import {
   weightUnit, weightUnitLabel, setWeightUnit, weightDisplay, weightToKg,
-  weightInputBounds, WEIGHT_UNIT_OPTIONS, type WeightUnit,
+  weightInputBounds, weightInputStep, WEIGHT_UNIT_OPTIONS, type WeightUnit,
 } from '@/utils/weight-unit'
+import {
+  loadUnitPrefs, toDisplayWater, fromDisplayWater, toDisplayTemp, fromDisplayTemp,
+  unitLabel as unitLabelOf, waterInputBounds, tempInputBounds, waterAdvice, tempAdvice,
+} from '@/utils/units'
 
 const props = defineProps<{
   show: boolean
@@ -983,6 +987,24 @@ const formData = ref({
   diaryContent: '',
 })
 
+// ====== P3-74 三项记录单位（体重 / 饮水 / 体温）：库内仍存规范单位 kg / ml / ℃ ======
+const unitPrefs = ref(loadUnitPrefs())
+const waterUnitLabel = computed(() => unitLabelOf('water', unitPrefs.value))
+const tempUnitLabel = computed(() => unitLabelOf('temp', unitPrefs.value))
+const waterBounds = computed(() => waterInputBounds(unitPrefs.value.water))
+const tempBounds = computed(() => tempInputBounds(unitPrefs.value.temp))
+const waterAdviceText = computed(() => waterAdvice(unitPrefs.value.water))
+const tempAdviceText = computed(() => tempAdvice())
+// 饮水 / 体温：formData 里存规范单位（ml / ℃），界面按当前单位展示与录入
+const waterDisplayValue = computed<number | null>({
+  get: () => toDisplayWater(formData.value.waterIntake, unitPrefs.value.water),
+  set: (v) => { formData.value.waterIntake = fromDisplayWater(v, unitPrefs.value.water) },
+})
+const tempDisplayValue = computed<number | null>({
+  get: () => toDisplayTemp(formData.value.bodyTemperature, unitPrefs.value.temp),
+  set: (v) => { formData.value.bodyTemperature = fromDisplayTemp(v, unitPrefs.value.temp) },
+})
+
 /** Tiptap 编辑器实例 */
 const editor = useEditor({
   content: '',
@@ -1042,6 +1064,7 @@ watch(() => formData.value.recordDate, () => {
 // 当对话框打开时初始化编辑器内容和日期
 watch(() => props.show, (val) => {
   if (val) {
+    unitPrefs.value = loadUnitPrefs()
     hcgWeeksTouched.value = false
     formData.value.recordDate = props.date || dayjs().format('YYYY-MM-DD')
 

@@ -413,7 +413,11 @@ import AppIcon from '@/components/common/AppIcon.vue'
 // 自定义记录条目（用户自建，2026-12-22）：首页「今日记录」兜底里也要报出今天记过的自定义项
 import { customRecordTypes, customRecordValue, loadCustomRecordTypes } from '@/utils/custom-record'
 import { weightDisplay, weightUnitLabel } from '@/utils/weight-unit'
+import { loadUnitPrefs, toDisplayTemp, unitLabel as unitLabelOf } from '@/utils/units'
 import { isRecordTypeVisible } from '@/utils/record-visibility'
+const unitPrefs = loadUnitPrefs()
+const tempUnitLabel = unitLabelOf('temp', unitPrefs)
+const tempUnitForDisplay = unitPrefs.temp
 
 // ECharts 的 `use([...])` 注册也一并搬进了 ChartContainer ——
 // 这里再调一次等于把 echarts 又静态引进来（注册语句本身就要 import echarts/core）。
@@ -994,7 +998,7 @@ const healthCards = computed<Array<{ key: string; icon?: string; value: any; uni
     cards.push({ key: 'blood_pressure', value: `${r.blood_pressure_systolic}/${r.blood_pressure_diastolic || '--'}`, label: '血压' })
   }
   if (isRecordTypeVisible('temperature') && r.body_temperature) {
-    cards.push({ key: 'body_temperature', value: r.body_temperature, unit: '°C', label: '体温' })
+    cards.push({ key: 'body_temperature', value: toDisplayTemp(r.body_temperature, tempUnitForDisplay), unit: tempUnitLabel, label: '体温' })
   }
   if (isRecordTypeVisible('blood_glucose') && hasGlucose.value) {
     cards.push({ key: 'blood_glucose', value: glucoseDisplayText.value, label: '血糖' })

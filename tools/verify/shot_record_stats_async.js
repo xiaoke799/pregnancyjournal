@@ -156,8 +156,13 @@ function findBrowser() {
   const RUN_ID = `pjrecstats-${process.pid}-${Date.now().toString(36)}`;
   const variantName = '_tmp_recstats.html';
   const variant = path.join(UI_SERVE, variantName);
+  // R-3：响应头 CSP script-src 'self' 不执行内联脚本，探针必须作为同源外部脚本加载，
+  // 否则测试页脚本被 CSP 拦下，诊断节点永远不出现（假红）。
+  const probeName = '_tmp_recstats_probe.js';
+  const probeless = PROBE.replace(/^\s*<script>\s*/, '').replace(/\s*<\/script>\s*$/, '');
+  fs.writeFileSync(path.join(UI_SERVE, probeName), probeless, 'utf-8');
   const html = fs.readFileSync(path.join(UI_SERVE, 'index.html'), 'utf-8');
-  fs.writeFileSync(variant, html.replace('</body>', `<!--PJ_RECSTATS:${RUN_ID}-->` + PROBE + '</body>'), 'utf-8');
+  fs.writeFileSync(variant, html.replace('</body>', `<!--PJ_RECSTATS:${RUN_ID}-->` + `<script src="${GW}/${probeName}"></script>` + '</body>'), 'utf-8');
 
   let child = null;
   let log = '';
@@ -241,7 +246,7 @@ function findBrowser() {
   } catch (e) {
     grabErr = e.message;
   }
-  try { fs.unlinkSync(variant); } catch (e) {}
+  try { fs.unlinkSync(variant); fs.unlinkSync(path.join(UI_SERVE, probeName)); } catch (e) {}
   if (grabErr) console.log('❌ 取 DOM 失败: ' + grabErr);
 
   const mm = dom.match(/<div id="DIAG"[^>]*>(.*?)<\/div>/s);

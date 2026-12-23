@@ -72,13 +72,5 @@
       </div>
     </div>
     <script type="module" src="/src/main.ts"></script>
-    <script>
-      // 加载超过 8 秒就把文案换一下，免得用户以为卡死了。
-      // Vue 挂载后 #boot-splash 会被移除，届时取不到节点，什么都不做。
-      setTimeout(function () {
-        var tip = document.querySelector('#boot-splash .boot-tip');
-        if (tip) tip.textContent = '加载较慢，请稍候…';
-      }, 8000);
-    </script>
   </body>
 </html>

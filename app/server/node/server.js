@@ -302,6 +302,9 @@ app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'same-origin');
+  // R-3：页面的 CSP 兜底（内联启动提示已迁入 src/main.ts，不再需要 'unsafe-inline' script）。
+  // style-src 保留 'unsafe-inline'：Vue/Naive UI 运行期会注入行内样式；img/media 允许 blob: 预览本地选择。
+  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'");
   next();
 });
 

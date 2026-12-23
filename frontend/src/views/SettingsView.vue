@@ -16,6 +16,36 @@
         </div>
       </div>
 
+      <!-- 记录单位（P3-74：体重 / 饮水 / 体温三项一起，localStorage pj-unit-prefs；库内仍存规范单位） -->
+      <div class="section">
+        <h3>记录单位</h3>
+        <div class="form-group">
+          <label class="form-label">体重</label>
+          <n-radio-group :value="unitPrefs.weight" @update:value="setWeightPref" size="medium">
+            <n-radio-button value="kg">kg</n-radio-button>
+            <n-radio-button value="jin">斤</n-radio-button>
+          </n-radio-group>
+          <div class="form-hint-text">库里统一按 kg 保存；填「斤」自动换算（1 kg = 2 斤）</div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">饮水量</label>
+          <n-radio-group :value="unitPrefs.water" @update:value="setWaterPref" size="medium">
+            <n-radio-button value="ml">ml</n-radio-button>
+            <n-radio-button value="l">L</n-radio-button>
+          </n-radio-group>
+          <div class="form-hint-text">库里统一按 ml 保存；填「L」自动换算（1 L = 1000 ml）</div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">体温</label>
+          <n-radio-group :value="unitPrefs.temp" @update:value="setTempPref" size="medium">
+            <n-radio-button value="c">℃</n-radio-button>
+            <n-radio-button value="f">℉</n-radio-button>
+          </n-radio-group>
+          <div class="form-hint-text">库里统一按 ℃ 保存；填「℉」自动换算。腋温 37.3℃ / 38℃ 就医阈值仍按 ℃ 计，不随单位换算</div>
+        </div>
+        <div class="form-hint-text">仅影响本机的录入与展示，统计 / 导出 / 备份口径不变。</div>
+      </div>
+
       <!-- 孕期管理 -->
       <div class="section">
         <h3>孕期管理</h3>
@@ -627,6 +657,22 @@ import { exportApi } from '@/api/export'
 import client from '@/api/client'
 import { pushApi } from '@/api/push'
 import { getApiBase } from '@/utils/api-base'
+import { loadUnitPrefs, saveUnitPrefs, type UnitPrefs, type WaterUnit, type TempUnit } from '@/utils/units'
+import { setWeightUnit, type WeightUnit } from '@/utils/weight-unit'
+const unitPrefs = ref<UnitPrefs>(loadUnitPrefs())
+function setWeightPref(v: WeightUnit | string) {
+  if (v !== 'kg' && v !== 'jin') return
+  setWeightUnit(v)
+  unitPrefs.value = loadUnitPrefs()
+}
+function setWaterPref(v: WaterUnit | string) {
+  if (v !== 'ml' && v !== 'l') return
+  unitPrefs.value = saveUnitPrefs({ water: v })
+}
+function setTempPref(v: TempUnit | string) {
+  if (v !== 'c' && v !== 'f') return
+  unitPrefs.value = saveUnitPrefs({ temp: v })
+}
 
 const logText = ref('')
 const logInfo = ref<any>(null)

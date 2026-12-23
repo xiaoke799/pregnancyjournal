@@ -63,6 +63,10 @@ import {
 // 不再自己写 140 / 5.1 / 110 这些数字 —— 否则同一笔记录在列表和统计里会给出两种判断。
 import { REF_RANGES, judgeValue } from '@/utils/metric-ranges'
 import { formatWeightDisplay } from '@/utils/weight-unit'
+import { formatWaterDisplay, formatTempDisplay, loadUnitPrefs } from '@/utils/units'
+
+// P3-74：记录列表按本机单位偏好展示（库内仍是规范单位）
+const unitPrefs = loadUnitPrefs()
 
 const props = defineProps<{
   date: string
@@ -353,7 +357,7 @@ function getPreview(type: string): string {
     case 'mood':
       return getMoodEmoji() + (r.mood_note ? ' ' + r.mood_note.slice(0, 10) : '')
     case 'water':
-      return r.water_intake ? r.water_intake + ' ml' : ''
+      return r.water_intake ? formatWaterDisplay(r.water_intake, unitPrefs.water) : ''
     case 'stool':
       return getStoolPreview()
     case 'contraction': {
@@ -373,7 +377,7 @@ function getPreview(type: string): string {
       return t
     }
     case 'temperature':
-      return r.body_temperature ? r.body_temperature + '℃' : ''
+      return r.body_temperature ? formatTempDisplay(r.body_temperature, unitPrefs.temp) : ''
     case 'hcg':
       return r.hcg_value ? `${r.hcg_value} mIU/mL${r.hcg_weeks ? ' · 孕'+r.hcg_weeks+'周' : ''}` : ''
     case 'progesterone':

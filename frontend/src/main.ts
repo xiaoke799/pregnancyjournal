@@ -6,6 +6,13 @@ import './styles/global.css'
 
 import logger from './utils/logger'
 
+// 首屏加载超过 8 秒就把启动提示换一下，免得用户以为卡死了（R-3：从 index.html 内联脚本迁出，配合 CSP script-src 'self'）。
+// Vue 挂载后 #boot-splash 会被移除，届时取不到节点，什么都不做。
+setTimeout(() => {
+  const tip = document.querySelector('#boot-splash .boot-tip')
+  if (tip) tip.textContent = '加载较慢，请稍候…'
+}, 8000)
+
 /** 全局错误/日志路径上的任意值安全转文本：对象 toString 抛错、Symbol 等都不能二次炸掉日志。 */
 function safeErrText(value: unknown): string {
   try {

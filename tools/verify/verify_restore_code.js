@@ -56,6 +56,12 @@ function call(port, method, p, body) {
 
 (async () => {
   await db.initDb();   // 恢复码存在 app_config 里，必须先有库
+  // P3-72 动态用例：先留一份「未设码」的整库备份，后面恢复到它时恢复码不得丢
+  await db.saveDb();
+  const preCodeDir = path.join(TMP, 'backups');
+  fs.mkdirSync(preCodeDir, { recursive: true });
+  const preCodeBackup = path.join(preCodeDir, 'backup_p3_72_before_code.db');
+  fs.copyFileSync(config.DATABASE_PATH, preCodeBackup);
 
   console.log('=== S1：服务实现 —— 只存哈希、定长比较、格式规则 ===');
   const svcSrc = stripComments(fs.readFileSync(path.join(SERVER_DIR, 'services', 'restore-code.js'), 'utf-8'));
@@ -77,6 +83,19 @@ function call(port, method, p, body) {
   ok(/router\.post\('\/restore-code'/.test(exSrc), '有 POST /restore-code（设置/修改）');
   ok(/router\.post\('\/restore-code\/reset', requireAdmin/.test(exSrc), '有 POST /restore-code/reset 且挂管理员（忘记码的唯一出路）');
   ok(/restoreCode\.clearCode\(/.test(exSrc) && !/setCode\(''\)/.test(exSrc), '重置调 clearCode（清空，不是写个空码上去）');
+  // P3-72：整库文件替换（/export/restore-db）必须和 /restore、/restore-latest 一样快照并回写恢复码
+  {
+    const rdStart = exSrc.indexOf("'/export/restore-db'");
+    const rdEnd = exSrc.indexOf("router.get('/export/backups'", rdStart);
+    const rdSeg = exSrc.slice(rdStart, rdEnd > 0 ? rdEnd : undefined);
+    const iSnap = rdSeg.indexOf('restoreCode.snapshotForRestore()');
+    const iCopy = rdSeg.indexOf('fs.copyFileSync(resolvedBackup, dbPath)');
+    const iReload = rdSeg.indexOf('await db.reloadFromFile()');
+    const iReapply = rdSeg.indexOf('restoreCode.reapplyAfterRestore(codeSnap)');
+    ok(iSnap > 0 && iCopy > 0 && iSnap < iCopy, '/export/restore-db 在覆盖当前库前快照恢复码', { iSnap, iCopy });
+    ok(iReload > 0 && iReapply > iReload, '/export/restore-db 在 reloadFromFile 成功后回写恢复码', { iReload, iReapply });
+    ok(/db\.unlockDb\(\);\s*db\.saveDb\(\);/.test(rdSeg), '/export/restore-db 回写后解锁落盘（保存恢复码）');
+  }
 
   console.log('=== S2b：连错退避 —— 有上限、有窗口、成功后清零 ===');
   ok(/MAX_FAILS\s*=\s*5/.test(svcSrc), '连续错 5 次触发暂停');
@@ -200,6 +219,15 @@ function call(port, method, p, body) {
   {
     const r = await call(port, 'POST', '/api/v1/restore-code', { code: 'x', old_code: 'newpass99' });
     ok(r.json && r.json.code === 1001, '太短的码被拒（code 1001）', r.raw.slice(0, 80));
+  }
+  // P3-72 动态：恢复到「未设码时期」的整库备份，本机恢复码必须仍是 newpass99（不被备份清空、不复活旧码）
+  {
+    const rb = await call(port, 'POST', '/api/v1/export/restore-db', { restore_code: 'newpass99', backup_path: preCodeBackup });
+    ok(rb.status === 200 && rb.json && rb.json.code === 0, 'P3-72 恢复到未设码旧备份 → 成功', rb.raw.slice(0, 100));
+    const st = await call(port, 'GET', '/api/v1/restore-code/status');
+    ok(st.json && st.json.data && st.json.data.has_code === true, 'P3-72 恢复后 has_code 仍为 true（不被旧备份清空）', st.raw.slice(0, 80));
+    ok((await restoreCode.verify('newpass99')) === true, 'P3-72 恢复后当前码 newpass99 仍有效');
+    ok((await restoreCode.verify('abcd1234')) === false, 'P3-72 恢复后旧码 abcd1234 不复活');
   }
 
   console.log('=== R2：连错 5 次暂停 / 对码清零 / 清空出口（清空 ≠ 放行）===');

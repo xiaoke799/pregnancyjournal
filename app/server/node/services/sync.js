@@ -621,6 +621,41 @@ function listConflicts({ onlyOpen = true, deviceId = null, limit = 100 } = {}) {
  * resolution = 'client'：用客户端的版本覆盖（会重新校验字段，仍走白名单）
  *            = 'server'：保留服务器版本，只把冲突标记为已解决
  */
+/**
+ * P3-80：解决冲突选「采用手机版本」前，预检记录引用的父行是否仍存在。
+ *
+ * 冲突可能是很久以前产生的：客户端记录引用的孕期档案（或清单 / 产检 / 计时会话 /
+ * 用药方案）后来在网页端被删掉了。此时直接 _applyUpsert 会撞外键约束（PRAGMA
+ * foreign_keys=ON），被 catch 成 HTTP 500 通用失败，冲突从此无法按客户端版本解决。
+ * 这里在事务里先查父行，不存在就回 400 中文业务提示，让用户改选保留服务器版本；
+ * 不进事务、不写任何数据，冲突保持未解决。
+ */
+function _conflictParentError(table, cols, data) {
+  if (!data || data.__op === 'delete') return null;
+  const refs = [
+    ['pregnancy_id', 'pregnancy', '孕期档案'],
+    ['checklist_id', 'checklist', '待产清单'],
+    ['checkup_id', 'prenatal_checkup', '产检记录'],
+    ['plan_id', 'dose_plan', '用药方案'],
+  ];
+  if (cols.has('session_id')) {
+    if (table === 'contraction' || table === 'fetal_movement') {
+      refs.push(['session_id', table === 'contraction' ? 'contraction_session' : 'fetal_movement_session', '计时会话']);
+    }
+  }
+  for (const [fk, parentTable, label] of refs) {
+    if (!cols.has(fk)) continue;
+    const val = data[fk];
+    if (val == null || val === '') continue;
+    if (table === parentTable) continue;
+    const parent = db.queryOne(`SELECT id FROM ${parentTable} WHERE id = ?`, [val]);
+    if (!parent) {
+      return `这条记录关联的${label}已不存在，无法采用手机版本；请选择保留服务器版本`;
+    }
+  }
+  return null;
+}
+
 function resolveConflict({ id, resolution, by }) {
   if (resolution !== 'client' && resolution !== 'server') {
     return { ok: false, error: "resolution 只能是 'client' 或 'server'", code: 400 };
@@ -644,6 +679,8 @@ function resolveConflict({ id, resolution, by }) {
         const cols = tableColumns(table);
         const bad = Object.keys(data || {}).filter((k) => !cols.has(k));
         if (bad.length) { db.rollbackTransaction(); return { ok: false, error: `未知字段: ${bad.join(',')}`, code: 400 }; }
+        const orphanErr = _conflictParentError(table, cols, data);
+        if (orphanErr) { db.rollbackTransaction(); return { ok: false, error: orphanErr, code: 400 }; }
         _applyUpsert({ table, id: row.row_id, cols, data });
       }
       db.run(
@@ -653,7 +690,8 @@ function resolveConflict({ id, resolution, by }) {
       db.commitTransaction();
     } catch (e) {
       try { db.rollbackTransaction(); } catch (e2) { /* ignore */ }
-      return { ok: false, error: e.message, code: 500 };
+      log.error('同步', `解决冲突失败（内部错误）: ${e.message}`, { id, table: row.table_name });
+      return { ok: false, error: '解决冲突失败，请稍后重试；原始错误已记入服务端日志', code: 500 };
     }
   } else {
     db.run(

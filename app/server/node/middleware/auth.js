@@ -168,6 +168,8 @@ function authMiddleware(req, res, next) {
       device_scope: dev.scope || 'write',
     };
     try { require('../services/device-auth').touchDevice(dev.id, req.ip); } catch (e) { /* 活跃时间是观测数据，写失败不影响请求 */ }
+    // P3-19 决定 B：设备侧业务删除留 device_id + 时间追溯（仅删除类请求挂钩子，失败不影响业务）
+    try { require('../services/device-delete-audit').watch(req, res); } catch (e) { /* 审计是观测能力，不能挡住业务 */ }
     return next();
   }
 
