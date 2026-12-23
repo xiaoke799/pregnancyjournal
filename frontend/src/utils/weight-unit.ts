@@ -32,7 +32,8 @@ export function weightFactor(unit: WeightUnit = weightUnit.value): number {
 }
 
 export function setWeightUnit(unit: WeightUnit) {
-  const next: WeightUnit = unit === 'jin' ? 'jin' : 'kg'
+  if (unit !== 'kg' && unit !== 'jin') return
+  const next: WeightUnit = unit
   weightUnit.value = next
   try {
     if (typeof localStorage !== 'undefined') localStorage.setItem(WEIGHT_UNIT_STORAGE_KEY, next)
@@ -42,8 +43,23 @@ export function setWeightUnit(unit: WeightUnit) {
 // 同一台设备的另一个标签页切了单位 → 当前页跟着变（与 record-visibility 同一套 storage 同步）
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('storage', (e: StorageEvent) => {
-    if (e.key === WEIGHT_UNIT_STORAGE_KEY) weightUnit.value = e.newValue === 'jin' ? 'jin' : 'kg'
+    if (e.key === WEIGHT_UNIT_STORAGE_KEY || e.key === null) {
+      // localStorage.clear() 时 key 为 null：重新读一次（读不到回落 kg），不能保留内存里的旧值
+      weightUnit.value = e.key === null ? readStoredUnit() : (e.newValue === 'jin' ? 'jin' : 'kg')
+    }
   })
+}
+
+/** 严格非负十进制解析：空串 / 空白 / 布尔 / 数组 / 对象 / 十六进制 / 科学计数 / Infinity / 负数一律 null。 */
+function parseWeightNumber(v: unknown): number | null {
+  if (typeof v === 'number') return Number.isFinite(v) && v >= 0 ? v : null
+  if (typeof v === 'string') {
+    const s = v.trim()
+    if (!/^\d+(?:\.\d+)?$/.test(s)) return null
+    const n = Number(s)
+    return Number.isFinite(n) && n >= 0 ? n : null
+  }
+  return null
 }
 
 function roundTo(v: number, digits: number): number {
@@ -51,20 +67,20 @@ function roundTo(v: number, digits: number): number {
   return Math.round(v * p) / p
 }
 
-/** kg → 当前单位的展示 / 输入值（保留 1 位小数；空值返回 null） */
+/** kg → 当前单位的展示 / 输入值（保留 1 位小数；空值 / 非法 / 负数 / 超 1000kg 返回 null） */
 export function weightDisplay(kg: number | null | undefined, unit: WeightUnit = weightUnit.value): number | null {
-  if (kg == null) return null
-  const n = Number(kg)
-  if (!isFinite(n)) return null
+  const n = parseWeightNumber(kg)
+  if (n == null || n > 1000) return null
   return roundTo(n * weightFactor(unit), 1)
 }
 
-/** 当前单位的输入值 → kg（保留 2 位小数：斤换算回 kg 可能是 0.05 的倍数） */
+/** 当前单位的输入值 → kg（保留 2 位小数：斤换算回 kg 可能是 0.05 的倍数；空白 / 非法输入返回 null 而不是 0） */
 export function weightToKg(value: number | string | null | undefined, unit: WeightUnit = weightUnit.value): number | null {
-  if (value == null || value === '') return null
-  const n = Number(value)
-  if (!isFinite(n)) return null
-  return roundTo(n / weightFactor(unit), 2)
+  const n = parseWeightNumber(value)
+  if (n == null) return null
+  const kg = roundTo(n / weightFactor(unit), 2)
+  if (!Number.isFinite(kg) || kg < 0 || kg > 1000) return null
+  return kg
 }
 
 /** 展示文本：如 "60.2 kg" / "120.4 斤"；没有值返回空串 */

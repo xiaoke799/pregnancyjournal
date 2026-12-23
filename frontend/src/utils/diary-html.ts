@@ -27,16 +27,32 @@ function ensureHook(): void {
   if (hookInstalled) return
   DOMPurify.addHook('afterSanitizeAttributes', (node) => {
     const el = node as Element
-    if (el.tagName === 'IMG' && /^data:/i.test(el.getAttribute('src') || '')) {
-      el.removeAttribute('src')
+    if (!el || typeof el.getAttribute !== 'function') return
+    const tag = String(el.tagName || '').toUpperCase()
+    if (tag === 'IMG') {
+      const src = (el.getAttribute('src') || '').trim()
+      if (/^data:/i.test(src) || /^blob:/i.test(src)) el.removeAttribute('src')
+    }
+    if (tag === 'A') {
+      const target = (el.getAttribute('target') || '').trim().toLowerCase()
+      if (target && target !== '_blank') el.removeAttribute('target')
+      else if (target === '_blank') {
+        // 新窗口打开必须补 rel，避免 reverse tabnabbing（DOMPurify 不会自动补）
+        const rel = (el.getAttribute('rel') || '').split(/\s+/)
+          .filter(Boolean)
+          .filter((t) => !/^(?:noopener|noreferrer)$/i.test(t))
+        rel.push('noopener', 'noreferrer')
+        el.setAttribute('rel', rel.join(' '))
+      }
     }
   })
   hookInstalled = true
 }
 
 export function sanitizeDiaryHtml(s: string | null | undefined): string {
+  if (typeof s !== 'string' || !s) return ''
   ensureHook()
-  return DOMPurify.sanitize(s || '', {
+  return DOMPurify.sanitize(s, {
     ALLOWED_TAGS: SANITIZE_TAGS,
     ALLOWED_ATTR: SANITIZE_ATTR,
     // 这些即使出现在白名单外也必须删掉；style 留着可做覆盖式钓鱼/偷点击
@@ -48,7 +64,8 @@ export function sanitizeDiaryHtml(s: string | null | undefined): string {
   })
 }
 
-/** 判断内容是否为富文本 HTML（旧日记为纯文本） */
+/** 判断内容是否为富文本 HTML（旧日记为纯文本）；非字符串一律 false。 */
 export function isDiaryHtmlContent(s: string | null | undefined): boolean {
-  return /<[a-z][\s\S]*>/i.test(s || '')
+  if (typeof s !== 'string') return false
+  return /<[a-z][\s\S]*>/i.test(s)
 }

@@ -15,13 +15,34 @@ import dayjs from 'dayjs'
  * 不要走这里 —— 它们没有时分秒，直接 dayjs(s) 即可。
  */
 export function parseServerTime(t: string | null | undefined): dayjs.Dayjs {
-  const s = String(t ?? '').trim()
+  if (typeof t !== 'string') return dayjs('')
+  // 容忍日期与时间之间多打空格：先把连续空白压成一个空格再走下面三分支
+  const s = t.trim().replace(/\s+(?=\d{2}:\d{2})/, ' ')
   // 已带时区标记（Z 或 ±HH:mm）→ 原样解析
   if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(s)) return dayjs(s)
   // 纯日期（无时间部分）→ 原样解析（不补 Z，避免纯日期被当时区零点）
   if (!/[ T]\d{2}:\d{2}/.test(s)) return dayjs(s)
   // 无时区标记的日期时间 → 按 UTC 解析
   return dayjs(s.replace(' ', 'T') + 'Z')
+}
+
+/** 严格十进制数解析：只接受有限 number 或纯十进制数字串；空串 / 布尔 / 数组 / 对象 / 十六进制 / 科学计数 / Infinity 一律 null。 */
+function toFiniteDecimal(v: unknown): number | null {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null
+  if (typeof v === 'string') {
+    const s = v.trim()
+    if (!/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(s)) return null
+    const n = Number(s)
+    return Number.isFinite(n) ? n : null
+  }
+  return null
+}
+
+/** 心情分只认 1~5 的整数（拒小数 / 0 / 越界 / 隐式类型转换）。 */
+function moodScore(mood: unknown): number | null {
+  const n = toFiniteDecimal(mood)
+  if (n == null || !Number.isInteger(n) || n < 1 || n > 5) return null
+  return n
 }
 
 /**
@@ -46,25 +67,37 @@ export function isValidDateStr(s: unknown): boolean {
   return dayjs(s).format('YYYY-MM-DD') === s
 }
 
-/** 格式化体重。 */
+/** 格式化体重。非法 / 负数 / 离谱值返回 `--`，不输出 NaN / Infinity。 */
 export function formatWeight(weight: number | null | undefined): string {
-  if (weight == null) return '--'
-  return `${weight.toFixed(1)} kg`
+  const n = toFiniteDecimal(weight)
+  if (n == null || n < 0 || n > 1000) return '--'
+  return `${n.toFixed(1)} kg`
 }
 
-/** 格式化血压。 */
+/** 格式化血压。仅接受字符串，去控制字符与首尾空白；空 / 非字符串返回 `--/--`。 */
 export function formatBloodPressure(bp: string | null | undefined): string {
-  return bp || '--/--'
+  if (typeof bp !== 'string') return '--/--'
+  const s = bp.replace(/[\u0000-\u001f\u007f]/g, '').trim()
+  if (!s) return '--/--'
+  return Array.from(s).slice(0, 32).join('')
 }
 
-/** 格式化孕周。 */
+/** 格式化孕周。孕周 0~42、天数 0~6 的整数才展示；非法输入返回 `--`，不输出 NaN 周。 */
 export function formatGestationalWeek(weeks: number, days: number): string {
-  return `${weeks}周${days}天`
+  const w = toFiniteDecimal(weeks)
+  const d = toFiniteDecimal(days)
+  if (w == null || d == null || !Number.isInteger(w) || !Number.isInteger(d)
+    || w < 0 || w > 42 || d < 0 || d > 6) return '--'
+  return `${w}周${d}天`
+}
+
+function normalizeStatus(status: unknown): string {
+  return typeof status === 'string' ? status.trim().toLowerCase() : ''
 }
 
 /** 格式化指标状态颜色。 */
 export function getStatusColor(status: string): string {
-  switch (status) {
+  switch (normalizeStatus(status)) {
     case 'low': return '#1890FF'
     case 'high': return '#FF4D4F'
     case 'normal': return '#52C41A'
@@ -74,7 +107,7 @@ export function getStatusColor(status: string): string {
 
 /** 格式化指标状态文字。 */
 export function getStatusText(status: string): string {
-  switch (status) {
+  switch (normalizeStatus(status)) {
     case 'low': return '偏低'
     case 'high': return '偏高'
     case 'normal': return '正常'
@@ -104,8 +137,8 @@ export function getMoodEmoji(
   mood: number | string | null | undefined,
   fallback = '',
 ): string {
-  const n = typeof mood === 'string' ? Number(mood) : mood
-  if (!n || Number.isNaN(n)) return fallback
+  const n = moodScore(mood)
+  if (n == null) return fallback
   return MOOD_EMOJIS[n] || fallback
 }
 
@@ -139,8 +172,8 @@ export const MOOD_OPTIONS: MoodOption[] = [
 export function getMoodLabel(
   mood: number | string | null | undefined,
 ): string {
-  const n = typeof mood === 'string' ? Number(mood) : mood
-  if (!n || Number.isNaN(n)) return ''
+  const n = moodScore(mood)
+  if (n == null) return ''
   return MOOD_OPTIONS.find((o) => o.value === n)?.label || ''
 }
 
@@ -167,6 +200,13 @@ const SLEEP_QUALITY_FROM_ZH: Record<string, SleepQuality> = {
   差: 'poor',
 }
 
+/** 取值域归一前的文本收口：只接 string 或有限 number，拒绝布尔 / 数组 / 对象 / Symbol 的隐式 String()。 */
+function normalizeTextToken(q: unknown): string {
+  if (typeof q === 'string') return q.trim()
+  if (typeof q === 'number' && Number.isFinite(q)) return String(q)
+  return ''
+}
+
 /**
  * 把任意历史取值归一成规范英文取值。
  * 空值/认不出来的值返回 `''` —— **由调用方决定兜底**，不要在这里悄悄编一个默认值
@@ -174,7 +214,7 @@ const SLEEP_QUALITY_FROM_ZH: Record<string, SleepQuality> = {
  */
 export function normalizeSleepQuality(q: unknown): SleepQuality | '' {
   if (q == null) return ''
-  const s = String(q).trim()
+  const s = normalizeTextToken(q)
   if (!s) return ''
   if ((SLEEP_QUALITY_VALUES as readonly string[]).includes(s)) return s as SleepQuality
   return SLEEP_QUALITY_FROM_ZH[s] || ''
@@ -216,7 +256,7 @@ export type ContractionPain = (typeof CONTRACTION_PAIN_VALUES)[number]
 const CONTRACTION_PAIN_LEGACY: Record<string, ContractionPain> = { 中度: '明显' }
 export function normalizeContractionPain(p: unknown): ContractionPain | '' {
   if (p == null) return ''
-  const s = String(p).trim()
+  const s = normalizeTextToken(p)
   if (!s) return ''
   if ((CONTRACTION_PAIN_VALUES as readonly string[]).includes(s)) return s as ContractionPain
   return CONTRACTION_PAIN_LEGACY[s] || ''
@@ -261,7 +301,11 @@ export const SYMPTOM_OPTIONS = [
  *    「0 次」，用户会以为自己没保存成功。
  */
 function filled(v: unknown): boolean {
-  return v != null && v !== ''
+  if (v == null) return false
+  if (typeof v === 'string') return v.trim() !== ''
+  if (typeof v === 'number') return Number.isFinite(v)
+  if (typeof v === 'boolean') return true
+  return false
 }
 
 /**

@@ -18,6 +18,27 @@ interface GatewayErrorBody {
   errmsg?: string
 }
 
+const AUTH_LOST_MESSAGE = '登录状态已失效：请刷新页面重新登录后再试'
+const BAD_PAYLOAD_MESSAGE = '服务端返回格式异常：请刷新页面或重新登录后再试'
+const AUTH_LOST_RE = /invalid token|unauthoriz|token expired|未登录|登录已?过期|重新登录/i
+
+/** 从错误响应体里提取可读原因：JSON message/errmsg 或网关纯文本鉴权失败；其它形态不回显原始串。 */
+function errorDataMessage(data: unknown): string {
+  if (data && typeof data === 'object') {
+    const rec = data as Record<string, unknown>
+    if (typeof rec.message === 'string' && rec.message.trim()) return rec.message.trim()
+    if (typeof rec.errmsg === 'string' && rec.errmsg.trim()) return rec.errmsg.trim()
+  }
+  const dataType = typeof data
+  if (dataType === 'string') {
+    const text = (data as string).trim()
+    if (AUTH_LOST_RE.test(text)) {
+      return AUTH_LOST_MESSAGE
+    }
+  }
+  return ''
+}
+
 /**
  * 「响应已被拦截器解包」的类型声明。
  *
@@ -67,8 +88,11 @@ client.interceptors.request.use(
     return config
   },
   (error) => {
-    logger.error('HTTP', '请求拦截器错误', { message: error.message })
-    return Promise.reject(error)
+    const message = error && typeof error === 'object' && typeof error.message === 'string'
+      ? error.message
+      : String(error ?? '未知错误')
+    logger.error('HTTP', '请求拦截器错误', { message })
+    return Promise.reject(error instanceof Error ? error : new Error(message))
   }
 )
 
@@ -76,7 +100,7 @@ client.interceptors.request.use(
 // ⚠️ 返回类型必须放宽为 `any`：这里**故意**把 AxiosResponse 换成 ApiResponse，
 //    而 axios 的 InterceptorManager 仍按 AxiosResponse 校验（见上方 UnwrappedApiClient 注释）。
 client.interceptors.response.use(
-  (response: AxiosResponse<ApiResponse<any> | GatewayErrorBody>): any => {
+  (response: AxiosResponse<ApiResponse<any> | GatewayErrorBody | string>): any => {
     const data = response.data
     // 🔴 网关鉴权失败回的是**纯文本**（真机见过 13 字节的 `invalid token`），不是 JSON。
     //    原先这里当成正常响应返回 ⇒ 调用方拿到 `undefined`，把 undefined 当「空列表」，
@@ -84,8 +108,8 @@ client.interceptors.response.use(
     //    数据一条没丢，但用户会以为恢复/升级把数据清了（2026-12-08 真机整页刷新后就是这样）。
     //    宁可让每个页面报「登录已失效」，也不要让它静默显示空。
     if (typeof data === 'string'
-      && /invalid token|unauthoriz|token expired|未登录|登录已?过期|重新登录/i.test(data)) {
-      return Promise.reject(new Error('登录状态已失效：请刷新页面重新登录后再试'))
+      && AUTH_LOST_RE.test(data)) {
+      return Promise.reject(new Error(AUTH_LOST_MESSAGE))
     }
     // FnOS 网关层拦截（非应用自身响应）
     if (data && typeof (data as GatewayErrorBody).errno === 'number') {
@@ -94,14 +118,32 @@ client.interceptors.response.use(
     if (data && typeof (data as ApiResponse<any>).code === 'number' && (data as ApiResponse<any>).code !== 0) {
       return Promise.reject(new Error((data as ApiResponse<any>).message || '请求失败'))
     }
+    // 非 JSON / 空响应 / 缺 code 的对象不能当成功返回：否则调用方会把空响应当成空列表，
+    // 页面静默显示「暂无数据」。网关登录页 HTML、代理空响应都走这一条。
+    const rawText: unknown = data
+    if (typeof rawText === 'string') {
+      return Promise.reject(new Error(rawText.trim() ? BAD_PAYLOAD_MESSAGE : '服务端返回为空，请稍后重试'))
+    }
+    if (!data || typeof data !== 'object' || Array.isArray(data)
+      || typeof (data as ApiResponse<any>).code !== 'number') {
+      return Promise.reject(new Error(BAD_PAYLOAD_MESSAGE))
+    }
     return data
   },
   (error: Error & {
     code?: string
-    response?: { status: number; data?: { message?: string; errno?: number; errmsg?: string } }
+    response?: { status: number; data?: unknown }
     request?: unknown
     config?: { url?: string }
   }): Promise<never> => {
+    // axios / 自定义拦截器可能 reject 非 Error（字符串、null、对象）：不能在后面对 .code/.response 取值时二次崩掉
+    const rawError: unknown = error
+    if (!rawError || typeof rawError !== 'object') {
+      const raw = typeof rawError === 'string' && rawError.trim() ? rawError.trim().slice(0, 200) : '请求失败'
+      const wrapped = new Error(raw)
+      logger.error('HTTP', '请求异常', { message: raw })
+      return Promise.reject(wrapped)
+    }
     // 🔴 长任务（备份 / 恢复，见 api/export.ts 的 LONG_TASK_TIMEOUT）超时后**服务端仍在跑**。
     //    axios 的原文 "timeout of 30000ms exceeded" 会让用户以为失败并再点一次；
     //    /restore-latest 是整库覆盖，重复触发就是并发恢复。必须把这条语义说清楚。
@@ -119,25 +161,25 @@ client.interceptors.response.use(
     if (error.response) {
       const status = error.response.status
       const data = error.response.data
+      const dataMsg = errorDataMessage(data)
+      const dataObj = data && typeof data === 'object' ? data as Record<string, unknown> : null
 
       // 让前端 catch 拿到后端给出的可读原因（如「需要管理员权限：该操作会影响全部数据，
       // 仅管理员可执行」），而不是 axios 默认的 "Request failed with status code 403"。
-      // 这样所有挂了 requireAdmin 的管理操作，非管理员点到时弹窗/结果区都能显示真实原因，
-      // 而不是一堆看不懂的英文状态码（B2 上架前加固的「前端优雅降级」一环）。
-      if (data && typeof data.message === 'string' && data.message) {
-        error.message = data.message
-      }
+      // 纯文本 401（网关 invalid token）也翻成统一中文，否则用户只看到英文 axios 原文。
+      if (dataMsg) error.message = dataMsg
 
       // 使用结构化日志记录
-      const logPayload = { status, message: data?.message || error.message, url: error.config?.url }
+      const logPayload = { status, message: dataMsg || error.message, url: error.config?.url }
       switch (status) {
         case 400:
           logger.warn('HTTP', '请求参数错误', logPayload)
           break
         case 401: {
-          // data 的类型已含能识别的 errno/errmsg（见上方 error 形参声明），不再需要 as any
-          const isFnOS = !!data && typeof data.errno === 'number'
-          const msg = isFnOS ? data?.errmsg : data?.message
+          const isFnOS = !!dataObj && typeof dataObj.errno === 'number'
+          const msg = isFnOS
+            ? (typeof dataObj.errmsg === 'string' ? dataObj.errmsg : '')
+            : (dataMsg || error.message)
           logger.warn('HTTP', isFnOS ? 'FnOS网关未授权' : '应用未授权', { ...logPayload, message: msg })
           break
         }
