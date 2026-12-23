@@ -338,6 +338,26 @@ async function waitUp(base) {
       ok('lan 仍排除容器/虚拟网卡，只留真实内网',
         u.lan.length === 1 && u.lan[0] === 'http://192.168.1.13:7801', u.lan);
 
+      // P3-109：VIRTUAL_NAME 里 `\bcni\b` / `\bzt\b` 的单词边界匹配不到真实网卡名 ——
+      // CNI 网桥叫 cni0，ZeroTier 在 Linux 上叫 zt+8 位（ztabcdef12 / zthnhhqofq）、Windows 上叫
+      // 「ZeroTier One [网络ID]」。它们拿 10.x/172.x，会被当成 lan 候选下发（配对响应 /sync/state /
+      // UDP 发现），手机不在那个网络里，连过去只能白等超时（蜂窝下就是多出来的 3~8s 尾巴）。
+      const uv = withIfaces({
+        lo: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
+        'ens33-ovs': [{ address: '192.168.1.13', family: 'IPv4', internal: false }],
+        ztabcdef12: [{ address: '10.147.17.21', family: 'IPv4', internal: false }],
+        cni0: [{ address: '10.88.0.1', family: 'IPv4', internal: false }],
+        'ZeroTier One [8056c2e21c000001]': [{ address: '10.147.17.22', family: 'IPv4', internal: false }],
+        tailscale0: [{ address: '100.95.88.91', family: 'IPv4', internal: false }],
+      }, (m) => m.urls(7801, '192.168.1.9'));
+      ok('lan 不混入 ZeroTier 网卡（Linux zt+8 位 / Windows「ZeroTier One […]」）',
+        !uv.lan.some((x) => /10\.147\.17\./.test(x)), uv.lan);
+      ok('lan 不混入 CNI 网桥 cni0（旧 \\bcni\\b 匹配不到）',
+        !uv.lan.some((x) => /10\.88\.0\./.test(x)), uv.lan);
+      ok('虚拟网卡过滤不误伤真实网卡与组网地址（ens33-ovs 仍在 lan，tailscale0 仍在 tailnet）',
+        uv.lan.length === 1 && uv.lan[0] === 'http://192.168.1.13:7801'
+          && uv.tailnet.length === 1 && uv.tailnet[0] === 'http://100.95.88.91:7801', uv);
+
       const uw = withIfaces({
         'Tailscale': [{ address: '100.75.87.5', family: 'IPv4', internal: false }],
         '以太网': [{ address: '192.168.9.7', family: 'IPv4', internal: false }],

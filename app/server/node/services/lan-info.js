@@ -31,7 +31,12 @@ let _cacheAt = 0;
 // 注意是"含"不是"以…开头"：Windows 上网卡名是「VMware Network Adapter VMnet8」
 // 「vEthernet (WSL (Hyper-V firewall))」这种，按开头匹配就漏了 —— 真机上漏过一次，
 // 手机拿到 192.168.116.1（VMware NAT）去连，每次都先白等几秒超时。
-const VIRTUAL_NAME = /(docker|br-|veth|\bcni\b|flannel|virbr|vmnet|vboxnet|vmware|virtualbox|hyper-v|vethernet|wsl|\bzt\b|\btun\d|\btap\d|tailscale|loopback)/i;
+// ⚠️ 2026-12-23：原来写的是 `\bcni\b` / `\bzt\b`，这两处「单词边界」匹配不到真实网卡名 ——
+// CNI 的网桥叫 cni0（cni 后面紧跟数字 0，没有边界），ZeroTier 的网卡在 Linux 上叫
+// zt + 8 位（ztabcdef12 / zthnhhqofq）、Windows 上叫「ZeroTier One [网络ID]」。它们拿的是
+// 10.x/172.x，会被当成 lan 候选混进配对响应、/sync/state 和 UDP 发现里 —— 手机（只装了内置
+// Tailscale，不在这个 ZeroTier/CNI 网络里）去连只会白等超时，蜂窝下又多一条 3~8s 尾巴。
+const VIRTUAL_NAME = /(docker|br-|veth|cni|flannel|virbr|vmnet|vboxnet|vmware|virtualbox|hyper-v|vethernet|wsl|zerotier|(^|[^a-z0-9])zt[a-z0-9]{6,}|\btun\d|\btap\d|tailscale|loopback)/i;
 
 function _classify(ip) {
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(ip || ''));
