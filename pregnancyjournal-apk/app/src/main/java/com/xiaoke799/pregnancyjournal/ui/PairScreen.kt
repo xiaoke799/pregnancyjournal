@@ -212,6 +212,9 @@ fun PairScreen(app: AppContainer) {
                                 lanBase = lanList.ifBlank { if (!pairIsTailnet) normalized else "" },
                                 tailnetBase = tsList.ifBlank { if (pairIsTailnet) normalized else "" },
                             )
+                            // 配对响应里的 tailnet 地址是「权威值」：组网此刻若已起着（配对页开了开关），
+                            // 把 tsnet 的 30 秒自检目标从手填地址换成它（P3-108：以前只在 start 那刻读一次）
+                            Tailnet.refreshProbe(app.prefs)
                             // 换了服务器：把本地镜像（sync_row）与同步游标一起清掉（第 105 轮）。
                             // 不清的话，上一台服务器的 `since` 会继续用在新服务器上 ——
                             // 「比游标旧」的行一条都下不来，表现成换了 NAS 之后记录页 / 日记页

@@ -111,9 +111,15 @@ object Endpoints {
         // 报在 `lan` 里；放进局域网槽位就等于每条请求都先撞一次注定失败的超时。
         if (newRemote.isNotBlank() && newRemote != prefs.tailnetBase.trim().trimEnd('/')) {
             prefs.tailnetBase = newRemote
+            // 学到新的组网地址：顺手把 tsnet 每 30 秒一次的自检目标换过去（节点没起时 no-op）。
+            // 以前只在 Tailnet.start 那一刻读一次 prefs，之后学到新地址 Go 侧还探旧地址（P3-108）。
+            Tailnet.refreshProbe(prefs)
         }
         if (newLan.isNotBlank() && isTailnet(newLan)) {
-            if (newLan != prefs.tailnetBase.trim().trimEnd('/')) prefs.tailnetBase = newLan
+            if (newLan != prefs.tailnetBase.trim().trimEnd('/')) {
+                prefs.tailnetBase = newLan
+                Tailnet.refreshProbe(prefs)
+            }
             if (prefs.lanBase.isNotBlank() && isTailnet(prefs.lanBase.trim().trimEnd('/'))) {
                 prefs.lanBase = ""
                 learned = true

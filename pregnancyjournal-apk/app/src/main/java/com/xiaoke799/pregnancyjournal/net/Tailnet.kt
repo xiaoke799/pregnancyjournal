@@ -68,7 +68,7 @@ object Tailnet {
             if (!authKey.isNullOrBlank()) n.setAuthKey(authKey)
             // 自检打的就是 NAS 的组网地址：连上之后 Go 侧每 30 秒探一次，
             // 探不通会自己降级，通了再触发一次补同步。
-            (probe ?: probeAddrOf(ctx))?.let { (host, port) ->
+            (probe ?: probeAddrOf(Prefs(ctx)))?.let { (host, port) ->
                 // gomobile 把 Go 的 int 映射成 Java 的 long，这里必须显式 toLong()
                 n.setProbeAddr(host, port.toLong())
                 Log.i(TAG, "probe addr $host:$port")
@@ -280,11 +280,12 @@ object Tailnet {
     }
 
     /**
-     * 自检目标：优先组网地址（100.x / *.ts.net），没有就退到配对时填的那个，
-     * 最后才用局域网地址。解析成 host + port 交给 Go 侧。
+     * 自检目标：只认组网地址（100.64/10 或 *.ts.net），顺序 tailnetBase → baseUrl → lanBase。
+     * 局域网地址不经 tsnet SOCKS 去探 —— 那条路根本不通，只会每 30 秒判一次「探不通」把状态
+     * 打成 degraded 并触发无效重建（P3-108）。一个组网地址都没有时返回 null。
+     * 解析成 host + port 交给 Go 侧。
      */
-    private fun probeAddrOf(ctx: Context): Pair<String, Int>? {
-        val prefs = Prefs(ctx)
+    private fun probeAddrOf(prefs: Prefs): Pair<String, Int>? {
         val bases = listOf(prefs.tailnetBase, prefs.baseUrl, prefs.lanBase)
         for (raw in bases) {
             val base = raw.trim().trimEnd('/')
@@ -293,10 +294,20 @@ object Tailnet {
             if (!hostPort.contains(':')) continue
             val host = hostPort.substringBefore(':')
             val port = hostPort.substringAfter(':').toIntOrNull() ?: continue
-            if (host.isBlank()) continue
+            if (host.isBlank() || !isTailnetHost(host)) continue
             return host to port
         }
         return null
+    }
+
+    /**
+     * 用 prefs 里最新的地址刷新自检目标（配对成功、`/sync/state` 学到新的 tailnetBase 时调用）。
+     * 节点没起（没开内置组网）时什么都不做；Go 侧 healthLoop 每轮重读 probeTarget，不用重启节点。
+     */
+    fun refreshProbe(prefs: Prefs) {
+        if (node == null) return
+        val target = probeAddrOf(prefs) ?: return
+        setProbe(target.first, target.second)
     }
 
     fun isTailnetHost(host: String): Boolean {
@@ -333,6 +344,7 @@ object Tailnet {
     fun setProbe(host: String, port: Int) {
         val n = node as? pjts.Node ?: return
         runCatching { n.setProbeAddr(host, port.toLong()) }
+            .onSuccess { Log.i(TAG, "probe addr $host:$port (updated)") }
             .onFailure { Log.w(TAG, "setProbe 失败：${it.javaClass.simpleName}") }
     }
 
