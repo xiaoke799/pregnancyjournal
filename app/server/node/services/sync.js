@@ -48,6 +48,13 @@ const MAX_DELETIONS = 500;      // 一次拉取最多带回多少条删除
 // 服务器说了算的列：客户端给了也丢掉
 const SERVER_COLUMNS = new Set(['updated_at', 'created_at']);
 
+// 只留在 NAS 的列（2026-12-23 记录单 OCR）：手机端同步的只是检查报告「元数据」
+// （docs/mobile-sync-protocol.md），ocr_text / ocr_status / ocr_at 是 NAS 本地识别的辅助结果，不同步 ——
+// 拉取不返回、推送写了也丢掉（否则连 base_updated_at 一起改文件名能把识别结果覆盖成任意文本）。
+// 不隔离的话口径会分裂：首次/全量拉取把 ocr_text 带给手机，而 OCR 写库不动 updated_at，
+// 增量拉取永远收不到变化 —— 同一份数据「全量有、增量没有」。
+const NAS_ONLY_COLUMNS = { checkup_report: ['ocr_text', 'ocr_status', 'ocr_at'] };
+
 // 手机端插图只能引用「服务端上传接口刚给的」那个 URL。
 // 写死这一种形态，等于把「客户端能不能在日记里塞任意外链 / data: URI」这件事
 // 一次性判死 —— 网页端渲染时还有 DOMPurify 兜底，但存进来的东西本身就该是干净的。
@@ -241,7 +248,9 @@ function _conflict({ deviceId, table, rowId, data, baseUpdatedAt, serverUpdatedA
 
 /** upsert 一行的实际 SQL 构造（列名来自白名单，值一律绑定参数） */
 function _applyUpsert({ table, id, cols, data }) {
-  const keys = Object.keys(data).filter((k) => k !== 'id' && !SERVER_COLUMNS.has(k));
+  const nasOnly = NAS_ONLY_COLUMNS[table];
+  const keys = Object.keys(data).filter((k) => k !== 'id' && !SERVER_COLUMNS.has(k)
+    && !(nasOnly && nasOnly.includes(k)));
   // 不是每张表都有 updated_at / created_at（宫缩、胎动这类只追加的表就没有）
   const hasUpdated = cols.has('updated_at');
   const hasCreated = cols.has('created_at');
@@ -435,7 +444,16 @@ function pull({ since, tables, limit } = {}) {
       `SELECT * FROM ${t} WHERE updated_at >= ? ORDER BY updated_at ASC LIMIT ?`,
       [sinceTs, perTable]
     );
-    out[t] = rows;
+    const nasOnly = NAS_ONLY_COLUMNS[t];
+    const outRows = nasOnly && rows.length
+      // 只留在 NAS 的列不下发（复制行对象再删，别动 queryAll 拿到的原对象）
+      ? rows.map((r) => {
+        const c = { ...r };
+        for (const k of nasOnly) delete c[k];
+        return c;
+      })
+      : rows;
+    out[t] = outRows;
     if (rows.length >= perTable) truncated.push(t);
   }
 
