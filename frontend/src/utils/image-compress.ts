@@ -125,8 +125,8 @@ export async function prepareDiaryImage(
     const qualities = [0.86, 0.76, 0.66, 0.55, 0.45, 0.36]
 
     const canvas = document.createElement('canvas')
-    const ctx = canvas.getContext('2d')
     try {
+      const ctx = canvas.getContext('2d')
       if (!ctx) throw new Error(`当前浏览器不支持图片压缩，请换一张小于 ${maxMb}MB 的图片`)
       for (const d of dims) {
         canvas.width = d.width
@@ -156,11 +156,13 @@ export async function prepareDiaryImage(
     }
     throw new Error(`图片压缩后仍超过 ${maxMb}MB，请换一张小一点的图片`)
   } finally {
-    // 释放已解码原图占用的内存：200MB 级原图解码后可能是几百 MB 位图，不能等 GC
-    try {
-      img.onload = null
-      img.onerror = null
-      img.src = ''
-    } catch { /* ignore */ }
+    // 释放已解码原图占用的内存：200MB 级原图解码后可能是几百 MB 位图，不能等 GC。
+      // 用 removeAttribute 而不是 img.src = ''：后者在浏览器里会按当前页面 URL 重新发一次图片请求
+      try {
+        img.onload = null
+        img.onerror = null
+        if (typeof img.removeAttribute === 'function') img.removeAttribute('src')
+        else img.src = ''
+      } catch { /* ignore */ }
   }
 }

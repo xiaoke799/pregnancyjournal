@@ -1576,7 +1576,7 @@ out.push('【自定义记录条目】');
       "global.window = global;",
       "let mockDecodeFail = false; let mockHang = false; let mockDrawThrow = false;",
       "global.URL = { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} };",
-      "global.Image = class { constructor() { this.naturalWidth = 4000; this.naturalHeight = 3000; this._src = ''; global.__lastImg = this; } set src(v) { this._src = v; if (!v) return; setTimeout(() => { if (mockHang) return; if (mockDecodeFail) { this.onerror && this.onerror(new Error('decode')); } else { this.onload && this.onload(); } }, 0); } };",
+      "global.Image = class { constructor() { this.naturalWidth = 4000; this.naturalHeight = 3000; this._src = ''; global.__lastImg = this; } removeAttribute(name) { if (name === 'src') this._src = ''; } set src(v) { this._src = v; if (!v) return; setTimeout(() => { if (mockHang) return; if (mockDecodeFail) { this.onerror && this.onerror(new Error('decode')); } else { this.onload && this.onload(); } }, 0); } };",
       "global.document = { createElement: () => { const c = { width: 0, height: 0, getContext: () => ({ fillStyle: '', fillRect() {}, drawImage() { if (mockDrawThrow) throw new Error('draw failed'); } }), toBlob(cb, type, q) { const size = Math.round(this.width * this.height * q * 0.35); setTimeout(() => cb({ size, type }), 0); } }; return c; } };",
       "(async () => {",
       "ck('weight-unit：默认 kg（显示一位小数、格式化带单位；空值/非法值返回 null 不崩）',",
