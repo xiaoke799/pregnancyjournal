@@ -8,10 +8,13 @@
  *
  * ⚠️ 上限必须与 app/server/node/routes/daily-record.js（multer + attachStaged）
  *    和 services/chunked-upload.js 的 TARGET_MAX_BYTES.diary_image 保持一致（改一处要改三处）。
+ *
+ * 2026-12-24 补丁：手机高像素照片（108MP/200MP）常见 30MB+，输入保护线从 30MB 提到 200MB；
+ * 视频不走插图压缩（相册视频另有 100MB 上限）。
  */
 export const DIARY_IMAGE_MAX_BYTES = 5 * 1024 * 1024
 /** 原图再大就不在浏览器里解码了（几十 MB 的原图塞进 canvas 容易把低端机/WebView 内存打爆） */
-export const DIARY_IMAGE_MAX_INPUT_BYTES = 30 * 1024 * 1024
+export const DIARY_IMAGE_MAX_INPUT_BYTES = 200 * 1024 * 1024
 /** 压缩后长边上限：日记插图在手机/电脑上够清晰，又不至于体积压不下来 */
 export const DIARY_IMAGE_MAX_DIMENSION = 2560
 

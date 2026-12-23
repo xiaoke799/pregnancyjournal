@@ -1427,7 +1427,7 @@ out.push('【自定义记录条目】');
   const chunkedSrvSrc = fs.readFileSync(`${ROOT}/app/server/node/services/chunked-upload.js`, 'utf-8');
   check('日记 / 记录插图上传前自动压缩：>5MB 缩放重编码为 JPEG（≤5MB 原样不重编码），两处入口都接入且不再硬拦 5MB',
     compressSrc.includes('DIARY_IMAGE_MAX_BYTES = 5 * 1024 * 1024')
-    && compressSrc.includes('DIARY_IMAGE_MAX_INPUT_BYTES = 30 * 1024 * 1024')
+    && compressSrc.includes('DIARY_IMAGE_MAX_INPUT_BYTES = 200 * 1024 * 1024')
     && compressSrc.includes('export function fitImageDimensions')
     && compressSrc.includes('export async function prepareDiaryImage')
     && compressSrc.includes("canvasToJpegBlob(canvas, quality)")
@@ -1614,10 +1614,13 @@ out.push('【自定义记录条目】');
       "ck('image-compress：6MB 原图自动缩放并重编码为 JPEG（<=5MB、长边 2560、扩展名 .jpg、compressed=true）',",
       "  r1.compressed === true && r1.size <= 5 * 1024 * 1024 && r1.width === 2560 && r1.height === 1920",
       "  && r1.file && r1.file.name === 'IMG_1234.jpg' && r1.file.type === 'image/jpeg');",
+      "const r1b = await m.prepareDiaryImage({ size: 60 * 1024 * 1024, name: 'IMG_60MB.JPG', type: 'image/jpeg' });",
+      "ck('image-compress：30~200MB 的高像素原图也能自动压缩（60MB 原图 → <=5MB JPEG，不再被 30MB 硬拦）',",
+      "  r1b.compressed === true && r1b.size <= 5 * 1024 * 1024 && r1b.width === 2560 && r1b.height === 1920 && r1b.file.name === 'IMG_60MB.jpg');",
       "mockDecodeFail = true; let errHeic = ''; try { await m.prepareDiaryImage({ size: 6 * 1024 * 1024, name: 'x.heic', type: 'image/heic' }); } catch (e) { errHeic = String(e && e.message || e); } mockDecodeFail = false;",
       "ck('image-compress：浏览器解不开的 HEIC 大图 → 给可读错误（换图/先用相册压缩），不静默失败', /HEIC/.test(errHeic) && /无法直接压缩/.test(errHeic));",
-      "let errHuge = ''; try { await m.prepareDiaryImage({ size: 40 * 1024 * 1024, name: 'huge.jpg', type: 'image/jpeg' }); } catch (e) { errHuge = String(e && e.message || e); }",
-      "ck('image-compress：超过 30MB 的原图直接拒绝（不塞进 canvas 解码）', /30MB/.test(errHuge));",
+      "let errHuge = ''; try { await m.prepareDiaryImage({ size: 220 * 1024 * 1024, name: 'huge.jpg', type: 'image/jpeg' }); } catch (e) { errHuge = String(e && e.message || e); }",
+      "ck('image-compress：超过 200MB 的原图直接拒绝（不塞进 canvas 解码）', /200MB/.test(errHuge) && /图片太大/.test(errHuge));",
       "console.log('__HELPER_RESULTS__' + JSON.stringify(results));",
       "})().catch((e) => { results.push({ name: '体重单位 / HCG 孕周 / 图片压缩运行时断言未抛异常', ok: false, extra: String(e && e.stack || e) }); console.log('__HELPER_RESULTS__' + JSON.stringify(results)); });",
     ].join('\n');
