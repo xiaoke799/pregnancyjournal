@@ -147,10 +147,22 @@ function _spawnJob(job, timeoutMs) {
   });
 }
 
-/** 串行执行（队列里排队，不并发起子进程） */
+/** 串行执行（队列里排队，不并发起子进程）。超时预算从**进队**算起，排队等太久直接按超时返回，不再起子进程 */
 function _enqueue(job, timeoutMs) {
   _queueDepth += 1;
-  const run = _chain.then(() => _spawnJob(job, timeoutMs)).finally(() => { _queueDepth -= 1; });
+  const t0 = Date.now();
+  const run = _chain.then(() => {
+    // 排队等待也要计入超时：记录单 OCR 在 2 核 NAS 上可能跑几十秒，紧跟在后面的缩略图请求
+    // 不能「排 60s 队再跑满 90s」—— 那样上传接口会被拖到 150s 才返回（用户以为卡死/超时）。
+    const left = timeoutMs - (Date.now() - t0);
+    if (left <= 0) {
+      _stats.timeouts += 1;
+      _stats.failures += 1;
+      _stats.last_ms = Date.now() - t0;
+      return { ok: false, reason: `排队超时 ${timeoutMs}ms（前面任务未结束）`, timeout: true };
+    }
+    return _spawnJob(job, left);
+  }).finally(() => { _queueDepth -= 1; });
   _chain = run.then(() => {}, () => {});
   return run;
 }

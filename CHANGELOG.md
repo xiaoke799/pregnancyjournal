@@ -25,6 +25,11 @@
   本机实测 1000×1300 样张约 1.3–1.7s / 11 行全对；12MP JPEG 约 2s。
 - 资源纪律：识别放进 `media-exec` 的一次性重内存子进程（`op:'ocr'`，与缩略图/HEIC 共用串行队列），
   超时 180s（`PJ_MEDIA_OCR_TIMEOUT_MS` 可调）；父进程不背 wasm 堆（子进程峰值约 300MB 上下，退出即还）。
+  超时预算从**进队**算起：排在慢任务后面的缩略图/HEIC/第二次 OCR 不会「排满队再跑满超时」，
+  轮到时已超预算就直接按超时返回（「排队超时」，不再白起子进程）。
+- 手机同步隔离：`checkup_report` 同步的只是「检查报告元数据」（`docs/mobile-sync-protocol.md`），
+  `ocr_text / ocr_status / ocr_at` 登记进 `NAS_ONLY_COLUMNS` 只留 NAS —— pull 返回前剥离这三列，
+  push 夹带也按「服务器说了算」忽略（避免手机端覆盖识别结果；也避免全量拉带出、增量拉不带的口径分裂）。
 - 接口 `POST /api/v1/checkups/reports/:id/ocr[?force=1]`（同步）：只收图片记录单，PDF / 不支持的格式 /
   超大 / 分辨率超限 / 超时 / 坏图都给明确中文提示（坏图统一「图片解码失败，请换一张图片或截图后重试」）；
   成功把文本写进 `checkup_report.ocr_text`（`ocr_status='done'`、`ocr_at`），
@@ -38,10 +43,12 @@
   `ort-wasm-simd-threaded.mjs/.wasm`，其余 108MB 的 wasm 变体 / 浏览器构建 / `lib` 全裁）；
   `smoke_deps.js` 新增「记录单 OCR 真跑」冒烟（样张 `tools/verify/fixtures/ocr/sample-checkup.png`）；
   `build.ps1` 打包前校验三份模型文件与 wasm 入口在包内。
-- 护栏 `tools/verify/verify_report_ocr.js`（68 项，真 server + 真 OCR 子进程：识别 / 落库 / 缓存 / force /
+- 护栏 `tools/verify/verify_report_ocr.js`（73 项，真 server + 真 OCR 子进程：识别 / 落库 / 缓存 / force /
   webp 与 PDF 口径 / 并发合并 / 老库补列 / 源码静态；补齐 force 重跑撞坏原件不覆盖好结果、
   EXIF Orientation=6 与 Orientation=8（XMP 在前）自动转正、`PJ_MEDIA_OCR_TIMEOUT_MS` 超时口径与队列恢复、
-  >30MB / 假图 / PNG 与 JPEG 头部 4000 万像素上限的整链路守卫、空图 done 后命中缓存且只真跑一次），
+  并发两份时排队等待计入超时（第二份直接「排队超时」不白起子进程）、
+  >30MB / 假图 / PNG 与 JPEG 头部 4000 万像素上限的整链路守卫、空图 done 后命中缓存且只真跑一次、
+  手机同步隔离：pull 不含 ocr_* 且保留 filename 等元数据、push 夹带 ocr_* 不覆盖已有识别结果），
   接入 `report-ocr` 规则。补漏：备份/恢复列白名单 `TABLE_COLUMNS.checkup_report` 补上 `ocr_text / ocr_status / ocr_at`
   （否则恢复一次备份识别结果会被永久清空，`verify_backup_schema_coverage` 守）；损坏/改后缀假图统一中文口径；
   前端慢请求回来时若已关弹窗或切到另一份报告，不再把旧结果写进当前界面；上次识别失败的报告打开即提示可重试。

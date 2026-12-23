@@ -13,6 +13,7 @@
  *   O9  同一份报告并发点两次 → 只跑一次 OCR（_ocrInflight 合并），两边都拿到文本
  *   O10 老库升级：旧 checkup_report（无 OCR 列）启动时自动补列，随后 OCR 全链路可用
  *   O11 源码静态：路由护栏（pathGuard / runOcr / inflight）、引擎不联网、前端入口在、备份白名单含 OCR 列
+ *   O16 手机同步隔离：pull 不返回 ocr_*（检查报告只同步元数据）、push 夹带 ocr_* 被忽略不覆盖识别结果
  *   O12 子进程超时：PJ_MEDIA_OCR_TIMEOUT_MS 极小 → 「识别超时…」且队列不卡死
  *   O13 手机竖拍：EXIF Orientation=6 的 JPEG 自动转正；Orientation=8 且 XMP 排在 Exif 前也能转正
  *   O14 解码守卫：>30MB 拒收；损坏/改后缀假图统一中文口径；PNG/JPEG 头部声称超过 4000 万像素直接拒
@@ -424,6 +425,23 @@ function uploadReport(port, checkupId, fields, filename, contentType, buf) {
         `code=${ocrTO2.json && ocrTO2.json.code} 耗时=${elTO2}ms`);
       const h3 = await rq3('GET', '/api/health');
       check('O12e 超时被杀的是子进程，服务本身仍健康', h3.status === 200, `http=${h3.status}`);
+      // 队列等待也计入超时预算：同时点两份 → 第二个在队列里就超时（不再起第二个子进程）
+      const upTO2 = await uploadReport(PORT3, 'cs_004', { checkup_type: 'standard', report_category: '其他' },
+        'timeout-2.png', 'image/png', sample);
+      const ridTO2 = upTO2.json && upTO2.json.data && upTO2.json.data.id;
+      if (ridTO2) {
+        const [q1, q2] = await Promise.all([
+          rq3('POST', `/api/v1/checkups/reports/${ridTO}/ocr`),
+          rq3('POST', `/api/v1/checkups/reports/${ridTO2}/ocr`),
+        ]);
+        const qm1 = String((q1.json && q1.json.message) || '');
+        const qm2 = String((q2.json && q2.json.message) || '');
+        check('O12f 同时点两份（超时 40ms）：两份都回「识别超时」，排队那份不再白起子进程',
+          !!q1.json && q1.json.code === 1001 && /识别超时/.test(qm1)
+          && !!q2.json && q2.json.code === 1001 && /识别超时/.test(qm2)
+          && srv3.log.indexOf('排队超时') !== -1,
+          `msg1=${qm1} msg2=${qm2} 日志含排队超时=${srv3.log.indexOf('排队超时') !== -1}`);
+      }
     }
     srv3.stop();
   } catch (e) {
@@ -603,9 +621,10 @@ function uploadReport(port, checkupId, fields, filename, contentType, buf) {
       '_ocrUserMessage 命中');
 
     const execSrc = rd('app/server/node/services/media-exec.js');
-    check('O11c media-exec：runOcr 走一次性子进程 + 独立超时（PJ_MEDIA_OCR_TIMEOUT_MS）',
+    check('O11c media-exec：runOcr 走一次性子进程 + 独立超时（PJ_MEDIA_OCR_TIMEOUT_MS）；超时预算含排队等待',
       execSrc.includes('async function runOcr') && execSrc.includes("op: 'ocr'")
-      && execSrc.includes('PJ_MEDIA_OCR_TIMEOUT_MS') && /module\.exports\s*=\s*\{[^}]*runOcr/.test(execSrc),
+      && execSrc.includes('PJ_MEDIA_OCR_TIMEOUT_MS') && /module\.exports\s*=\s*\{[^}]*runOcr/.test(execSrc)
+      && execSrc.includes('排队超时') && execSrc.includes('timeoutMs - (Date.now() - t0)'),
       '命中');
     const childSrc = rd('app/server/node/services/media-worker-child.js');
     check('O11d media-worker-child 处理 op:ocr（调 ocr-engine 并只回传文本/框）',
@@ -679,6 +698,44 @@ function uploadReport(port, checkupId, fields, filename, contentType, buf) {
       '命中');
   } catch (e) {
     check('O11 源码静态检查执行', false, '异常: ' + e.message);
+  }
+
+  // =================== O16 手机同步隔离：OCR 字段只留在 NAS（检查报告同步的只是元数据）===================
+  try {
+    const pullUrl = `/api/v1/sync/pull?since=${encodeURIComponent('1970-01-01 00:00:00')}&tables=checkup_report&limit=500`;
+    const pu = await rq('GET', pullUrl);
+    const syncRows = (pu.json && pu.json.data && pu.json.data.tables && pu.json.data.tables.checkup_report) || [];
+    const pr = syncRows.find((x) => x.id === rid1);
+    check('O16 同步拉取仍下发 checkup_report 元数据（filename 等），但剥离 ocr_text / ocr_status / ocr_at',
+      !!pu.json && pu.json.code === 0 && !!pr && typeof pr.filename === 'string'
+      && !('ocr_text' in pr) && !('ocr_status' in pr) && !('ocr_at' in pr),
+      pr ? `keys=${Object.keys(pr).join(',')}` : `code=${pu.json && pu.json.code} rows=${syncRows.length} msg=${pu.json && pu.json.message}`);
+    if (pr) {
+      const opId = 'ocr-sync-probe-' + Date.now();
+      const push = await rq('POST', '/api/v1/sync/push', {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ops: [{
+          op_id: opId, table: 'checkup_report', id: rid1, base_updated_at: pr.updated_at,
+          data: { id: rid1, filename: pr.filename, ocr_text: 'FAKE-OCR', ocr_status: 'failed', ocr_at: '2000-01-01 00:00:00' },
+        }] }),
+      });
+      const applied = (push.json && push.json.data && push.json.data.applied) || [];
+      check('O16b 手机 push 夹带 ocr_* 字段不拒收（按服务器说了算忽略，同 updated_at/created_at）',
+        !!push.json && push.json.code === 0 && applied.includes(opId),
+        `code=${push.json && push.json.code} applied=${applied.length} msg=${push.json && push.json.message}`);
+      const rowAfter = (await getReports('cs_009')).find((x) => x.id === rid1);
+      check('O16c push 里的 ocr_text/ocr_status/ocr_at 被丢弃：识别结果原样保留（done + 原文）',
+        !!rowAfter && rowAfter.ocr_status === 'done' && rowAfter.ocr_text === txt1,
+        rowAfter ? `status=${rowAfter.ocr_status} 文本一致=${rowAfter.ocr_text === txt1}` : 'N/A');
+    }
+    const syncSrc = rd('app/server/node/services/sync.js');
+    check('O16d 源码：NAS_ONLY_COLUMNS 登记 checkup_report 的 ocr_*，_applyUpsert 与 pull 两处都过滤',
+      syncSrc.includes("NAS_ONLY_COLUMNS = { checkup_report: ['ocr_text', 'ocr_status', 'ocr_at'] }")
+      && /_applyUpsert[\s\S]{0,300}NAS_ONLY_COLUMNS\[table\]/.test(syncSrc)
+      && /NAS_ONLY_COLUMNS\[t\][\s\S]{0,400}delete c\[k\]/.test(syncSrc),
+      '命中');
+  } catch (e) {
+    check('O16 同步隔离验证执行', false, '异常: ' + e.message);
   }
 
   // ---------- 收尾 ----------
