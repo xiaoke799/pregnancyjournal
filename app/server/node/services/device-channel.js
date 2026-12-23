@@ -34,6 +34,9 @@ const lanInfo = require('./lan-info');
 // 失败限流：认证类失败（缺令牌/令牌无效/签名不对/配对码不对）累计到阈值就临时封这个 IP。
 // 判定放在进 express 之前 —— 被封的请求不该走到路由、不该解析 body、不该写业务日志。
 const deviceGuard = require('./device-guard');
+// 响应压缩：设备端口是手机（局域网 / 内置组网）直连的 7801，sync/pull 的 JSON 是 NAS↔手机
+// 最大的一股文本流量；只在这里包 res.end，网关/网页端行为不变（2026-12-23）。
+const httpCompress = require('./http-compress');
 
 const KEY = 'device_channel';
 // 协议版本：改协议文案必须同时改这里，老用户会被要求重新同意（否则等于默认同意新条款）
@@ -200,6 +203,9 @@ function _handler(req, res) {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     return res.end(JSON.stringify({ code: 404, data: null, message: '该端口只提供 API' }));
   }
+  // API 响应 gzip（2026-12-23）：客户端声明 Accept-Encoding: gzip 才装包装（安卓端放开 identity 后才能吃到，
+  // 见台账 P3-122）；不声明 / gzip;q=0 一个字节都不动；流式响应 / 小响应 / 非 2xx 自动放行。见 http-compress.js。
+  try { httpCompress.gzipApiResponse(req, res); } catch (e) { /* 压缩不可用就原样发送 */ }
   return _app(req, res);
 }
 

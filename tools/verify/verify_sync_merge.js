@@ -25,6 +25,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const { SERVER_DIR } = require('./_env');
 const DATA_DIR = path.join(os.tmpdir(), `pj-sync-suite-${process.pid}`);
 const PIPE = process.platform === 'win32'
@@ -207,6 +208,27 @@ function devGetBytes(port, p, token) {
       const chunks = [];
       res.on('data', (d) => chunks.push(d));
       res.on('end', () => resolve({ status: res.statusCode, bytes: Buffer.concat(chunks) }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+/** 带自定义请求头的签名 GET，拿回原始字节 + 响应头（测 API 响应压缩用；不解压，调用方自己 gunzip） */
+function devRawBuf(port, p, token, extraHeaders) {
+  const fullPath = `/api/v1${p}`;
+  const s = makeSign('GET', fullPath, '');
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1', port, path: fullPath, method: 'GET',
+      headers: Object.assign({
+        authorization: `Bearer ${token}`,
+        'x-pj-ts': String(s.ts), 'x-pj-nonce': s.nonce, 'x-pj-sign': s.sign,
+      }, extraHeaders || {}),
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (d) => chunks.push(d));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, bytes: Buffer.concat(chunks) }));
     });
     req.on('error', reject);
     req.end();
@@ -972,6 +994,56 @@ async function waitUp(base) {
     ok('首次拉取没有删除', pull1.body && pull1.body.data.deletions.length === 0, pull1.body && pull1.body.data.deletions);
     const diaryRow = (pull1.body.data.tables.diary_entry || []).find((r) => r.id === diaryId);
     ok('新建的日记能拉到', !!diaryRow, null);
+
+    // ---------- API 响应压缩：设备端口 gzip JSON（2026-12-23）----------
+    // 手机经 7801 直连，sync/pull 的 JSON 是 NAS↔手机最大的一股文本流量（真机 limit=500 实测
+    // 49,376 B → gzip 8,421 B）。服务端只在设备端口入口（services/device-channel.js 的 _handler）
+    // 包 res.end，不影响网关/网页端；安卓端目前显式发 Accept-Encoding: identity（台账 P3-122），
+    // 放开后即可吃到这份压缩（客户端何时发 gzip 就何时被压，不发的照旧原样）。
+    const bigText = '孕期记录同步压缩回归。'.repeat(220); // ~4.8KB 文本 → 响应必超 1KB 阈值
+    const pushBig = await dev(port, 'POST', '/sync/push', {
+      ops: [{ op_id: 'op-big-diary', table: 'diary_entry', id: 'diary-big-1',
+        data: { id: 'diary-big-1', pregnancy_id: pregId, entry_date: '2026-12-14', content: bigText } }],
+    }, token);
+    ok('压缩用例：写入一篇长日记（数据源）',
+      pushBig.body && pushBig.body.data && pushBig.body.data.applied.length === 1, pushBig.body);
+    const gzPath = '/sync/pull?since=1970-01-01%2000:00:00&tables=diary_entry';
+    const gzPull = await devRawBuf(port, gzPath, token, { 'accept-encoding': 'gzip' });
+    ok('设备端口：带 Accept-Encoding: gzip → Content-Encoding: gzip 且 Vary 带 Accept-Encoding',
+      gzPull.status === 200 && gzPull.headers['content-encoding'] === 'gzip'
+        && /accept-encoding/i.test(String(gzPull.headers.vary || '')),
+      { status: gzPull.status, enc: gzPull.headers['content-encoding'], vary: gzPull.headers.vary });
+    let gzJson = null;
+    let gzPlainLen = null;
+    try {
+      const plain = zlib.gunzipSync(gzPull.bytes);
+      gzPlainLen = plain.length;
+      gzJson = JSON.parse(plain.toString('utf8'));
+    } catch (e) { /* 解压/解析失败保持 null，下面断言判红 */ }
+    ok('设备端口：gzip 响应解压后是同一份 JSON（长日记在），内容比原文小且 Content-Length 对得上',
+      !!gzJson && gzJson.code === 0
+        && (gzJson.data.tables.diary_entry || []).some((r) => r.id === 'diary-big-1' && r.content === bigText)
+        && Number(gzPull.headers['content-length']) === gzPull.bytes.length
+        && gzPull.bytes.length < gzPlainLen,
+      { gz: gzPull.bytes.length, plain: gzPlainLen, cl: gzPull.headers['content-length'] });
+    const idPull = await devRawBuf(port, gzPath, token, {});
+    let idJson = null;
+    try { idJson = JSON.parse(idPull.bytes.toString('utf8')); } catch (e) { /* ignore */ }
+    ok('设备端口：不带 Accept-Encoding → 原样 JSON，无 Content-Encoding',
+      idPull.status === 200 && !idPull.headers['content-encoding']
+        && !!idJson && idJson.code === 0 && idPull.bytes.length === gzPlainLen,
+      { status: idPull.status, enc: idPull.headers['content-encoding'], len: idPull.bytes.length });
+    const q0Pull = await devRawBuf(port, gzPath, token, { 'accept-encoding': 'gzip;q=0' });
+    ok('设备端口：Accept-Encoding: gzip;q=0 → 明说不压就不压',
+      q0Pull.status === 200 && !q0Pull.headers['content-encoding'], q0Pull.headers['content-encoding']);
+    const smallPull = await devRawBuf(port, '/sync/conflicts', token, { 'accept-encoding': 'gzip' });
+    ok('设备端口：小响应（< 1KB）不压缩（压了反而更大）',
+      smallPull.status === 200 && !smallPull.headers['content-encoding'] && smallPull.bytes.length < 1024,
+      { status: smallPull.status, len: smallPull.bytes.length, enc: smallPull.headers['content-encoding'] });
+    const devGzErr = await httpReq({ host: '127.0.0.1', port, path: '/api/v1/sync/state', method: 'GET',
+      headers: { 'accept-encoding': 'gzip' } });
+    ok('设备端口：401 无令牌错误页不压缩（照旧可读 JSON）',
+      devGzErr.status === 401 && !devGzErr.hdr['content-encoding'], { status: devGzErr.status, enc: devGzErr.hdr['content-encoding'] });
 
     // ---------- 网页端「初始化向导」改已有孕期档案也必须碰 updated_at（增量同步才拉得到）----------
     // POST /app-config/setup 在库里已有 pregnancy 行时走 UPDATE 分支（原实现只推 baby_name/

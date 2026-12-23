@@ -228,4 +228,75 @@ function _resetForTests() {
   notWorthIt.clear();
 }
 
-module.exports = { gzipStatic, stats, acceptsGzip, etagMatches, _resetForTests, MAX_NOT_WORTH };
+// ============ API 响应压缩（gzip JSON；2026-12-23）============
+// 背景：gzipStatic 只管「静态文件」，API 的 JSON 一直明文下行。手机端（7801 设备端口）一次
+// /api/v1/sync/pull?limit=500 真机实测 49,376 B → gzip 8,421 B（省 83%）；蜂窝弱网下这是
+// 最大的一股文本流量。这里不改 express 中间件链（server.js 常被并行会话在途改动），而是在
+// 设备端口入口（services/device-channel.js 的 _handler，进 express 之前）包一层 res.end：
+//   · 客户端没声明 Accept-Encoding: gzip（含 gzip;q=0）⇒ 不装包装，行为与原来完全一致；
+//   · 只压「一次性 res.end(整段 body)」的响应：一旦走过 res.write（长任务心跳/SSE/分块流）就整条放行；
+//   · 只压 2xx + JSON/文本类 Content-Type + 体长 ≥ API_MIN_SIZE；已有 Content-Encoding 的不碰；
+//   · 压完反而更大 ⇒ 原样发送；压缩抛错 ⇒ 原样发送（绝不让响应发不出去）；
+//   · 与 gzipStatic 同口径：Vary: Accept-Encoding 两条路径都要有（identity 也挂）。
+//   · 现状（2026-12-23）：安卓 ApiClient 用 HttpURLConnection 且显式发 Accept-Encoding: identity
+//     （4 处），所以还吃不到这份压缩 —— 客户端侧放开（不再锁 identity，或收 gzip 后自己解压）
+//     登记在 docs/open-findings.md P3-122；在它落地前，本改动对不声明的客户端就是零影响。
+const API_MIN_SIZE = 1024;
+
+function isCompressibleType(ct) {
+  const t = String(ct || '').toLowerCase();
+  return t.startsWith('text/') || t.includes('application/json') || t.includes('+json')
+    || t.includes('application/javascript') || t.includes('application/xml') || t.includes('+xml');
+}
+
+function appendVary(res, field) {
+  const cur = res.getHeader('Vary');
+  if (!cur) { res.setHeader('Vary', field); return; }
+  const parts = String(cur).split(',').map((s) => s.trim().toLowerCase());
+  if (!parts.includes(field.toLowerCase())) res.setHeader('Vary', `${cur}, ${field}`);
+}
+
+/**
+ * 给 req/res 装一层「JSON 响应 gzip」包装。只应挂在设备端口入口（device-channel._handler）。
+ * 返回 true = 已装包装（客户端接受 gzip）；false = 什么都没动。
+ */
+function gzipApiResponse(req, res, opts = {}) {
+  if (!acceptsGzip(req.headers && req.headers['accept-encoding'])) return false;
+  const minBytes = Number(opts.minBytes) > 0 ? Number(opts.minBytes) : API_MIN_SIZE;
+  const origWrite = res.write;
+  const origEnd = res.end;
+  let streamed = false;
+  res.write = function (...args) {
+    streamed = true; // 流式/分块响应（长任务心跳、SSE、大文件）一律不碰
+    return origWrite.apply(this, args);
+  };
+  res.end = function (chunk, encoding, cb) {
+    if (typeof encoding === 'function') { cb = encoding; encoding = undefined; }
+    try {
+      if (!streamed && !res.headersSent && chunk != null && typeof chunk !== 'function') {
+        let buf = null;
+        if (typeof chunk === 'string') buf = Buffer.from(chunk, typeof encoding === 'string' ? encoding : 'utf8');
+        else if (Buffer.isBuffer(chunk)) buf = chunk;
+        else if (chunk instanceof Uint8Array) buf = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+        if (buf && buf.length >= minBytes && res.statusCode >= 200 && res.statusCode < 300
+          && !res.getHeader('Content-Encoding') && isCompressibleType(res.getHeader('Content-Type'))) {
+          const gz = zlib.gzipSync(buf, { level: 6 });
+          if (gz.length < buf.length) {
+            res.setHeader('Content-Encoding', 'gzip');
+            res.setHeader('Content-Length', String(gz.length));
+            appendVary(res, 'Accept-Encoding');
+            chunk = gz;
+            encoding = undefined;
+          }
+        }
+      }
+    } catch (e) { /* 压缩失败降级原样发送 */ }
+    return origEnd.call(this, chunk, encoding, cb);
+  };
+  return true;
+}
+
+module.exports = {
+  gzipStatic, stats, acceptsGzip, etagMatches, _resetForTests, MAX_NOT_WORTH,
+  gzipApiResponse, isCompressibleType, API_MIN_SIZE,
+};
