@@ -288,7 +288,7 @@ const probeFor = (page) => `
   async function runPage(page, hashPath) {
     const name = `_tmp_${page}.html`;
     const variant = path.join(UI_SERVE, name);
-    fs.writeFileSync(variant, html.replace('</body>', probeFor(page) + '</body>'), 'utf-8');
+    require('./_ui_mirror').writeProbeVariant(UI_SERVE, variant, html, probeFor(page), GW);
     const url = `http://127.0.0.1:${PORT}${GW}/${name}#/${hashPath}`;
     const args = [
       '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',

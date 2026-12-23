@@ -131,27 +131,49 @@ const PROBE = `
       const e0 = errState();
       if (e0.crashed) { out.crashed = true; out.crashAt = '(记录页打开即崩)'; out.errMsg = e0.msg; dump(); return; }
 
+      // 打开「添加记录」菜单：n-popover 内容展开过一次才进 DOM，且无头后台页的 rAF
+      // 可能被节流 — 不能只等 400ms 一次就断言（还没渲染就再次点击反而会把刚开的菜单切回关闭）。
+      // 改为：点击后轮询等 .type-menu-item 出现（最多 3s），已经开着就不再点。
+      const openTypeMenu = async () => {
+        if (document.querySelector('.type-menu-item')) return 'open';
+        const addBtn = document.querySelector('.action-bar button.n-button')
+          || Array.from(document.querySelectorAll('button')).find((b) => /^[＋+]?\s*添加(记录)?\s*$/.test((b.textContent || '').trim()));
+        if (!addBtn) return 'no-button';
+        addBtn.click();
+        for (let k = 0; k < 20; k++) {
+          await wait(150);
+          if (document.querySelector('.type-menu-item')) return 'open';
+        }
+        return 'no-menu';
+      };
       for (const t of TYPES) {
         const row = { type: t.value, label: t.label, modal: '', fields: 0, saved: '', toast: '', closed: false, note: '' };
         // 1) 打开「添加记录」菜单（已经开着就别再点，否则会切换成关闭）
-        if (!document.querySelector('.type-menu-item')) {
-          const addBtn = btnByText(document, '添加记录') || btnByText(document, '添加');
-          if (!addBtn) { row.note = '找不到「添加记录」按钮'; out.rows.push(row); continue; }
-          addBtn.click();
-          await wait(400);
+        const menuState = await openTypeMenu();
+        if (menuState !== 'open') {
+          row.note = menuState === 'no-button' ? '找不到「添加记录」按钮' : '点了「添加记录」但菜单没展开';
+          out.rows.push(row); continue;
         }
-        // 2) 点对应的类型项
+        // 2) 点对应的类型项（按 label 精确匹配，避免「血糖」误中其它包含字样）
         const item = Array.from(document.querySelectorAll('.type-menu-item'))
-          .find((el) => (el.textContent || '').indexOf(t.label) >= 0);
+          .find((el) => {
+            const lab = el.querySelector('.type-menu-label');
+            return lab ? (lab.textContent || '').trim() === t.label : (el.textContent || '').indexOf(t.label) >= 0;
+          });
         if (!item) { row.note = '菜单里找不到该类型'; out.rows.push(row); continue; }
         item.click();
-        await wait(800);
+        // 弹窗在后台标签页里也可能晚于 800ms 才布局完成：轮询等可见弹窗出现（最多 3s）
+        for (let k = 0; k < 20; k++) {
+          await wait(150);
+          if (Array.from(document.querySelectorAll('.n-modal')).some((m) => m.offsetWidth > 4)) break;
+        }
         let e = errState();
         if (e.crashed) { out.crashed = true; out.crashAt = '打开「' + t.label + '」'; out.errMsg = e.msg; out.rows.push(row); dump(); return; }
 
-        // 3) 弹窗信息
+        // 3) 弹窗信息（取可见的那个：关闭中的残留节点可能排在后面）
         const modals = Array.from(document.querySelectorAll('.n-modal'));
-        const modal = modals[modals.length - 1];
+        const visible = modals.filter((m) => m.offsetWidth > 4);
+        const modal = visible.length ? visible[visible.length - 1] : modals[modals.length - 1];
         if (modal) {
           const titleEl = modal.querySelector('.n-card-header__main, .n-modal-header, h3');
           row.modal = titleEl ? (titleEl.textContent || '').trim().slice(0, 16) : '(无标题)';
@@ -250,7 +272,7 @@ const PROBE = `
 
   const variant = path.join(UI_SERVE, '_tmp_all_types.html');
   const html = fs.readFileSync(path.join(UI_SERVE, 'index.html'), 'utf-8');
-  fs.writeFileSync(variant, html.replace('</body>', PROBE.replace('__TYPES__', JSON.stringify(TYPES)) + '</body>'), 'utf-8');
+  require('./_ui_mirror').writeProbeVariant(UI_SERVE, variant, html, PROBE.replace('__TYPES__', JSON.stringify(TYPES)), GW);
 
   const profile = path.join(T, 'edge-profile');
   const url = `http://127.0.0.1:${PORT}${GW}/_tmp_all_types.html#/record`;
@@ -287,10 +309,20 @@ const PROBE = `
     console.log('   💬 ' + r.errMsg);
   }
 
+  if (r.note) console.log('\n⚠️ ' + r.note);
   console.log('\n【记录页 · 全类型真实模拟】');
   console.log('类型'.padEnd(12) + '弹窗标题'.padEnd(20) + '字段  保存/反馈');
+  const rows = r.rows || [];
+  if (!rows.length) {
+    // 探针异常 / 一行都没跑出结果绝不能算「0 通过 0 失败」的假绿
+    console.log('❌ 探针没有产出任何类型结果（' + (r.note || 'rows 为空') + '）');
+    console.log('\n合计: 0 通过 / 1 失败');
+    cleanup();
+    process.exitCode = 1;
+    return;
+  }
   const bad = [];
-  for (const row of r.rows || []) {
+  for (const row of rows) {
     const flag = [];
     if (row.modal === '(没弹出)') flag.push('未弹窗');
     if (!row.saved || row.saved.indexOf('已点保存') < 0) flag.push(row.saved || '未保存');

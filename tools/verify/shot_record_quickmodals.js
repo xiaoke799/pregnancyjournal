@@ -423,7 +423,7 @@ const PROBE = `
   const probeJs = PROBE
     .replace('__TYPES__', JSON.stringify(ALL_TYPES))
     .replace('__SHOT__', SHOT_TYPE);
-  fs.writeFileSync(variant, html.replace('</body>', probeJs + '</body>'), 'utf-8');
+  require('./_ui_mirror').writeProbeVariant(UI_SERVE, variant, html, probeJs, GW);
 
   const browser = findBrowser();
   if (!browser) { console.log('找不到 Edge/Chrome'); fs.unlinkSync(variant); cleanup(); process.exit(2); }

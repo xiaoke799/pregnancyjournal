@@ -193,7 +193,7 @@ const PROBE = `
 
   variant = path.join(UI_SERVE, '_tmp_cursor.html');
   const html = fs.readFileSync(path.join(UI_SERVE, 'index.html'), 'utf-8');
-  fs.writeFileSync(variant, html.replace('</body>', PROBE + '</body>'), 'utf-8');
+  require('./_ui_mirror').writeProbeVariant(UI_SERVE, variant, html, PROBE, GW);
 
   const profile = path.join(T, 'edge-profile');
   const url = `http://127.0.0.1:${PORT}${GW}/_tmp_cursor.html#/`;

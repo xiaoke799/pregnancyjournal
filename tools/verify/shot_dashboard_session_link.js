@@ -637,7 +637,11 @@ function judge(r) {
     if (fmVal !== '2') bad.push('统计页胎动没取「次数最高的那一次」（表格今日值应为 2，实际 ' + fmVal + '；行=' + fmLast + '）');
     const ctLast = (st.ctRows || []).length ? st.ctRows[st.ctRows.length - 1] : '';
     const ctVal = String(ctLast).split('|')[1];
-    if (ctVal !== '50') bad.push('统计页宫缩持续没取代表会话的值（表格今日值应为 50 秒，实际 ' + ctVal + '；行=' + ctLast + '）');
+    // 2026-12-23：数值列 = 「50 秒（2 次）」——持续时间为主，次数附在括号里
+    // （StatsPanel.contractionText；只记次数时写「2 次」）。口径不变：都来自代表会话。
+    const ctDurMatch = /^(\d+(?:\.\d+)?)\s*秒/.exec(ctVal || '');
+    if (!ctDurMatch || ctDurMatch[1] !== '50') bad.push('统计页宫缩持续没取代表会话的值（表格今日值应为 50 秒，实际 ' + ctVal + '；行=' + ctLast + '）');
+    if (!/^50 秒（2 次）$/.test(ctVal || '')) bad.push('统计页宫缩持续列应同时带出代表会话的次数「50 秒（2 次）」（实际 ' + ctVal + '；行=' + ctLast + '）');
     if (String(ctLast).indexOf('3.2') < 0) bad.push('统计页宫缩间隔没取代表会话的值（行=' + ctLast + '，应含 3.2）');
   }
 
@@ -709,7 +713,7 @@ function judge(r) {
   const variant = path.join(UI_SERVE, '_tmp_dashlink.html');
   const html = fs.readFileSync(path.join(UI_SERVE, 'index.html'), 'utf-8');
   const probeJs = PROBE.replace('__TODAY__', today).replace(/__PID__/g, pid);
-  fs.writeFileSync(variant, html.replace('</body>', probeJs + '</body>'), 'utf-8');
+  require('./_ui_mirror').writeProbeVariant(UI_SERVE, variant, html, probeJs, GW);
 
   const browser = findBrowser();
   if (!browser) { console.log('找不到 Edge/Chrome'); try { fs.unlinkSync(variant); } catch (e) {} cleanup(); process.exit(2); }

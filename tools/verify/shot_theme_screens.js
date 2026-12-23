@@ -176,7 +176,7 @@ function shoot(browser, url, png, profile) {
   for (const mode of ['dark', 'light']) {
     const name = `_tmp_theme_${mode}.html`;
     const inject = `<script>try{localStorage.setItem('pj-theme-mode','${mode}')}catch(e){}</script>`;
-    fs.writeFileSync(path.join(UI_SERVE, name), baseHtml.replace('</body>', inject + '</body>'), 'utf-8');
+    require('./_ui_mirror').writeProbeVariant(UI_SERVE, path.join(UI_SERVE, name), baseHtml, inject, GW);
     variants[mode] = name;
   }
 

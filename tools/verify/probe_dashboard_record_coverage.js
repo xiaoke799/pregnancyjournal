@@ -289,7 +289,7 @@ const PROBE = `
     const probeJs = PROBE
       .replace('__LABEL__', label)
       .replace('__RECORD_ONLY__', o.recordOnly ? 'true' : 'false');
-    fs.writeFileSync(variant, html.replace('</body>', probeJs + '</body>'), 'utf-8');
+    require('./_ui_mirror').writeProbeVariant(UI_SERVE, variant, html, probeJs, GW);
     const profile = path.join(T, 'edge-profile-' + label);
     const hash = o.hash || '#/';
     const url = `http://127.0.0.1:${PORT}${GW}/_tmp_dashcover_${label}.html${hash}`;

@@ -289,7 +289,7 @@ const PROBE = `
   const variant = path.join(UI_SERVE, '_tmp_sessionrow.html');
   const html = fs.readFileSync(path.join(UI_SERVE, 'index.html'), 'utf-8');
   const probeJs = PROBE.replace('__DA__', DA).replace('__DB__', DB).replace('__DC__', DC);
-  fs.writeFileSync(variant, html.replace('</body>', probeJs + '</body>'), 'utf-8');
+  require('./_ui_mirror').writeProbeVariant(UI_SERVE, variant, html, probeJs, GW);
 
   const profile = path.join(T, 'edge-profile');
   const url = `http://127.0.0.1:${PORT}${GW}/_tmp_sessionrow.html#/record?date=${DA}`;

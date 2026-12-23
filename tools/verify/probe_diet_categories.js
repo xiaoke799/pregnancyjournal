@@ -171,7 +171,8 @@ const PROBE = `<script>
 
   const html = fs.readFileSync(path.join(UI_SERVE, 'index.html'), 'utf-8');
   const name = '_tmp_dietcats.html';
-  fs.writeFileSync(path.join(UI_SERVE, name), html.replace('</body>', PROBE + '</body>'), 'utf-8');
+  const variant = path.join(UI_SERVE, name);
+    require('./_ui_mirror').writeProbeVariant(UI_SERVE, variant, html, PROBE, GW);
   const url = `http://127.0.0.1:${PORT}${GW}/${name}#/diet`;
   const args = ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
     '--hide-scrollbars', '--mute-audio', '--disable-extensions',

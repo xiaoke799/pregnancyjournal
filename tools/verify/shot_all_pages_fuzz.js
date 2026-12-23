@@ -270,7 +270,7 @@ const PROBE = `
   async function runPage(p) {
     const name = `_tmp_fuzz_${p.key}.html`;
     const variant = path.join(UI_SERVE, name);
-    fs.writeFileSync(variant, html.replace('</body>', PROBE + '</body>'), 'utf-8');
+    require('./_ui_mirror').writeProbeVariant(UI_SERVE, variant, html, PROBE, GW);
     const url = `http://127.0.0.1:${PORT}${GW}/${name}#/${p.hash}`;
     const args = [
       '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',

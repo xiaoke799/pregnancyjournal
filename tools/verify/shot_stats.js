@@ -407,7 +407,7 @@ const PROBE = `
     .replace('__MODE__', MODE)
     .replace('__TABLES__', process.env.PJ_SHOT_TABLES === '1' ? 'true' : 'false')
     .replace('__PERIOD__', process.env.PJ_SHOT_PERIOD === 'keep' ? '' : (process.env.PJ_SHOT_PERIOD || '孕期全部'));
-  fs.writeFileSync(variant, html.replace('</body>', probeJs + '</body>'), 'utf-8');
+  require('./_ui_mirror').writeProbeVariant(UI_SERVE, variant, html, probeJs, GW);
 
   const browser = findBrowser();
   if (!browser) { console.log('找不到 Edge/Chrome'); fs.unlinkSync(variant); cleanup(); process.exit(2); }

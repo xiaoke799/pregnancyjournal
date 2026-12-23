@@ -112,20 +112,41 @@ const PROBE = `
       if (e0.crashed) { out.crashed = true; out.errMsg = e0.msg; dump(); return; }
 
       // 1) 打开「添加记录」菜单 → 计划
+      // n-popover 内容展开过一次才进 DOM，且无头后台页的 rAF 可能被节流：
+      // 点击后轮询等菜单出现（最多 3s），不能只等 400ms 就断言“菜单里没找到”。
+      let menuDiag = '';
       if (!document.querySelector('.type-menu-item')) {
-        const addBtn = btnByText(document, '添加记录') || btnByText(document, '添加');
-        if (addBtn) { addBtn.click(); await wait(400); }
+        const addBtn = document.querySelector('.action-bar button.n-button')
+          || Array.from(document.querySelectorAll('button')).find((b) => /^[＋+]?\s*添加(记录)?\s*$/.test((b.textContent || '').trim()));
+        if (addBtn) {
+          menuDiag = '按钮文字「' + (addBtn.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 20) + '」';
+          addBtn.click();
+          for (let k = 0; k < 20; k++) {
+            await wait(150);
+            if (document.querySelector('.type-menu-item')) break;
+          }
+        } else menuDiag = '找不到添加记录按钮';
       }
       const item = Array.from(document.querySelectorAll('.type-menu-item'))
-        .find((el) => (el.textContent || '').indexOf('计划') >= 0);
-      if (!item) { out.steps.push('菜单里没找到「计划」'); dump(); return; }
+        .find((el) => {
+          const lab = el.querySelector('.type-menu-label');
+          return lab ? (lab.textContent || '').trim() === '计划' : (el.textContent || '').indexOf('计划') >= 0;
+        });
+      if (!item) { out.steps.push('菜单里没找到「计划」（' + (menuDiag || '菜单项数=' + document.querySelectorAll('.type-menu-item').length) + '）'); dump(); return; }
       item.click();
-      await wait(800);
+      // 弹窗也可能晚于 800ms 布局完成：轮询等可见弹窗出现（最多 3s）
+      for (let k = 0; k < 20; k++) {
+        await wait(150);
+        if (Array.from(document.querySelectorAll('.n-modal')).some((m) => m.offsetWidth > 4)) break;
+      }
       let e = errState();
       if (e.crashed) { out.crashed = true; out.errMsg = '打开计划弹窗就崩：' + e.msg; dump(); return; }
 
       // 2) 弹窗字段清点：必须有 日期 / 几点执行 / 计划内容
-      const modal = Array.from(document.querySelectorAll('.n-modal')).pop();
+      // 取可见的最后一个（关闭中的残留节点可能排在后面）
+      const allModals = Array.from(document.querySelectorAll('.n-modal'));
+      const visModals = allModals.filter((m) => m.offsetWidth > 4);
+      const modal = visModals.length ? visModals[visModals.length - 1] : allModals[allModals.length - 1];
       if (!modal) { out.steps.push('计划弹窗没打开'); dump(); return; }
       out.modalFields = {
         date: !!modal.querySelector('.n-date-picker'),
@@ -213,7 +234,7 @@ const PROBE = `
 
   const variant = path.join(UI_SERVE, '_tmp_plan.html');
   const html = fs.readFileSync(path.join(UI_SERVE, 'index.html'), 'utf-8');
-  fs.writeFileSync(variant, html.replace('</body>', PROBE + '</body>'), 'utf-8');
+  require('./_ui_mirror').writeProbeVariant(UI_SERVE, variant, html, PROBE, GW);
 
   const profile = path.join(T, 'edge-profile');
   const url = `http://127.0.0.1:${PORT}${GW}/_tmp_plan.html#/record`;

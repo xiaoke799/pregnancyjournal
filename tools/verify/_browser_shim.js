@@ -59,6 +59,20 @@ function peekHasDiag(url, timeoutMs = 5000) {
   });
 }
 
+/**
+ * 等 DIAG 的上限：默认 75s；调用方用 `--virtual-time-budget=N` 声明了更长预算时，
+ * 按预算放宽（+10s，封顶 6 分钟）。否则像「记录页全类型模拟」42 个类型真点一遍
+ * （约 100~150s）会在 75s 被 shim 提前判超时，拿到不完整的 DOM 误当假红。
+ */
+function waitForDiagMs(argv) {
+  const envMs = Number(process.env.PJ_SHIM_WAIT_MS);
+  if (Number.isFinite(envMs) && envMs > 0) return envMs;
+  const hit = argv.find((a) => typeof a === 'string' && a.startsWith('--virtual-time-budget='));
+  const budget = hit ? parseInt(hit.split('=')[1], 10) : 0;
+  if (Number.isFinite(budget) && budget > 0) return Math.max(75000, Math.min(360000, budget + 10000));
+  return 75000;
+}
+
 function parseWindowSize(args) {
   const hit = args.find((a) => typeof a === 'string' && a.startsWith('--window-size='));
   if (!hit) return {};
@@ -119,9 +133,9 @@ cp.spawn = function patchedSpawn(command, args, options) {
           width: size.width,
           height: size.height,
           settleMs,
-          // 有 DIAG 探针就等它出现（探针内部最长 60s 兜底，这里给 75s 余量）；没有就跳过
+          // 有 DIAG 探针就等它出现（探针内部最长 60s 兜底；长套件按 --virtual-time-budget 放宽）；没有就跳过
           waitFor: hasDiag ? "!!document.getElementById('DIAG')" : null,
-          waitForTimeoutMs: hasDiag ? 75000 : 0,
+          waitForTimeoutMs: hasDiag ? waitForDiagMs(argv) : 0,
         });
         if (child.killed) return finish(0);
         // 分块发出，模拟真实流（有些套件按 chunk 累积）

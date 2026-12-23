@@ -201,7 +201,7 @@ const PROBE = `
   const variant = path.join(staticDir, '_tmp_repro_cancel2.html');
   const html = fs.readFileSync(path.join(staticDir, 'index.html'), 'utf-8');
   const DELAY = Number(process.env.PJ_PUT_DELAY_MS || 0);
-  fs.writeFileSync(variant, html.replace('</body>', PROBE.replace('__DELAY__', String(DELAY)) + '</body>'), 'utf-8');
+  require('./_ui_mirror').writeProbeVariant(staticDir, variant, html, PROBE.replace('__DELAY__', String(DELAY)), GW);
   console.log('人为延迟「取消完成」DELETE =', DELAY, 'ms');
 
   const browser = findBrowser();

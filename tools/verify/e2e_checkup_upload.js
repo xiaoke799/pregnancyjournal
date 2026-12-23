@@ -9,6 +9,7 @@ const http = require('http');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const net = require('net');
 
 const EXPECT = process.argv[2] || 'ok';
 const ROOT = require('./_env').REPO;
@@ -20,7 +21,22 @@ const T = path.join(os.tmpdir(), 'pj-e2e');
 fs.rmSync(T, { recursive: true, force: true });
 fs.mkdirSync(T, { recursive: true });
 const SOCK = path.join(T, 'a.sock'); // 仅作占位，实际走 TCP
-const PORT = Number(process.env.PJ_TCP_PORT || 38471);
+let PORT = Number(process.env.PJ_TCP_PORT || 38471);
+
+// 端口探测：默认端口被占时自动往后找一个空闲的（与 probe_media_watermark 同一口径）。
+// 本机并行会话（如 APK 测试）也会用 38471；固定端口 + 占用即失败会把本套钉成假红。
+function portBusy(p) {
+  return new Promise((resolve) => {
+    const s = net.connect({ host: '127.0.0.1', port: p });
+    s.on('connect', () => { s.destroy(); resolve(true); });
+    s.on('error', () => { s.destroy(); resolve(false); });
+    setTimeout(() => { s.destroy(); resolve(false); }, 800);
+  });
+}
+async function findFreePort(from, to) {
+  for (let p = from; p <= to; p++) if (!(await portBusy(p))) return p;
+  return 0;
+}
 
 const env = {
   ...process.env,
@@ -85,6 +101,18 @@ function countTmp() {
 }
 
 (async () => {
+  // 默认端口被占：显式 PJ_TCP_PORT ⇒ fail-closed；否则自动往后找空闲端口。
+  if (await portBusy(PORT)) {
+    if (process.env.PJ_TCP_PORT) {
+      console.log(`✘ 端口 ${PORT} 已被占用（PJ_TCP_PORT 显式指定，不自动换）。换一个空闲端口重跑。`);
+      process.exit(2);
+    }
+    const alt = await findFreePort(PORT + 1, PORT + 20);
+    if (!alt) { console.log(`✘ 端口 ${PORT}～${PORT + 20} 全被占用，放弃。可用 PJ_TCP_PORT=<空闲端口> 指定。`); process.exit(2); }
+    console.log(`端口 ${PORT} 被占用，自动改用 ${alt}（PJ_TCP_PORT 可强制指定）`);
+    PORT = alt;
+    env.PJ_TCP_PORT = String(PORT);
+  }
   const SHIM = path.join(require('./_env').VERIFY_DIR, 'tcp_shim.js');
   const child = spawn(process.execPath, ['-r', SHIM, path.join(NODE_DIR, 'server.js')], {
     cwd: NODE_DIR, env, stdio: ['ignore', 'pipe', 'pipe'],

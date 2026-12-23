@@ -467,7 +467,7 @@ const PROBE = String.raw`
 
   const variant = path.join(UI_SERVE, '_tmp_album_mobile.html');
   const html = fs.readFileSync(path.join(UI_SERVE, 'index.html'), 'utf-8');
-  fs.writeFileSync(variant, html.replace('</body>', PROBE + '</body>'), 'utf-8');
+  require('./_ui_mirror').writeProbeVariant(UI_SERVE, variant, html, PROBE, GW);
 
   const browser = findBrowser();
   if (!browser) { console.log('找不到 Edge/Chrome'); fs.rmSync(variant, { force: true }); cleanup(); process.exit(2); }

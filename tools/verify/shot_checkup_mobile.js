@@ -303,7 +303,7 @@ const PROBE = `
     .replace('__FIXED_VP__', DESKTOP ? String(WIN_W) : '0')
     .replace('__KEEP_REVERT__', process.env.PJ_SHOT_REVERT === '1' ? 'true' : 'false')
     .replace('__EXPAND__', process.env.PJ_SHOT_EXPAND === '1' ? 'true' : 'false');
-  fs.writeFileSync(variant, html.replace('</body>', probeJs + '</body>'), 'utf-8');
+  require('./_ui_mirror').writeProbeVariant(staticDir, variant, html, probeJs, GW);
 
   const browser = findBrowser();
   if (!browser) { console.log('找不到 Edge/Chrome'); fs.unlinkSync(variant); cleanup(); process.exit(2); }
