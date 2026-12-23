@@ -1307,7 +1307,8 @@ function handleExportWeekly() {
 function openReport(report: ReportItem) {
   previewReport.value = report
   ocrText.value = report.ocr_text || ''
-  ocrError.value = ''
+  // 上次在 NAS 上识别失败过（格式不支持/超时/坏图）：打开就把上回的结果说清楚，别让用户以为没点过
+  ocrError.value = !report.ocr_text && report.ocr_status === 'failed' ? '上次识别没有成功，可点「识别文字」重试' : ''
   ocrLoading.value = false
   showReportPreview.value = true
 }
@@ -1355,12 +1356,33 @@ async function recognizePreviewReport() {
 
 async function copyOcrText() {
   if (!ocrText.value) return
+  const text = ocrText.value
+  let ok = false
+  // NAS 常见访问方式是局域网 http://（非安全上下文）—— 那里 navigator.clipboard 不存在，
+  // 只走 Clipboard API 会百分百失败；退回隐藏 textarea + execCommand('copy') 的老办法。
   try {
-    await navigator.clipboard.writeText(ocrText.value)
-    message.success('已复制识别文字')
-  } catch (e) {
-    message.warning('复制失败，请长按/手动选择文字复制')
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text)
+      ok = true
+    }
+  } catch (e) { ok = false }
+  if (!ok) {
+    try {
+      const ta = document.createElement('textarea')
+      ta.value = text
+      ta.setAttribute('readonly', '')
+      ta.style.position = 'fixed'
+      ta.style.top = '-9999px'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      ta.setSelectionRange(0, text.length)
+      ok = document.execCommand('copy')
+      document.body.removeChild(ta)
+    } catch (e) { ok = false }
   }
+  if (ok) message.success('已复制识别文字')
+  else message.warning('复制失败，请长按/手动选择文字复制')
 }
 
 /**

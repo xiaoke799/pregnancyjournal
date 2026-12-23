@@ -13,7 +13,10 @@
  * 【边界（先写清楚，别让用户以为万能）】
  *   · 只认印刷体（医院打印的记录单 / 化验单）；医生手写基本认不出，照旧手填。
  *   · 只支持 JPEG / PNG（上传链路里 HEIC 已转 JPEG；WebP/GIF/BMP/PDF 返回明确错误）。
- *   · 不做 180°/90° 旋转矫正（clf 模型没带），拍反了的单子请用户转正再传。
+ *   · 不做 180°/90° 旋转矫正（clf 模型没带），拍反了的单子请用户转正再传；
+ *     但手机竖拍写在 EXIF Orientation 里的 90° 旋转会按标记转正（2/3/4/5/6/7/8 都映射了）。
+ *   · 分辨率上限 4000 万像素（防解压炸弹：30MB 的 PNG 能声称 20000×20000 撑爆内存），
+ *     超过直接给中文提示，不去解码。
  *   · 内存：12MP 图解码约 48MB RGBA；模型 + wasm + 中间张量峰值 200–400MB。
  *     所以本模块**只能**在 media-exec.js 拉起的一次性子进程里跑（op:'ocr'），
  *     绝不能在主进程直接 require 后调用（见 media-exec.js 头注释的实测）。
@@ -45,6 +48,8 @@ const REC_HEIGHT = 48;
 const REC_MAX_W = 960;
 const REC_MIN_SCORE = 0.5;
 const MAX_INPUT_BYTES = 30 * 1024 * 1024; // 与 image-thumb 的上限一致
+const MAX_PIXELS = 40000000;              // 4000 万像素：12MP 手机照 / 48MP 原图以下，防解压炸弹
+const DECODE_FAIL_MSG = '图片解码失败，请换一张图片或截图后重试';
 
 let _ort = null;
 let _ortError = null;
@@ -88,7 +93,11 @@ function _readExifOrientation(jpeg) {
     while (off + 4 <= jpeg.length) {
       if (jpeg[off] !== 0xff) { off += 1; continue; }
       const marker = jpeg[off + 1];
+      if (marker === 0xff) { off += 1; continue; } // 填充 FF
+      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { off += 2; continue; }
+      if (marker === 0xda || marker === 0xd9) break; // 进入图像数据
       const size = (jpeg[off + 2] << 8) + jpeg[off + 3];
+      if (size < 2) break;
       if (marker === 0xe1) {
         const seg = jpeg.subarray(off + 4, off + 2 + size);
         if (seg.length > 14 && seg[0] === 0x45 && seg[1] === 0x78 && seg[2] === 0x69 && seg[3] === 0x66) {
@@ -99,21 +108,58 @@ function _readExifOrientation(jpeg) {
             ? (tiff[o] | (tiff[o + 1] << 8) | (tiff[o + 2] << 16) | (tiff[o + 3] << 24)) >>> 0
             : ((tiff[o] << 24) | (tiff[o + 1] << 16) | (tiff[o + 2] << 8) | tiff[o + 3]) >>> 0);
           const ifd0 = u32(4);
-          if (ifd0 + 2 > tiff.length) return 1;
-          const count = u16(ifd0);
-          for (let i = 0; i < count && i < 64; i++) {
-            const e = ifd0 + 2 + i * 12;
-            if (e + 12 > tiff.length) break;
-            if (u16(e) === 0x0112) return u16(e + 8);
+          if (ifd0 + 2 <= tiff.length) {
+            const count = u16(ifd0);
+            for (let i = 0; i < count && i < 64; i++) {
+              const e = ifd0 + 2 + i * 12;
+              if (e + 12 > tiff.length) break;
+              if (u16(e) === 0x0112) {
+                const v = u16(e + 8);
+                if (v >= 1 && v <= 8) return v;
+              }
+            }
           }
         }
-        return 1;
+        // 不是 Exif（例如 XMP）或没找到 Orientation → 继续扫下一段
+        // （iPhone / 修图软件可能把 XMP 的 APP1 排在 Exif 前面，不能在第一段就放弃）
       }
-      if (marker === 0xda || marker === 0xd9) break; // 进入图像数据
       off += 2 + size;
     }
   } catch (e) { /* 坏 EXIF 当没有 */ }
   return 1;
+}
+
+/** 不解码、只从文件头读尺寸（PNG 的 IHDR / JPEG 的 SOF），识别不了返回 null */
+function _peekImageSize(buf, ext) {
+  try {
+    if (ext === '.png') {
+      if (buf.length < 24) return null;
+      if (buf[0] !== 0x89 || buf[1] !== 0x50 || buf[2] !== 0x4e || buf[3] !== 0x47) return null;
+      if (buf.toString('ascii', 12, 16) !== 'IHDR') return null;
+      return { w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) };
+    }
+    if (ext === '.jpg' || ext === '.jpeg' || ext === '.jpe' || ext === '.jfif') {
+      let off = 2;
+      while (off + 4 <= buf.length) {
+        if (buf[off] !== 0xff) { off += 1; continue; }
+        const m = buf[off + 1];
+        if (m === 0xff) { off += 1; continue; }
+        if (m === 0xd8 || m === 0x01 || (m >= 0xd0 && m <= 0xd7)) { off += 2; continue; }
+        if (m === 0xda || m === 0xd9) break;
+        const size = (buf[off + 2] << 8) + buf[off + 3];
+        if (size < 2) break;
+        // SOF0..SOF15（排除 DHT C4 / JPG C8 / DAC CC）：precision(1) + height(2) + width(2)
+        if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
+          if (off + 9 <= buf.length) {
+            return { h: (buf[off + 5] << 8) + buf[off + 6], w: (buf[off + 7] << 8) + buf[off + 8] };
+          }
+          break;
+        }
+        off += 2 + size;
+      }
+    }
+  } catch (e) { /* 文件头坏了交给解码器报错 */ }
+  return null;
 }
 
 function _rotateRgba(data, w, h, orientation) {
@@ -147,11 +193,18 @@ function decodeImage(srcPath) {
   if (stat.size > MAX_INPUT_BYTES) throw new Error('图片超过 30MB，无法识别');
   const buf = fs.readFileSync(srcPath);
   const ext = path.extname(srcPath).toLowerCase();
+  const dims = _peekImageSize(buf, ext);
+  if (dims && dims.w > 0 && dims.h > 0 && dims.w * dims.h > MAX_PIXELS) {
+    throw new Error(`图片分辨率过大（${dims.w}×${dims.h}），请压缩或裁剪后再识别`);
+  }
   let w, h, rgba;
   try {
     if (ext === '.jpg' || ext === '.jpeg' || ext === '.jpe' || ext === '.jfif') {
       const jpeg = require('jpeg-js');
-      const img = jpeg.decode(buf, { useTArray: true, formatAsRGBA: true, maxMemoryUsageInMB: 512 });
+      const img = jpeg.decode(buf, {
+        useTArray: true, formatAsRGBA: true, maxMemoryUsageInMB: 512,
+        maxResolutionInMP: Math.floor(MAX_PIXELS / 1000000),
+      });
       w = img.width; h = img.height; rgba = Buffer.from(img.data.buffer, img.data.byteOffset, img.data.byteLength);
       const orient = _readExifOrientation(buf);
       if (orient && orient !== 1) {
@@ -167,11 +220,11 @@ function decodeImage(srcPath) {
     }
   } catch (e) {
     const msg = String((e && e.message) || '');
-    if (/^暂不支持|^图片超过|^图片解码失败/.test(msg)) throw e;
+    if (/^暂不支持|^图片超过|^图片解码失败|^图片分辨率过大/.test(msg)) throw e;
     // 损坏 / 截断 / 改了后缀的假图片：解码库的英文内部报错不回给用户，统一成中文口径
-    throw new Error('图片解码失败');
+    throw new Error(DECODE_FAIL_MSG);
   }
-  if (!w || !h) throw new Error('图片解码失败');
+  if (!w || !h) throw new Error(DECODE_FAIL_MSG);
   // RGBA → RGB
   const rgb = new Uint8Array(w * h * 3);
   for (let i = 0, j = 0; i < rgba.length; i += 4, j += 3) {

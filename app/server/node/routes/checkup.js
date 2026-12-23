@@ -686,7 +686,7 @@ const _ocrInflight = new Map(); // reportId -> Promise：同一份报告并发�
 
 function _ocrUserMessage(reason) {
   const msg = String(reason || '');
-  if (/^暂不支持|^图片超过|^图片解码失败/.test(msg)) return msg;
+  if (/^暂不支持|^图片超过|^图片解码失败|^图片分辨率过大/.test(msg)) return msg;
   if (/超时/.test(msg)) return '识别超时，请稍后重试或换一张更小的图片';
   return '识别失败，请稍后重试';
 }
@@ -701,7 +701,9 @@ router.post('/checkups/reports/:id/ocr', async (req, res) => {
       return res.json({ code: 1001, data: null, message: '目前只支持图片记录单识别（PDF 请截图或上传图片）' });
     }
     const force = req.query.force === '1';
-    if (!force && report.ocr_status === 'done' && report.ocr_text) {
+    // 缓存命中看「done + 文本是字符串」而不是「文本非空」：空图识别结果就是 ''，
+    // 若按真值判断，每次点开都会把空图重跑一遍 OCR（done 却永远命中不了缓存）。
+    if (!force && report.ocr_status === 'done' && typeof report.ocr_text === 'string') {
       return res.json({ code: 0, data: { text: report.ocr_text, at: report.ocr_at || null, cached: true }, message: 'success' });
     }
 

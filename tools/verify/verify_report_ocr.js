@@ -14,10 +14,11 @@
  *   O10 老库升级：旧 checkup_report（无 OCR 列）启动时自动补列，随后 OCR 全链路可用
  *   O11 源码静态：路由护栏（pathGuard / runOcr / inflight）、引擎不联网、前端入口在、备份白名单含 OCR 列
  *   O12 子进程超时：PJ_MEDIA_OCR_TIMEOUT_MS 极小 → 「识别超时…」且队列不卡死
- *   O13 手机竖拍 EXIF Orientation=6 的 JPEG：自动转正后识别出记录单关键字段
- *   O14 解码守卫：>30MB 拒收；损坏/改后缀假图统一抛中文「图片解码失败」
+ *   O13 手机竖拍：EXIF Orientation=6 的 JPEG 自动转正；Orientation=8 且 XMP 排在 Exif 前也能转正
+ *   O14 解码守卫：>30MB 拒收；损坏/改后缀假图统一中文口径；PNG/JPEG 头部声称超过 4000 万像素直接拒
+ *   O15 空图（纯白、认不出字）：落库 ocr_status='done' + 空文本；再点命中缓存（不把空图每次都重跑 OCR）
  *
- * 用法：node verify_report_ocr.js   （整轮约 20–35 秒，主要耗在 6 次真 OCR）
+ * 用法：node verify_report_ocr.js   （本机约 23 秒，主要耗在 8 次真 OCR；2 核 NAS 会更久）
  */
 const { spawn } = require('child_process');
 const http = require('http');
@@ -241,8 +242,8 @@ function uploadReport(port, checkupId, fields, filename, contentType, buf) {
     fs.writeFileSync(rid1File, Buffer.from('corrupted-not-an-image'));
     const ocrBad = await rq('POST', `/api/v1/checkups/reports/${rid1}/ocr?force=1`);
     const msgBad = String((ocrBad.json && ocrBad.json.message) || '');
-    check('O5c force=1 重跑但原件已损坏 → code:1001 +「图片解码失败」',
-      !!ocrBad.json && ocrBad.json.code === 1001 && msgBad === '图片解码失败',
+    check('O5c force=1 重跑但原件已损坏 → code:1001 +「图片解码失败，请换一张图片或截图后重试」',
+      !!ocrBad.json && ocrBad.json.code === 1001 && msgBad === '图片解码失败，请换一张图片或截图后重试',
       `code=${ocrBad.json && ocrBad.json.code} msg=${msgBad}`);
     const row1d = (await getReports('cs_009')).find((x) => x.id === rid1);
     check('O5d force 重跑失败不覆盖上一次的好结果：ocr_status 仍 done、ocr_text 与首跑逐字一致',
@@ -251,49 +252,74 @@ function uploadReport(port, checkupId, fields, filename, contentType, buf) {
     fs.writeFileSync(rid1File, goodBytes); // 还原原件，保持现场干净
   }
 
-  // ---------- O13 手机竖拍：EXIF Orientation=6 的 JPEG 自动转正再识别 ----------
+  // ---------- O13 手机竖拍：EXIF 旋转标记自动转正再识别 ----------
   try {
     const { PNG } = require(path.join(NODE_DIR, 'node_modules/pngjs'));
     const jpeg = require(path.join(NODE_DIR, 'node_modules/jpeg-js'));
     const src = PNG.sync.read(sample);
     const W = src.width, H = src.height;
-    // 模拟竖拍：传感器里存的是「正图逆时针转 90°」的横图，EXIF 标 Orientation=6（显示时顺时针转 90°）
-    const rw = H, rh = W;
-    const raw = Buffer.alloc(rw * rh * 4);
-    for (let y = 0; y < rh; y++) {
-      for (let x = 0; x < rw; x++) {
-        const sx = W - 1 - y, sy = x;
-        const si = (sy * W + sx) * 4, di = (y * rw + x) * 4;
-        raw[di] = src.data[si]; raw[di + 1] = src.data[si + 1]; raw[di + 2] = src.data[si + 2]; raw[di + 3] = 255;
-      }
-    }
-    const jpg = jpeg.encode({ data: raw, width: rw, height: rh }, 90).data;
-    // TIFF（小端）：IFD0 只有一个条目 0x0112 Orientation SHORT=6
-    const tiff = Buffer.from([
-      0x49, 0x49, 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00,
-      0x01, 0x00,
-      0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00,
-      0x00, 0x00, 0x00, 0x00,
-    ]);
-    const payload = Buffer.concat([Buffer.from('Exif\0\0', 'binary'), tiff]);
-    const seg = Buffer.alloc(4);
-    seg[0] = 0xFF; seg[1] = 0xE1; seg.writeUInt16BE(payload.length + 2, 2);
-    const exifJpg = Buffer.concat([jpg.subarray(0, 2), seg, payload, jpg.subarray(2)]);
 
+    // 生成「传感器里存的是横图 + EXIF Orientation」的 JPEG：
+    //   orient=6：raw = 正图逆时针 90°（engine 显示时顺时针转回）
+    //   orient=8：raw = 正图顺时针 90°（engine 显示时逆时针转回）
+    //   xmpFirst：在 Exif APP1 前插一段非 Exif 的 APP1（iPhone/修图软件会这么排），确认识别器会继续往后找
+    const makeExifJpeg = (orient, xmpFirst) => {
+      const rw = H, rh = W;
+      const raw = Buffer.alloc(rw * rh * 4);
+      for (let y = 0; y < rh; y++) {
+        for (let x = 0; x < rw; x++) {
+          const sx = orient === 6 ? (W - 1 - y) : y;
+          const sy = orient === 6 ? x : (H - 1 - x);
+          const si = (sy * W + sx) * 4, di = (y * rw + x) * 4;
+          raw[di] = src.data[si]; raw[di + 1] = src.data[si + 1]; raw[di + 2] = src.data[si + 2]; raw[di + 3] = 255;
+        }
+      }
+      const jpg = jpeg.encode({ data: raw, width: rw, height: rh }, 90).data;
+      // TIFF（小端）：IFD0 只有一个条目 0x0112 Orientation SHORT=orient
+      const tiff = Buffer.from([
+        0x49, 0x49, 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00,
+        0x01, 0x00,
+        0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, orient, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+      ]);
+      const payload = Buffer.concat([Buffer.from('Exif\0\0', 'binary'), tiff]);
+      const seg = Buffer.alloc(4);
+      seg[0] = 0xFF; seg[1] = 0xE1; seg.writeUInt16BE(payload.length + 2, 2);
+      const parts = [jpg.subarray(0, 2)];
+      if (xmpFirst) {
+        const xmp = Buffer.from('http://ns.adobe.com/xap/1.0/\0<x:xmpmeta xmlns:x="adobe:ns:meta/"/>', 'binary');
+        const xseg = Buffer.alloc(4);
+        xseg[0] = 0xFF; xseg[1] = 0xE1; xseg.writeUInt16BE(xmp.length + 2, 2);
+        parts.push(xseg, xmp);
+      }
+      parts.push(seg, payload, jpg.subarray(2));
+      return Buffer.concat(parts);
+    };
+    const checkOcrKeys = (ocrRes, label, extra) => {
+      const d = ocrRes.json && ocrRes.json.data;
+      const t = (d && d.text) || '';
+      check(label, !!ocrRes.json && ocrRes.json.code === 0 && /产检记录单/.test(t) && /血压/.test(t) && /胎心/.test(t)
+        && d.lines && d.lines.length >= 8,
+        `code=${ocrRes.json && ocrRes.json.code} lines=${d && d.lines && d.lines.length} ms=${d && d.ms} ${extra || ''} 摘录=${JSON.stringify(t.slice(0, 30))}`);
+    };
+
+    const exif6 = makeExifJpeg(6, false);
     const upE = await uploadReport(PORT, 'cs_013', { checkup_type: 'standard', report_category: '其他', sub_item: 'B超' },
-      'exif-orient6.jpg', 'image/jpeg', exifJpg);
+      'exif-orient6.jpg', 'image/jpeg', exif6);
     const ridE = upE.json && upE.json.data && upE.json.data.id;
     check('O13 前置：带 EXIF Orientation=6 的竖拍 JPEG 上传成功',
-      !!upE.json && upE.json.code === 0 && !!ridE, `code=${upE.json && upE.json.code} size=${exifJpg.length}`);
-    if (ridE) {
-      const ocrE = await rq('POST', `/api/v1/checkups/reports/${ridE}/ocr`);
-      const dE = ocrE.json && ocrE.json.data;
-      const tE = (dE && dE.text) || '';
-      check('O13b EXIF Orientation=6 的 JPEG 自动转正后识别出关键字段（产检记录单 / 血压 / 胎心）',
-        !!ocrE.json && ocrE.json.code === 0 && /产检记录单/.test(tE) && /血压/.test(tE) && /胎心/.test(tE)
-        && dE.lines && dE.lines.length >= 8,
-        `code=${ocrE.json && ocrE.json.code} lines=${dE && dE.lines && dE.lines.length} ms=${dE && dE.ms} 摘录=${JSON.stringify(tE.slice(0, 30))}`);
-    }
+      !!upE.json && upE.json.code === 0 && !!ridE, `code=${upE.json && upE.json.code} size=${exif6.length}`);
+    if (ridE) checkOcrKeys(await rq('POST', `/api/v1/checkups/reports/${ridE}/ocr`),
+      'O13b EXIF Orientation=6 的 JPEG 自动转正后识别出关键字段（产检记录单 / 血压 / 胎心）');
+
+    const exif8 = makeExifJpeg(8, true);
+    const upE8 = await uploadReport(PORT, 'cs_015', { checkup_type: 'standard', report_category: '其他', sub_item: '血常规' },
+      'exif-orient8-xmp-first.jpg', 'image/jpeg', exif8);
+    const ridE8 = upE8.json && upE8.json.data && upE8.json.data.id;
+    check('O13c 前置：Orientation=8 且 XMP APP1 排在 Exif 前的 JPEG 上传成功',
+      !!upE8.json && upE8.json.code === 0 && !!ridE8, `code=${upE8.json && upE8.json.code} size=${exif8.length}`);
+    if (ridE8) checkOcrKeys(await rq('POST', `/api/v1/checkups/reports/${ridE8}/ocr`),
+      'O13d Orientation=8 + XMP 在前：仍读到 Exif 并自动转正，识别出关键字段');
   } catch (e) {
     check('O13 EXIF 旋转验证执行', false, '异常: ' + e.message);
   }
@@ -404,7 +430,7 @@ function uploadReport(port, checkupId, fields, filename, contentType, buf) {
     check('O12 超时路径验证执行', false, '异常: ' + e.message);
   }
 
-  // =================== O14 解码守卫（>30MB 拒收 / 假图统一中文口径）===================
+  // =================== O14 解码守卫（>30MB / 假图 / 超大分辨率）===================
   try {
     const eng = require(path.join(NODE_DIR, 'services/ocr-engine'));
     const big = path.join(T, 'too-big.png');
@@ -418,10 +444,87 @@ function uploadReport(port, checkupId, fields, filename, contentType, buf) {
     fs.writeFileSync(badFile, Buffer.from('this is definitely not a png file'));
     let msgBad = '';
     try { eng.decodeImage(badFile); } catch (e) { msgBad = e.message; }
-    check('O14b 内容损坏/改后缀的假 PNG：统一抛中文「图片解码失败」（不透出解码库英文内报错）',
-      msgBad === '图片解码失败', msgBad);
+    check('O14b 内容损坏/改后缀的假 PNG：统一抛中文解码失败口径（不透出解码库英文内报错）',
+      msgBad === '图片解码失败，请换一张图片或截图后重试', msgBad);
+
+    // 分辨率炸弹：文件只有几十字节，文件头却声称 20000×20000（解码即 1.6GB RGBA）→ 不解码直接拒
+    const fakePngHuge = path.join(T, 'huge-header.png');
+    const sig = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+    const ihdr = Buffer.alloc(8 + 13 + 4);
+    ihdr.writeUInt32BE(13, 0); ihdr.write('IHDR', 4, 'ascii');
+    ihdr.writeUInt32BE(20000, 8); ihdr.writeUInt32BE(20000, 12);
+    ihdr[16] = 8; ihdr[17] = 2; // bit depth 8, RGB
+    fs.writeFileSync(fakePngHuge, Buffer.concat([sig, ihdr]));
+    let msgPngHuge = '';
+    try { eng.decodeImage(fakePngHuge); } catch (e) { msgPngHuge = e.message; }
+    check('O14c PNG 头部声称 20000×20000（>4000 万像素）→ 解码前拒绝「图片分辨率过大（20000×20000）…」',
+      msgPngHuge === '图片分辨率过大（20000×20000），请压缩或裁剪后再识别', msgPngHuge);
+
+    const fakeJpgHuge = path.join(T, 'huge-header.jpg');
+    // SOI + SOF0（高 12000 / 宽 12000）+ EOI，仅头部
+    const sof = Buffer.from([0xFF, 0xC0, 0x00, 0x0B, 0x08,
+      (12000 >> 8) & 0xFF, 12000 & 0xFF, (12000 >> 8) & 0xFF, 12000 & 0xFF, 0x01, 0x01, 0x11, 0x00]);
+    fs.writeFileSync(fakeJpgHuge, Buffer.concat([Buffer.from([0xFF, 0xD8]), sof, Buffer.from([0xFF, 0xD9])]));
+    let msgJpgHuge = '';
+    try { eng.decodeImage(fakeJpgHuge); } catch (e) { msgJpgHuge = e.message; }
+    check('O14d JPEG SOF 声称 12000×12000（>4000 万像素）→ 解码前拒绝「图片分辨率过大（12000×12000）…」',
+      msgJpgHuge === '图片分辨率过大（12000×12000），请压缩或裁剪后再识别', msgJpgHuge);
+
+    // 同一张「头部像素超限」的假 PNG 走完整 HTTP 链路：上传口不拦（它不解码），OCR 路由把中文口径原样回给前端
+    const upHuge = await uploadReport(PORT, 'cs_016', { checkup_type: 'standard', report_category: '其他' },
+      'huge-header.png', 'image/png', Buffer.concat([sig, ihdr]));
+    const ridHuge = upHuge.json && upHuge.json.data && upHuge.json.data.id;
+    check('O14e 前置：头部像素超限的 PNG 可正常上传（上传口不做像素解码）',
+      !!upHuge.json && upHuge.json.code === 0 && !!ridHuge, `code=${upHuge.json && upHuge.json.code}`);
+    if (ridHuge) {
+      const ocrH = await rq('POST', `/api/v1/checkups/reports/${ridHuge}/ocr`);
+      const msgH = String((ocrH.json && ocrH.json.message) || '');
+      check('O14f 接口原样回「图片分辨率过大（20000×20000），请压缩或裁剪后再识别」（白名单放行新口径）',
+        !!ocrH.json && ocrH.json.code === 1001 && msgH === '图片分辨率过大（20000×20000），请压缩或裁剪后再识别',
+        `code=${ocrH.json && ocrH.json.code} msg=${msgH}`);
+      const rowH = (await getReports('cs_016')).find((x) => x.id === ridHuge);
+      check('O14g 分辨率超限记 ocr_status=failed、不写假文本',
+        !!rowH && rowH.ocr_status === 'failed' && rowH.ocr_text === null,
+        rowH ? `status=${rowH.ocr_status} text=${JSON.stringify(rowH.ocr_text)}` : 'N/A');
+    }
   } catch (e) {
     check('O14 解码守卫检查执行', false, '异常: ' + e.message);
+  }
+
+  // =================== O15 空图（纯白、认不出字）：done 后能命中缓存 ===================
+  try {
+    const { PNG } = require(path.join(NODE_DIR, 'node_modules/pngjs'));
+    const blankPng = new PNG({ width: 320, height: 200 });
+    blankPng.data.fill(255); // 全白，没有任何字
+    const blankBuf = PNG.sync.write(blankPng);
+    const upBlank = await uploadReport(PORT, 'cs_014', { checkup_type: 'standard', report_category: '其他' },
+      'blank-white.png', 'image/png', blankBuf);
+    const ridBlank = upBlank.json && upBlank.json.data && upBlank.json.data.id;
+    check('O15 前置：纯白空图上上传成功', !!upBlank.json && upBlank.json.code === 0 && !!ridBlank,
+      `code=${upBlank.json && upBlank.json.code} size=${blankBuf.length}`);
+    if (ridBlank) {
+      const ocrBlank = await rq('POST', `/api/v1/checkups/reports/${ridBlank}/ocr`);
+      const dB = ocrBlank.json && ocrBlank.json.data;
+      check('O15b 纯白图识别：code:0、文本为空、lines=0（不是报错）',
+        !!ocrBlank.json && ocrBlank.json.code === 0 && !!dB && dB.text === '' && Array.isArray(dB.lines) && dB.lines.length === 0,
+        `code=${ocrBlank.json && ocrBlank.json.code} text=${JSON.stringify(dB && dB.text)} lines=${dB && dB.lines && dB.lines.length}`);
+      const rowB = (await getReports('cs_014')).find((x) => x.id === ridBlank);
+      check('O15c 空文本也落库：ocr_status=done、ocr_text=\'\'、ocr_at 有值',
+        !!rowB && rowB.ocr_status === 'done' && rowB.ocr_text === '' && !!rowB.ocr_at,
+        rowB ? `status=${rowB.ocr_status} text=${JSON.stringify(rowB.ocr_text)}` : 'N/A');
+      const tB = Date.now();
+      const ocrBlank2 = await rq('POST', `/api/v1/checkups/reports/${ridBlank}/ocr`);
+      const elB = Date.now() - tB;
+      const dB2 = ocrBlank2.json && ocrBlank2.json.data;
+      check('O15d 空文本再点命中缓存（cached:true、毫秒级、不把空图每次都重跑 OCR）',
+        !!ocrBlank2.json && ocrBlank2.json.code === 0 && !!dB2 && dB2.cached === true && dB2.text === '' && elB < 1500,
+        `cached=${dB2 && dB2.cached} 耗时=${elB}ms`);
+      const doneBlankLogs = srv.log.split('\n').filter((l) => l.indexOf(`报告 OCR 完成 ${ridBlank}`) !== -1);
+      check('O15e 空图只真跑过一次 OCR（「报告 OCR 完成」日志恰好 1 条）',
+        doneBlankLogs.length === 1, `出现 ${doneBlankLogs.length} 次`);
+    }
+  } catch (e) {
+    check('O15 空图缓存验证执行', false, '异常: ' + e.message);
   }
 
   // =================== O10 老库升级：旧 checkup_report 无 OCR 列 ===================
@@ -556,9 +659,23 @@ function uploadReport(port, checkupId, fields, filename, contentType, buf) {
     check('O11m 前端 recognizePreviewReport 有「仍停在同一份报告」守卫（防旧识别结果串到新报告）',
       vueSrc.includes('previewReport.value.id === report.id') && vueSrc.includes('if (isActive()) ocrLoading.value = false'),
       '命中');
-    check('O11n 解码失败统一成中文「图片解码失败」（引擎 catch 解码库异常，路由白名单已放行该口径）',
-      engineSrc.includes("throw new Error('图片解码失败')")
-      && routeSrc.includes('^暂不支持|^图片超过|^图片解码失败'),
+    check('O11n 解码失败统一成中文口径 + 分辨率上限 4000 万像素（引擎预检、路由白名单放行两个新口径）',
+      engineSrc.includes("'图片解码失败，请换一张图片或截图后重试'")
+      && engineSrc.includes('MAX_PIXELS = 40000000')
+      && /图片分辨率过大/.test(engineSrc)
+      && routeSrc.includes('^暂不支持|^图片超过|^图片解码失败|^图片分辨率过大'),
+      '命中');
+    check('O11o 缓存判据是「done + 文本是字符串」而非「文本非空」（空图 done 后也能命中缓存）',
+      routeSrc.includes("report.ocr_status === 'done' && typeof report.ocr_text === 'string'"),
+      '命中');
+    check('O11p 前端复制对局域网 http（非安全上下文）有 execCommand 兜底',
+      vueSrc.includes("document.execCommand('copy')") && vueSrc.includes('window.isSecureContext'),
+      '命中');
+    check('O11q 前端打开上次识别失败的报告会提示可重试（ocr_status===\'failed\' 且无文本）',
+      vueSrc.includes("report.ocr_status === 'failed' ? '上次识别没有成功"),
+      '命中');
+    check('O11r EXIF 扫描不会在第一段非 Exif APP1（XMP）就放弃（继续扫后续段）',
+      /不是 Exif（例如 XMP）或没找到 Orientation/.test(engineSrc) && !/if \(marker === 0xe1\) \{[\s\S]{0,900}?return 1;\s*\}\s*if \(marker === 0xda/.test(engineSrc),
       '命中');
   } catch (e) {
     check('O11 源码静态检查执行', false, '异常: ' + e.message);

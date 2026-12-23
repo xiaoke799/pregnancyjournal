@@ -12,19 +12,24 @@
 
 **记录单 OCR：NAS 本地识别（2026-12-23，零上云）**
 
-- 产检报告预览弹窗新增「识别文字」：在 NAS 本机把记录单图片（JPG/PNG，≤30MB）识别成纯文字，
-  结果显示在预览旁（可全选、一键复制），方便对照原图把血压、体重、宫高、胎心、血红蛋白等抄进记录。
+- 产检报告预览弹窗新增「识别文字」：在 NAS 本机把记录单图片（JPG/PNG，≤30MB、≤4000 万像素）识别成纯文字，
+  结果显示在预览旁（可全选、一键复制；局域网 http 下 clipboard 不可用时退回 execCommand 复制），
+  方便对照原图把血压、体重、宫高、胎心、血红蛋白等抄进记录。
   **数据不出 NAS**：模型随包发布，运行时不下载、不调用任何外部服务。
 - 引擎：PP-OCRv4 mobile（det 4.5MB + rec 10.4MB + 字典 6.6K 行）ONNX，用 `onnxruntime-web` 的
   单线程 SIMD WASM 在 Node 里直接推理（不引入 Python、不引入原生 `.node` 库）。自写检测前后处理、
   连通域找框 + DB unclip、CTC 贪心解码、按行聚类排序，输出整页文本 + 逐行 text/box/score。
+  手机竖拍的 EXIF Orientation（1–8）自动转正；XMP 排在 Exif 前的 APP1 也能继续找到 Exif。
+  解码前先读文件头（PNG IHDR / JPEG SOF）拦「分辨率炸弹」（如 30MB 的 PNG 声称 20000×20000）：
+  超 4000 万像素直接提示，不解码不占内存。
   本机实测 1000×1300 样张约 1.3–1.7s / 11 行全对；12MP JPEG 约 2s。
 - 资源纪律：识别放进 `media-exec` 的一次性重内存子进程（`op:'ocr'`，与缩略图/HEIC 共用串行队列），
   超时 180s（`PJ_MEDIA_OCR_TIMEOUT_MS` 可调）；父进程不背 wasm 堆（子进程峰值约 300MB 上下，退出即还）。
 - 接口 `POST /api/v1/checkups/reports/:id/ocr[?force=1]`（同步）：只收图片记录单，PDF / 不支持的格式 /
-  超大 / 超时都给明确中文提示；成功把文本写进 `checkup_report.ocr_text`（`ocr_status='done'`、`ocr_at`），
-  再点默认直接回缓存（`cached:true`），`?force=1` 才重跑；同一份报告并发点两次只跑一个子进程（跟跑者不重复落库/记日志）。
-  失败不覆盖已有文本（`failed` 只在没有成功文本时记）。
+  超大 / 分辨率超限 / 超时 / 坏图都给明确中文提示（坏图统一「图片解码失败，请换一张图片或截图后重试」）；
+  成功把文本写进 `checkup_report.ocr_text`（`ocr_status='done'`、`ocr_at`），
+  再点默认直接回缓存（`cached:true`，空图认不出字时 `done + ''` 同样命中缓存、不每次重跑），`?force=1` 才重跑；
+  同一份报告并发点两次只跑一个子进程（跟跑者不重复落库/记日志）。失败不覆盖已有文本（`failed` 只在没有成功文本时记）。
 - 数据库：`checkup_report` 新增 `ocr_text / ocr_status / ocr_at` 三列；新库在 SCHEMA 里，老库由
   `migrateDb()` 自动 `ADD COLUMN`（默认 NULL，不动既有数据；外键重建的 `cols` 列表刻意不含 ocr_*，老库没这列）。
 - 前端：`CheckupScheduleView.vue` 预览弹窗加「识别文字 / 重新识别 / 复制全部」与结果面板；
@@ -33,12 +38,13 @@
   `ort-wasm-simd-threaded.mjs/.wasm`，其余 108MB 的 wasm 变体 / 浏览器构建 / `lib` 全裁）；
   `smoke_deps.js` 新增「记录单 OCR 真跑」冒烟（样张 `tools/verify/fixtures/ocr/sample-checkup.png`）；
   `build.ps1` 打包前校验三份模型文件与 wasm 入口在包内。
-- 护栏 `tools/verify/verify_report_ocr.js`（52 项，真 server + 真 OCR 子进程：识别 / 落库 / 缓存 / force /
+- 护栏 `tools/verify/verify_report_ocr.js`（68 项，真 server + 真 OCR 子进程：识别 / 落库 / 缓存 / force /
   webp 与 PDF 口径 / 并发合并 / 老库补列 / 源码静态；补齐 force 重跑撞坏原件不覆盖好结果、
-  EXIF Orientation=6 竖拍 JPEG 自动转正、`PJ_MEDIA_OCR_TIMEOUT_MS` 超时口径与队列恢复、>30MB 与假图解码守卫），
+  EXIF Orientation=6 与 Orientation=8（XMP 在前）自动转正、`PJ_MEDIA_OCR_TIMEOUT_MS` 超时口径与队列恢复、
+  >30MB / 假图 / PNG 与 JPEG 头部 4000 万像素上限的整链路守卫、空图 done 后命中缓存且只真跑一次），
   接入 `report-ocr` 规则。补漏：备份/恢复列白名单 `TABLE_COLUMNS.checkup_report` 补上 `ocr_text / ocr_status / ocr_at`
-  （否则恢复一次备份识别结果会被永久清空，`verify_backup_schema_coverage` 守）；损坏/改后缀假图统一提示
-  「图片解码失败」；前端慢请求回来时若已关弹窗或切到另一份报告，不再把旧结果写进当前界面。
+  （否则恢复一次备份识别结果会被永久清空，`verify_backup_schema_coverage` 守）；损坏/改后缀假图统一中文口径；
+  前端慢请求回来时若已关弹窗或切到另一份报告，不再把旧结果写进当前界面；上次识别失败的报告打开即提示可重试。
 
 **自建客户端通道（为 Android / iOS 铺路）**
 
