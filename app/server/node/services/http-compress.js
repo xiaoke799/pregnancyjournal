@@ -32,8 +32,11 @@ const MAX_CACHE_ENTRIES = 200;
 
 const cache = new Map();
 
-// 压完反而更大的文件（极少数，比如本身已是压缩数据）：记下来别每次都白压一遍
-const notWorthIt = new Set();
+// 压完反而更大的文件（极少数，比如本身已是压缩数据）：记下「路径 → 当前 key」别每次都白压一遍。
+// 用 Map 而不是 Set：文件重建后 key 变了结论自动失效，不会把旧 key 的记录永远留在表里。
+// 上限与 cache 对齐，防止大量不同路径把内存撑大（2026-12-23 P3-121）。
+const notWorthIt = new Map();
+const MAX_NOT_WORTH = 200;
 
 function cacheKey(stat) {
   // 文件被重新构建（内容变了）时 mtime/size 必然变化 ⇒ key 变化 ⇒ 自动重压
@@ -41,18 +44,69 @@ function cacheKey(stat) {
 }
 
 function remember(filePath, key, buffer) {
-  // 极简 FIFO：超出上限就丢最早的（Map 保持插入顺序）
-  if (cache.size >= MAX_CACHE_ENTRIES) {
+  // 极简 FIFO：超出上限就丢最早的（Map 保持插入顺序）。
+  // 同一个 filePath 重新压缩只是替换旧条目，不会让 cache.size 增长，别误删别人的条目。
+  if (!cache.has(filePath) && cache.size >= MAX_CACHE_ENTRIES) {
     const oldest = cache.keys().next().value;
     if (oldest !== undefined) cache.delete(oldest);
   }
   cache.set(filePath, { key, buffer });
 }
 
+function markNotWorth(filePath, key) {
+  if (!notWorthIt.has(filePath) && notWorthIt.size >= MAX_NOT_WORTH) {
+    const oldest = notWorthIt.keys().next().value;
+    if (oldest !== undefined) notWorthIt.delete(oldest);
+  }
+  notWorthIt.set(filePath, key);
+}
+
+/**
+ * 解析 Accept-Encoding 是否接受 gzip（2026-12-23 P3-121）。
+ * 原实现只做 /\bgzip\b/：客户端明确拒绝 `gzip;q=0` 时仍返回压缩体；
+ * 而 `*` 通配（未显式列 gzip）与 `x-gzip` 旧别名又认不出来。
+ * 规则：显式 gzip / x-gzip 优先；没有显式项时才看 `*`；q=0 视为拒绝。
+ */
+function acceptsGzip(header) {
+  if (typeof header !== 'string' || !header) return false;
+  let gzipQ = null;
+  let wildcardQ = null;
+  for (const part of header.split(',')) {
+    const segs = part.split(';');
+    const name = (segs.shift() || '').trim().toLowerCase();
+    if (!name) continue;
+    let q = 1;
+    for (const p of segs) {
+      const m = /^\s*q\s*=\s*(0(?:\.\d{0,3})?|1(?:\.0{0,3})?)\s*$/i.exec(p);
+      if (m) q = Number(m[1]);
+      else if (/^\s*q\s*=/i.test(p)) q = 0; // 畸形 q 不信赖：按不接受处理
+    }
+    if (name === 'gzip' || name === 'x-gzip') gzipQ = gzipQ === null ? q : Math.max(gzipQ, q);
+    else if (name === '*') wildcardQ = q;
+  }
+  if (gzipQ !== null) return gzipQ > 0;
+  return wildcardQ !== null && wildcardQ > 0;
+}
+
 function shouldCompress(filePath, acceptEncoding) {
-  if (!/\bgzip\b/.test(acceptEncoding || '')) return false;
+  if (!acceptsGzip(acceptEncoding)) return false;
   const ext = path.extname(filePath).toLowerCase();
   return COMPRESSIBLE.has(ext);
+}
+
+/** If-None-Match 可能是列表 / 弱校验器 / `*`，不能只做整串 ===。 */
+function etagMatches(ifNoneMatch, etag) {
+  if (typeof ifNoneMatch !== 'string' || typeof etag !== 'string') return false;
+  const norm = (t) => t.trim().replace(/^W\//, '');
+  const target = norm(etag);
+  if (!target) return false;
+  for (const token of ifNoneMatch.split(',')) {
+    const t = token.trim();
+    if (!t) continue;
+    if (t === '*') return true;
+    if (norm(t) === target) return true;
+  }
+  return false;
 }
 
 /**
@@ -93,8 +147,8 @@ function gzipStatic(options = {}) {
     if (!stat.isFile() || stat.size < MIN_SIZE) return next();
 
     const key = cacheKey(stat);
-    // 这个文件上次压过、结论是"不值得压"——别每个请求都白压一遍
-    if (notWorthIt.has(filePath) && notWorthIt.has(filePath + '|' + key)) return next();
+    // 这个文件上次压过、结论是"不值得压"——别每个请求都白压一遍（key 变了说明文件已重建，要重评）
+    if (notWorthIt.get(filePath) === key) return next();
 
     let entry = cache.get(filePath);
     if (!entry || entry.key !== key) {
@@ -112,8 +166,7 @@ function gzipStatic(options = {}) {
       }
       // 压完反而更大（极少见，比如已经是压缩数据）——放弃压缩，并记住这个结论
       if (gzipped.length >= raw.length) {
-        notWorthIt.add(filePath);
-        notWorthIt.add(filePath + '|' + key);
+        markNotWorth(filePath, key);
         return next();
       }
       entry = { key, buffer: gzipped };
@@ -132,8 +185,8 @@ function gzipStatic(options = {}) {
       if (cc) res.set('Cache-Control', cc);
     }
 
-    // 条件请求命中：304，一个字节都不传
-    if (req.headers['if-none-match'] === etag) {
+    // 条件请求命中：304，一个字节都不传（If-None-Match 支持列表 / 弱校验器 / *）
+    if (etagMatches(req.headers['if-none-match'], etag)) {
       res.status(304).end();
       return;
     }
@@ -166,7 +219,13 @@ const MIME = {
 
 /** 供外部（如核查脚本）查看压缩缓存状态 */
 function stats() {
-  return { entries: cache.size, max: MAX_CACHE_ENTRIES };
+  return { entries: cache.size, max: MAX_CACHE_ENTRIES, not_worth: notWorthIt.size, not_worth_max: MAX_NOT_WORTH };
 }
 
-module.exports = { gzipStatic, stats };
+/** 仅供测试：清空缓存与「不值得压」记录（生产代码不调用） */
+function _resetForTests() {
+  cache.clear();
+  notWorthIt.clear();
+}
+
+module.exports = { gzipStatic, stats, acceptsGzip, etagMatches, _resetForTests, MAX_NOT_WORTH };

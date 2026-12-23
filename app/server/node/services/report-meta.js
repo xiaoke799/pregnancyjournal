@@ -36,12 +36,13 @@ const INLINE_MIMES = new Set([
  * @returns {{kind:'pdf'|'image'|'other', isPdf:boolean, isImage:boolean, mime:string, ext:string, filename:string}}
  */
 function classifyReport(row) {
-  const r = row || {};
+  const r = row && typeof row === 'object' && !Array.isArray(row) ? row : {};
   const filename = String(r.filename || '');
   const filePath = String(r.file_path || '');
   const ext = (path.extname(filename) || path.extname(filePath) || '').toLowerCase();
-  const fileType = String(r.file_type || '').toLowerCase();
-  const declared = String(r.mime_type || '').toLowerCase();
+  // 老数据 / 导入数据里的 file_type 可能带前导点（".jpg"），统一成不带点的扩展名再判定
+  const fileType = String(r.file_type || '').toLowerCase().trim().replace(/^\.+/, '');
+  const declared = String(r.mime_type || '').toLowerCase().trim();
 
   // 四个信号任一命中即可：老数据可能只填了其中一个（历史上 file_type 是扩展名，
   // 也有导入数据只带 mime_type），所以不能改成「只看 filename」。
@@ -77,8 +78,17 @@ function canInline(meta) {
  * 越界路径不 stat（pathGuard 同一份白名单），避免借归一去探测任意文件。
  */
 function reportFileSize(row) {
-  const db = Number(row && row.file_size);
-  if (Number.isFinite(db) && db > 0) return db;
+  const raw = row && row.file_size;
+  let db = 0;
+  // 只认有限的正数（或纯十进制数字串）；Number(true)=1、Number('0x10')=16、'1e20' 这类
+  // 隐式转换会把投毒/脏数据变成一个大得离谱的体积，前端显示与下载头都会跟着错。
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0 && raw <= Number.MAX_SAFE_INTEGER) {
+    db = Math.trunc(raw);
+  } else if (typeof raw === 'string' && /^\d+(?:\.\d+)?$/.test(raw.trim())) {
+    const n = Number(raw.trim());
+    if (Number.isFinite(n) && n > 0 && n <= Number.MAX_SAFE_INTEGER) db = Math.trunc(n);
+  }
+  if (db > 0) return db;
   const p = row && row.file_path ? String(row.file_path) : '';
   if (!p || !pathGuard.isAllowed(p)) return 0;
   try { return fs.statSync(p).size; } catch (e) { return 0; }
@@ -92,9 +102,34 @@ function reportFileSize(row) {
  * 目录全是乱码。只有「按 latin1 重新收字节再解 UTF-8 能得到中文」时才替换，
  * 纯 ASCII 名和本来就已经正确的名字原样返回，避免二次破坏。
  */
+const INVISIBLE_NAME_RE = /[\u200b-\u200f\u202a-\u202e\ufeff]/g;
+const BAD_NAME_CHAR_RE = /[\u0000-\u001f\u007f-\u009f"\\]/g;
+
+/** 把孤立代理项替换成 U+FFFD：encodeURIComponent 遇到孤立代理项会直接抛 URIError。 */
+function toWellFormed(s) {
+  const str = String(s == null ? '' : s);
+  if (typeof str.toWellFormed === 'function') return str.toWellFormed();
+  return str.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
+    (m, p1) => (p1 === undefined ? '\uFFFD' : p1 + '\uFFFD'));
+}
+
+function capFileName(s, max) {
+  const chars = Array.from(s);
+  if (chars.length <= max) return s;
+  const ext = path.extname(s);
+  const extChars = Array.from(ext);
+  if (extChars.length > 0 && extChars.length <= 12 && extChars.length < max) {
+    return chars.slice(0, max - extChars.length).join('') + ext;
+  }
+  return chars.slice(0, max).join('');
+}
+
 function decodeUploadFilename(name) {
   const s = String(name || '');
   if (!/[^\x00-\x7f]/.test(s)) return s;
+  // 已经含 >0xFF 的 Unicode（正常中文名）不是 latin1 乱码；强行按 latin1 重编码
+  // 会把码点截断成低 8 位，可能碰巧凑出别的中文，属于二次破坏。
+  if (/[^\x00-\xff]/.test(s)) return s;
   try {
     const restored = Buffer.from(s, 'latin1').toString('utf8');
     if (!restored.includes('\uFFFD') && /[\u3400-\u9fff]/.test(restored)) return restored;
@@ -129,15 +164,21 @@ function isRealPdf(filePath) {
   } catch (e) { return false; }
 }
 
-/** 去掉 CR/LF / 引号 / 控制字符，防止响应头注入；同时不让路径混进文件名。 */
+/** 去掉 CR/LF / 引号 / 控制字符 / 不可见格式符，防止响应头注入；同时不让路径混进文件名。 */
 function safeFilename(name) {
-  const base = path.basename(String(name || ''))
-    .replace(/[\r\n"\\\x00-\x1f\x7f]/g, '_').trim();
-  return base || 'report';
+  const raw = toWellFormed(String(name || '')).replace(/\\/g, '/');
+  let base = path.posix.basename(raw)
+    .replace(INVISIBLE_NAME_RE, '')
+    .replace(BAD_NAME_CHAR_RE, '_')
+    .trim();
+  if (!base || base === '.' || base === '..') base = 'report';
+  return capFileName(base, 120);
 }
 
 function rfc5987(s) {
-  return encodeURIComponent(s).replace(/['()*]/g,
+  // 再兜一层：即使调用方绕过 safeFilename 传进孤立代理项，也不能让响应头生成抛异常
+  const clean = toWellFormed(String(s == null ? '' : s));
+  return encodeURIComponent(clean).replace(/['()*]/g,
     c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
 }
 
@@ -164,11 +205,16 @@ function buildStoredName(originalName, label, ext) {
   const safeExt = /^\.[a-z0-9]{1,6}$/.test(rawExt) ? rawExt : '';
   const decoded = decodeUploadFilename(String(originalName || ''));
   const baseRaw = path.basename(decoded, path.extname(decoded));
-  const clean = (s, max) => String(s || '')
-    .replace(/[\u0000-\u001f\u007f/\\:*?"<>|]/g, '') // 路径分隔符 + Windows 非法字符
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, max);
+  const clean = (s, max) => {
+    // 按 Unicode 码点截断，别把 emoji 从中间劈成孤立代理项；全点号（.. / ...）当空
+    const cleaned = Array.from(String(s || '')
+      .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\ufeff/\\:*?"<>|]/g, ''))
+      .join('')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (/^\.+$/.test(cleaned)) return '';
+    return Array.from(cleaned).slice(0, max).join('').trim();
+  };
   const tag = clean(label, 16) || '报告';
   const name = clean(baseRaw, 28) || 'image';
   const d = new Date();
@@ -190,10 +236,14 @@ function buildStoredName(originalName, label, ext) {
  * 盘名是否可读由 buildStoredName 单独负责，两者不再互相污染。
  */
 function displayNameAfterConvert(originalName, newExt) {
-  const decoded = decodeUploadFilename(String(originalName || ''));
+  const decoded = toWellFormed(decodeUploadFilename(String(originalName || ''))).replace(/\\/g, '/');
   const rawExt = String(newExt || '');
   const safeExt = /^\.[a-z0-9]{1,6}$/.test(rawExt.toLowerCase()) ? rawExt.toLowerCase() : '';
-  const base = path.basename(decoded, path.extname(decoded)).trim() || 'image';
+  let base = path.posix.basename(decoded, path.extname(decoded)).trim()
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\ufeff]/g, '')
+    .trim();
+  if (!base || /^\.+$/.test(base)) base = 'image';
+  base = Array.from(base).slice(0, 120).join('');
   return base + safeExt;
 }
 

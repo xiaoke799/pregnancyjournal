@@ -8,27 +8,47 @@
  *
  * 收口原则：读取侧拒绝（403）、删除侧跳过并告警、导入/恢复写入侧直接置空，
  * 且三处共用同一份「允许目录」清单，只允许应用自己的数据目录。
+ *
+ * 2026-12-23（P3-121）补齐的边界：
+ *   · 含 NUL / 控制字符的路径一率拒绝 —— 原来 realpathSync 抛 ERR_INVALID_ARG_VALUE
+ *     后被 catch 当成「文件不存在」放行（前缀已命中），调用方再传 fs 就可能出问题；
+ *   · catch 只放行 ENOENT / ENOTDIR（真的不存在）；EACCES / ELOOP 等解析失败必须拒绝；
+ *   · 大小写折叠只在 Windows / macOS 做；fnOS 是大小写敏感的 Linux，原来无条件
+ *     toLowerCase 会把 /photos 与 /PHOTOS 当成同一目录，跨目录绕过前缀判断；
+ *   · dirs 非数组 / 含非字符串不再抛 TypeError（按无允许目录处理，fail-closed）。
  */
 const path = require('path');
 const fs = require('fs');
 const config = require('../config');
 
 let _allowedDirs = null;
+const CASE_INSENSITIVE = process.platform === 'win32' || process.platform === 'darwin';
+const BAD_PATH_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const MISSING_CODES = new Set(['ENOENT', 'ENOTDIR']);
 
-/** 目录的「真实」形态：走一遍 realpath 再小写。
+function _fold(p) {
+  return CASE_INSENSITIVE ? p.toLowerCase() : p;
+}
+
+function _validPathString(p) {
+  return typeof p === 'string' && p.trim() !== '' && !BAD_PATH_CHAR_RE.test(p);
+}
+
+/** 目录的「真实」形态：走一遍 realpath，再按当前文件系统语义决定是否折叠大小写。
  *  允许目录本身可能就是软链（NAS 上把相册挂到别的盘），
  *  比较的两边必须都在真实路径坐标系里，否则会把自己人误判成越界。 */
 function realLower(p) {
   let r = path.resolve(p);
   try { r = fs.realpathSync(r); } catch (e) { /* 不存在时退回字面路径 */ }
-  return r.toLowerCase();
+  return _fold(r);
 }
 
-/** 用户文件允许存在的根目录（小写、已 resolve + realpath） */
+/** 用户文件允许存在的根目录（已 resolve + realpath + 去重） */
 function allowedDirs() {
   if (!_allowedDirs) {
-    _allowedDirs = [config.PHOTOS_DIR, config.THUMBNAILS_DIR, config.MEDIA_DIR, config.BACKUPS_DIR]
-      .map(realLower);
+    const raw = [config.PHOTOS_DIR, config.THUMBNAILS_DIR, config.MEDIA_DIR, config.BACKUPS_DIR]
+      .filter(_validPathString);
+    _allowedDirs = [...new Set(raw.map(realLower))];
   }
   return _allowedDirs;
 }
@@ -41,19 +61,20 @@ function allowedDirs() {
  * 这里只做「同一套判据 + 调用方自定目录」，判据（字面 → realpath → 再判）一字不改。
  */
 function isAllowedUnder(p, dirs) {
-  if (!p || typeof p !== 'string') return false;
-  const roots = (dirs || []).filter(Boolean).map(realLower);
+  if (!_validPathString(p)) return false;
+  if (!Array.isArray(dirs)) return false;
+  const roots = [...new Set(dirs.filter(_validPathString).map(realLower))];
   if (!roots.length) return false;
-  const resolved = path.resolve(p).toLowerCase();
+  const resolved = _fold(path.resolve(p));
   // 先做字面判断：明显越界的路径不必付 realpath 的代价
   if (!roots.some((dir) => resolved.startsWith(dir + path.sep))) return false;
   try {
-    const real = fs.realpathSync(p).toLowerCase();
+    const real = _fold(fs.realpathSync(p));
     return roots.some((dir) => real.startsWith(dir + path.sep));
   } catch (e) {
-    // 文件不存在（如删除记录时文件早已不在）：保留字面判断的结论，
-    // 不能因为「解析不了」就把合法路径判成越界。
-    return true;
+    // 只有「确实不存在」才保留字面判断的结论（删除记录时文件早已不在属正常）。
+    // 权限失败 / 软链环 / 参数非法都不能当成合法：宁可拒绝，也不放一个解析不了的目标进去。
+    return !!e && MISSING_CODES.has(e.code);
   }
 }
 
