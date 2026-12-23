@@ -69,6 +69,10 @@ function normalizeType(raw: any): CustomRecordType | null {
   const name = typeof raw.name === 'string' ? raw.name.trim() : ''
   if (!id || !name) return null
   const kind: CustomRecordKind = KIND_VALUES.includes(raw.kind) ? raw.kind : 'text'
+  // 颜色会直接拼进 style 的 background/color；只接受 6 位十六进制色，脏数据/异常串回退默认色
+  const color = typeof raw.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.color.trim())
+    ? raw.color.trim()
+    : '#0ea5e9'
   return {
     id,
     name,
@@ -76,7 +80,7 @@ function normalizeType(raw: any): CustomRecordType | null {
     unit: typeof raw.unit === 'string' ? raw.unit : '',
     options: Array.isArray(raw.options) ? raw.options.filter((o: unknown) => typeof o === 'string') : [],
     icon: typeof raw.icon === 'string' && raw.icon ? raw.icon : '📝',
-    color: typeof raw.color === 'string' && raw.color ? raw.color : '#0ea5e9',
+    color,
     createdAt: raw.createdAt || null,
     updatedAt: raw.updatedAt || null,
   }
@@ -85,6 +89,10 @@ function normalizeType(raw: any): CustomRecordType | null {
 /** 服务端返回的自定义记录项（响应式；记录页 / 记录列表 / 统计面板 / 管理弹窗共用） */
 export const customRecordTypes = ref<CustomRecordType[]>([])
 export const customRecordTypesLoaded = ref(false)
+/** 正在拉取定义；管理弹窗用它区分「加载中」与「真的没有」 */
+export const customRecordTypesLoading = ref(false)
+/** 最近一次拉取失败的原因；失败时保留旧列表，但不再静默当成空 */
+export const customRecordTypesError = ref('')
 
 let inflight: Promise<void> | null = null
 
@@ -92,6 +100,8 @@ let inflight: Promise<void> | null = null
 export function loadCustomRecordTypes(force = false): Promise<void> {
   if (customRecordTypesLoaded.value && !force) return Promise.resolve()
   if (inflight) return inflight
+  customRecordTypesError.value = ''
+  customRecordTypesLoading.value = true
   inflight = (async () => {
     try {
       const res: any = await customRecordApi.list()
@@ -101,10 +111,14 @@ export function loadCustomRecordTypes(force = false): Promise<void> {
         customRecordTypes.value = list as CustomRecordType[]
         customRecordTypesLoaded.value = true
         registerCustomRecordTypeIds(customRecordTypes.value.map((t) => t.id))
+      } else {
+        customRecordTypesError.value = (res && res.message) || '读取自定义记录项失败'
       }
-    } catch (e) {
-      // 取不到定义时保持现状（不把已有列表清空，也不阻断记录页其它功能）
+    } catch (e: any) {
+      // 取不到定义时保持现状（不把已有列表清空，也不阻断记录页其它功能），但把失败亮出来给管理弹窗
+      customRecordTypesError.value = e?.response?.data?.message || e?.message || '读取自定义记录项失败'
     } finally {
+      customRecordTypesLoading.value = false
       inflight = null
     }
   })()
@@ -139,6 +153,7 @@ export async function updateCustomRecordType(id: string, input: CustomRecordType
     const t = normalizeType(res.data)
     if (!t) return { ok: false, message: '保存失败：返回数据异常' }
     customRecordTypes.value = customRecordTypes.value.map((x) => (x.id === id ? t : x))
+    customRecordTypesLoaded.value = true
     return { ok: true, type: t }
   } catch (e: any) {
     return { ok: false, message: e?.response?.data?.message || e?.message || '网络异常，请稍后重试' }
@@ -150,6 +165,7 @@ export async function deleteCustomRecordType(id: string): Promise<CustomMutation
     const res: any = await customRecordApi.remove(id)
     if (!res || res.code !== 0) return { ok: false, message: (res && res.message) || '删除失败' }
     customRecordTypes.value = customRecordTypes.value.filter((x) => x.id !== id)
+    customRecordTypesLoaded.value = true
     registerCustomRecordTypeIds(customRecordTypes.value.map((x) => x.id))
     return { ok: true }
   } catch (e: any) {

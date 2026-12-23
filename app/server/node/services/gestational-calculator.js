@@ -69,7 +69,10 @@ function calculateGestationalAge(lmpDateStr, refDateStr) {
 
 function getTrimester(weeks) {
   const w = Number.isFinite(weeks) ? weeks : 0;
-  if (w < 13) return '孕早期';
+  // 产科分期（《孕前和孕期保健指南（2018）》）：早期妊娠 ≤13 周+6，中期 14~27 周+6，晚期 ≥28 周。
+  // 旧写法 w < 13 会把孕 13 周（13+0~13+6）标成孕中期；导出期别（1–13 / 14–27 / 28 起）与
+  // 饮食页 currentStage（w<=13 early）早已按 14 周切入，这里统一到同一口径。
+  if (w < 14) return '孕早期';
   if (w < 28) return '孕中期';
   return '孕晚期';
 }

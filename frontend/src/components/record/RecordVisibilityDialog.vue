@@ -13,7 +13,7 @@
     preset="card"
     title="管理记录项"
     style="max-width: 460px; width: 94vw;"
-    :mask-closable="true"
+    :mask-closable="!savingCustom"
     @update:show="emit('update:show', $event)"
   >
     <div class="rv-dialog">
@@ -21,38 +21,61 @@
         只显示你关心的记录项（自定义的也在内）。关闭后它不会出现在记录列表、添加入口和统计里；<b>已记录的数据不会删除</b>，随时可以重新打开。
       </div>
       <div class="rv-toolbar">
-        <span class="rv-count">已显示 {{ visibleRecordTypeCount }} / {{ totalRecordTypeCount }} 项</span>
+        <span class="rv-count" aria-live="polite">已显示 {{ visibleRecordTypeCount }} / {{ totalRecordTypeCount }} 项</span>
         <button
           type="button"
           class="rv-reset"
-          :disabled="hiddenRecordTypeCount === 0"
+          :disabled="hiddenRecordTypeCount === 0 || savingCustom"
           @click="onShowAll"
         >全部显示</button>
       </div>
 
       <!-- 自定义记录项：自己加的记录条目（名称 / 数值·文本·选项 / 单位 / 选项 / 图标） -->
-      <section class="rv-custom">
+      <section class="rv-custom" aria-labelledby="rv-custom-title">
         <div class="rv-group-head">
-          <span class="rv-group-title">自定义记录项</span>
+          <h3 id="rv-custom-title" class="rv-group-title">自定义记录项</h3>
           <span class="rv-group-count">{{ customRecordTypes.length }} / {{ CUSTOM_RECORD_MAX }}</span>
           <button
             type="button"
             class="rv-group-toggle"
-            :disabled="customRecordTypes.length >= CUSTOM_RECORD_MAX"
+            :disabled="customRecordTypes.length >= CUSTOM_RECORD_MAX || savingCustom"
             @click="beginCreate"
           >＋ 新建</button>
         </div>
 
-        <!-- 新建 / 编辑表单 -->
-        <div v-if="formOpen" class="rv-cf">
+        <div v-if="customRecordTypesLoading && !customRecordTypesLoaded" class="rv-custom-state" role="status">
+          正在读取自定义记录项…
+        </div>
+        <div v-if="customRecordTypesError" class="rv-load-error" role="alert">
+          <span>{{ customRecordTypesLoaded ? '刷新自定义记录项失败：' : '读取自定义记录项失败：' }}{{ customRecordTypesError }}</span>
+          <button
+            type="button"
+            class="rv-retry"
+            :disabled="customRecordTypesLoading"
+            @click="loadCustomRecordTypes(true)"
+          >{{ customRecordTypesLoading ? '重试中…' : '重试' }}</button>
+        </div>
+
+        <!-- 新建 / 编辑表单：用 form 包住，回车提交；保存期间禁用输入并防止重复提交 -->
+        <form
+          v-if="formOpen"
+          class="rv-cf"
+          :aria-busy="savingCustom"
+          @submit.prevent="submitEdit"
+        >
           <div class="rv-cf-line">
             <input
+              ref="nameInput"
               v-model="draft.name"
               class="rv-cf-input"
               type="text"
               :maxlength="CUSTOM_RECORD_NAME_MAX"
               placeholder="名称（如：胎教故事）"
               aria-label="记录项名称"
+              autocomplete="off"
+              :disabled="savingCustom"
+              :aria-invalid="formError ? 'true' : undefined"
+              :aria-describedby="formError ? 'rv-form-hint rv-form-error' : 'rv-form-hint'"
             />
             <input
               v-if="draft.kind === 'number'"
@@ -62,6 +85,9 @@
               :maxlength="CUSTOM_RECORD_UNIT_MAX"
               placeholder="单位（可选）"
               aria-label="单位"
+              autocomplete="off"
+              :disabled="savingCustom"
+              aria-describedby="rv-form-hint"
             />
           </div>
           <div class="rv-cf-kinds" role="group" aria-label="记录项类型">
@@ -71,7 +97,7 @@
               type="button"
               class="rv-cf-kind"
               :class="{ active: draft.kind === k.value }"
-              :disabled="editingId !== '' && draft.kind !== k.value"
+              :disabled="savingCustom || (editingId !== '' && draft.kind !== k.value)"
               :aria-pressed="draft.kind === k.value"
               @click="draft.kind = k.value"
             >{{ k.label }}</button>
@@ -83,12 +109,15 @@
               type="text"
               placeholder="选项用逗号分隔，如：好,一般,差"
               aria-label="选项"
+              autocomplete="off"
+              :disabled="savingCustom"
+              aria-describedby="rv-form-hint"
             />
           </div>
-          <div class="rv-cf-hint" v-if="draft.kind === 'number'">数值型可填单位（如 kg、ml、分），不填也可以</div>
-          <div class="rv-cf-hint" v-else-if="draft.kind === 'option'">至少 1 个、最多 {{ CUSTOM_RECORD_OPTION_MAX }} 个选项，用逗号 / 顿号分隔；类型创建后不能修改</div>
-          <div class="rv-cf-hint" v-else>文本型适合记一句话，例如「胎教故事」「今天学到的」</div>
-          <div class="rv-cf-icons">
+          <div v-if="draft.kind === 'number'" id="rv-form-hint" class="rv-cf-hint">数值型可填单位（如 kg、ml、分），不填也可以</div>
+          <div v-else-if="draft.kind === 'option'" id="rv-form-hint" class="rv-cf-hint">至少 1 个、最多 {{ CUSTOM_RECORD_OPTION_MAX }} 个选项，用逗号 / 顿号分隔；类型创建后不能修改</div>
+          <div v-else id="rv-form-hint" class="rv-cf-hint">文本型适合记一句话，例如「胎教故事」「今天学到的」</div>
+          <div class="rv-cf-icons" role="group" aria-label="图标选择">
             <button
               v-for="ic in CUSTOM_ICON_CHOICES"
               :key="ic"
@@ -96,71 +125,79 @@
               class="rv-cf-icon"
               :class="{ active: draft.icon === ic }"
               :aria-label="`图标 ${ic}`"
+              :aria-pressed="draft.icon === ic"
+              :disabled="savingCustom"
               @click="draft.icon = ic"
             >{{ ic }}</button>
           </div>
-          <div v-if="formError" class="rv-cf-error">{{ formError }}</div>
+          <div v-if="formError" id="rv-form-error" class="rv-cf-error" role="alert">{{ formError }}</div>
           <div class="rv-cf-actions">
-            <button type="button" class="rv-cf-btn" @click="cancelEdit">取消</button>
-            <button type="button" class="rv-cf-btn primary" :disabled="savingCustom" @click="submitEdit">
+            <button type="button" class="rv-cf-btn" :disabled="savingCustom" @click="cancelEdit">取消</button>
+            <button type="submit" class="rv-cf-btn primary" :disabled="savingCustom">
               {{ savingCustom ? '保存中…' : (editingId !== '' ? '保存修改' : '保存') }}
             </button>
           </div>
-        </div>
+        </form>
 
         <!-- 已建好的自定义记录项 -->
         <div v-if="customRecordTypes.length > 0" class="rv-custom-list">
           <div v-for="t in customRecordTypes" :key="t.id" class="rv-custom-row">
-            <span class="rv-icon" :style="{ background: t.color + '15', color: t.color }">
+            <span class="rv-icon" :style="{ background: t.color + '15', color: t.color }" aria-hidden="true">
               <AppIcon :name="t.icon" :size="18" />
             </span>
             <span class="rv-custom-name" :title="t.name">{{ t.name }}</span>
-            <span class="rv-custom-meta">{{ customKindLabel(t.kind) }}{{ t.kind === 'number' && t.unit ? ' · ' + t.unit : '' }}</span>
+            <span class="rv-custom-meta" :title="customMetaText(t)">{{ customMetaText(t) }}</span>
             <n-switch
               :value="isRecordTypeVisible(t.id)"
               size="small"
+              :disabled="savingCustom"
               :aria-label="`显示${t.name}`"
               @update:value="(v: boolean) => onToggle(t.id, v)"
             />
-            <button type="button" class="rv-custom-act" @click="beginEdit(t)">编辑</button>
-            <button type="button" class="rv-custom-act danger" @click="askRemove(t)">删除</button>
+            <button type="button" class="rv-custom-act" :disabled="savingCustom" @click="beginEdit(t)">编辑</button>
+            <button type="button" class="rv-custom-act danger" :disabled="savingCustom" @click="askRemove(t)">删除</button>
           </div>
         </div>
-        <div v-else-if="!formOpen" class="rv-custom-empty">
+        <div v-else-if="!formOpen && !customRecordTypesLoading && !customRecordTypesError" class="rv-custom-empty">
           还没有自定义记录项，点右上角「＋ 新建」加一项自己关心的（比如「胎教故事」「宫颈粘液」「喝水打卡」）。
         </div>
 
-        <!-- 删除确认 -->
-        <div v-if="removing" class="rv-cf-confirm">
+        <!-- 删除确认：独立错误区，删除失败时停留在确认块里并说明原因（不再写进已卸载的 formError） -->
+        <div v-if="removing" class="rv-cf-confirm" role="group" aria-label="确认删除自定义记录项">
           <span>删除「{{ removing.name }}」？已记过的历史数据会保留，但不再显示。只是暂时不想看到的话，关掉这一行的显示开关就行，不用删。</span>
+          <div v-if="removeError" class="rv-cf-error" role="alert">{{ removeError }}</div>
           <div class="rv-cf-actions">
-            <button type="button" class="rv-cf-btn" @click="removing = null">取消</button>
-            <button type="button" class="rv-cf-btn danger" :disabled="savingCustom" @click="confirmRemove">删除</button>
+            <button type="button" class="rv-cf-btn" :disabled="savingCustom" @click="cancelRemove">取消</button>
+            <button type="button" class="rv-cf-btn danger" :disabled="savingCustom" @click="confirmRemove">
+              {{ savingCustom ? '删除中…' : '删除' }}
+            </button>
           </div>
         </div>
       </section>
 
       <div class="rv-list">
-        <section v-for="g in groups" :key="g.key" class="rv-group">
+        <section v-for="g in groups" :key="g.key" class="rv-group" :aria-labelledby="`rv-group-${g.key}`">
           <div class="rv-group-head">
-            <span class="rv-group-title">{{ g.label }}</span>
+            <h3 :id="`rv-group-${g.key}`" class="rv-group-title">{{ g.label }}</h3>
             <span class="rv-group-count">{{ groupVisibleCount(g) }} / {{ g.cats.length }}</span>
             <button
               type="button"
               class="rv-group-toggle"
+              :disabled="savingCustom"
               :aria-label="`${groupAllVisible(g) ? '隐藏' : '显示'}${g.label}全部`"
               @click="toggleGroup(g)"
             >{{ groupAllVisible(g) ? '全隐藏' : '全显示' }}</button>
           </div>
           <div class="rv-group-grid">
             <div v-for="cat in g.cats" :key="cat.type" class="rv-row">
-              <span class="rv-icon" :style="{ background: cat.color + '15', color: cat.color }">
+              <span class="rv-icon" :style="{ background: cat.color + '15', color: cat.color }" aria-hidden="true">
                 <AppIcon :name="cat.icon" :size="18" />
               </span>
               <span class="rv-label">{{ cat.label }}</span>
               <n-switch
                 :value="isRecordTypeVisible(cat.type)"
                 size="small"
+                :disabled="savingCustom"
                 :aria-label="`显示${cat.label}`"
                 @update:value="(v: boolean) => onToggle(cat.type, v)"
               />
@@ -171,7 +208,7 @@
     </div>
     <template #footer>
       <div class="rv-footer">
-        <n-button size="small" type="primary" @click="emit('update:show', false)">完成</n-button>
+        <button type="button" class="rv-done" :disabled="savingCustom" @click="emit('update:show', false)">完成</button>
       </div>
     </template>
   </n-modal>
@@ -179,8 +216,8 @@
 
 <script setup lang="ts">
 // 具名导入：本项目没有全局注册 naive-ui（见 verify_naive_vmodel）
-import { computed, ref, watch } from 'vue'
-import { NModal, NSwitch, NButton } from 'naive-ui'
+import { computed, nextTick, ref, watch } from 'vue'
+import { NModal, NSwitch } from 'naive-ui'
 import AppIcon from '@/components/common/AppIcon.vue'
 import { allCategories, recordTypeGroups, type CategoryDef } from '@/utils/record-types'
 import {
@@ -194,6 +231,9 @@ import {
 } from '@/utils/record-visibility'
 import {
   customRecordTypes,
+  customRecordTypesLoaded,
+  customRecordTypesLoading,
+  customRecordTypesError,
   loadCustomRecordTypes,
   createCustomRecordType,
   updateCustomRecordType,
@@ -213,11 +253,13 @@ import {
 const props = defineProps<{ show: boolean }>()
 const emit = defineEmits<{ (e: 'update:show', value: boolean): void }>()
 
-// 打开弹窗时强制刷新一次自定义记录项定义：别的设备可能刚加过 / 改过，恢复备份后也要跟上
+// 打开弹窗时强制刷新一次自定义记录项定义：别的设备可能刚加过 / 改过，恢复备份后也要跟上；
+// 关闭时清掉草稿 / 删除确认等临时状态，避免下次打开还弹着上一次的确认框或残留报错
 watch(
   () => props.show,
   (v) => {
     if (v) loadCustomRecordTypes(true)
+    else resetTransient()
   }
 )
 
@@ -243,10 +285,12 @@ const groups = computed<DialogGroup[]>(() => {
 })
 
 function onToggle(type: string, visible: boolean): void {
+  if (savingCustom.value) return
   setRecordTypeVisible(type, visible)
 }
 
 function onShowAll(): void {
+  if (savingCustom.value) return
   showAllRecordTypes()
 }
 
@@ -260,37 +304,60 @@ function groupAllVisible(g: DialogGroup): boolean {
 
 /** 组内一键全隐藏 / 全显示（只要组里还有显示着的项 → 全隐藏；已经全隐藏 → 全显示） */
 function toggleGroup(g: DialogGroup): void {
+  if (savingCustom.value) return
   setRecordTypesVisible(g.cats.map((c) => c.type), !groupAllVisible(g))
+}
+
+function customMetaText(t: CustomRecordType): string {
+  return `${customKindLabel(t.kind)}${t.kind === 'number' && t.unit ? ' · ' + t.unit : ''}`
 }
 
 // ===== 自定义记录项：新增 / 编辑 / 删除 =====
 const formOpen = ref(false)
 /** 空串 = 新建；否则是正在编辑的记录项 id */
 const editingId = ref('')
-const draft = ref<{ name: string; kind: CustomRecordKind; unit: string; optionsText: string; icon: string }>({
-  name: '',
-  kind: 'text',
-  unit: '',
-  optionsText: '',
-  icon: CUSTOM_ICON_CHOICES[0],
-})
+function blankDraft(): { name: string; kind: CustomRecordKind; unit: string; optionsText: string; icon: string } {
+  return { name: '', kind: 'text', unit: '', optionsText: '', icon: CUSTOM_ICON_CHOICES[0] }
+}
+const draft = ref(blankDraft())
 const formError = ref('')
+const removeError = ref('')
 const savingCustom = ref(false)
 const removing = ref<CustomRecordType | null>(null)
+const nameInput = ref<HTMLInputElement | null>(null)
+
+function focusName(): void {
+  nextTick(() => {
+    nameInput.value?.focus()
+  })
+}
+
+function resetTransient(): void {
+  formOpen.value = false
+  editingId.value = ''
+  draft.value = blankDraft()
+  formError.value = ''
+  removeError.value = ''
+  removing.value = null
+}
 
 function beginCreate(): void {
+  if (savingCustom.value) return
   if (customRecordTypes.value.length >= CUSTOM_RECORD_MAX) {
     formError.value = `最多只能建 ${CUSTOM_RECORD_MAX} 个自定义记录项`
     return
   }
   editingId.value = ''
-  draft.value = { name: '', kind: 'text', unit: '', optionsText: '', icon: CUSTOM_ICON_CHOICES[0] }
+  draft.value = blankDraft()
   formError.value = ''
+  removeError.value = ''
   removing.value = null
   formOpen.value = true
+  focusName()
 }
 
 function beginEdit(t: CustomRecordType): void {
+  if (savingCustom.value) return
   editingId.value = t.id
   draft.value = {
     name: t.name,
@@ -300,11 +367,14 @@ function beginEdit(t: CustomRecordType): void {
     icon: t.icon || CUSTOM_ICON_CHOICES[0],
   }
   formError.value = ''
+  removeError.value = ''
   removing.value = null
   formOpen.value = true
+  focusName()
 }
 
 function cancelEdit(): void {
+  if (savingCustom.value) return
   formOpen.value = false
   editingId.value = ''
   formError.value = ''
@@ -321,6 +391,7 @@ function parseOptions(text: string): string[] {
 }
 
 async function submitEdit(): Promise<void> {
+  if (savingCustom.value) return
   formError.value = ''
   const name = draft.value.name.trim()
   if (!name) { formError.value = '请填写名称'; return }
@@ -348,30 +419,53 @@ async function submitEdit(): Promise<void> {
   }
   const payload = { name, kind, unit, options, icon: draft.value.icon || CUSTOM_ICON_CHOICES[0] }
   savingCustom.value = true
-  const r = editingId.value !== ''
-    ? await updateCustomRecordType(editingId.value, payload)
-    : await createCustomRecordType(payload)
-  savingCustom.value = false
-  if (!r.ok) { formError.value = r.message || '保存失败'; return }
-  formOpen.value = false
-  editingId.value = ''
+  try {
+    const r = editingId.value !== ''
+      ? await updateCustomRecordType(editingId.value, payload)
+      : await createCustomRecordType(payload)
+    if (!r.ok) {
+      formError.value = r.message || '保存失败'
+      return
+    }
+    formOpen.value = false
+    editingId.value = ''
+    draft.value = blankDraft()
+  } finally {
+    savingCustom.value = false
+  }
 }
 
 function askRemove(t: CustomRecordType): void {
+  if (savingCustom.value) return
   removing.value = t
+  removeError.value = ''
   formOpen.value = false
   editingId.value = ''
   formError.value = ''
 }
 
+function cancelRemove(): void {
+  if (savingCustom.value) return
+  removing.value = null
+  removeError.value = ''
+}
+
 async function confirmRemove(): Promise<void> {
+  if (savingCustom.value) return
   const t = removing.value
   if (!t) return
+  removeError.value = ''
   savingCustom.value = true
-  const r = await deleteCustomRecordType(t.id)
-  savingCustom.value = false
-  if (!r.ok) { formError.value = r.message || '删除失败'; return }
-  removing.value = null
+  try {
+    const r = await deleteCustomRecordType(t.id)
+    if (!r.ok) {
+      removeError.value = r.message || '删除失败'
+      return
+    }
+    removing.value = null
+  } finally {
+    savingCustom.value = false
+  }
 }
 </script>
 
@@ -387,29 +481,33 @@ async function confirmRemove(): Promise<void> {
 .rv-tip {
   font-size: 12px;
   line-height: 1.6;
-  color: var(--text-secondary, #64748b);
+  color: var(--text-secondary);
 }
 .rv-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
 .rv-count {
   font-size: 12px;
-  color: var(--text-hint, #94a3b8);
+  color: var(--text-secondary);
 }
 .rv-reset {
+  min-height: 44px;
   border: none;
   background: transparent;
-  padding: 2px 4px;
-  font-size: 12px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
   font-weight: 600;
-  color: var(--primary-color, #c44680);
+  color: var(--primary-color);
   cursor: pointer;
 }
+.rv-reset:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
 .rv-reset:disabled {
-  color: var(--text-hint, #94a3b8);
+  color: var(--text-hint);
   cursor: default;
   opacity: 0.6;
 }
@@ -420,35 +518,40 @@ async function confirmRemove(): Promise<void> {
 }
 .rv-group-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   padding: 2px 4px 4px;
 }
 .rv-group-title {
-  font-size: 12px;
+  margin: 0;
+  font-size: 13px;
   font-weight: 700;
-  color: var(--text-secondary, #64748b);
+  color: var(--text-secondary);
   letter-spacing: 0.02em;
 }
 .rv-group-count {
-  font-size: 11px;
-  color: var(--text-hint, #94a3b8);
+  font-size: 12px;
+  color: var(--text-secondary);
 }
 .rv-group-toggle {
   margin-left: auto;
+  min-height: 44px;
   border: none;
   background: transparent;
-  padding: 2px 4px;
-  font-size: 12px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
   font-weight: 600;
-  color: var(--primary-color, #c44680);
+  color: var(--primary-color);
   cursor: pointer;
 }
 .rv-group-toggle:hover {
   text-decoration: underline;
 }
+.rv-group-toggle:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
 .rv-group-toggle:disabled {
-  color: var(--text-hint, #94a3b8);
+  color: var(--text-hint);
   cursor: default;
   text-decoration: none;
   opacity: 0.6;
@@ -462,12 +565,13 @@ async function confirmRemove(): Promise<void> {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-height: 44px;
   padding: 6px 4px;
   border-radius: 8px;
   min-width: 0;
 }
 .rv-row:hover {
-  background: var(--bg-hover, rgba(148, 163, 184, 0.1));
+  background: var(--bg-hover);
 }
 .rv-icon {
   flex: none;
@@ -483,7 +587,7 @@ async function confirmRemove(): Promise<void> {
   flex: 1;
   min-width: 0;
   font-size: 13px;
-  color: var(--text-color, #1e293b);
+  color: var(--text-color);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -494,8 +598,40 @@ async function confirmRemove(): Promise<void> {
   flex-direction: column;
   gap: 6px;
   padding: 8px 0 10px;
-  border-bottom: 1px dashed var(--border-color, #e2e8f0);
+  border-bottom: 1px dashed var(--border-color);
 }
+.rv-custom-state {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+  padding: 2px 4px;
+}
+.rv-load-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg-tint-danger);
+  color: var(--error-ink);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.rv-retry {
+  flex: none;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--error-ink);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--error-ink);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.rv-retry:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
 .rv-custom-list {
   display: flex;
   flex-direction: column;
@@ -503,60 +639,69 @@ async function confirmRemove(): Promise<void> {
 }
 .rv-custom-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px 8px;
+  min-height: 44px;
   padding: 4px;
   border-radius: 8px;
   min-width: 0;
 }
 .rv-custom-row:hover {
-  background: var(--bg-hover, rgba(148, 163, 184, 0.1));
+  background: var(--bg-hover);
 }
 .rv-custom-name {
-  flex: 1;
+  flex: 1 1 80px;
   min-width: 0;
   font-size: 13px;
-  color: var(--text-color, #1e293b);
+  color: var(--text-color);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .rv-custom-meta {
   flex: none;
-  font-size: 11px;
-  color: var(--text-hint, #94a3b8);
-  max-width: 90px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  max-width: 120px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .rv-custom-act {
   flex: none;
+  min-height: 44px;
   border: none;
   background: transparent;
-  padding: 2px 4px;
-  font-size: 12px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
   font-weight: 600;
-  color: var(--primary-color, #c44680);
+  color: var(--primary-color);
   cursor: pointer;
 }
+.rv-custom-act:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
 .rv-custom-act.danger {
-  color: #ef4444;
+  color: var(--error-ink);
+}
+.rv-custom-act:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 .rv-custom-empty {
   font-size: 12px;
   line-height: 1.6;
-  color: var(--text-hint, #94a3b8);
+  color: var(--text-secondary);
   padding: 2px 4px;
 }
 .rv-cf {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px;
+  padding: 12px;
   border-radius: 10px;
-  background: var(--bg-color-2, #f8fafc);
-  border: 1px solid var(--border-color-soft, #e2e8f0);
+  background: var(--bg-color-2);
+  border: 1px solid var(--border-color);
 }
 .rv-cf-line {
   display: flex;
@@ -566,17 +711,25 @@ async function confirmRemove(): Promise<void> {
 .rv-cf-input {
   flex: 1;
   min-width: 0;
-  height: 32px;
-  padding: 0 10px;
+  height: 44px;
+  padding: 0 12px;
   border-radius: 8px;
-  border: 1px solid var(--border-color, #e2e8f0);
-  background: var(--bg-card, #fff);
-  color: var(--text-color, #1e293b);
-  font-size: 13px;
+  border: 1px solid var(--border-color-strong);
+  background: var(--bg-card);
+  color: var(--text-color);
+  font-size: 14px;
   outline: none;
 }
+.rv-cf-input:focus-visible,
 .rv-cf-input:focus {
-  border-color: var(--primary-color, #c44680);
+  border-color: var(--primary-color);
+  box-shadow: 0 0 0 3px var(--focus-ring-color);
+}
+.rv-cf-input[aria-invalid="true"] {
+  border-color: var(--error-ink);
+}
+.rv-cf-input:disabled {
+  opacity: 0.65;
 }
 .rv-cf-unit {
   flex: none;
@@ -588,18 +741,19 @@ async function confirmRemove(): Promise<void> {
 }
 .rv-cf-kind {
   flex: 1;
-  height: 30px;
+  min-height: 44px;
   border-radius: 8px;
-  border: 1px solid var(--border-color, #e2e8f0);
-  background: var(--bg-card, #fff);
-  color: var(--text-secondary, #64748b);
-  font-size: 12px;
+  border: 1px solid var(--border-color-strong);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-size: 13px;
   cursor: pointer;
 }
+.rv-cf-kind:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
 .rv-cf-kind.active {
-  border-color: var(--primary-color, #c44680);
-  color: var(--primary-color, #c44680);
-  background: rgba(196, 70, 128, 0.08);
+  border-color: var(--primary-color);
+  color: var(--primary-color);
+  background: var(--tint-active);
   font-weight: 600;
 }
 .rv-cf-kind:disabled {
@@ -607,35 +761,43 @@ async function confirmRemove(): Promise<void> {
   cursor: default;
 }
 .rv-cf-hint {
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
-  color: var(--text-hint, #94a3b8);
+  color: var(--text-secondary);
 }
 .rv-cf-icons {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 6px;
 }
 .rv-cf-icon {
-  width: 30px;
-  height: 30px;
+  width: 44px;
+  height: 44px;
   border-radius: 8px;
   border: 1px solid transparent;
   background: transparent;
-  font-size: 16px;
+  color: var(--text-color);
+  font-size: 18px;
   line-height: 1;
   cursor: pointer;
 }
 .rv-cf-icon:hover {
-  background: var(--bg-hover, rgba(148, 163, 184, 0.14));
+  background: var(--bg-hover);
 }
+.rv-cf-icon:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
 .rv-cf-icon.active {
-  border-color: var(--primary-color, #c44680);
-  background: rgba(196, 70, 128, 0.1);
+  border-color: var(--primary-color);
+  background: var(--tint-active);
+}
+.rv-cf-icon:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 .rv-cf-error {
   font-size: 12px;
-  color: #ef4444;
+  line-height: 1.5;
+  font-weight: 600;
+  color: var(--error-ink);
 }
 .rv-cf-actions {
   display: flex;
@@ -643,25 +805,26 @@ async function confirmRemove(): Promise<void> {
   gap: 8px;
 }
 .rv-cf-btn {
-  height: 30px;
-  padding: 0 14px;
+  min-height: 44px;
+  padding: 0 16px;
   border-radius: 8px;
-  border: 1px solid var(--border-color, #e2e8f0);
-  background: var(--bg-card, #fff);
-  color: var(--text-color, #1e293b);
-  font-size: 12px;
+  border: 1px solid var(--border-color-strong);
+  background: var(--bg-card);
+  color: var(--text-color);
+  font-size: 13px;
   cursor: pointer;
 }
+.rv-cf-btn:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
 .rv-cf-btn.primary {
-  border-color: var(--primary-color, #c44680);
-  background: var(--primary-color, #c44680);
-  color: #fff;
+  border-color: var(--primary-color);
+  background: var(--primary-color);
+  color: var(--text-inverse);
   font-weight: 600;
 }
 .rv-cf-btn.danger {
-  border-color: #ef4444;
-  background: #ef4444;
-  color: #fff;
+  border-color: var(--error-ink);
+  background: var(--error-ink);
+  color: var(--text-inverse);
   font-weight: 600;
 }
 .rv-cf-btn:disabled {
@@ -672,18 +835,31 @@ async function confirmRemove(): Promise<void> {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 8px 10px;
+  padding: 10px;
   border-radius: 10px;
-  background: rgba(239, 68, 68, 0.06);
-  border: 1px solid rgba(239, 68, 68, 0.25);
+  background: var(--bg-tint-danger);
+  border: 1px solid var(--error-ink);
   font-size: 12px;
   line-height: 1.6;
-  color: var(--text-color, #1e293b);
+  color: var(--text-color);
 }
 .rv-footer {
   display: flex;
   justify-content: flex-end;
 }
+.rv-done {
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: 8px;
+  border: 1px solid var(--primary-color);
+  background: var(--primary-color);
+  color: var(--text-inverse);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.rv-done:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+.rv-done:disabled { opacity: 0.6; cursor: default; }
 @media (max-width: 480px) {
   .rv-group-grid {
     grid-template-columns: 1fr;

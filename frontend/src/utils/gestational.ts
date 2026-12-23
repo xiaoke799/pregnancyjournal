@@ -48,7 +48,10 @@ export function calculateGestationalAge(lmpDate: Dayjs | string): GestationalAge
   } else if (weeks >= 28) {
     trimester = '孕晚期'
     stageKey = 'late'
-  } else if (weeks >= 13) {
+  } else if (weeks >= 14) {
+    // 产科分期：早期妊娠 ≤13 周+6，中期 14~27 周+6，晚期 ≥28 周
+    // （《孕前和孕期保健指南（2018）》分期；与饮食页 currentStage、FoodSafetyCard 标签、导出分期一致）。
+    // 旧写法 weeks >= 13 会把孕 13 周整周（13+0~13+6）误标成孕中期。
     trimester = '孕中期'
     stageKey = 'mid'
   } else {
@@ -123,7 +126,10 @@ export function calculateGestationalAgeFromDueDate(dueDateStr: string): Gestatio
   } else if (weeks >= 28) {
     trimester = '孕晚期'
     stageKey = 'late'
-  } else if (weeks >= 13) {
+  } else if (weeks >= 14) {
+    // 产科分期：早期妊娠 ≤13 周+6，中期 14~27 周+6，晚期 ≥28 周
+    // （《孕前和孕期保健指南（2018）》分期；与饮食页 currentStage、FoodSafetyCard 标签、导出分期一致）。
+    // 旧写法 weeks >= 13 会把孕 13 周整周（13+0~13+6）误标成孕中期。
     trimester = '孕中期'
     stageKey = 'mid'
   } else {
@@ -131,6 +137,43 @@ export function calculateGestationalAgeFromDueDate(dueDateStr: string): Gestatio
   }
 
   return { weeks, days, totalDays, daysUntilDue, trimester, stageKey, isOverdue, isPrePregnancy }
+}
+
+/**
+ * 日历阶段标注：指定日期属于 备孕期外空白 / 孕早期 / 孕中期 / 孕晚期 / 预产期。
+ *
+ * 口径与 calculateGestationalAge 一致：早期 ≤13+6 周、中期 14~27+6 周、晚期 ≥28 周；
+ * 优先按预产期倒推 280 天，预产期缺失或非法时回退到 LMP（不能因为 due_date 是脏数据
+ * 就整月都不上色）。目标日期在 LMP 之前或超过 42 周+6 返回空串。
+ */
+export function pregnancyStageLabelOn(
+  targetDate: Dayjs | string,
+  lmpDate: Dayjs | string | null | undefined,
+  dueDate?: Dayjs | string | null,
+): '' | '孕早期' | '孕中期' | '孕晚期' | '预产期' {
+  const target = dayjs(targetDate).startOf('day')
+  if (!target.isValid()) return ''
+
+  const due = dueDate ? dayjs(dueDate).startOf('day') : null
+  const lmp = lmpDate ? dayjs(lmpDate).startOf('day') : null
+  let referenceLmp: Dayjs | null = null
+
+  if (due && due.isValid()) {
+    if (target.isSame(due, 'day')) return '预产期'
+    referenceLmp = due.subtract(280, 'day')
+  } else if (lmp && lmp.isValid()) {
+    if (target.isSame(lmp.add(280, 'day'), 'day')) return '预产期'
+    referenceLmp = lmp
+  }
+  if (!referenceLmp) return ''
+
+  const totalDays = target.diff(referenceLmp, 'day')
+  if (totalDays < 0) return ''
+  const weeks = Math.floor(totalDays / 7)
+  if (weeks < 14) return '孕早期'
+  if (weeks < 28) return '孕中期'
+  if (weeks <= 42) return '孕晚期'
+  return ''
 }
 
 /** 根据 LMP 计算预产期。 */
