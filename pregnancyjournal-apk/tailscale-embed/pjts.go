@@ -31,6 +31,14 @@ const (
 	// 连续失败这么多次就重建 tsnet 节点：magicsock 偶尔会卡在死掉的 endpoint 上，
 	// 自己不会恢复，只能重来一遍（登录态在 stateDir 里，重建不用重新扫码）。
 	probeFailsRestart = 8
+	// upTimeout 是一次 srv.Up 最多等多久。以前是 3 分钟，首登用户去 Tailscale 注册 + 开
+	// GitHub/Google 授权很容易超过 3 分钟（P3-91 真机：6m41s 才点 Connect device），
+	// 超时后 upLoop 直接 return 且不再重试，只能杀 App 重来。现在放宽到 30 分钟，
+	// 期间 tsnet 自己反复打印同一个登录 URL，用户什么时候授权完都能立刻 Running。
+	upTimeout = 30 * time.Minute
+	// Up 真失败（断网 / 控制面不可达 / 超时）后，用全新 Server 重试的退避：5s 起步翻倍，封顶 60s。
+	upRetryBase = 5 * time.Second
+	upRetryMax  = 60 * time.Second
 )
 
 // prepare makes sure tsnet has somewhere to write: on Android there is no /tmp and
@@ -176,13 +184,21 @@ func socksConnectReq(host string, port int) []byte {
 }
 
 // probeTarget returns the host:port the self-check dials through the local SOCKS port.
+// When no target has been set yet (no tailnet NAS address known), it returns ("", 0):
+// the self-check is then skipped — never dial a hard-coded NAS address (P3-108).
 func (n *Node) probeTarget() (string, int) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.probeHost == "" {
-		return "100.95.88.91", 7801
+		return "", 0
 	}
 	return n.probeHost, n.probePort
+}
+
+// hasProbeTarget reports whether a self-check target is configured at all.
+func (n *Node) hasProbeTarget() bool {
+	host, port := n.probeTarget()
+	return host != "" && port > 0
 }
 
 // probeOnce does a minimal SOCKS5 CONNECT to the NAS device port through our own
@@ -196,6 +212,9 @@ func (n *Node) probeOnce() bool {
 		return false
 	}
 	host, port := n.probeTarget()
+	if host == "" || port <= 0 {
+		return false
+	}
 	c, err := net.DialTimeout("tcp", socks, 4*time.Second)
 	if err != nil {
 		return false
@@ -243,19 +262,20 @@ func (n *Node) trace(format string, args ...any) {
 
 // Node is an in-process tailnet node.
 type Node struct {
-	mu       sync.Mutex
-	srv      *tsnet.Server
-	ln       net.Listener
-	stateDir string
-	hostname string
-	authKey  string
-	authURL  string
-	status   string
-	lastErr  string
-	socks    string
-	started  bool
-	stopping bool
-	gen      int
+	mu         sync.Mutex
+	srv        *tsnet.Server
+	ln         net.Listener
+	stateDir   string
+	hostname   string
+	authKey    string
+	authURL    string
+	status     string
+	lastErr    string
+	socks      string
+	started    bool
+	stopping   bool
+	gen        int
+	upFails    int
 	probeFails int
 	probeHost  string
 	probePort  int
@@ -275,7 +295,7 @@ func (n *Node) SetAuthKey(key string) {
 }
 
 // SetProbeAddr sets the host:port the built-in self-check dials (normally the NAS
-// tailnet address). Empty host falls back to 100.95.88.91:7801.
+// tailnet address). Empty host disables the self-check until a target is set.
 func (n *Node) SetProbeAddr(host string, port int) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -304,6 +324,7 @@ func (n *Node) Start() error {
 	n.started = true
 	n.stopping = false
 	n.status = "starting"
+	n.upFails = 0
 	n.probeFails = 0
 	n.gen++
 	gen := n.gen
@@ -375,20 +396,29 @@ func (n *Node) upLoop(gen int) {
 	n.srv = srv
 	n.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), upTimeout)
 	defer cancel()
 	if _, err := srv.Up(ctx); err != nil {
 		n.trace("up failed: %v", err)
 		n.mu.Lock()
 		if gen == n.gen {
 			n.lastErr = err.Error()
+			if n.srv == srv {
+				n.srv = nil
+			}
 			if n.status == "running" || n.status == "starting" {
 				n.status = "needs_login"
 			}
 		}
+		alive := gen == n.gen && n.started && !n.stopping
 		n.mu.Unlock()
+		if alive {
+			// P3-91：登录等待超时 / 控制面暂时不可达都不该让节点永久停在 needs_login。
+			// 换个全新 Server（同一 stateDir、同一 SOCKS 监听）退避重试，直到起来或被 Stop/restart 接管。
+			n.scheduleUpRetry(gen, err.Error())
+		}
 		return
-    }
+	}
 
 	n.trace("up ok: status connected")
 	n.mu.Lock()
@@ -397,19 +427,66 @@ func (n *Node) upLoop(gen int) {
 		return
 	}
 	n.status = "connected"
+	n.authURL = "" // P3-89：已连上，不能再让设置页一直挂着「还没登录」和登录按钮
+	n.upFails = 0
 	n.probeFails = 0
 	startHealth := !n.healthUp
 	n.healthUp = true
 	n.mu.Unlock()
 
-	if n.probeOnce() {
-		n.trace("socks probe to NAS ok via %s", n.socksNow())
+	if n.hasProbeTarget() {
+		if n.probeOnce() {
+			n.trace("socks probe to NAS ok via %s", n.socksNow())
+		} else {
+			n.trace("socks probe to NAS failed right after up")
+		}
 	} else {
-		n.trace("socks probe to NAS failed right after up")
+		n.trace("socks probe skipped: no probe target configured")
 	}
 	if startHealth {
 		go n.healthLoop()
 	}
+}
+
+// scheduleUpRetry waits (exponential backoff, capped) and then starts a fresh tsnet.Server
+// for the same generation. Only one retry chain can exist per gen: upLoop is the sole caller
+// and each failure schedules the next attempt; restart()/Start()/Stop() bump gen, which
+// turns any sleeping retry into a no-op.
+func (n *Node) scheduleUpRetry(gen int, reason string) {
+	n.mu.Lock()
+	if gen != n.gen || !n.started || n.stopping {
+		n.mu.Unlock()
+		return
+	}
+	n.upFails++
+	fails := n.upFails
+	n.mu.Unlock()
+	delay := upRetryBase
+	for i := 1; i < fails && delay < upRetryMax; i++ {
+		delay *= 2
+	}
+	if delay > upRetryMax {
+		delay = upRetryMax
+	}
+	n.trace("up retry #%d in %s (%s)", fails, delay, reason)
+	go func() {
+		time.Sleep(delay)
+		n.mu.Lock()
+		ok := gen == n.gen && n.started && !n.stopping
+		var old *tsnet.Server
+		if ok && n.srv != nil {
+			old = n.srv
+			n.srv = nil
+		}
+		n.mu.Unlock()
+		if !ok {
+			return
+		}
+		if old != nil {
+			_ = old.Close()
+		}
+		n.upLoop(gen)
+	}()
 }
 
 func (n *Node) socksNow() string {
@@ -449,6 +526,14 @@ func (n *Node) healthLoop() {
 		if st != "connected" && st != "degraded" {
 			continue
 		}
+		if !n.hasProbeTarget() {
+			// P3-108：还没学到任何组网地址（没配对 / 只配了局域网）—— 没东西可探，
+			// 不能拿写死的地址去探，也不能算作失败。
+			n.mu.Lock()
+			n.probeFails = 0
+			n.mu.Unlock()
+			continue
+		}
 
 		if n.probeOnce() {
 			n.mu.Lock()
@@ -480,7 +565,7 @@ func (n *Node) healthLoop() {
 		n.mu.Unlock()
 		n.trace("probe failed (%d)", failsNow)
 		if restart {
-			n.restart("probe failed "+strconv.Itoa(failsNow)+" times")
+			n.restart("probe failed " + strconv.Itoa(failsNow) + " times")
 			return
 		}
 	}
@@ -501,6 +586,11 @@ func (n *Node) restart(reason string) {
 	n.status = "starting"
 	n.lastErr = ""
 	n.probeFails = 0
+	n.upFails = 0
+	// P3-97：旧 healthLoop 调完 restart 就 return 了；这里必须把 healthUp 复位，
+	// 否则重建后的 upLoop 见「healthUp 已为 true」不会拉起新的探活循环，
+	// 此后既不会 degraded 也不会再自愈重建，status 长期假 connected。
+	n.healthUp = false
 	n.mu.Unlock()
 
 	n.trace("restarting tsnet: %s", reason)
@@ -544,6 +634,9 @@ func (n *Node) ProbeNow() bool {
 	if n.Status() != "connected" && n.Status() != "degraded" {
 		return false
 	}
+	if !n.hasProbeTarget() {
+		return false
+	}
 	return n.probeOnce()
 }
 
@@ -559,6 +652,8 @@ func (n *Node) Stop() {
 	n.gen++
 	n.status = "idle"
 	n.socks = ""
+	n.authURL = ""
+	n.upFails = 0
 	n.healthUp = false
 	n.mu.Unlock()
 	if srv != nil {
