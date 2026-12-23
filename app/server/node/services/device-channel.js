@@ -26,6 +26,7 @@
 const config = require('../config');
 const db = require('../db');
 const log = require('../logger');
+const net = require('net');
 // 局域网自动发现（UDP）与「本机现在有哪些地址」：两者都比端口更"顺手好用"，
 // 失败不影响主通道（见各自文件头）。require 放在这里不会形成循环 ——
 // lan-discovery 内部是惰性 require 回本模块的。
@@ -57,11 +58,40 @@ const _state = { lastError: null, blocked: 0, lastBlockedIp: '', lastBlockedAt: 
 // 只接受「本机 / 局域网 / 组网（Tailscale 等 CGNAT 与 ULA）」来源。
 // 这些网段覆盖了正常用法：手机在家连 Wi-Fi、在外面连 Tailscale，
 // 都不需要把端口开到公网；反过来，任何公网扫描都会在进 express 之前被挡掉。
+const MAX_IP_LEN = 64;
+
+/** 清洗进日志 / 状态的不可信文本：去控制字符（含换行）、去首尾空白、截断（P3-126）。 */
+function _cleanText(v, max = 200) {
+  let s = '';
+  try {
+    if (typeof v === 'string') s = v;
+    else if (v === null || v === undefined) s = '';
+    else if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint') s = String(v);
+    else return '';
+  } catch (e) { return ''; }
+  s = s.replace(/[\x00-\x1f\x7f]/g, ' ').trim();
+  return s.length > max ? s.slice(0, max) : s;
+}
+
+function _cleanStr(v, max = 200) {
+  return typeof v === 'string' ? _cleanText(v, max) : '';
+}
+
+function _isPlainObject(o) {
+  return o !== null && typeof o === 'object' && !Array.isArray(o);
+}
+
 function _normIp(ip) {
-  let s = String(ip || '').trim();
-  if (s.startsWith('::ffff:')) s = s.slice(7); // IPv4-mapped IPv6
+  if (typeof ip !== 'string') return '';
+  let s = _cleanText(ip, MAX_IP_LEN);
+  if (!s || s.length > MAX_IP_LEN) return '';
   const zone = s.indexOf('%');
   if (zone > 0) s = s.slice(0, zone);          // fe80::1%eth0
+  // IPv4-mapped IPv6：前缀大小写不敏感（::FFFF:10.0.0.1 也要归并），且余下必须是合法 IPv4
+  if (/^::ffff:/i.test(s)) {
+    const v4 = s.slice(7);
+    if (net.isIP(v4) === 4) s = v4;
+  }
   return s;
 }
 
@@ -86,26 +116,35 @@ function _isPrivateV4(s) {
 function checkSource(ip) {
   const s = _normIp(ip);
   if (!s) return { allowed: false, reason: 'unknown' };
-  if (s === '::1' || s === 'localhost') return { allowed: true, reason: 'loopback' };
-  // 127/8 也是本机（UDP 发现的自测、本机 App 调试都会从这里来）。
-  // 以前只认 ::1，导致 127.0.0.1 被判成 public-v4 —— 本机访问自己反而被拒。
-  if (/^127\./.test(s)) return { allowed: true, reason: 'loopback' };
-  if (_isPrivateV4(s)) return { allowed: true, reason: 'private' };
-  if (s.includes(':')) {
-    const low = s.toLowerCase();
-    // fe80::/10 链路本地；fc00::/7 唯一本地地址（Tailscale 的 fd7a:115c:a1e0::/48 落在这里）
-    if (low.startsWith('fe8') || low.startsWith('fe9') || low.startsWith('fea') || low.startsWith('feb')) {
+  const low = s.toLowerCase();
+  if (low === '::1' || low === 'localhost') return { allowed: true, reason: 'loopback' };
+  const ver = net.isIP(s);
+  if (ver === 4) {
+    // 127/8 也是本机（UDP 发现的自测、本机 App 调试都会从这里来）。
+    // 以前只认 ::1，导致 127.0.0.1 被判成 public-v4 —— 本机访问自己反而被拒。
+    if (s.startsWith('127.')) return { allowed: true, reason: 'loopback' };
+    if (_isPrivateV4(s)) return { allowed: true, reason: 'private' };
+    return { allowed: false, reason: 'public-v4' };
+  }
+  if (ver === 6) {
+    // fe80::/10 链路本地；fc00::/7 唯一本地地址（Tailscale 的 fd7a:115c:a1e0::/48 落在这里）。
+    // 必须先用 net.isIP 确认是合法 IPv6 再判前缀：以前 "fcnot-an-ip" 这类畸形串也能被放行。
+    const first = low.split(':')[0];
+    const head = first ? parseInt(first, 16) : NaN;
+    if (Number.isFinite(head) && (head & 0xffc0) === 0xfe80) {
       return { allowed: true, reason: 'link-local' };
     }
-    if (low.startsWith('fc') || low.startsWith('fd')) return { allowed: true, reason: 'ula' };
+    if (Number.isFinite(head) && (head & 0xfe00) === 0xfc00) {
+      return { allowed: true, reason: 'ula' };
+    }
     return { allowed: false, reason: 'public-v6' };
   }
-  return { allowed: false, reason: 'public-v4' };
+  return { allowed: false, reason: s.includes(':') ? 'public-v6' : 'public-v4' };
 }
 
 function _noteBlocked(ip) {
   _state.blocked += 1;
-  _state.lastBlockedIp = String(ip || '');
+  _state.lastBlockedIp = _cleanText(ip, MAX_IP_LEN);
   _state.lastBlockedAt = new Date().toISOString();
   // 刷屏保护：只在第 1 次和每 50 次时落一条日志，别让扫描把 info.log 灌满
   if (_state.blocked === 1 || _state.blocked % 50 === 0) {
@@ -121,23 +160,35 @@ function readSetting() {
       return { enabled: false, consent_at: null, consent_version: null, enabled_at: null, allow_public: false };
     }
     const o = JSON.parse(row.value);
+    if (!_isPlainObject(o)) throw new Error('设置格式无效');
+    // 严格布尔：脏 JSON 里的 "false" / 1 / 对象一律按 false（fail-closed），
+    // 否则 allow_public:"false" 会被 !! 当成 true 意外放开公网来源（P3-126）。
     return {
-      enabled: !!o.enabled,
-      consent_at: o.consent_at || null,
-      consent_version: o.consent_version || null,
-      enabled_at: o.enabled_at || null,
-      allow_public: !!o.allow_public,
-      by: o.by || '',
+      enabled: o.enabled === true,
+      consent_at: _cleanStr(o.consent_at, 64) || null,
+      consent_version: _cleanStr(o.consent_version, 32) || null,
+      enabled_at: _cleanStr(o.enabled_at, 64) || null,
+      allow_public: o.allow_public === true,
+      by: _cleanStr(o.by, 80),
     };
   } catch (e) {
     // 读坏了一律按「关」处理：读不出来不等于可以开
-    log.warn('设备通道', `读取开关失败，按关闭处理: ${e.message}`);
+    log.warn('设备通道', `读取开关失败，按关闭处理: ${_cleanText(e && e.message, 200)}`);
     return { enabled: false, consent_at: null, consent_version: null, enabled_at: null, allow_public: false };
   }
 }
 
 function writeSetting(obj) {
-  const val = JSON.stringify(obj);
+  const src = _isPlainObject(obj) ? obj : {};
+  // 只落白名单字段并清洗，避免对象/控制字符/超长值进 app_config（P3-126）
+  const val = JSON.stringify({
+    enabled: src.enabled === true,
+    consent_at: _cleanStr(src.consent_at, 64) || null,
+    consent_version: _cleanStr(src.consent_version, 32) || null,
+    enabled_at: _cleanStr(src.enabled_at, 64) || null,
+    allow_public: src.allow_public === true,
+    by: _cleanStr(src.by, 80),
+  });
   const row = db.queryOne('SELECT id FROM app_config WHERE key = ?', [KEY]);
   if (row) {
     db.run(`UPDATE app_config SET value = ?, updated_at = datetime('now') WHERE id = ?`, [val, row.id]);
@@ -240,6 +291,11 @@ function startListener() {
     log.warn('设备通道', '开启失败：未配置端口');
     return Promise.resolve({ ok: false, reason: 'no-port' });
   }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    _state.lastError = '端口配置无效（PJ_DEVICE_PORT 需为 1-65535）';
+    log.warn('设备通道', '开启失败：端口配置无效');
+    return Promise.resolve({ ok: false, reason: 'no-port' });
+  }
   if (!_app) {
     _state.lastError = '应用尚未就绪';
     return Promise.resolve({ ok: false, reason: 'no-app' });
@@ -267,9 +323,10 @@ function startListener() {
     srv.on('close', () => finish({ ok: false, reason: 'stopped' }));
     srv.on('error', (e) => {
       // 端口被占时**不能拖垮主服务**：网关那条照常可用，只是 App 连不上。
-      _state.lastError = e.message;
+      const msg = _cleanText(e && e.message, 200) || '监听失败';
+      _state.lastError = msg;
       if (_srv === srv) _srv = null; // 只摘自己：别把后来新建的监听引用抹掉
-      log.error('设备通道', `监听 ${port} 失败（网关访问不受影响）: ${e.message}`);
+      log.error('设备通道', `监听 ${port} 失败（网关访问不受影响）: ${msg}`);
       finish({ ok: false, reason: 'listen-failed' });
     });
     srv.listen(port, '0.0.0.0', () => {
@@ -293,9 +350,10 @@ function startListener() {
         });
     });
   } catch (e) {
-    _state.lastError = e.message;
+    const msg = _cleanText(e && e.message, 200) || '启动异常';
+    _state.lastError = msg;
     if (_srv === srv) _srv = null;
-    log.error('设备通道', `启动失败: ${e.message}`);
+    log.error('设备通道', `启动失败: ${msg}`);
     finish({ ok: false, reason: 'exception' });
   }
   return p;
@@ -312,7 +370,7 @@ function stopListener() {
     // 「已开启」之后又冒一行「已关闭」（P3-65 复测里真实出现过）
     _srv.close(() => { if (!_srv) log.startup('手机客户端通道已关闭'); });
   } catch (e) {
-    log.warn('设备通道', `关闭失败: ${e.message}`);
+    log.warn('设备通道', `关闭失败: ${_cleanText(e && e.message, 200)}`);
   }
   _srv = null;
 }
@@ -358,9 +416,9 @@ function status() {
     allow_public: st.allow_public,
     device_count: deviceCount,
     blocked_count: _state.blocked,
-    last_blocked_ip: _state.lastBlockedIp,
+    last_blocked_ip: _cleanText(_state.lastBlockedIp, MAX_IP_LEN),
     last_blocked_at: _state.lastBlockedAt,
-    last_error: _state.lastError,
+    last_error: _cleanText(_state.lastError, 200) || null,
     // 失败限流的现场：网页端据此显示"最近有人在试"
     guard: deviceGuard.stats(),
   };
@@ -372,24 +430,29 @@ function status() {
  * 异步（P3-44）：等端口真的监听成功 / 失败再回结果 —— 被占用时 ok:false（reason:'listen-failed'），
  * 由路由如实回 1004；返回的 status 是那一刻的真实状态（listening / last_error）。
  */
-async function enable({ by, consent, allowPublic }) {
-  if (!consent) return { ok: false, reason: 'no-consent' };
+async function enable(opts = {}) {
+  const o = _isPlainObject(opts) ? opts : {};
+  const by = _cleanText(o.by, 80);
+  if (o.consent !== true) return { ok: false, reason: 'no-consent' };
   const prev = readSetting();
+  const allowPublic = o.allowPublic === undefined ? prev.allow_public : o.allowPublic === true;
   writeSetting({
     enabled: true,
     consent_at: new Date().toISOString(),
     consent_version: CONSENT_VERSION,
     // 开启时间用于页面显示"这次开了多久"；重复开启就等于续一次，便于看出没关过的通道
     enabled_at: prev.enabled && prev.enabled_at ? prev.enabled_at : new Date().toISOString(),
-    allow_public: allowPublic === undefined ? prev.allow_public : !!allowPublic,
-    by: by || '',
+    allow_public: allowPublic,
+    by,
   });
   const r = await startListener();
-  log.info('设备通道', '用户同意协议并开启通道', { by: by || '', ok: r.ok, allow_public: !!allowPublic });
+  log.info('设备通道', '用户同意协议并开启通道', { by, ok: r.ok, allow_public: allowPublic });
   return { ok: r.ok, reason: r.reason, status: status() };
 }
 
-function disable({ by }) {
+function disable(opts = {}) {
+  const o = _isPlainObject(opts) ? opts : {};
+  const by = _cleanText(o.by, 80);
   const st = readSetting();
   writeSetting({
     enabled: false,
@@ -397,10 +460,10 @@ function disable({ by }) {
     consent_version: st.consent_version,
     enabled_at: st.enabled_at,
     allow_public: st.allow_public,
-    by: by || '',
+    by,
   });
   stopListener();
-  log.info('设备通道', '用户关闭通道', { by: by || '' });
+  log.info('设备通道', '用户关闭通道', { by });
   return { ok: true, status: status() };
 }
 
@@ -408,21 +471,25 @@ function disable({ by }) {
  * 只改「是否允许公网来源」，不动开关本身。
  * 端口监听是 0.0.0.0，这一项只影响请求进不进得来 —— 改完立即生效，不用重开端口。
  */
-function setAllowPublic(allow, { by }) {
+function setAllowPublic(allow, opts = {}) {
+  const o = _isPlainObject(opts) ? opts : {};
+  const by = _cleanText(o.by, 80);
+  const on = allow === true;
   const st = readSetting();
   writeSetting({
     enabled: st.enabled,
     consent_at: st.consent_at,
     consent_version: st.consent_version,
     enabled_at: st.enabled_at,
-    allow_public: !!allow,
-    by: by || '',
+    allow_public: on,
+    by,
   });
-  log.info('设备通道', `来源策略改为：${allow ? '允许公网来源' : '仅内网/组网来源'}`, { by: by || '' });
+  log.info('设备通道', `来源策略改为：${on ? '允许公网来源' : '仅内网/组网来源'}`, { by });
   return { ok: true, status: status() };
 }
 
 module.exports = {
   attach, status, enable, disable, setAllowPublic,
   checkSource, CONSENT_VERSION, KEY,
+  _normIp, _cleanText, _writeSetting: writeSetting,
 };

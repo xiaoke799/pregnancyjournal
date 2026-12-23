@@ -50,6 +50,10 @@ const REC_MIN_SCORE = 0.5;
 const MAX_INPUT_BYTES = 30 * 1024 * 1024; // 与 image-thumb 的上限一致
 const MAX_PIXELS = 40000000;              // 4000 万像素：12MP 手机照 / 48MP 原图以下，防解压炸弹
 const DECODE_FAIL_MSG = '图片解码失败，请换一张图片或截图后重试';
+const MAX_PATH_LEN = 4096;
+const MAX_BOXES = 200;                    // 单张图最多送 rec 的文本框数，防噪声框拖垮推理耗时（P3-126）
+const MAX_LINE_CHARS = 4096;              // 单行识别文本字符上限
+const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.jpe', '.jfif', '.png']);
 
 let _ort = null;
 let _ortError = null;
@@ -89,6 +93,7 @@ function _loadDict() {
 // ---------------------------------------------------------------------------
 function _readExifOrientation(jpeg) {
   try {
+    if (!jpeg || typeof jpeg.length !== 'number' || jpeg.length < 4) return 1;
     let off = 2;
     while (off + 4 <= jpeg.length) {
       if (jpeg[off] !== 0xff) { off += 1; continue; }
@@ -98,24 +103,27 @@ function _readExifOrientation(jpeg) {
       if (marker === 0xda || marker === 0xd9) break; // 进入图像数据
       const size = (jpeg[off + 2] << 8) + jpeg[off + 3];
       if (size < 2) break;
+      if (off + 2 + size > jpeg.length) break; // 段长度越过文件尾：坏 EXIF，按无标记处理
       if (marker === 0xe1) {
         const seg = jpeg.subarray(off + 4, off + 2 + size);
         if (seg.length > 14 && seg[0] === 0x45 && seg[1] === 0x78 && seg[2] === 0x69 && seg[3] === 0x66) {
           const tiff = seg.subarray(6);
-          const le = tiff[0] === 0x49;
-          const u16 = (o) => (le ? tiff[o] | (tiff[o + 1] << 8) : (tiff[o] << 8) | tiff[o + 1]);
-          const u32 = (o) => (le
-            ? (tiff[o] | (tiff[o + 1] << 8) | (tiff[o + 2] << 16) | (tiff[o + 3] << 24)) >>> 0
-            : ((tiff[o] << 24) | (tiff[o + 1] << 16) | (tiff[o + 2] << 8) | tiff[o + 3]) >>> 0);
-          const ifd0 = u32(4);
-          if (ifd0 + 2 <= tiff.length) {
-            const count = u16(ifd0);
-            for (let i = 0; i < count && i < 64; i++) {
-              const e = ifd0 + 2 + i * 12;
-              if (e + 12 > tiff.length) break;
-              if (u16(e) === 0x0112) {
-                const v = u16(e + 8);
-                if (v >= 1 && v <= 8) return v;
+          if (tiff.length >= 8 && ((tiff[0] === 0x49 && tiff[1] === 0x49) || (tiff[0] === 0x4d && tiff[1] === 0x4d))) {
+            const le = tiff[0] === 0x49;
+            const u16 = (o) => (le ? tiff[o] | (tiff[o + 1] << 8) : (tiff[o] << 8) | tiff[o + 1]);
+            const u32 = (o) => (le
+              ? (tiff[o] | (tiff[o + 1] << 8) | (tiff[o + 2] << 16) | (tiff[o + 3] << 24)) >>> 0
+              : ((tiff[o] << 24) | (tiff[o + 1] << 16) | (tiff[o + 2] << 8) | tiff[o + 3]) >>> 0);
+            const ifd0 = u32(4);
+            if (ifd0 >= 8 && ifd0 + 2 <= tiff.length) {
+              const count = u16(ifd0);
+              for (let i = 0; i < count && i < 64; i++) {
+                const e = ifd0 + 2 + i * 12;
+                if (e + 12 > tiff.length) break;
+                if (u16(e) === 0x0112) {
+                  const v = u16(e + 8);
+                  if (v >= 1 && v <= 8) return v;
+                }
               }
             }
           }
@@ -132,13 +140,15 @@ function _readExifOrientation(jpeg) {
 /** 不解码、只从文件头读尺寸（PNG 的 IHDR / JPEG 的 SOF），识别不了返回 null */
 function _peekImageSize(buf, ext) {
   try {
-    if (ext === '.png') {
+    if (!buf || typeof buf.length !== 'number') return null;
+    const e = typeof ext === 'string' ? ext.toLowerCase() : '';
+    if (e === '.png') {
       if (buf.length < 24) return null;
       if (buf[0] !== 0x89 || buf[1] !== 0x50 || buf[2] !== 0x4e || buf[3] !== 0x47) return null;
       if (buf.toString('ascii', 12, 16) !== 'IHDR') return null;
       return { w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) };
     }
-    if (ext === '.jpg' || ext === '.jpeg' || ext === '.jpe' || ext === '.jfif') {
+    if (e === '.jpg' || e === '.jpeg' || e === '.jpe' || e === '.jfif') {
       let off = 2;
       while (off + 4 <= buf.length) {
         if (buf[off] !== 0xff) { off += 1; continue; }
@@ -164,6 +174,7 @@ function _peekImageSize(buf, ext) {
 
 function _rotateRgba(data, w, h, orientation) {
   if (orientation === 1) return { data, w, h };
+  if (!data || typeof data.length !== 'number' || data.length < w * h * 4) return { data, w, h };
   const out = Buffer.alloc(w * h * 4);
   let nw = w, nh = h;
   if (orientation === 6 || orientation === 8) { nw = h; nh = w; }
@@ -188,11 +199,30 @@ function _rotateRgba(data, w, h, orientation) {
   return { data: out, w: nw, h: nh };
 }
 
+function _assertDecodedDims(w, h) {
+  if (!Number.isInteger(w) || !Number.isInteger(h) || w <= 0 || h <= 0) throw new Error(DECODE_FAIL_MSG);
+  if (!Number.isSafeInteger(w * h) || w * h > MAX_PIXELS) {
+    throw new Error(`图片分辨率过大（${w}×${h}），请压缩或裁剪后再识别`);
+  }
+}
+
 function decodeImage(srcPath) {
-  const stat = fs.statSync(srcPath);
+  if (typeof srcPath !== 'string' || !srcPath || srcPath.length > MAX_PATH_LEN || /[\x00-\x1f\x7f]/.test(srcPath)) {
+    throw new Error(DECODE_FAIL_MSG);
+  }
+  let stat;
+  try { stat = fs.lstatSync(srcPath); } catch (e) { throw new Error(DECODE_FAIL_MSG); }
+  if (!stat.isFile() || stat.size <= 0) throw new Error(DECODE_FAIL_MSG);
   if (stat.size > MAX_INPUT_BYTES) throw new Error('图片超过 30MB，无法识别');
-  const buf = fs.readFileSync(srcPath);
+  let buf;
+  try { buf = fs.readFileSync(srcPath); } catch (e) { throw new Error(DECODE_FAIL_MSG); }
+  if (!buf || !buf.length) throw new Error(DECODE_FAIL_MSG);
+  if (buf.length > MAX_INPUT_BYTES) throw new Error('图片超过 30MB，无法识别');
   const ext = path.extname(srcPath).toLowerCase();
+  if (!IMAGE_EXTS.has(ext)) {
+    const shown = /^\.[a-z0-9]{1,10}$/.test(ext) ? ext : '未知';
+    throw new Error(`暂不支持该图片格式识别（${shown}），请上传 JPG / PNG 图片`);
+  }
   const dims = _peekImageSize(buf, ext);
   if (dims && dims.w > 0 && dims.h > 0 && dims.w * dims.h > MAX_PIXELS) {
     throw new Error(`图片分辨率过大（${dims.w}×${dims.h}），请压缩或裁剪后再识别`);
@@ -206,6 +236,7 @@ function decodeImage(srcPath) {
         maxResolutionInMP: Math.floor(MAX_PIXELS / 1000000),
       });
       w = img.width; h = img.height; rgba = Buffer.from(img.data.buffer, img.data.byteOffset, img.data.byteLength);
+      _assertDecodedDims(w, h);
       const orient = _readExifOrientation(buf);
       if (orient && orient !== 1) {
         const r = _rotateRgba(rgba, w, h, orient);
@@ -215,6 +246,7 @@ function decodeImage(srcPath) {
       const { PNG } = require('pngjs');
       const img = PNG.sync.read(buf);
       w = img.width; h = img.height; rgba = img.data;
+      _assertDecodedDims(w, h);
     } else {
       throw new Error(`暂不支持该图片格式识别（${ext || '未知'}），请上传 JPG / PNG 图片`);
     }
@@ -225,6 +257,7 @@ function decodeImage(srcPath) {
     throw new Error(DECODE_FAIL_MSG);
   }
   if (!w || !h) throw new Error(DECODE_FAIL_MSG);
+  _assertDecodedDims(w, h);
   // RGBA → RGB
   const rgb = new Uint8Array(w * h * 3);
   for (let i = 0, j = 0; i < rgba.length; i += 4, j += 3) {
@@ -241,6 +274,9 @@ const STD = [0.229, 0.224, 0.225];
 
 function _detTensor(rgb, w, h, dw, dh) {
   // 把 w×h 的双线性缩放到 dw×dh，归一化成 CHW float32
+  if (!rgb || !Number.isInteger(w) || !Number.isInteger(h) || !Number.isInteger(dw) || !Number.isInteger(dh)
+    || w <= 0 || h <= 0 || dw <= 0 || dh <= 0 || rgb.length < w * h * 3) return new Float32Array(0);
+  if (dw * dh > MAX_PIXELS || !Number.isSafeInteger(dw * dh * 3)) return new Float32Array(0);
   const out = new Float32Array(3 * dw * dh);
   const sx = w / dw, sy = h / dh;
   for (let y = 0; y < dh; y++) {
@@ -263,11 +299,16 @@ function _detTensor(rgb, w, h, dw, dh) {
 
 /** 连通域 + bbox → unclip 扩框（坐标在 det 输入尺度上） */
 function _detectBoxes(prob, pw, ph, threshold) {
-  const visited = new Uint8Array(pw * ph);
-  const stack = new Int32Array(pw * ph);
+  if (!prob || typeof prob.length !== 'number') return [];
+  if (!Number.isInteger(pw) || !Number.isInteger(ph) || pw <= 0 || ph <= 0) return [];
+  const cells = pw * ph;
+  if (!Number.isSafeInteger(cells) || cells > MAX_PIXELS || prob.length < cells) return [];
+  if (typeof threshold !== 'number' || !Number.isFinite(threshold)) threshold = DET_THRESH;
+  const visited = new Uint8Array(cells);
+  const stack = new Int32Array(cells);
   const boxes = [];
-  for (let start = 0; start < prob.length; start++) {
-    if (visited[start] || prob[start] <= threshold) continue;
+  for (let start = 0; start < cells && boxes.length < MAX_BOXES; start++) {
+    if (visited[start] || !(prob[start] > threshold)) continue;
     let sp = 0; stack[sp++] = start; visited[start] = 1;
     let minX = pw, maxX = 0, minY = ph, maxY = 0, count = 0, sum = 0;
     while (sp > 0) {
@@ -306,10 +347,16 @@ function _detectBoxes(prob, pw, ph, threshold) {
 // rec 预处理 / CTC 解码
 // ---------------------------------------------------------------------------
 function _recTensor(rgb, w, h, box) {
-  const x0 = Math.max(0, Math.min(w - 1, Math.floor(box.x0)));
-  const x1 = Math.max(x0 + 1, Math.min(w, Math.ceil(box.x1)));
-  const y0 = Math.max(0, Math.min(h - 1, Math.floor(box.y0)));
-  const y1 = Math.max(y0 + 1, Math.min(h, Math.ceil(box.y1)));
+  if (!rgb || typeof rgb.length !== 'number' || rgb.length < w * h * 3) return null;
+  if (!Number.isInteger(w) || !Number.isInteger(h) || w <= 0 || h <= 0) return null;
+  if (!box || typeof box !== 'object') return null;
+  const bx0 = Number(box.x0), by0 = Number(box.y0), bx1 = Number(box.x1), by1 = Number(box.y1);
+  if (![bx0, by0, bx1, by1].every(Number.isFinite)) return null;
+  const x0 = Math.max(0, Math.min(w - 1, Math.floor(bx0)));
+  const x1 = Math.max(x0 + 1, Math.min(w, Math.ceil(bx1)));
+  const y0 = Math.max(0, Math.min(h - 1, Math.floor(by0)));
+  const y1 = Math.max(y0 + 1, Math.min(h, Math.ceil(by1)));
+  if (x1 <= x0 || y1 <= y0) return null;
   const cw = x1 - x0, ch = y1 - y0;
   let tw = Math.round((cw * REC_HEIGHT) / ch);
   if (tw < 16) tw = 16;
@@ -337,21 +384,30 @@ function _recTensor(rgb, w, h, box) {
 }
 
 function _ctcDecode(probs, steps, classes, dict) {
+  const empty = { text: '', score: 0, nChar: 0 };
+  if (!probs || typeof probs.length !== 'number' || !Array.isArray(dict)) return empty;
+  if (!Number.isInteger(steps) || !Number.isInteger(classes) || steps <= 0 || classes <= 0) return empty;
+  const total = steps * classes;
+  if (!Number.isSafeInteger(total) || total > probs.length) return empty;
   let text = '';
   let prev = -1;
   let scoreSum = 0;
   let nChar = 0;
   for (let t = 0; t < steps; t++) {
     const base = t * classes;
-    let best = 0, bestV = probs[base];
+    const first = probs[base];
+    let best = 0, bestV = Number.isFinite(first) ? first : 0;
     for (let c = 1; c < classes; c++) {
       const v = probs[base + c];
-      if (v > bestV) { bestV = v; best = c; }
+      if (Number.isFinite(v) && v > bestV) { bestV = v; best = c; }
     }
     if (best !== 0 && best !== prev) {
-      if (best < dict.length) text += dict[best];
-      scoreSum += bestV;
-      nChar++;
+      if (best < dict.length && typeof dict[best] === 'string') {
+        if (nChar >= MAX_LINE_CHARS) break;
+        text += dict[best];
+        scoreSum += bestV;
+        nChar++;
+      }
     }
     prev = best;
   }
@@ -370,6 +426,7 @@ function _ctcDecode(probs, steps, classes, dict) {
  */
 async function recognize(srcPath, opts = {}) {
   const t0 = Date.now();
+  const options = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const ort = _loadOrt();
   if (!ort) throw new Error('OCR 运行时不可用: ' + (_ortError ? _ortError.message : '未知原因'));
   if (!fs.existsSync(DET_MODEL) || !fs.existsSync(REC_MODEL) || !fs.existsSync(DICT_FILE)) {
@@ -382,47 +439,69 @@ async function recognize(srcPath, opts = {}) {
   const timings = { decode: Date.now() - tDec0 };
 
   // ---- det 尺度 ----
-  const limit = Number(opts.detLimit) > 0 ? Number(opts.detLimit) : DET_MAX_SIDE;
+  // detLimit 只接受有限正数并夹在 [32, DET_MAX_SIDE]：以前传 1e9/Infinity 会把 det 输入放大到原图尺寸
+  let limit = DET_MAX_SIDE;
+  const rawLimit = options.detLimit;
+  let parsedLimit = NaN;
+  if (typeof rawLimit === 'number') parsedLimit = rawLimit;
+  else if (typeof rawLimit === 'string' && /^\d{1,6}$/.test(rawLimit.trim())) parsedLimit = Number(rawLimit.trim());
+  if (Number.isFinite(parsedLimit) && parsedLimit > 0) {
+    limit = Math.max(32, Math.min(DET_MAX_SIDE, Math.floor(parsedLimit)));
+  }
   const scale = Math.min(1, limit / Math.max(W, H));
   const dw = Math.max(32, Math.round((W * scale) / 32) * 32);
   const dh = Math.max(32, Math.round((H * scale) / 32) * 32);
 
   const tDet0 = Date.now();
   const detSession = await ort.InferenceSession.create(DET_MODEL, { executionProviders: ['wasm'] });
-  const detInput = new ort.Tensor('float32', _detTensor(rgb, W, H, dw, dh), [1, 3, dh, dw]);
-  const detOut = await detSession.run({ x: detInput });
-  const detName = detSession.outputNames[0];
-  const detMap = detOut[detName].data;
-  const detDims = detOut[detName].dims; // [1,1,dh,dw]
-  const pw = detDims[3], ph = detDims[2];
-  await detSession.release();
+  let detMap, detDims;
+  try {
+    const detInput = new ort.Tensor('float32', _detTensor(rgb, W, H, dw, dh), [1, 3, dh, dw]);
+    const detOut = await detSession.run({ x: detInput });
+    const detName = detSession.outputNames[0];
+    const detTensor = detOut && detOut[detName];
+    detMap = detTensor && detTensor.data;
+    detDims = detTensor && detTensor.dims; // [1,1,dh,dw]
+  } finally {
+    try { await detSession.release(); } catch (e) { /* 释放失败不影响主流程 */ }
+  }
+  const pw = detDims && detDims[3], ph = detDims && detDims[2];
+  if (!Number.isInteger(pw) || !Number.isInteger(ph) || pw <= 0 || ph <= 0 || !detMap || detMap.length < pw * ph) {
+    throw new Error('OCR 检测输出异常');
+  }
   const boxesOnDet = _detectBoxes(detMap, pw, ph, DET_THRESH);
   // 映射回原图坐标（两个方向各自的比例，别用同一个 scale 算 y）
   const sx = W / pw, sy = H / ph;
   const boxes = boxesOnDet.map((b) => ({
     x0: Math.max(0, Math.floor(b.x0 * sx)), y0: Math.max(0, Math.floor(b.y0 * sy)),
     x1: Math.min(W, Math.ceil(b.x1 * sx)), y1: Math.min(H, Math.ceil(b.y1 * sy)),
-  })).filter((b) => (b.x1 - b.x0) >= 6 && (b.y1 - b.y0) >= 8);
+  })).filter((b) => (b.x1 - b.x0) >= 6 && (b.y1 - b.y0) >= 8).slice(0, MAX_BOXES);
   timings.det = Date.now() - tDet0;
 
   // ---- rec ----
   const tRec0 = Date.now();
   const dict = _loadDict();
   const recSession = await ort.InferenceSession.create(REC_MODEL, { executionProviders: ['wasm'] });
-  const recOutName = recSession.outputNames[0];
   const lines = [];
-  for (const b of boxes) {
-    const { data, width: tw } = _recTensor(rgb, W, H, b);
-    const recIn = new ort.Tensor('float32', data, [1, 3, REC_HEIGHT, tw]);
-    const recOut = await recSession.run({ x: recIn });
-    const o = recOut[recOutName];
-    const dims = o.dims; // [1, T, C]
-    const steps = dims[1], classes = dims[2];
-    const dec = _ctcDecode(o.data, steps, classes, dict);
-    if (!dec.text || dec.score < REC_MIN_SCORE) continue;
-    lines.push({ text: dec.text, box: [b.x0, b.y0, b.x1, b.y1], score: Number(dec.score.toFixed(3)) });
+  try {
+    const recOutName = recSession.outputNames[0];
+    for (const b of boxes) {
+      const recT = _recTensor(rgb, W, H, b);
+      if (!recT) continue;
+      const { data, width: tw } = recT;
+      const recIn = new ort.Tensor('float32', data, [1, 3, REC_HEIGHT, tw]);
+      const recOut = await recSession.run({ x: recIn });
+      const o = recOut && recOut[recOutName];
+      if (!o || !o.dims) continue;
+      const dims = o.dims; // [1, T, C]
+      const steps = dims[1], classes = dims[2];
+      const dec = _ctcDecode(o.data, steps, classes, dict);
+      if (!dec.text || !Number.isFinite(dec.score) || dec.score < REC_MIN_SCORE) continue;
+      lines.push({ text: dec.text, box: [b.x0, b.y0, b.x1, b.y1], score: Number(dec.score.toFixed(3)) });
+    }
+  } finally {
+    try { await recSession.release(); } catch (e) { /* 释放失败不影响主流程 */ }
   }
-  await recSession.release();
   timings.rec = Date.now() - tRec0;
 
   // ---- 阅读顺序：按行聚类（y 中心差 < 半行高 → 同一行），行内按 x 排 ----
@@ -460,4 +539,8 @@ async function recognize(srcPath, opts = {}) {
   };
 }
 
-module.exports = { recognize, decodeImage, _loadDict, _loadOrt };
+module.exports = {
+  recognize, decodeImage, _loadDict, _loadOrt,
+  _readExifOrientation, _peekImageSize, _rotateRgba, _detTensor, _detectBoxes, _recTensor, _ctcDecode,
+  MAX_INPUT_BYTES, MAX_PIXELS, MAX_BOXES, DET_MAX_SIDE, REC_MIN_SCORE,
+};

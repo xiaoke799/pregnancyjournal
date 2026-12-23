@@ -34,6 +34,11 @@ const MAX_THUMBS_PER_RUN = 80;
 const HEIC_DELAY_MS = 200;
 const THUMB_DELAY_MS = 1000;   // 解码 JPEG 是同步的，间隔大一点，别让应用发木
 const MAX_SCAN_FILES = 20000;  // 路径自愈时最多扫多少个文件
+const MAX_SCAN_NODES = 50000;  // 目录/文件节点总预算，防止大量空目录把启动扫描拖住
+const MAX_DIR_DEPTH = 32;      // 递归深度上限，防止异常目录树耗尽调用栈
+const MAX_PATH_LEN = 4096;
+const DEFAULT_DELAY_MS = 3000;
+const MAX_DELAY_MS = 3600000;  // 启动延迟上限 1 小时，防 Infinity/超大值立即触发
 
 // 需要回填的表：pathCols 是要改写的路径列；isReport 为 true 时额外更新文件类型字段
 const TARGETS = [
@@ -46,6 +51,65 @@ let _running = false;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+function _cleanText(v, max = 240) {
+  let s = '';
+  try {
+    if (typeof v === 'string') s = v;
+    else if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint') s = String(v);
+    else return '';
+  } catch (e) { return ''; }
+  s = s.replace(/[\x00-\x1f\x7f]/g, ' ').trim();
+  return s.length > max ? s.slice(0, max) : s;
+}
+
+function _safeErr(e, max = 200) {
+  try {
+    const msg = e && typeof e.message === 'string'
+      ? e.message : (e === null || e === undefined ? '' : String(e));
+    return _cleanText(msg, max);
+  } catch (_) { return ''; }
+}
+
+function _isPlainRow(r) {
+  return r !== null && typeof r === 'object' && !Array.isArray(r);
+}
+
+function _isSafePath(p) {
+  return typeof p === 'string' && p.length > 0 && p.length <= MAX_PATH_LEN && !/[\x00-\x1f\x7f]/.test(p);
+}
+
+/** 只把普通文件当作可用媒体：目录 / 软链 / 设备文件一律不当有效（P3-126）。 */
+function _isExistingFile(p) {
+  if (!_isSafePath(p)) return false;
+  try { return fs.lstatSync(p).isFile(); } catch (e) { return false; }
+}
+
+function _isSafeBasename(base) {
+  return typeof base === 'string' && base.length > 0 && base.length <= 255
+    && base !== '.' && base !== '..'
+    && base.indexOf('/') === -1 && base.indexOf('\\') === -1
+    && !/[\x00-\x1f\x7f]/.test(base);
+}
+
+/** 解析启动延迟：只认纯十进制非负整数；非法/负数/Infinity 回落 3000ms，并封顶 1 小时。 */
+function _parseDelayMs(raw) {
+  if (raw === undefined || raw === null) return DEFAULT_DELAY_MS;
+  let s = '';
+  if (typeof raw === 'number') s = Number.isFinite(raw) ? String(raw) : '';
+  else if (typeof raw === 'string') s = raw.trim();
+  else return DEFAULT_DELAY_MS;
+  if (!/^\d{1,10}$/.test(s)) return DEFAULT_DELAY_MS;
+  const n = Number(s);
+  if (!Number.isSafeInteger(n)) return DEFAULT_DELAY_MS;
+  return Math.min(MAX_DELAY_MS, n);
+}
+
+function _isVideoRow(r) {
+  if (!_isPlainRow(r) || !_isSafePath(r.file_path)) return false;
+  if (r.media_type === 'video') return true;
+  return VIDEO_EXTS.has(path.extname(r.file_path).toLowerCase().slice(1));
+}
+
 /**
  * 递归收集「文件名 → 真实路径」；文件名是 uuid，几乎不会重名。
  *
@@ -54,15 +118,19 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  * 页面的那几秒 —— 首屏的 HTML / JS / 接口全被堵在后面排队，表现为「首次打开很慢、
  * 甚至白屏」。改成异步后，扫描期间事件循环照常处理请求。
  */
-async function _indexDir(dir, index, budget) {
-  if (budget.left <= 0) return;
+async function _indexDir(dir, index, budget, depth = 0) {
+  if (!budget || budget.left <= 0 || depth > MAX_DIR_DEPTH) return;
+  if (budget.nodes === undefined) budget.nodes = 0;
+  if (budget.nodes >= MAX_SCAN_NODES) { budget.left = 0; return; }
   let entries;
   try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch (e) { return; }
   for (const ent of entries) {
-    if (budget.left <= 0) return;
+    if (budget.left <= 0 || budget.nodes >= MAX_SCAN_NODES) return;
+    budget.nodes += 1;
+    if (!ent || typeof ent.name !== 'string' || !ent.name || ent.name === '.' || ent.name === '..') continue;
     const p = path.join(dir, ent.name);
     try {
-      if (ent.isDirectory()) await _indexDir(p, index, budget);
+      if (ent.isDirectory()) await _indexDir(p, index, budget, depth + 1);
       else if (ent.isFile()) {
         budget.left -= 1;
         if (!index.has(ent.name)) index.set(ent.name, p);
@@ -81,19 +149,27 @@ async function _indexDir(dir, index, budget) {
  * 只在「basename 命中 + 目标文件真实存在」时才改；文件名叫 uuid，不会误配。
  */
 async function healPaths(db) {
+  if (!db || typeof db.queryAll !== 'function') return { fixed: 0, scanned: 0 };
   const index = new Map();
-  const budget = { left: MAX_SCAN_FILES };
+  const budget = { left: MAX_SCAN_FILES, nodes: 0 };
   for (const root of [config.PHOTOS_DIR, config.MEDIA_DIR]) await _indexDir(root, index, budget);
   if (!index.size) return { fixed: 0, scanned: 0 };
 
   let fixed = 0;
   for (const t of TARGETS) {
     let rows = [];
-    try { rows = db.queryAll(`SELECT ${t.select} FROM ${t.table}`) || []; } catch (e) { continue; }
+    try {
+      const raw = db.queryAll(`SELECT ${t.select} FROM ${t.table}`);
+      rows = Array.isArray(raw) ? raw : [];
+    } catch (e) { continue; }
     for (const row of rows) {
+      if (!_isPlainRow(row)) continue;
       const cur = row.file_path;
-      if (!cur || fs.existsSync(cur)) continue;          // 路径本来就有效，别动
-      const hit = index.get(path.basename(cur));
+      if (!_isSafePath(cur)) continue;                   // 脏行/非字符串不处理，避免 path.basename 抛错中断整轮
+      if (_isExistingFile(cur)) continue;                // 路径本来就有效（且是普通文件），别动
+      const base = path.basename(cur);
+      if (!_isSafeBasename(base)) continue;
+      const hit = index.get(base);
       if (!hit) continue;
       try {
         db.run(`UPDATE ${t.table} SET file_path = ? WHERE id = ?`, [hit, row.id]);
@@ -102,7 +178,7 @@ async function healPaths(db) {
           db.run(`UPDATE ${t.table} SET thumbnail_path = ? WHERE id = ?`, [hit, row.id]);
         }
         fixed += 1;
-        logger.info('媒体补齐', `路径自愈: ${path.basename(cur)} → ${hit}`);
+        logger.info('媒体补齐', `路径自愈: ${_cleanText(base, 120)} → ${_cleanText(hit, 240)}`);
       } catch (e) { /* 单条失败不影响其它 */ }
     }
   }
@@ -110,29 +186,43 @@ async function healPaths(db) {
 }
 
 async function _collectHeicJobs(db) {
+  if (!db || typeof db.queryAll !== 'function') return [];
   const jobs = [];
   for (const t of TARGETS) {
     let rows = [];
     try {
-      rows = db.queryAll(
+      const raw = db.queryAll(
         `SELECT ${t.select} FROM ${t.table} WHERE file_path LIKE '%.heic' OR file_path LIKE '%.heif'`
-      ) || [];
+      );
+      rows = Array.isArray(raw) ? raw : [];
     } catch (e) {
-      logger.warn('媒体补齐', `查询 ${t.table} 失败: ${e.message}`);
+      logger.warn('媒体补齐', `查询 ${t.table} 失败: ${_safeErr(e)}`);
       continue;
     }
     for (const row of rows) {
-      if (row.file_path && fs.existsSync(row.file_path)) jobs.push({ target: t, row });
+      if (!_isPlainRow(row)) continue;
+      if (_isSafePath(row.file_path) && _isExistingFile(row.file_path)) jobs.push({ target: t, row });
     }
   }
   return jobs;
 }
 
 async function _convertOne(db, job) {
-  const { target, row } = job;
-  const result = await mediaExec.convertHeic(row.file_path);
-  if (!result.ok) {
-    logger.warn('媒体补齐', `跳过 ${row.file_path}: ${result.error}`);
+  if (!_isPlainRow(job) || !_isPlainRow(job.row) || !job.target || typeof job.target.table !== 'string'
+    || !Array.isArray(job.target.pathCols)) return false;
+  const target = job.target;
+  const row = job.row;
+  if (!_isSafePath(row.file_path)) return false;
+  let result;
+  try {
+    result = await mediaExec.convertHeic(row.file_path);
+  } catch (e) {
+    logger.warn('媒体补齐', `跳过 ${_cleanText(row.file_path, 180)}: ${_safeErr(e)}`);
+    return false;
+  }
+  if (!result || typeof result !== 'object' || !result.ok || typeof result.jpegPath !== 'string' || !result.jpegPath) {
+    const reason = result && typeof result.error === 'string' ? result.error : '转码失败';
+    logger.warn('媒体补齐', `跳过 ${_cleanText(row.file_path, 180)}: ${_cleanText(reason, 160)}`);
     return false;
   }
   try {
@@ -151,51 +241,66 @@ async function _convertOne(db, job) {
     db.run(`UPDATE ${target.table} SET ${sets.join(', ')} WHERE id = ?`, params);
     return true;
   } catch (e) {
-    logger.warn('媒体补齐', `写库失败 ${row.id}: ${e.message}`);
+    logger.warn('媒体补齐', `写库失败 ${_cleanText(row.id, 80)}: ${_safeErr(e)}`);
     return false;
   }
 }
 
 /** 给还没有缩略图的相册照片补一张（产检照片/报告在前端是全尺寸展示，不需要） */
-async function _backfillThumbnails(db) {
+async function _backfillThumbnails(db, opts = {}) {
+  if (!db || typeof db.queryAll !== 'function') return { done: 0, failed: 0, left: 0 };
   let rows = [];
   try {
     // 一并覆盖视频：视频此前没有封面（前端直接拉原文件取首帧，一屏几百 MB），
     // 现在由 videoPoster 抽一帧 jpg；仍沿用「非 'photo' 硬过滤」的老教训 ——
     // 上传接口在客户端没传 media_type 时会存成 'image'，老记录还可能是 NULL。
-    rows = db.queryAll(
+    const raw = db.queryAll(
       'SELECT id, file_path, thumbnail_path, media_type FROM pregnancy_photo'
-    ) || [];
+    );
+    rows = Array.isArray(raw) ? raw : [];
   } catch (e) {
-    logger.warn('媒体补齐', `查询相册照片失败: ${e.message}`);
+    logger.warn('媒体补齐', `查询相册照片失败: ${_safeErr(e)}`);
     return { done: 0, failed: 0, left: 0 };
   }
   const jobs = rows.filter((r) => {
-    if (!r.file_path || !fs.existsSync(r.file_path)) return false;
+    if (!_isPlainRow(r) || !_isSafePath(r.file_path)) return false;
+    if (!_isExistingFile(r.file_path)) return false;
     // 没有缩略图、缩略图就是原图、或缩略图文件丢了（例如从「不含缩略图」的备份恢复后）→ 都补一张
-    const need = !r.thumbnail_path || r.thumbnail_path === r.file_path || !fs.existsSync(r.thumbnail_path);
+    const tp = typeof r.thumbnail_path === 'string' ? r.thumbnail_path : '';
+    const need = !tp || tp === r.file_path || !_isExistingFile(tp);
     if (!need) return false;
-    const isVideo = r.media_type === 'video'
-      || VIDEO_EXTS.has(String(path.extname(r.file_path)).toLowerCase().slice(1));
-    return isVideo ? !!videoPoster.resolveFfmpeg() : imageThumb.canGenerate(r.file_path);
+    return _isVideoRow(r) ? !!videoPoster.resolveFfmpeg() : imageThumb.canGenerate(r.file_path);
   });
   if (!jobs.length) return { done: 0, failed: 0, left: 0 };
 
+  const opt = _isPlainRow(opts) ? opts : {};
+  const waitMs = typeof opt.delayMs === 'number' && Number.isFinite(opt.delayMs) && opt.delayMs >= 0
+    ? Math.min(THUMB_DELAY_MS, opt.delayMs) : THUMB_DELAY_MS;
   let done = 0;
   let failed = 0;
   for (const row of jobs.slice(0, MAX_THUMBS_PER_RUN)) {
-    const isVideo = row.media_type === 'video'
-      || VIDEO_EXTS.has(String(path.extname(row.file_path)).toLowerCase().slice(1));
-    const t = isVideo
-      ? (videoPoster.makePoster(row.file_path).path || null)
-      : await mediaExec.makeThumbnail(row.file_path);
+    let t = null;
+    try {
+      if (_isVideoRow(row)) {
+        const poster = videoPoster.makePoster(row.file_path);
+        t = poster && typeof poster.path === 'string' && poster.path ? poster.path : null;
+      } else {
+        const thumb = await mediaExec.makeThumbnail(row.file_path);
+        t = typeof thumb === 'string' && thumb ? thumb : null;
+      }
+    } catch (e) {
+      failed += 1;
+      logger.warn('媒体补齐', `缩略图生成异常 ${_cleanText(row.id, 80)}: ${_safeErr(e)}`);
+      if (waitMs) await sleep(waitMs);
+      continue;
+    }
     if (t) {
       try { db.run('UPDATE pregnancy_photo SET thumbnail_path = ? WHERE id = ?', [t, row.id]); done += 1; }
-      catch (e) { failed += 1; logger.warn('媒体补齐', `缩略图写库失败 ${row.id}: ${e.message}`); }
+      catch (e) { failed += 1; logger.warn('媒体补齐', `缩略图写库失败 ${_cleanText(row.id, 80)}: ${_safeErr(e)}`); }
     } else {
       failed += 1;
     }
-    await sleep(THUMB_DELAY_MS);
+    if (waitMs) await sleep(waitMs);
   }
   return { done, failed, left: Math.max(0, jobs.length - MAX_THUMBS_PER_RUN) };
 }
@@ -214,28 +319,37 @@ async function _backfillThumbnails(db) {
  *   · 新目录没有 → 把 thumbnail_path 指回原文件（等价"没有缩略图"），交给缩略图回填补一张。
  */
 async function healThumbPaths(db) {
+  if (!db || typeof db.queryAll !== 'function') return { fixed: 0 };
   let rows = [];
   try {
-    rows = db.queryAll('SELECT id, file_path, thumbnail_path FROM pregnancy_photo') || [];
+    const raw = db.queryAll('SELECT id, file_path, thumbnail_path FROM pregnancy_photo');
+    rows = Array.isArray(raw) ? raw : [];
   } catch (e) {
-    logger.warn('媒体补齐', `缩略图路径自愈查询失败: ${e.message}`);
+    logger.warn('媒体补齐', `缩略图路径自愈查询失败: ${_safeErr(e)}`);
     return { fixed: 0 };
   }
   let fixed = 0;
   for (const r of rows) {
+    if (!_isPlainRow(r)) continue;
     const tp = r.thumbnail_path;
     const fp = r.file_path;
-    if (!tp || !fp || tp === fp) continue;
-    if (!fs.existsSync(fp)) continue;            // 源文件本身失效的，交给 healPaths
+    if (!_isSafePath(tp) || !_isSafePath(fp) || tp === fp) continue;
+    if (!_isExistingFile(fp)) continue;          // 源文件本身失效的，交给 healPaths
     const dirOfFile = path.dirname(fp);
-    if (path.dirname(tp) === dirOfFile && fs.existsSync(tp)) continue;
+    if (path.dirname(tp) === dirOfFile && _isExistingFile(tp)) continue;
 
-    const candidate = path.join(dirOfFile, path.basename(tp));
-    const target = fs.existsSync(candidate) ? candidate : fp;
+    // 只用合法 basename 在源文件同目录里找同名缩略图：.. / 分隔符 / 控制字符一律不拼，
+    // 防止脏 thumbnail_path 把缩略图指到源文件目录外（P3-126）。
+    let target = fp;
+    const base = path.basename(tp);
+    if (_isSafeBasename(base)) {
+      const candidate = path.join(dirOfFile, base);
+      if (path.dirname(candidate) === dirOfFile && _isExistingFile(candidate)) target = candidate;
+    }
     try {
       db.run('UPDATE pregnancy_photo SET thumbnail_path = ? WHERE id = ?', [target, r.id]);
       fixed += 1;
-      logger.info('媒体补齐', `缩略图路径自愈: ${path.basename(tp)} → ${path.basename(target)}（${target === fp ? '待重新生成' : '同目录已有'}）`);
+      logger.info('媒体补齐', `缩略图路径自愈: ${_cleanText(path.basename(tp), 120)} → ${_cleanText(path.basename(target), 120)}（${target === fp ? '待重新生成' : '同目录已有'}）`);
     } catch (e) { /* 单条失败不影响其它 */ }
   }
   return { fixed };
@@ -259,13 +373,18 @@ async function runMediaBackfill(db) {
     }
 
     // 1) HEIC → JPEG
-    const heicJobs = await _collectHeicJobs(db);
+    const collected = await _collectHeicJobs(db);
+    const heicJobs = Array.isArray(collected) ? collected : [];
     if (heicJobs.length) {
       logger.startup(`HEIC 回填: 发现 ${heicJobs.length} 张 HEIC 照片需要转码`);
       let done = 0;
       let failed = 0;
       for (const job of heicJobs.slice(0, MAX_HEIC_PER_RUN)) {
-        const ok = await _convertOne(db, job);
+        let ok = false;
+        try { ok = await _convertOne(db, job); } catch (e) {
+          logger.warn('媒体补齐', `HEIC 转换异常: ${_safeErr(e)}`);
+          ok = false;
+        }
         if (ok) done += 1; else failed += 1;
         if (HEIC_DELAY_MS) await sleep(HEIC_DELAY_MS);
       }
@@ -280,7 +399,7 @@ async function runMediaBackfill(db) {
       logger.startup(`缩略图回填: 完成 ${r.done} 张，失败 ${r.failed} 张，剩余 ${r.left} 张`);
     }
   } catch (e) {
-    logger.warn('媒体补齐', `整体跳过（${e.message}）`);
+    logger.warn('媒体补齐', `整体跳过（${_safeErr(e)}）`);
   } finally {
     _running = false;
   }
@@ -295,10 +414,14 @@ async function runMediaBackfill(db) {
  * 排障或测试时可设 PJ_BACKFILL_DELAY_MS=0 立即执行。
  */
 function startMediaBackfill(db) {
-  const delayMs = Number(process.env.PJ_BACKFILL_DELAY_MS || 3000);
+  const delayMs = _parseDelayMs(process.env.PJ_BACKFILL_DELAY_MS);
   setTimeout(() => {
-    runMediaBackfill(db).catch((e) => logger.warn('媒体补齐', e.message));
-  }, Math.max(0, delayMs)).unref?.();
+    runMediaBackfill(db).catch((e) => logger.warn('媒体补齐', _safeErr(e)));
+  }, delayMs).unref?.();
 }
 
-module.exports = { startMediaBackfill, runMediaBackfill, healPaths, healThumbPaths };
+module.exports = {
+  startMediaBackfill, runMediaBackfill, healPaths, healThumbPaths,
+  _parseDelayMs, _isSafeBasename, _isExistingFile, _isVideoRow,
+  _indexDir, _collectHeicJobs, _convertOne, _backfillThumbnails,
+};
