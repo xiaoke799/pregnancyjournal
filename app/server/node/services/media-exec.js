@@ -24,6 +24,16 @@
  *     调用方保持旧行为（thumbnail_path 指回原文件、HEIC 原样入库），**绝不阻断上传**。
  *     这条与 image-thumb / heic 原来的约定一致。
  *
+ * P3-125（2026-12-23）硬化：
+ *   · 超时环境变量严格解析（只认 1..3600000 的正整数，脏值 / NaN / 0 / 负数回落默认值；
+ *     原来 `Number('abc')=NaN` 会被 setTimeout 当 0，所有媒体任务瞬间超时）；
+ *   · 路径入参只认非空字符串且拒 NUL/控制字符；opts 非普通对象统一归一为 {}；
+ *   · 子进程 stdout 上限 2MB / stderr 上限 64KB，超限立即杀进程并按失败返回，防异常解码库打爆主进程内存；
+ *   · 子进程返回行必须是 JSON 普通对象，`null`/数组/标量不再被当结果（原来调用方访问 r.ok 直接抛）；
+ *     reason/error/stderr 统一清洗控制字符并截断；
+ *   · 串行队列长度上限 64，队满快速失败不无限挂起 Promise；
+ *   · 环境变量 / 默认超时解析抽成 `_timeoutFromEnv` 供测试覆盖。
+ *
  * 【退役条件】fnOS 运行时换成带 native 图像库（sharp 之类，不能随包发布的那类）之后，
  *   解码本身不再吃 200MB，这层进程边界就可以删掉。
  */
@@ -34,10 +44,25 @@ const logger = require('../logger');
 
 const CHILD = path.join(__dirname, 'media-worker-child.js');
 const MARK = '__PJ_MEDIA_RESULT__';
-const THUMB_TIMEOUT_MS = Number(process.env.PJ_MEDIA_THUMB_TIMEOUT_MS || 90000);
-const HEIC_TIMEOUT_MS = Number(process.env.PJ_MEDIA_HEIC_TIMEOUT_MS || 120000);
+
+function _timeoutFromEnv(name, fallback) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
+  const s = String(raw).trim();
+  if (!/^\d+$/.test(s)) return fallback;
+  const n = Number(s);
+  return Number.isSafeInteger(n) && n >= 1 && n <= 3600000 ? n : fallback;
+}
+
+const THUMB_TIMEOUT_MS = _timeoutFromEnv('PJ_MEDIA_THUMB_TIMEOUT_MS', 90000);
+const HEIC_TIMEOUT_MS = _timeoutFromEnv('PJ_MEDIA_HEIC_TIMEOUT_MS', 120000);
 // OCR（2026-12-23）：2 核 NAS 上 12MP 图实测 >10s；给足 180s，超时杀进程按失败返回（不阻断上传）
-const OCR_TIMEOUT_MS = Number(process.env.PJ_MEDIA_OCR_TIMEOUT_MS || 180000);
+const OCR_TIMEOUT_MS = _timeoutFromEnv('PJ_MEDIA_OCR_TIMEOUT_MS', 180000);
+
+const MAX_STDOUT_CHARS = 2 * 1024 * 1024;
+const MAX_STDERR_CHARS = 64 * 1024;
+const MAX_QUEUE_DEPTH = 64;
+const BAD_PATH_RE = /[\u0000-\u001f\u007f]/;
 
 // 串行队列：同一时刻最多一个解码子进程（见文件头「并发」）
 let _chain = Promise.resolve();
@@ -51,6 +76,33 @@ const _stats = {
   peak_child_mb: 0, // 观测到的子进程 RSS 峰值（仅 Linux 可采）
   in_process: 0,    // 降级成主进程内执行的次数（正常应恒为 0）
 };
+
+function _validPath(p) {
+  return typeof p === 'string' && p.trim() !== '' && p.length <= 4096 && !BAD_PATH_RE.test(p);
+}
+
+function _plainOpts(opts) {
+  return opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+}
+
+function _cleanText(v, max = 300) {
+  const text = String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+  const chars = Array.from(text);
+  return chars.length > max ? chars.slice(0, max).join('') : text;
+}
+
+function _normalizeResult(result) {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) {
+    return { ok: false, reason: '子进程返回结果无效' };
+  }
+  const out = { ...result, ok: result.ok === true };
+  if (out.reason !== undefined) out.reason = _cleanText(out.reason);
+  if (out.error !== undefined) out.error = _cleanText(out.error);
+  if (out.stderr !== undefined) out.stderr = _cleanText(out.stderr);
+  if (out.path !== undefined && typeof out.path !== 'string') out.path = null;
+  if (out.jpegPath !== undefined && typeof out.jpegPath !== 'string') out.jpegPath = null;
+  return out;
+}
 
 /** 子进程 RSS 采样：Linux 读 /proc，其它平台跳过（只影响观测，不影响功能） */
 function _sampleChildRss(pid) {
@@ -68,6 +120,9 @@ function _sampleChildRss(pid) {
  * @returns {Promise<object>}
  */
 function _spawnJob(job, timeoutMs) {
+  const budget = typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? Math.min(3600000, Math.floor(timeoutMs))
+    : 1000;
   return new Promise((resolve) => {
     let child;
     try {
@@ -78,7 +133,7 @@ function _spawnJob(job, timeoutMs) {
       });
     } catch (e) {
       _stats.failures += 1;
-      return resolve({ ok: false, reason: `子进程启动失败: ${e.message}` });
+      return resolve({ ok: false, reason: `子进程启动失败: ${_cleanText(e.message)}` });
     }
 
     const t0 = Date.now();
@@ -93,7 +148,7 @@ function _spawnJob(job, timeoutMs) {
     const timer = setTimeout(() => {
       timedOut = true;
       try { child.kill('SIGKILL'); } catch (e) { /* 已经退了 */ }
-    }, timeoutMs);
+    }, budget);
     timer.unref?.();
 
     const finish = (result) => {
@@ -113,26 +168,39 @@ function _spawnJob(job, timeoutMs) {
     };
 
     child.stdout.setEncoding('utf8');
-    child.stdout.on('data', (c) => { out += c; });
+    child.stdout.on('data', (c) => {
+      if (settled) return;
+      if (out.length + c.length > MAX_STDOUT_CHARS) {
+        try { child.kill('SIGKILL'); } catch (e) { /* ignore */ }
+        return finish({ ok: false, reason: `子进程输出超过上限 ${MAX_STDOUT_CHARS} 字符` });
+      }
+      out += c;
+    });
     child.stderr.setEncoding('utf8');
-    child.stderr.on('data', (c) => { err += c; });
+    child.stderr.on('data', (c) => {
+      if (settled) return;
+      if (err.length < MAX_STDERR_CHARS) err += c.slice(0, MAX_STDERR_CHARS - err.length);
+    });
 
-    child.on('error', (e) => finish({ ok: false, reason: `子进程异常: ${e.message}` }));
+    child.on('error', (e) => finish({ ok: false, reason: `子进程异常: ${_cleanText(e.message)}` }));
     child.on('close', (code, signal) => {
-      if (timedOut) return finish({ ok: false, reason: `超时 ${timeoutMs}ms 已终止`, timeout: true });
+      if (timedOut) return finish({ ok: false, reason: `超时 ${budget}ms 已终止`, timeout: true });
       // 从后往前找结果行：解码库可能往 stdout 打了别的字
       const lines = out.split('\n').filter(Boolean).reverse();
       for (const line of lines) {
         const at = line.indexOf(MARK);
         if (at < 0) continue;
         try {
-          return finish(JSON.parse(line.slice(at + MARK.length)));
+          const parsed = JSON.parse(line.slice(at + MARK.length));
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            return finish(_normalizeResult(parsed));
+          }
         } catch (e) { /* 继续找上一行 */ }
       }
       finish({
         ok: false,
         reason: `子进程没有返回结果（code=${code} signal=${signal}）`,
-        stderr: String(err).trim().slice(-300),
+        stderr: _cleanText(err.slice(-300)),
       });
     });
 
@@ -142,13 +210,17 @@ function _spawnJob(job, timeoutMs) {
       child.stdin.end(JSON.stringify(job));
     } catch (e) {
       try { child.kill('SIGKILL'); } catch (_) { /* ignore */ }
-      finish({ ok: false, reason: `任务写入失败: ${e.message}` });
+      finish({ ok: false, reason: `任务写入失败: ${_cleanText(e.message)}` });
     }
   });
 }
 
 /** 串行执行（队列里排队，不并发起子进程）。超时预算从**进队**算起，排队等太久直接按超时返回，不再起子进程 */
 function _enqueue(job, timeoutMs) {
+  if (_queueDepth >= MAX_QUEUE_DEPTH) {
+    _stats.failures += 1;
+    return Promise.resolve({ ok: false, reason: '媒体任务队列已满，请稍后重试' });
+  }
   _queueDepth += 1;
   const t0 = Date.now();
   const run = _chain.then(() => {
@@ -171,16 +243,18 @@ function _enqueue(job, timeoutMs) {
  * 生成缩略图（子进程）。
  * @returns {Promise<string|null>} 与 image-thumb.makeThumbnail 同契约：失败返回 null
  */
-async function makeThumbnail(srcPath, opts = {}) {
+async function makeThumbnail(srcPath, opts) {
+  const options = _plainOpts(opts);
+  if (!_validPath(srcPath)) return null;
   if (process.env.PJ_MEDIA_IN_PROCESS === '1') {
     _stats.in_process += 1;
     try {
-      return require('./image-thumb').makeThumbnail(srcPath, opts);
+      return require('./image-thumb').makeThumbnail(srcPath, options);
     } catch (e) {
       return null;
     }
   }
-  const r = await _enqueue({ op: 'thumb', src: srcPath, opts }, THUMB_TIMEOUT_MS);
+  const r = await _enqueue({ op: 'thumb', src: srcPath, opts: options }, THUMB_TIMEOUT_MS);
   if (!r.ok) {
     // 只有**进程层面**失败才在这里记一条；解码失败（不支持/坏文件）是安静返回 null，
     // 那是既有语义，调用方按「无缩略图」处理，不该在日志里变成告警噪音。
@@ -189,23 +263,25 @@ async function makeThumbnail(srcPath, opts = {}) {
     }
     return null;
   }
-  return r.path || null;
+  return typeof r.path === 'string' && r.path ? r.path : null;
 }
 
 /**
  * HEIC → JPEG（子进程）。
  * @returns {Promise<{ok:boolean, jpegPath?:string, cached?:boolean, error?:string}>}
  */
-async function convertHeic(srcPath, opts = {}) {
+async function convertHeic(srcPath, opts) {
+  const options = _plainOpts(opts);
+  if (!_validPath(srcPath)) return { ok: false, error: '无效的文件路径' };
   if (process.env.PJ_MEDIA_IN_PROCESS === '1') {
     _stats.in_process += 1;
     try {
-      return await require('./heic').convertToJpeg(srcPath, opts);
+      return await require('./heic').convertToJpeg(srcPath, options);
     } catch (e) {
-      return { ok: false, error: e.message };
+      return { ok: false, error: _cleanText(e.message) || '转码失败' };
     }
   }
-  const r = await _enqueue({ op: 'heic', src: srcPath, opts }, HEIC_TIMEOUT_MS);
+  const r = await _enqueue({ op: 'heic', src: srcPath, opts: options }, HEIC_TIMEOUT_MS);
   if (r && r.reason) {
     // 进程层面失败（起不来 / 超时 / 结果丢了）：这里记一条，回给调用方一个 ok:false。
     logger.warn('HEIC', `转码子进程失败（保留原图）: ${path.basename(String(srcPath))} —— ${r.reason}`);
@@ -224,17 +300,19 @@ async function convertHeic(srcPath, opts = {}) {
  * 永不 reject：失败一律折成 {ok:false, reason}，由路由决定怎么告诉用户。
  * @returns {Promise<{ok:boolean, text?:string, lines?:Array, width?:number, height?:number, ms?:number, timings?:object, reason?:string, error?:string}>}
  */
-async function runOcr(srcPath, opts = {}) {
+async function runOcr(srcPath, opts) {
+  const options = _plainOpts(opts);
+  if (!_validPath(srcPath)) return { ok: false, reason: '无效的文件路径' };
   if (process.env.PJ_MEDIA_IN_PROCESS === '1') {
     _stats.in_process += 1;
     try {
-      const r = await require('./ocr-engine').recognize(srcPath, opts);
+      const r = await require('./ocr-engine').recognize(srcPath, options);
       return { ok: true, text: r.text, lines: r.lines, width: r.width, height: r.height, ms: r.ms, timings: r.timings };
     } catch (e) {
-      return { ok: false, reason: e.message };
+      return { ok: false, reason: _cleanText(e.message) || '识别失败' };
     }
   }
-  const r = await _enqueue({ op: 'ocr', src: srcPath, opts }, OCR_TIMEOUT_MS);
+  const r = await _enqueue({ op: 'ocr', src: srcPath, opts: options }, OCR_TIMEOUT_MS);
   if (r && r.reason) {
     // 进程层面失败（起不来 / 超时 / 结果丢了）记一条；内容级失败（格式不支持等）由路由原样返回
     logger.warn('OCR', `识别子进程失败: ${path.basename(String(srcPath))} —— ${r.reason}`);
@@ -243,6 +321,7 @@ async function runOcr(srcPath, opts = {}) {
   if (r && r.ok === false && r.error && !r.reason) {
     return { ok: false, reason: r.error };
   }
+  if (!r || typeof r !== 'object') return { ok: false, reason: '识别子进程返回结果无效' };
   return r;
 }
 
@@ -275,4 +354,8 @@ function _resetStats() {
   _stats.last_ms = 0; _stats.peak_child_mb = 0; _stats.in_process = 0;
 }
 
-module.exports = { makeThumbnail, convertHeic, runOcr, stats, _drain, _resetStats };
+module.exports = {
+  makeThumbnail, convertHeic, runOcr, stats, _drain, _resetStats,
+  _timeoutFromEnv, _spawnJob, _enqueue, _normalizeResult,
+  THUMB_TIMEOUT_MS, HEIC_TIMEOUT_MS, OCR_TIMEOUT_MS, MAX_STDOUT_CHARS, MAX_QUEUE_DEPTH,
+};

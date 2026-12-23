@@ -9,6 +9,11 @@
  *  · 只有「今天按医嘱该服」的方案才会进入待办（看起止日期 / 起止孕周 / 频率）；
  *  · 「今天吃没吃」由 dose_checkin 按 (plan_id, date) 记录 ——
  *    不能用 reminder.is_completed（那是一次性开关，勾完就永不再提醒，做每日服药反而更危险）。
+ *
+ * P3-125（2026-12-23）硬化：parseWeekday 只认 1..7 整数 / 纯十进制 "1"~"7"（拒绝 0x2、1e0、+1）；
+ * planTimes 只收字符串项、超 64 项回落默认；localDateOf 只收字符串；isPlanDueOn 校验 plan 为普通对象、
+ * is_enabled 只认 undefined/true/1/'1'、week 只认有限 number、start_week/end_week 只认有限数字或纯十进制串、
+ * frequency 只认字符串（拒绝数组/对象 coercion 成 daily）。
  */
 const db = require('../db');
 const config = require('../config');
@@ -56,19 +61,25 @@ function isValidTimeStr(v) {
   return typeof v === 'string' && TIME_RE.test(v.trim());
 }
 
-/** 单个星期值：只接受 1~7 的整数（拒绝 1.5 / true / 空串）；非法返回 null。 */
+/** 单个星期值：只接受 1~7 的整数；字符串只认纯十进制 "1"~"7"（拒绝 1.5 / true / 空串 / 0x2 / 1e0 / +1）。 */
 function parseWeekday(v) {
-  if (typeof v !== 'number' && typeof v !== 'string') return null;
-  if (typeof v === 'string' && v.trim() === '') return null;
-  const n = Number(v);
-  return Number.isInteger(n) && n >= 1 && n <= 7 ? n : null;
+  if (typeof v === 'number') return Number.isInteger(v) && v >= 1 && v <= 7 ? v : null;
+  if (typeof v !== 'string') return null;
+  const s = v.trim();
+  if (!/^[1-7]$/.test(s)) return null;
+  return Number(s);
 }
 
-/** 提醒时间点：只认 "HH:mm"，去重排序。取不到就退回默认一个时间点。 */
+/** 提醒时间点：只认字符串 "HH:mm"，去重排序；数组超 64 项按脏数据回落默认时间点。 */
 function planTimes(plan) {
-  const list = safeJsonArray(plan && plan.reminder_times)
-    .map((t) => String(t).trim())
-    .filter((t) => TIME_RE.test(t));
+  const raw = safeJsonArray(plan && plan.reminder_times);
+  if (raw.length > 64) return DEFAULT_TIMES.slice();
+  const list = [];
+  for (const t of raw) {
+    if (typeof t !== 'string') continue;
+    const s = t.trim();
+    if (TIME_RE.test(s)) list.push(s);
+  }
   const uniq = Array.from(new Set(list)).sort();
   return uniq.length ? uniq : DEFAULT_TIMES.slice();
 }
@@ -112,7 +123,8 @@ function daysBetween(aStr, bStr) {
  * 解析失败取前 10 字符（宁可差一天，也不要因为一个脏值把整条判定搞崩）。
  */
 function localDateOf(ts) {
-  const s = String(ts || '').trim();
+  if (typeof ts !== 'string') return '';
+  const s = ts.trim();
   if (!s) return '';
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return isValidDateStr(s) ? s : '';
   if (!/^\d{4}-\d{2}-\d{2}[ T]\d{2}/.test(s)) return s.slice(0, 10);
@@ -147,11 +159,28 @@ function gestationalWeekOn(pregnancyId, date) {
  * 判定 = **全部约束都满足**；没配置的约束视为通过；**配置了但值非法的约束判为不生效（不提醒）**，
  * 宁可漏提醒一次也不把脏数据当成「今天该吃」。
  */
+const NUMBER_TEXT_RE = /^[+-]?\d+(?:\.\d+)?$/;
+
+/** 孕周约束值：只认有限 number 或纯十进制数字串（拒绝布尔 / 空串 / 数组 / 0x10 / 1e1）。 */
+function parseWeekBound(raw) {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim();
+  if (!NUMBER_TEXT_RE.test(s)) return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
 function isPlanDueOn(plan, date, week) {
-  if (!plan) return false;
-  if (Number(plan.is_enabled) === 0) return false;
+  if (!plan || typeof plan !== 'object' || Array.isArray(plan)) return false;
+  const en = plan.is_enabled;
+  if (!(en === undefined || en === true || en === 1 || en === '1')) return false;
   if (!isValidDateStr(date)) return false;
-  if (typeof week === 'number' && !Number.isFinite(week)) return false;
+  if (week === null || week === undefined) {
+    // 取不到末次月经：孕周约束视为不生效（保持原设计）
+  } else if (typeof week !== 'number' || !Number.isFinite(week)) {
+    return false;
+  }
 
   for (const key of ['start_date', 'end_date']) {
     const raw = plan[key];
@@ -166,14 +195,18 @@ function isPlanDueOn(plan, date, week) {
     for (const key of ['start_week', 'end_week']) {
       const raw = plan[key];
       if (raw === null || raw === undefined || raw === '') continue;
-      const bound = Number(raw);
-      if (!Number.isFinite(bound)) return false;
+      const bound = parseWeekBound(raw);
+      if (bound === null) return false;
       if (key === 'start_week' && week < bound) return false;
       if (key === 'end_week' && week > bound) return false;
     }
   }
 
-  const freq = String(plan.frequency || 'daily').trim();
+  const rawFreq = plan.frequency;
+  let freq;
+  if (rawFreq === null || rawFreq === undefined || rawFreq === '') freq = 'daily';
+  else if (typeof rawFreq === 'string') freq = rawFreq.trim();
+  else return false;
   if (freq === 'weekdays') {
     const days = normalizeWeekdayList(plan.weekdays);
     // ⚠️ 空数组**不等于「不限制」**：选了「每周指定」却一天都没勾，语义就是「没有该吃的日子」。
