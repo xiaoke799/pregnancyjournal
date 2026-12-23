@@ -1420,6 +1420,32 @@ out.push('【自定义记录条目】');
     && /DELETE FROM lab_result WHERE checkup_id = \?', \[_labScopeKey\(existing\.pregnancy_id, req\.params\.id\)\]/.test(checkupSrvSrc)
     && /DELETE FROM lab_result WHERE checkup_id = \?', \[_labScopeKey\(existing\.pregnancy_id, tagId\)\]/.test(checkupSrvSrc));
 
+// ---- 日记 / 记录插图：上传前自动压缩（2026-12-24，用户反馈「为啥限制图片大小」） ----
+  const compressSrc = fs.readFileSync(`${ROOT}/frontend/src/utils/image-compress.ts`, 'utf-8');
+  const diarySrc = fs.readFileSync(`${ROOT}/frontend/src/views/DiaryView.vue`, 'utf-8');
+  const dailyRecordSrvSrc = fs.readFileSync(`${ROOT}/app/server/node/routes/daily-record.js`, 'utf-8');
+  const chunkedSrvSrc = fs.readFileSync(`${ROOT}/app/server/node/services/chunked-upload.js`, 'utf-8');
+  check('日记 / 记录插图上传前自动压缩：>5MB 缩放重编码为 JPEG（≤5MB 原样不重编码），两处入口都接入且不再硬拦 5MB',
+    compressSrc.includes('DIARY_IMAGE_MAX_BYTES = 5 * 1024 * 1024')
+    && compressSrc.includes('DIARY_IMAGE_MAX_INPUT_BYTES = 30 * 1024 * 1024')
+    && compressSrc.includes('export function fitImageDimensions')
+    && compressSrc.includes('export async function prepareDiaryImage')
+    && compressSrc.includes("canvasToJpegBlob(canvas, quality)")
+    && compressSrc.includes('if (originalSize <= maxBytes)')
+    && compressSrc.includes('if (originalSize > maxInputBytes)')
+    && compressSrc.includes('canvas.width = 0')
+    && addDlgSrc.includes("from '@/utils/image-compress'") && addDlgSrc.includes('prepareDiaryImage(file)')
+    && addDlgSrc.includes('prepared.file, prepared.file.name')
+    && addDlgSrc.includes("prepared.compressed ? '图片已自动压缩并插入' : '图片已插入'")
+    && addDlgSrc.includes('loadingMsg.destroy()') && !addDlgSrc.includes('图片大小不能超过 5MB')
+    && !addDlgSrc.includes('file.size > 5 * 1024 * 1024')
+    && diarySrc.includes("from '@/utils/image-compress'") && diarySrc.includes('prepareDiaryImage(file)')
+    && diarySrc.includes('prepared.file, prepared.file.name')
+    && diarySrc.includes("prepared.compressed ? '图片已自动压缩并插入' : '图片已插入'")
+    && !diarySrc.includes('图片大小不能超过 5MB') && !diarySrc.includes('file.size > 5 * 1024 * 1024')
+    && dailyRecordSrvSrc.includes('maxBytes: 5 * 1024 * 1024')
+    && chunkedSrvSrc.includes('diary_image: 5 * 1024 * 1024'));
+
 // ---- 运行时：把 utils/custom-record.ts 打成 CJS，起一个 node 子进程真跑一遍 ----
   // （parse/value/format 是纯函数；load/create/update/delete 用假 API 验证响应式列表的增删改与错误分支。
   //   子进程是因为断言里要 await，而本脚本结尾是同步 process.exit，微任务排不到。）
@@ -1526,7 +1552,7 @@ out.push('【自定义记录条目】');
     const esbuild = require(path.join(ROOT, 'frontend', 'node_modules', 'esbuild'));
     const built = esbuild.buildSync({
       stdin: {
-        contents: "export * from './utils/weight-unit';\nexport * from './utils/gestational';",
+        contents: "export * from './utils/weight-unit';\nexport * from './utils/gestational';\nexport * from './utils/image-compress';",
         resolveDir: path.join(ROOT, 'frontend', 'src'), loader: 'ts',
       },
       bundle: true, format: 'cjs', platform: 'node', write: false, logLevel: 'silent', external: ['vue'],
@@ -1544,6 +1570,14 @@ out.push('【自定义记录条目】');
       "const m = require(process.argv[2]);",
       "const results = [];",
       "const ck = (name, cond, extra) => results.push({ name, ok: !!cond, extra: extra || '' });",
+      "class SimpleFile { constructor(parts, name, opts) { this.parts = parts; this.name = String(name || ''); this.type = (opts && opts.type) || ''; this.size = parts.reduce((n, p) => n + (typeof p === 'string' ? p.length : (p && p.size) || 0), 0); } }",
+      "global.File = SimpleFile;",
+      "global.window = global;",
+      "let mockDecodeFail = false;",
+      "global.URL = { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} };",
+      "global.Image = class { constructor() { this.naturalWidth = 4000; this.naturalHeight = 3000; } set src(v) { setTimeout(() => { if (mockDecodeFail) { this.onerror && this.onerror(new Error('decode')); } else { this.onload && this.onload(); } }, 0); } };",
+      "global.document = { createElement: () => { const c = { width: 0, height: 0, getContext: () => ({ fillStyle: '', fillRect() {}, drawImage() {} }), toBlob(cb, type, q) { const size = Math.round(this.width * this.height * q * 0.35); setTimeout(() => cb({ size, type }), 0); } }; return c; } };",
+      "(async () => {",
       "ck('weight-unit：默认 kg（显示一位小数、格式化带单位；空值/非法值返回 null 不崩）',",
       "  m.weightUnit.value === 'kg' && m.weightDisplay(60.5) === 60.5 && m.formatWeightDisplay(60.5) === '60.5 kg'",
       "  && m.weightDisplay(null) === null && m.formatWeightDisplay(null) === '' && m.weightToKg('abc') === null);",
@@ -1568,7 +1602,24 @@ out.push('【自定义记录条目】');
       "  m.gestationalAgeForPregnancyOn(null, '2026-12-23').valid === false && m.gestationalAgeForPregnancyOn(pregDue, '').valid === false);",
       "const a4 = m.gestationalAgeForPregnancyOn(pregDue, '2027-10-01');",
       "ck('gestationalAgeForPregnancyOn：超过 42 周 + 6 天 → valid=false（不自动填离谱孕周）', a4.valid === false);",
+      "const fd1 = m.fitImageDimensions(4000, 3000, 2560);",
+      "const fd2 = m.fitImageDimensions(1000, 4000, 2560);",
+      "const fd3 = m.fitImageDimensions(800, 600, 2560);",
+      "ck('image-compress：fitImageDimensions 等比缩放不放大（横图 4000x3000→2560x1920；竖图 1000x4000→640x2560；小图不变）',",
+      "  fd1.width === 2560 && fd1.height === 1920 && fd2.width === 640 && fd2.height === 2560 && fd3.width === 800 && fd3.height === 600);",
+      "const tiny = { size: 1024, name: 'tiny.jpg', type: 'image/jpeg' };",
+      "const r0 = await m.prepareDiaryImage(tiny);",
+      "ck('image-compress：<=5MB 的图片原样返回（不压缩、不重编码）', r0.compressed === false && r0.file === tiny && r0.size === 1024);",
+      "const r1 = await m.prepareDiaryImage({ size: 6 * 1024 * 1024, name: 'IMG_1234.JPG', type: 'image/jpeg' });",
+      "ck('image-compress：6MB 原图自动缩放并重编码为 JPEG（<=5MB、长边 2560、扩展名 .jpg、compressed=true）',",
+      "  r1.compressed === true && r1.size <= 5 * 1024 * 1024 && r1.width === 2560 && r1.height === 1920",
+      "  && r1.file && r1.file.name === 'IMG_1234.jpg' && r1.file.type === 'image/jpeg');",
+      "mockDecodeFail = true; let errHeic = ''; try { await m.prepareDiaryImage({ size: 6 * 1024 * 1024, name: 'x.heic', type: 'image/heic' }); } catch (e) { errHeic = String(e && e.message || e); } mockDecodeFail = false;",
+      "ck('image-compress：浏览器解不开的 HEIC 大图 → 给可读错误（换图/先用相册压缩），不静默失败', /HEIC/.test(errHeic) && /无法直接压缩/.test(errHeic));",
+      "let errHuge = ''; try { await m.prepareDiaryImage({ size: 40 * 1024 * 1024, name: 'huge.jpg', type: 'image/jpeg' }); } catch (e) { errHuge = String(e && e.message || e); }",
+      "ck('image-compress：超过 30MB 的原图直接拒绝（不塞进 canvas 解码）', /30MB/.test(errHuge));",
       "console.log('__HELPER_RESULTS__' + JSON.stringify(results));",
+      "})().catch((e) => { results.push({ name: '体重单位 / HCG 孕周 / 图片压缩运行时断言未抛异常', ok: false, extra: String(e && e.stack || e) }); console.log('__HELPER_RESULTS__' + JSON.stringify(results)); });",
     ].join('\n');
     const os2 = require('os');
     const bundlePath = path.join(os2.tmpdir(), 'pj-record-helpers-bundle.cjs');

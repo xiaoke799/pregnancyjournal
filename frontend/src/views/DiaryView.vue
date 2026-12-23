@@ -236,6 +236,7 @@ import dayjs from 'dayjs'
 import { calculateGestationalAge, gestationalAgeOn } from '@/utils/gestational'
 import { getMoodEmoji as moodEmojiOf, getMoodLabel as moodLabelOf, MOOD_OPTIONS as moodOptions, parseServerTime } from '@/utils/format'
 import { sanitizeDiaryHtml, isDiaryHtmlContent } from '@/utils/diary-html'
+import { prepareDiaryImage } from '@/utils/image-compress'
 
 const pregnancyStore = usePregnancyStore()
 const message = useMessage()
@@ -450,11 +451,6 @@ async function onImageSelected(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   if (!file) return
-  if (file.size > 5 * 1024 * 1024) {
-    message.warning('图片大小不能超过 5MB')
-    input.value = ''
-    return
-  }
   if (imageUploading.value) {
     input.value = ''
     return
@@ -463,11 +459,13 @@ async function onImageSelected(event: Event) {
   // 用 loading 句柄关掉自己：destroyAll 会把刚弹的「图片已插入」一起灭掉（只闪一帧）
   const loadingMsg = message.loading('正在上传图片...', { duration: 0 })
   try {
+    // 大于 5MB 的手机实拍原图先在本地自动压缩再传；<= 5MB 原样上传，不重编码不损画质
+    const prepared = await prepareDiaryImage(file)
     const formPayload = new FormData()
-    formPayload.append('file', file)
+    formPayload.append('file', prepared.file, prepared.file.name)
     const res: any = await client.post('/daily-records/diary-image', formPayload, {
       headers: { 'Content-Type': 'multipart/form-data' },
-      timeout: 30000,
+      timeout: 60000,
     })
     if (res.code === 0 && res.data?.url) {
       // 上传期间用户确认放弃了草稿：编辑器已关，别再往看不见的编辑器里插图
@@ -478,7 +476,7 @@ async function onImageSelected(event: Event) {
       // 用网关前缀拼完整地址（开发/生产环境都能加载）
       const fullUrl = getApiBase() + res.data.url.replace(/^\/api\/v1/, '')
       editor.value?.chain().focus().setImage({ src: fullUrl }).run()
-      message.success('图片已插入')
+      message.success(prepared.compressed ? '图片已自动压缩并插入' : '图片已插入')
     } else {
       message.error(res.message || '图片上传失败')
     }

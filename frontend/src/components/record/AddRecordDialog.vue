@@ -725,6 +725,7 @@ import { reminderApi } from '@/api/reminder'
 import client from '@/api/client'
 import { getApiBase } from '@/utils/api-base'
 import { sanitizeDiaryHtml } from '@/utils/diary-html'
+import { prepareDiaryImage } from '@/utils/image-compress'
 import { isRecordTypeVisible } from '@/utils/record-visibility'
 import { MOOD_OPTIONS as moodOptions, SLEEP_QUALITY_OPTIONS as sleepQualityOptions, normalizeSleepQuality, EXERCISE_INTENSITY_OPTIONS as exerciseIntensityOptions, SYMPTOM_OPTIONS, type SleepQuality, type ExerciseIntensity, isValidDateStr, normalizeContractionPain } from '@/utils/format'
 import dayjs from 'dayjs'
@@ -1316,21 +1317,16 @@ async function onImageSelected(event: Event) {
   const file = input.files?.[0]
   if (!file) return
 
-  // 验证文件大小（5MB 上限）
-  if (file.size > 5 * 1024 * 1024) {
-    message.warning('图片大小不能超过 5MB')
-    input.value = ''
-    return
-  }
-
+  // 大于 5MB 的手机实拍原图先在本地自动压缩再传；<= 5MB 原样上传，不重编码不损画质
+  const loadingMsg = message.loading('正在上传图片...', { duration: 0 })
   try {
-    message.loading('正在上传图片...', { duration: 0 })
+    const prepared = await prepareDiaryImage(file)
     const formPayload = new FormData()
-    formPayload.append('file', file)
+    formPayload.append('file', prepared.file, prepared.file.name)
 
     const res: any = await client.post('/daily-records/diary-image', formPayload, {
       headers: { 'Content-Type': 'multipart/form-data' },
-      timeout: 30000,
+      timeout: 60000,
     })
 
     if (res.code === 0 && res.data?.url) {
@@ -1338,14 +1334,15 @@ async function onImageSelected(event: Event) {
       const fullUrl = getApiBase() + res.data.url.replace(/^\/api\/v1/, '')
       // 在编辑器中插入图片
       editor.value?.chain().focus().setImage({ src: fullUrl }).run()
-      message.success('图片已插入')
+      message.success(prepared.compressed ? '图片已自动压缩并插入' : '图片已插入')
     } else {
       message.error(res.message || '图片上传失败')
     }
   } catch (err: any) {
     message.error(err?.message || '图片上传失败')
   } finally {
-    message.destroyAll()
+    // 只关自己的 loading：destroyAll 会把「图片已插入 / 失败原因」这类刚弹的提示一起灭掉
+    loadingMsg.destroy()
     input.value = ''
   }
 }
