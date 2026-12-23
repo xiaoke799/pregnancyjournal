@@ -15,7 +15,7 @@
            入口放在统计页，用户看到「这项统计怎么没了」时能就地找回。 -->
       <div class="stats-manage-row">
         <span v-if="hiddenRecordTypeCount > 0" class="stats-manage-hint">已隐藏 {{ hiddenRecordTypeCount }} 个记录项（统计里不显示）</span>
-        <button type="button" class="stats-manage-link" @click="showVisibilityDialog = true">管理记录项</button>
+        <button type="button" class="stats-manage-link" @click="showVisibilityDialog = true">＋ 添加记录项</button>
       </div>
 
       <!-- 本期提醒：13 张曲线卡要滚很久才看完，"哪一项越了参考区间"必须在上方就能看到。
@@ -306,7 +306,7 @@
            给一句明说 + 管理入口，而不是留一片空白让人以为统计坏了 -->
       <div v-if="!hasAnyCard" class="stats-all-hidden">
         <span>当前没有可展示的统计项：记录项可能被隐藏了，或所选时段内只有被隐藏的记录。</span>
-        <button type="button" class="stats-all-hidden-btn" @click="showVisibilityDialog = true">管理记录项</button>
+        <button type="button" class="stats-all-hidden-btn" @click="showVisibilityDialog = true">＋ 添加记录项</button>
       </div>
     </div>
 

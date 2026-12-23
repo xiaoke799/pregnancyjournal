@@ -11,7 +11,7 @@
   <n-modal
     :show="show"
     preset="card"
-    title="管理记录项"
+    title="添加记录项"
     style="max-width: 460px; width: 94vw;"
     :mask-closable="!savingCustom"
     @update:show="emit('update:show', $event)"

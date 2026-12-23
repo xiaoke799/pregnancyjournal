@@ -49,7 +49,7 @@
         </div>
         <div class="type-menu-footer">
           <span class="type-menu-count">{{ visibleRecordTypeCount }} / {{ totalRecordTypeCount }} 项</span>
-          <button type="button" class="type-menu-manage" @click="openVisibilityFromMenu">管理记录项</button>
+          <button type="button" class="type-menu-manage" @click="openVisibilityFromMenu">＋ 添加记录项</button>
         </div>
       </n-popover>
     </div>
@@ -620,6 +620,7 @@
             按末次月经/预产期自动算：孕 {{ hcgAutoAge.weeks }} 周 {{ hcgAutoAge.days }} 天（{{ hcgWeeksManual ? '当前为手动填写' : `已自动填入 ${hcgAutoAge.decimal} 周` }}）
             <button v-if="hcgWeeksManual" type="button" class="qf-inline-link" @click="reAutoFillHcgWeeks">按日期重算</button>
           </div>
+          <div v-else-if="hcgAutoNote" class="form-hint-text">{{ hcgAutoNote }}</div>
         </div>
         <div class="form-hint-text">孕3-4周: 50-500 | 孕4-5周: 100-5000 | 孕5-6周: 1000-50000 | 孕6-8周达峰值后逐渐下降</div>
         <div class="qf-group"><label>当天备注（可选）</label><n-input v-model:value="hcgForm.note" placeholder="如：翻倍情况、医生建议等" /></div>
@@ -996,7 +997,7 @@
           <label>{{ customTarget.name }}</label>
           <n-input v-model:value="customForm.text" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" :maxlength="500" placeholder="请输入内容" />
         </div>
-        <div class="form-hint-text">这是自定义记录条目，可在「管理记录项」里修改名称或删除</div>
+        <div class="form-hint-text">这是自定义记录条目，可在「＋ 添加记录项」里修改名称或删除</div>
       </div>
       <template #action>
         <n-button v-if="customHasSaved" quaternary size="small" @click="clearCustomValue">清除本项</n-button>
@@ -1277,9 +1278,20 @@ const hcgAutoAge = computed(() => gestationalAgeForPregnancyOn(pregnancyStore.cu
 function autoFillHcgWeeks(force = false) {
   if (!force && hcgWeeksManual.value) return
   const a = hcgAutoAge.value
-  if (!a.valid || a.beforePregnancy) return
+  if (!a.valid || a.beforePregnancy) {
+    // 日期落到孕期外：上一条日期自动填的孕周不能留着（会张冠李戴），清空让用户决定
+    hcgForm.value.weeks = null
+    return
+  }
   hcgForm.value.weeks = a.decimal
 }
+const hcgAutoNote = computed(() => {
+  if (hcgAutoAge.value.valid) return ''
+  const p = pregnancyStore.currentPregnancy
+  if (!p || (!p.due_date && !p.last_period_date)) return '档案里还没填末次月经/预产期，孕周需要手动填写'
+  if (hcgAutoAge.value.beforePregnancy) return '记录日期早于末次月经，无法自动计算孕周，请手动填写'
+  return '记录日期超出 42 周范围，无法自动计算孕周，请手动填写'
+})
 function onHcgWeeksInput(v: number | null) {
   hcgForm.value.weeks = v
   hcgWeeksManual.value = true
@@ -2079,7 +2091,7 @@ async function saveHcg() {
   const ok = await doUpsert({
     record_date: hcgForm.value.date,
     hcg_value: hcgForm.value.value,
-    hcg_weeks: hcgForm.value.weeks || undefined,
+    hcg_weeks: hcgForm.value.weeks == null ? undefined : hcgForm.value.weeks,
     note: hcgForm.value.note,
   })
   if (ok) showHcgModal.value = false

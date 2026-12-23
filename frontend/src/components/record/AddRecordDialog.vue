@@ -366,6 +366,7 @@
               按末次月经/预产期自动算：孕 {{ autoHcgAge.weeks }} 周 {{ autoHcgAge.days }} 天（{{ hcgWeeksTouched ? '当前为手动填写' : `已自动填入 ${autoHcgAge.decimal} 周` }}）
               <button v-if="hcgWeeksTouched" type="button" class="auto-week-redo" @click="reAutoFillHcgWeeks">按日期重算</button>
             </div>
+            <div v-else-if="hcgAutoNote" class="auto-week-hint">{{ hcgAutoNote }}</div>
           </div>
           <div class="form-hint">孕早期约 8~10 周达到峰值，之后逐渐下降；参考范围因孕周和检测方法不同而异，请以检验报告单为准</div>
         </template>
@@ -998,9 +999,20 @@ const autoHcgAge = computed(() => gestationalAgeForPregnancyOn(pregnancyStore.cu
 function applyAutoHcgWeeks(force = false) {
   if (!force && hcgWeeksTouched.value) return
   const a = autoHcgAge.value
-  if (!a.valid || a.beforePregnancy) return
+  if (!a.valid || a.beforePregnancy) {
+    // 日期落到孕期外：上一条日期自动填的孕周不能留着（会张冠李戴），清空让用户决定
+    formData.value.hcgWeeks = null
+    return
+  }
   formData.value.hcgWeeks = a.decimal
 }
+const hcgAutoNote = computed(() => {
+  if (autoHcgAge.value.valid) return ''
+  const p = pregnancyStore.currentPregnancy
+  if (!p || (!p.due_date && !p.last_period_date)) return '档案里还没填末次月经/预产期，孕周需要手动填写'
+  if (autoHcgAge.value.beforePregnancy) return '记录日期早于末次月经，无法自动计算孕周，请手动填写'
+  return '记录日期超出 42 周范围，无法自动计算孕周，请手动填写'
+})
 function onHcgWeeksInput(v: number | null) {
   formData.value.hcgWeeks = v
   hcgWeeksTouched.value = true
@@ -1273,7 +1285,9 @@ watch(() => props.show, (val) => {
         editor.value.commands.setContent('')
       }
     }
-    // 新建 / 编辑时孕周为空 → 按记录日期自动算一个填进去（已有孕周不覆盖）
+    // 新建 / 编辑时孕周为空 → 按记录日期自动算一个填进去；已有孕周（编辑老记录）保留并标成手动，
+    // 否则记录日期 watcher 会在打开时把老记录里手填的孕周覆盖成自动值
+    if (props.editRecord && selectedType.value === 'hcg' && formData.value.hcgWeeks != null) hcgWeeksTouched.value = true
     if (selectedType.value === 'hcg' && formData.value.hcgWeeks == null) applyAutoHcgWeeks(true)
   }
 })
@@ -1488,7 +1502,7 @@ async function saveRecord() {
         // 孕周没手动填 / 还没自动填上时，再按记录日期算一次（避免用户直接点保存时是空的）
         if (formData.value.hcgWeeks == null && !hcgWeeksTouched.value) applyAutoHcgWeeks(true)
         data.hcg_value = formData.value.hcgValue
-        if (formData.value.hcgWeeks) data.hcg_weeks = formData.value.hcgWeeks
+        if (formData.value.hcgWeeks != null) data.hcg_weeks = formData.value.hcgWeeks
         break
       case 'progesterone':
         if (!formData.value.progesterone) { message.warning('请输入孕酮值'); saving.value = false; return }

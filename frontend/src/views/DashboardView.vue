@@ -402,6 +402,7 @@ import ChartContainer from '@/components/common/ChartContainer.vue'
 import AppIcon from '@/components/common/AppIcon.vue'
 // 自定义记录条目（用户自建，2026-12-22）：首页「今日记录」兜底里也要报出今天记过的自定义项
 import { customRecordTypes, customRecordValue, loadCustomRecordTypes } from '@/utils/custom-record'
+import { weightDisplay, weightUnitLabel } from '@/utils/weight-unit'
 
 // ECharts 的 `use([...])` 注册也一并搬进了 ChartContainer ——
 // 这里再调一次等于把 echarts 又静态引进来（注册语句本身就要 import echarts/core）。
@@ -649,7 +650,7 @@ const growthChartOption = computed(() => {
       const diffDays = recDate.diff(lmp, 'day')
       if (diffDays >= 0) {
         const w = Math.floor(diffDays / 7)
-        motherData.push({ week: w, weight: r.weight })
+        motherData.push({ week: w, weight: weightDisplay(r.weight) })
       }
     })
   }
@@ -670,7 +671,7 @@ const growthChartOption = computed(() => {
         let tip = params[0]?.axisValue || ''
         params.forEach((p: any) => {
           if (p.value != null) {
-            const unit = p.seriesName === '宝宝体重' ? 'g' : 'kg'
+            const unit = p.seriesName === '宝宝体重' ? 'g' : weightUnitLabel.value
             tip += `<br/>${p.marker} ${p.seriesName}：${p.value}${unit}`
           }
         })
@@ -705,7 +706,7 @@ const growthChartOption = computed(() => {
       },
       {
         type: 'value',
-        name: '妈妈(kg)',
+        name: `妈妈(${weightUnitLabel.value})`,
         nameTextStyle: { fontSize: 10, color: '#E8A0BF' },
         axisLabel: { fontSize: 10, color: '#E8A0BF' },
         splitLine: { show: false },
@@ -966,7 +967,7 @@ const healthCards = computed<Array<{ key: string; icon?: string; value: any; uni
   if (!r) return []
   const cards: Array<{ key: string; icon?: string; value: any; unit?: string; label: string }> = []
   if (r.weight != null) {
-    cards.push({ key: 'weight', value: r.weight, unit: 'kg', label: '体重' })
+    cards.push({ key: 'weight', value: weightDisplay(r.weight), unit: weightUnitLabel.value, label: '体重' })
   }
   if (r.mood != null) {
     cards.push({ key: 'mood', icon: moodEmoji(r.mood), value: moodLabel(r.mood), label: '心情' })

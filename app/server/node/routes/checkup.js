@@ -342,7 +342,7 @@ router.put('/checkups/:id', async (req, res) => {
 router.delete('/checkups/:id', (req, res) => serialize(async () => {
   try {
     logger.info('checkup', `DELETE /checkups/${req.params.id}`);
-    const existing = await db.queryOne('SELECT id FROM prenatal_checkup WHERE id = ?', [req.params.id]);
+    const existing = await db.queryOne('SELECT id, pregnancy_id, notes FROM prenatal_checkup WHERE id = ?', [req.params.id]);
     if (!existing) return res.json({ code: 1001, data: null, message: '记录不存在' });
     const photos = await db.queryAll('SELECT file_path FROM checkup_photo WHERE checkup_id = ?', [req.params.id]);
     for (const p of photos) { _deleteReportFile(p.file_path); }
@@ -351,6 +351,10 @@ router.delete('/checkups/:id', (req, res) => serialize(async () => {
     await db.run('DELETE FROM checkup_photo WHERE checkup_id = ?', [req.params.id]);
     await db.run('DELETE FROM checkup_report WHERE checkup_id = ?', [req.params.id]);
     await db.run('DELETE FROM lab_result WHERE checkup_id = ?', [req.params.id]);
+    // 排期项结果数值项按 `${pregnancy_id}::${checkup_id}` 存，删这条记录时顺手清掉对应排期项的数值项
+    for (const tagId of checkupIdentity.tagIdsOf(existing.notes)) {
+      await db.run('DELETE FROM lab_result WHERE checkup_id = ?', [_labScopeKey(existing.pregnancy_id, tagId)]);
+    }
     await db.run('DELETE FROM prenatal_checkup WHERE id = ?', [req.params.id]);
     logger.info('checkup', `DELETE /checkups/${req.params.id} - deleted with ${photos.length} photos, ${reports.length} reports`);
     res.json({ code: 0, data: null, message: 'success' });
@@ -514,11 +518,14 @@ router.put('/checkups/custom/:id', async (req, res) => {
   }
 });
 
-router.delete('/checkups/custom/:id', async (req, res) => {
+router.delete('/checkups/custom/:id', (req, res) => serialize(async () => {
   try {
     logger.info('checkup', `DELETE /checkups/custom/${req.params.id}`);
-    const existing = await db.queryOne('SELECT id FROM custom_checkup WHERE id = ?', [req.params.id]);
+    const existing = await db.queryOne('SELECT id, pregnancy_id FROM custom_checkup WHERE id = ?', [req.params.id]);
     if (!existing) return res.json({ code: 1001, data: null, message: '记录不存在' });
+    // 自定义产检的检查结果数值项按 `${pregnancy_id}::${id}` 存，删条目时一起清理（含历史无前缀 id）
+    await db.run('DELETE FROM lab_result WHERE checkup_id = ?', [_labScopeKey(existing.pregnancy_id, req.params.id)]);
+    await db.run('DELETE FROM lab_result WHERE checkup_id = ?', [req.params.id]);
     await db.run('DELETE FROM custom_checkup WHERE id = ?', [req.params.id]);
     logger.info('checkup', `DELETE /checkups/custom/${req.params.id} - deleted`);
     res.json({ code: 0, data: null, message: 'success' });
@@ -526,7 +533,7 @@ router.delete('/checkups/custom/:id', async (req, res) => {
     logger.error('checkup', `DELETE /checkups/custom/:id error: ${e.message}`);
     res.json({ code: 1001, data: null, message: e.message });
   }
-});
+}));
 
 router.put('/checkups/custom/:id/complete', async (req, res) => {
   try {
@@ -875,7 +882,8 @@ router.post('/checkups/:id/reports/from-nas', parseFromNasFields, async (req, re
 // 存储复用既有两张表（都已在备份 / 导出白名单里，不改 schema、不做迁移）：
 //   · 文字结论：标准产检条目存 prenatal_checkup.notes —— 必须保留「从产检时间表标记完成… [cs_00X]」
 //     身份标记（checkup-identity 用它认领完成状态），所以结果文字用换行 + 【检查结果】后缀拼在后面；
-//     自定义产检条目直接存 custom_checkup.notes。
+//     自定义产检条目也走同一个后缀：custom_checkup.notes 原先存的是用户建条目时写的「检查备注」，
+//     直接覆盖会丢备注 —— 统一把结果接在备注后面，备注原样保留。
 //   · 数值项：lab_result（checkup_id / category / item_name / value / unit / status）。
 //     ⚠️ 排期 id（cs_001）在不同孕期档案里会复用，lab_result 统一存 `${pregnancy_id}::${checkup_id}`
 //     做隔离，避免二胎时抽血数值串到一胎上；接口对外仍只认 item id + pregnancy_id。
@@ -905,13 +913,19 @@ function _findResultScheduleItem(id) {
 const RESULT_SUFFIX = '\n【检查结果】';
 function _extractScheduleResultText(notes) {
   const s2 = String(notes || '');
-  const i = s2.lastIndexOf(RESULT_SUFFIX);
+  const i = s2.indexOf(RESULT_SUFFIX);
   return i >= 0 ? s2.slice(i + RESULT_SUFFIX.length) : '';
 }
 function _stripScheduleResultSuffix(notes) {
   const s2 = String(notes || '');
-  const i = s2.lastIndexOf(RESULT_SUFFIX);
+  const i = s2.indexOf(RESULT_SUFFIX);
   return i >= 0 ? s2.slice(0, i) : s2;
+}
+/** 保留原有备注 / 身份标记，只替换【检查结果】后面的结果文字；先剥掉旧结果避免重复叠加 */
+function _composeResultNotes(baseNotes, resultText) {
+  const base = _stripScheduleResultSuffix(baseNotes);
+  if (!resultText) return base || null;
+  return base + RESULT_SUFFIX + resultText;
 }
 function _isCustomCheckupId(id) {
   return UUID_REGEX.test(String(id || ''));
@@ -942,8 +956,12 @@ function _sanitizeResultLabs(raw) {
     if (!it || typeof it !== 'object' || Array.isArray(it)) return { error: `第 ${i + 1} 行格式不正确` };
     const rawName = it.name != null ? it.name : it.item_name;
     const name = String(rawName == null ? '' : rawName).trim();
-    const valueNum = Number(it.value);
-    const hasValue = it.value !== null && it.value !== undefined && it.value !== '' && isFinite(valueNum);
+    // 只认数字或非空数字字符串（不接受 true / [] 这类 Number() 会强转成 0/1 的值）
+    const rawVal = it.value;
+    const valueNum = typeof rawVal === 'number'
+      ? rawVal
+      : (typeof rawVal === 'string' && rawVal.trim() !== '' ? Number(rawVal) : NaN);
+    const hasValue = Number.isFinite(valueNum);
     if (!name && !hasValue) continue;
     if (!name) return { error: `第 ${i + 1} 行缺少项目名称` };
     if (name.length > 40) return { error: `「${name.slice(0, 12)}…」项目名称太长（最多 40 字）` };
@@ -977,7 +995,7 @@ async function _loadCheckupResultData(pregnancyId, id) {
   if (_isCustomCheckupId(id)) {
     row = await db.queryOne('SELECT id, notes, checkup_date, is_completed FROM custom_checkup WHERE id = ? AND pregnancy_id = ?', [id, pregnancyId]);
     if (row) {
-      resultText = String(row.notes || '');
+      resultText = _extractScheduleResultText(row.notes);
       checkupDate = row.checkup_date || null;
     }
   } else {
@@ -997,9 +1015,61 @@ async function _loadCheckupResultData(pregnancyId, id) {
     result_text: resultText,
     checkup_date: checkupDate,
     completed: !!(row && Number(row.is_completed) === 1),
-    labs: labRows.map(_labResultToDto),
+    // 没有归属记录时数值项按孤儿处理不返回（避免删掉记录后残留数值还挂在排期卡上）
+    labs: row ? labRows.map(_labResultToDto) : [],
   };
 }
+
+// 列表摘要：一次取回当前孕期所有产检项的「有没有填结果 / 摘要 / 数值项数量」，
+// 让产检页刷新后卡片也能直接显示「查看/修改 + 摘要」，不用逐项发请求。
+router.get('/checkups/results', async (req, res) => {
+  try {
+    const pregnancyId = String(req.query.pregnancy_id || '').trim();
+    if (!pregnancyId) return res.json({ code: 1001, data: null, message: '缺少 pregnancy_id' });
+    const items = {};
+    const labCounts = {};
+    const prefix = `${pregnancyId}::`;
+    const labRows = await db.queryAll(
+      'SELECT checkup_id, COUNT(*) AS n FROM lab_result WHERE checkup_id LIKE ? GROUP BY checkup_id',
+      [prefix + '%']
+    );
+    for (const r of labRows) {
+      const key = String(r.checkup_id || '');
+      if (key.startsWith(prefix)) labCounts[key.slice(prefix.length)] = Number(r.n) || 0;
+    }
+    const putSummary = (itemId, notes, checkupDate) => {
+      if (!itemId || items[itemId]) return;
+      const text = _extractScheduleResultText(notes);
+      const labsCount = labCounts[itemId] || 0;
+      if (text.trim() || labsCount > 0) {
+        items[itemId] = { result_text: text, checkup_date: checkupDate || null, labs_count: labsCount };
+      }
+    };
+    const customRows = await db.queryAll(
+      'SELECT id, notes, checkup_date FROM custom_checkup WHERE pregnancy_id = ?',
+      [pregnancyId]
+    );
+    for (const r of customRows) putSummary(r.id, r.notes, r.checkup_date);
+    const schedRows = await db.queryAll(
+      'SELECT notes, checkup_date, checkup_type, gestational_week FROM prenatal_checkup WHERE pregnancy_id = ? AND notes LIKE ? ORDER BY updated_at DESC',
+      [pregnancyId, '%' + checkupIdentity.MARK + '%']
+    );
+    const scheduleById = {};
+    for (const s of _getResultScheduleItems()) if (s && s.id) scheduleById[s.id] = s;
+    for (const r of schedRows) {
+      for (const tagId of checkupIdentity.tagIdsOf(r.notes)) {
+        if (items[tagId]) continue;       // 同一条目多行时，最新更新的那行优先
+        const item = scheduleById[tagId] || null;
+        if (item && !checkupIdentity.tagIsFresh(r, item)) continue;   // 陈旧标记不认
+        putSummary(tagId, r.notes, r.checkup_date);
+      }
+    }
+    res.json({ code: 0, data: { items }, message: 'success' });
+  } catch (e) {
+    logger.error('checkup', `GET /checkups/results error: ${e.message}`);
+    res.json({ code: 1001, data: null, message: e.message });
+  }
+});
 
 router.get('/checkups/:id/result', async (req, res) => {
   try {
@@ -1033,14 +1103,15 @@ router.put('/checkups/:id/result', (req, res) => serialize(async () => {
     const checked = _sanitizeResultLabs(body.labs);
     if (checked.error) return res.json({ code: 1001, data: null, message: checked.error });
     const labs = checked.list;
-    const checkupDate = dateRaw || config.localToday();
+    const scopeKey = _labScopeKey(pregnancyId, id);
 
     if (_isCustomCheckupId(id)) {
-      const existing = await db.queryOne('SELECT id FROM custom_checkup WHERE id = ? AND pregnancy_id = ?', [id, pregnancyId]);
+      const existing = await db.queryOne('SELECT id, notes FROM custom_checkup WHERE id = ? AND pregnancy_id = ?', [id, pregnancyId]);
       if (!existing) return res.json({ code: 1001, data: null, message: '产检记录不存在' });
+      // 备注是建自定义产检时用户写的，不能动：结果拼在后缀里，清空结果时自动还原成原备注
       await db.run(
         "UPDATE custom_checkup SET notes = ?, checkup_date = COALESCE(?, checkup_date), updated_at = datetime('now') WHERE id = ?",
-        [rawText || null, dateRaw || null, id]
+        [_composeResultNotes(existing.notes, rawText), dateRaw || null, id]
       );
     } else {
       const item = _findResultScheduleItem(id);
@@ -1050,28 +1121,34 @@ router.put('/checkups/:id/result', (req, res) => serialize(async () => {
       );
       const existing = _findScheduleResultRow(rows, id, item);
       if (existing) {
-        const base = _stripScheduleResultSuffix(existing.notes);
-        const nextNotes = rawText ? base + RESULT_SUFFIX + rawText : base;
-        await db.run(
-          "UPDATE prenatal_checkup SET notes = ?, checkup_date = ?, updated_at = datetime('now') WHERE id = ?",
-          [nextNotes, checkupDate, existing.id]
-        );
-      } else {
+        const nextNotes = _composeResultNotes(existing.notes, rawText);
+        if (!rawText && labs.length === 0 && Number(existing.is_completed) !== 1) {
+          // 没填任何结果、也没标记完成 → 之前为填结果建的草稿行一并清掉，不留空记录
+          await db.run('DELETE FROM prenatal_checkup WHERE id = ?', [existing.id]);
+        } else {
+          // 调用方没传日期时保留这条记录原日期（完成日期 / 上次结果日期），不能被覆盖成今天
+          const keepDate = dateRaw || existing.checkup_date || config.localToday();
+          await db.run(
+            "UPDATE prenatal_checkup SET notes = ?, checkup_date = ?, updated_at = datetime('now') WHERE id = ?",
+            [nextNotes, keepDate, existing.id]
+          );
+        }
+      } else if (rawText || labs.length > 0) {
         // 尚未「标记完成」也要能先写结果：建一条 is_completed=0 的记录，notes 带同款身份标记，
         // 之后用户再点「标记完成」时 markComplete 会复用这行（不会多出一条重复产检）。
         const marker = `${checkupIdentity.MARK}: ${(item && item.name) || id} [${id}]`;
-        const nextNotes = rawText ? marker + RESULT_SUFFIX + rawText : marker;
+        const nextNotes = _composeResultNotes(marker, rawText);
         const weekStart = item && Number.isFinite(Number(item.week_start)) ? Number(item.week_start) : 0;
         await db.run(
           `INSERT INTO prenatal_checkup (id, pregnancy_id, checkup_date, gestational_week, gestational_day, checkup_type, notes, is_completed, is_recommended, created_at, updated_at)
            VALUES (?, ?, ?, ?, 0, ?, ?, 0, 0, datetime('now'), datetime('now'))`,
-          [db.generateId(), pregnancyId, checkupDate, weekStart, (item && item.name) || id, nextNotes]
+          [db.generateId(), pregnancyId, dateRaw || config.localToday(), weekStart, (item && item.name) || id, nextNotes]
         );
       }
+      // 既没旧行、又什么都没填：不建空记录，下面只清空数值项即可
     }
 
     // 数值项整组覆盖：先删该（孕期+产检项）旧值再写新值，走写队列串行
-    const scopeKey = _labScopeKey(pregnancyId, id);
     await db.run('DELETE FROM lab_result WHERE checkup_id = ?', [scopeKey]);
     for (const l of labs) {
       await db.run(

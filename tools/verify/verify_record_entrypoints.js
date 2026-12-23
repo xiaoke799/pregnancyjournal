@@ -1370,7 +1370,8 @@ out.push('【自定义记录条目】');
   const checkupViewSrc = fs.readFileSync(`${ROOT}/frontend/src/views/CheckupScheduleView.vue`, 'utf-8');
   const checkupSrvSrc = fs.readFileSync(`${ROOT}/app/server/node/routes/checkup.js`, 'utf-8');
   const checkupApiSrc = fs.readFileSync(`${ROOT}/frontend/src/api/checkup.ts`, 'utf-8');
-  check('体重单位可切换（kg / 斤）：库里仍存 kg，录入 / 列表 / 今日预览 / 统计全部按偏好换算',
+  const dashboardSrc = fs.readFileSync(`${ROOT}/frontend/src/views/DashboardView.vue`, 'utf-8');
+  check('体重单位可切换（kg / 斤）：库里仍存 kg，录入 / 列表 / 今日预览 / 统计 / 首页全部按偏好换算',
     /pj-weight-unit/.test(weightUtilSrc) && /export function weightToKg/.test(weightUtilSrc)
     && /export function weightDisplay/.test(weightUtilSrc) && /export function formatWeightDisplay/.test(weightUtilSrc)
     && /1 kg = 2 斤/.test(weightUtilSrc)
@@ -1381,28 +1382,43 @@ out.push('【自定义记录条目】');
     && addDlgSrc.includes('changeWeightUnit(u.value)') && addDlgSrc.includes('const kg = weightToKg(formData.value.weight)')
     && addDlgSrc.includes('data.weight = kg')
     && has('list', "from '@/utils/weight-unit'") && has('list', 'formatWeightDisplay(r.weight)')
-    && has('panel', ':unit="weightUnitLabel"') && has('panel', 'weightChartValues') && has('panel', 'weightTableData'));
+    && has('panel', ':unit="weightUnitLabel"') && has('panel', 'weightChartValues') && has('panel', 'weightTableData')
+    && dashboardSrc.includes("from '@/utils/weight-unit'") && dashboardSrc.includes('weightDisplay(r.weight)')
+    && dashboardSrc.includes('weightUnitLabel.value')
+    && !dashboardSrc.includes("value: r.weight, unit: 'kg', label: '体重'")
+    && !dashboardSrc.includes("name: '妈妈(kg)'"));
   check('HCG 孕周自动计算：按记录日期 + 档案末次月经/预产期自动填入，可手动改并一键按日期重算',
     /export function gestationalAgeForPregnancyOn/.test(fs.readFileSync(`${ROOT}/frontend/src/utils/gestational.ts`, 'utf-8'))
     && has('view', 'gestationalAgeForPregnancyOn')
     && has('view', 'autoFillHcgWeeks(true)') && has('view', 'onHcgWeeksInput')
-    && has('view', 'hcgAutoAge.valid') && has('view', '按日期自动计算')
+    && has('view', 'hcgAutoAge.valid') && has('view', 'hcgAutoNote') && has('view', '按日期自动计算')
     && addDlgSrc.includes('gestationalAgeForPregnancyOn') && addDlgSrc.includes('autoHcgAge.valid')
     && addDlgSrc.includes('applyAutoHcgWeeks(true)') && addDlgSrc.includes('onHcgWeeksInput')
-    && addDlgSrc.includes(':value="formData.hcgWeeks"'));
-  check('记录项添加入口：快捷菜单 / 管理栏都有「＋ 添加记录项」，弹窗说明打开即添加、关闭即隐藏',
+    && addDlgSrc.includes(':value="formData.hcgWeeks"') && addDlgSrc.includes('hcgAutoNote')
+    && addDlgSrc.includes("if (props.editRecord && selectedType.value === 'hcg' && formData.value.hcgWeeks != null) hcgWeeksTouched.value = true")
+    && addDlgSrc.includes('formData.value.hcgWeeks = null')
+    && has('view', 'hcgForm.value.weeks = null'));
+  check('记录项添加入口：快捷菜单 / 管理栏 / 统计页 / 弹窗标题统一为「添加记录项」，弹窗说明打开即添加、关闭即隐藏',
     has('view', 'class="type-menu-item type-menu-add"') && has('view', '>＋ 添加记录项</button>')
+    && has('panel', '>＋ 添加记录项</button>') && has('visDialog', 'title="添加记录项"')
     && has('visDialog', '想加哪个就打开哪个') && has('visDialog', '已记录的数据不会删除'));
   check('产检检查结果：前后端有 GET/PUT /checkups/:id/result（文字 + 数值项），视图有填写/查看结果弹窗与读失败禁存',
     /router\.get\('\/checkups\/:id\/result'/.test(checkupSrvSrc)
     && /router\.put\('\/checkups\/:id\/result'/.test(checkupSrvSrc)
     && /function _sanitizeResultLabs/.test(checkupSrvSrc)
     && /function _labScopeKey/.test(checkupSrvSrc) && /RESULT_SUFFIX/.test(checkupSrvSrc)
+    && /function _composeResultNotes/.test(checkupSrvSrc)
     && /const checkupIdentity = require\('\.\.\/services\/checkup-identity'\)/.test(checkupSrvSrc)
     && /getResult:/.test(checkupApiSrc) && /saveResult:/.test(checkupApiSrc)
     && checkupViewSrc.includes('class="checkup-result-section"') && checkupViewSrc.includes('openResultDialog(item)')
     && checkupViewSrc.includes('saveCheckupResult') && checkupViewSrc.includes(':disabled="resultLoading || !!resultLoadError"')
     && checkupViewSrc.includes('if (resultLoading.value || resultLoadError.value)') && checkupViewSrc.includes('hasResultOf(item)'));
+  check('产检检查结果：列表摘要一次批量取回（刷新后卡片仍显示查看/修改+摘要）；自定义备注不被覆盖、删除时清理数值项',
+    /router\.get\('\/checkups\/results'/.test(checkupSrvSrc)
+    && /listResults:/.test(checkupApiSrc) && checkupViewSrc.includes('checkupApi.listResults(pid)')
+    && checkupViewSrc.includes('labs_count')
+    && /DELETE FROM lab_result WHERE checkup_id = \?', \[_labScopeKey\(existing\.pregnancy_id, req\.params\.id\)\]/.test(checkupSrvSrc)
+    && /DELETE FROM lab_result WHERE checkup_id = \?', \[_labScopeKey\(existing\.pregnancy_id, tagId\)\]/.test(checkupSrvSrc));
 
 // ---- 运行时：把 utils/custom-record.ts 打成 CJS，起一个 node 子进程真跑一遍 ----
   // （parse/value/format 是纯函数；load/create/update/delete 用假 API 验证响应式列表的增删改与错误分支。
@@ -1502,6 +1518,72 @@ out.push('【自定义记录条目】');
       crResults = [{ name: 'custom-record.ts 运行时断言子进程正常退出', ok: false, extra: e.message }];
     }
     for (const r of crResults) check(r.name, r.ok, r.extra);
+  }
+
+  // ---- 运行时：体重单位换算 + HCG 自动孕周（纯函数，用 esbuild 打 CJS 子进程真跑） ----
+  let hPack = null, hErr = '';
+  try {
+    const esbuild = require(path.join(ROOT, 'frontend', 'node_modules', 'esbuild'));
+    const built = esbuild.buildSync({
+      stdin: {
+        contents: "export * from './utils/weight-unit';\nexport * from './utils/gestational';",
+        resolveDir: path.join(ROOT, 'frontend', 'src'), loader: 'ts',
+      },
+      bundle: true, format: 'cjs', platform: 'node', write: false, logLevel: 'silent', external: ['vue'],
+    });
+    hPack = built.outputFiles[0].text;
+  } catch (e) { hErr = e.message; }
+  check('体重单位 / HCG 孕周工具函数能打成 CJS 在 node 里执行（运行时断言的前提）', !!hPack, hErr);
+  if (hPack) {
+    const harnessSrc = [
+      "const Module = require('module');",
+      "const origLoad = Module._load;",
+      "Module._load = function (request) { if (request === 'vue') return { ref: (v) => ({ value: v }), computed: (fn) => ({ get value() { return fn() } }) }; return origLoad.apply(this, arguments); };",
+      "const store = new Map();",
+      "global.localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };",
+      "const m = require(process.argv[2]);",
+      "const results = [];",
+      "const ck = (name, cond, extra) => results.push({ name, ok: !!cond, extra: extra || '' });",
+      "ck('weight-unit：默认 kg（显示一位小数、格式化带单位；空值/非法值返回 null 不崩）',",
+      "  m.weightUnit.value === 'kg' && m.weightDisplay(60.5) === 60.5 && m.formatWeightDisplay(60.5) === '60.5 kg'",
+      "  && m.weightDisplay(null) === null && m.formatWeightDisplay(null) === '' && m.weightToKg('abc') === null);",
+      "m.setWeightUnit('jin');",
+      "ck('weight-unit：切到斤后同一 kg 值换算显示（1kg=2斤）、录入斤回算 kg、偏好落 localStorage',",
+      "  m.weightUnit.value === 'jin' && m.weightDisplay(60.5) === 121 && m.weightToKg(121) === 60.5",
+      "  && m.formatWeightDisplay(60.5) === '121 斤' && store.get('pj-weight-unit') === 'jin' && m.weightUnitLabel.value === '斤');",
+      "m.setWeightUnit('kg');",
+      "ck('weight-unit：切回 kg 后恢复原口径', m.weightDisplay(60.5) === 60.5 && m.formatWeightDisplay(60.5) === '60.5 kg');",
+      "const pregDue = { due_date: '2027-08-01', last_period_date: '' };",
+      "const a1 = m.gestationalAgeForPregnancyOn(pregDue, '2026-12-23');",
+      "ck('gestationalAgeForPregnancyOn：按预产期倒推末次月经算孕周（2027-08-01 / 2026-12-23 → 8 周 3 天 / 8.4）',",
+      "  a1.valid === true && a1.weeks === 8 && a1.days === 3 && a1.decimal === 8.4 && a1.beforePregnancy === false);",
+      "const a2 = m.gestationalAgeForPregnancyOn(pregDue, '2025-01-01');",
+      "ck('gestationalAgeForPregnancyOn：早于末次月经 → valid=false 且 beforePregnancy=true（孕前日期不能被填成 0 周）',",
+      "  a2.valid === false && a2.beforePregnancy === true);",
+      "const pregLmp = { due_date: '', last_period_date: '2026-11-11' };",
+      "const a3 = m.gestationalAgeForPregnancyOn(pregLmp, '2026-12-23');",
+      "ck('gestationalAgeForPregnancyOn：没有预产期时回退末次月经（2026-11-11 → 2026-12-23 = 6 周 0 天）',",
+      "  a3.valid === true && a3.weeks === 6 && a3.days === 0 && a3.decimal === 6);",
+      "ck('gestationalAgeForPregnancyOn：没有档案 / 没有日期 → 不报错、valid=false',",
+      "  m.gestationalAgeForPregnancyOn(null, '2026-12-23').valid === false && m.gestationalAgeForPregnancyOn(pregDue, '').valid === false);",
+      "const a4 = m.gestationalAgeForPregnancyOn(pregDue, '2027-10-01');",
+      "ck('gestationalAgeForPregnancyOn：超过 42 周 + 6 天 → valid=false（不自动填离谱孕周）', a4.valid === false);",
+      "console.log('__HELPER_RESULTS__' + JSON.stringify(results));",
+    ].join('\n');
+    const os2 = require('os');
+    const bundlePath = path.join(os2.tmpdir(), 'pj-record-helpers-bundle.cjs');
+    const harnessPath = path.join(os2.tmpdir(), 'pj-record-helpers-harness.cjs');
+    fs.writeFileSync(bundlePath, hPack);
+    fs.writeFileSync(harnessPath, harnessSrc);
+    let hResults = [];
+    try {
+      const outp = require('child_process').execFileSync(process.execPath, [harnessPath, bundlePath], { encoding: 'utf8', timeout: 60000 });
+      const line = outp.split('\n').find((l) => l.startsWith('__HELPER_RESULTS__'));
+      hResults = line ? JSON.parse(line.slice('__HELPER_RESULTS__'.length)) : [{ name: '体重单位 / HCG 孕周运行时断言输出可解析', ok: false, extra: outp.slice(0, 200) }];
+    } catch (e) {
+      hResults = [{ name: '体重单位 / HCG 孕周运行时断言子进程正常退出', ok: false, extra: e.message }];
+    }
+    for (const r of hResults) check(r.name, r.ok, r.extra);
   }
 }
 // =====================================================================

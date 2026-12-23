@@ -1379,6 +1379,26 @@ async function loadAll() {
     await Promise.all(reportPromises)
     if (mySeq === dataSeq) reportMap.value = newReportMap
 
+    // 检查结果摘要（一次批量取回）：刷新页面后卡片也能直接显示「查看 / 修改」与结果摘要，
+    // 不用等用户点开弹窗才知道填过结果
+    if (pid) {
+      try {
+        const rr: any = await checkupApi.listResults(pid)
+        if (rr && rr.code === 0 && rr.data && rr.data.items && typeof rr.data.items === 'object') {
+          const nextCache: Record<string, CheckupResultData> = {}
+          for (const [itemId, raw] of Object.entries(rr.data.items as Record<string, any>)) {
+            nextCache[`${pid}::${itemId}`] = {
+              result_text: String((raw && raw.result_text) || ''),
+              checkup_date: (raw && raw.checkup_date) || null,
+              labs: [],
+              labs_count: Number(raw && raw.labs_count) || 0,
+            }
+          }
+          if (mySeq === dataSeq) resultCache.value = nextCache
+        }
+      } catch (e) { console.warn('获取检查结果摘要失败:', e) }
+    }
+
     // 默认收起所有检查内容（只在用户没手动展开过时生效 —— 否则每次刷新/标记完成
     // 都会把用户已展开的「检查内容」重新折叠，界面无故跳动）。
     mergedList.value.forEach(item => {
@@ -1407,7 +1427,7 @@ watch(() => pregnancyStore.currentPregnancy?.id, (pid) => { if (pid) loadAll() }
 
 // ========== 检查结果（2026-12-23 用户反馈 4） ==========
 interface ResultLabRow { name: string; value: number | null; unit: string }
-interface CheckupResultData { result_text: string; checkup_date: string | null; labs: Array<{ name: string; value: number; unit?: string }> }
+interface CheckupResultData { result_text: string; checkup_date: string | null; labs: Array<{ name: string; value: number; unit?: string }>; labs_count?: number }
 
 const resultCache = ref<Record<string, CheckupResultData>>({})
 const showResultModal = ref(false)
@@ -1426,7 +1446,9 @@ function cachedResultOf(item: MergedItem): CheckupResultData | null {
 }
 function hasResultOf(item: MergedItem) {
   const d = cachedResultOf(item)
-  return !!(d && ((d.result_text || '').trim() || (d.labs || []).length))
+  if (!d) return false
+  const labCount = (d.labs || []).length || Number(d.labs_count) || 0
+  return !!((d.result_text || '').trim() || labCount > 0)
 }
 function resultSummaryOf(item: MergedItem) {
   const d = cachedResultOf(item)
@@ -1434,7 +1456,7 @@ function resultSummaryOf(item: MergedItem) {
   const parts: string[] = []
   const text = (d.result_text || '').trim()
   if (text) parts.push(text.length > 18 ? text.slice(0, 18) + '…' : text)
-  const n = (d.labs || []).length
+  const n = (d.labs || []).length || Number(d.labs_count) || 0
   if (n) parts.push(n + ' 项数值')
   return parts.join(' · ')
 }
@@ -1467,6 +1489,7 @@ async function fetchResultFor(item: MergedItem) {
       result_text: d.result_text || '',
       checkup_date: d.checkup_date || null,
       labs: labs.map((l: any) => ({ name: l.name || '', value: Number(l.value), unit: l.unit || '' })),
+      labs_count: labs.length,
     }
     resultForm.value = {
       date: d.checkup_date || scheduleDates.value[item.id] || dayjs().format('YYYY-MM-DD'),
@@ -1534,6 +1557,7 @@ async function saveCheckupResult() {
       result_text: d.result_text || '',
       checkup_date: d.checkup_date || null,
       labs: savedLabs.map((l: any) => ({ name: l.name || '', value: Number(l.value), unit: l.unit || '' })),
+      labs_count: savedLabs.length,
     }
     showResultModal.value = false
     message.success('检查结果已保存')

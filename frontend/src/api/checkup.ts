@@ -74,6 +74,9 @@ export const checkupApi = {
   // 产检检查结果（文字结论 + 数值项，2026-12-23 新增；不需要改表，复用 prenatal_checkup / lab_result）
   getResult: (checkupId: string, pregnancyId: string) =>
     client.get(`/checkups/${encodeURIComponent(checkupId)}/result`, { params: { pregnancy_id: pregnancyId } }),
+  /** 当前孕期所有产检项的检查结果摘要（产检页加载时一次取回，卡片直接显示「查看/修改」与摘要） */
+  listResults: (pregnancyId: string) =>
+    client.get('/checkups/results', { params: { pregnancy_id: pregnancyId } }),
   saveResult: (checkupId: string, data: { pregnancy_id: string; checkup_date?: string; result_text?: string; labs?: Array<{ name: string; value: number; unit?: string }> }) =>
     client.put(`/checkups/${encodeURIComponent(checkupId)}/result`, data),
 
