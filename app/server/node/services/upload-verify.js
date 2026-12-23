@@ -25,6 +25,10 @@ const log = require('../logger');
 
 function sha256File(filePath) {
   return new Promise((resolve, reject) => {
+    if (typeof filePath !== 'string' || !filePath) {
+      reject(Object.assign(new Error('无效的文件路径'), { code: 'EINVAL' }));
+      return;
+    }
     const h = crypto.createHash('sha256');
     const rs = fs.createReadStream(filePath);
     rs.on('data', (d) => h.update(d));
@@ -35,13 +39,19 @@ function sha256File(filePath) {
 
 function _collectFiles(req) {
   const out = [];
-  if (req.file && req.file.path) out.push(req.file);
+  const seen = new Set();
+  const add = (f) => {
+    if (!f || typeof f.path !== 'string' || !f.path || seen.has(f.path)) return;
+    seen.add(f.path);
+    out.push(f);
+  };
+  add(req.file);
   if (req.files) {
     const groups = Array.isArray(req.files) ? req.files : Object.values(req.files);
     for (const g of groups) {
       if (Array.isArray(g)) {
-        for (const f of g) if (f && f.path) out.push(f);
-      } else if (g && g.path) out.push(g);
+        for (const f of g) add(f);
+      } else add(g);
     }
   }
   return out;
@@ -49,7 +59,7 @@ function _collectFiles(req) {
 
 function _dropFiles(files) {
   for (const f of files) {
-    try { fs.unlinkSync(f.path); } catch (e) { /* 临时文件清不掉不影响判定 */ }
+    try { if (f && typeof f.path === 'string' && f.path) fs.unlinkSync(f.path); } catch (e) { /* 临时文件清不掉不影响判定 */ }
   }
 }
 
@@ -67,6 +77,15 @@ async function verifyUploadedFile(req, res, next) {
   if (files.length > 1) {
     _dropFiles(files);
     return res.status(400).json({ code: 400, data: null, message: '设备通道一次只能上传一个文件' });
+  }
+  // 声明值本身必须是 64 位 hex：空值 / 数组拼接 / 非 hex 直接拒，不再走到「算了文件才说不一致」
+  if (!/^[0-9a-f]{64}$/.test(declared)) {
+    _dropFiles(files);
+    return res.status(400).json({
+      code: 1005,
+      data: null,
+      message: '文件校验失败：缺少或非法的 X-PJ-File-Sha256（需 64 位十六进制）',
+    });
   }
 
   let actual;

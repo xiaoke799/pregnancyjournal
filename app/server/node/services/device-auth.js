@@ -34,6 +34,20 @@ const log = require('../logger');
 const TOKEN_PREFIX = 'pj_';
 const PAIR_TTL_MS = 5 * 60 * 1000;
 const PAIR_MAX_ACTIVE = 3; // 同时最多 3 个待用配对码，防止被刷爆内存
+const NAME_MAX_CHARS = 40;
+const BAD_NAME_RE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g;
+
+/**
+ * 设备名净化：只认字符串 / 数字，剔除控制字符、零宽、双向与 BOM，按 Unicode 码点截 40。
+ * 设备名会写进日志与审计（含换行会在日志里伪造一行），对象 / 数组也不再变成 `[object Object]`。
+ */
+function sanitizeDeviceName(raw) {
+  const source = (typeof raw === 'string' || typeof raw === 'number') ? String(raw) : '';
+  const cleaned = source.replace(BAD_NAME_RE, ' ').replace(/\s+/g, ' ').trim();
+  const chars = Array.from(cleaned);
+  if (chars.length > NAME_MAX_CHARS) return chars.slice(0, NAME_MAX_CHARS).join('').trim() || '未命名设备';
+  return cleaned || '未命名设备';
+}
 
 /** token → 库里存的摘要。口径与 services/restore-code.js 一致（不加盐：token 本身 192 bit 随机）。 */
 function hashToken(token) {
@@ -78,8 +92,14 @@ function issuePairCode(createdBy) {
     if (!oldest) break;
     _codes.delete(oldest.code);
   }
-  // randomInt 的上界是开区间；取 0..999999 再补零，保证永远 6 位
-  const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+  // randomInt 的上界是开区间；取 0..999999 再补零，保证永远 6 位。
+  // 极小概率撞上仍有效的旧码时重抽，绝不静默覆盖（否则另一台设备手里 5 分钟内的码会平白失效）。
+  let code = '';
+  for (let i = 0; i < 100; i++) {
+    const candidate = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+    if (!_codes.has(candidate)) { code = candidate; break; }
+  }
+  if (!code) throw Object.assign(new Error('配对码生成失败，请稍后重试'), { status: 500 });
   const now = Date.now();
   _codes.set(code, { expiresAt: now + PAIR_TTL_MS, createdAt: now, createdBy: createdBy || '' });
   log.info('设备', '已生成配对码（5 分钟内有效，一次性）', { by: createdBy || '' });
@@ -95,7 +115,10 @@ function issuePairCode(createdBy) {
  */
 function consumePairCode(code) {
   _pruneCodes();
-  const key = String(code || '').trim();
+  // 只认字符串 / 数字：数组 ['123456'] 与对象不再被 String() 隐式转成看似合法的码
+  if (typeof code !== 'string' && typeof code !== 'number') return { ok: false, reason: 'not_found' };
+  const key = String(code).trim();
+  if (!/^\d{6}$/.test(key)) return { ok: false, reason: 'not_found' };
   const rec = _codes.get(key);
   // 不存在 / 已过期 / 已被用掉，对外**统一一个原因**：不告诉攻击者"这个码存在但过期了"
   if (!rec) return { ok: false, reason: 'not_found' };
@@ -108,12 +131,13 @@ function createDevice({ name, ip, createdBy }) {
   const token = newToken();
   const signKey = newSignKey();
   const id = db.generateId();
-  const safeName = String(name || '').trim().slice(0, 40) || '未命名设备';
+  const safeName = sanitizeDeviceName(name);
+  const safeIp = typeof ip === 'string' ? ip.trim().slice(0, 64) : '';
   db.run(
     `INSERT INTO device (id, name, token_hash, sign_key, scope, created_at) VALUES (?, ?, ?, ?, 'write', datetime('now'))`,
     [id, safeName, hashToken(token), signKey]
   );
-  log.info('设备', `新设备已配对: ${safeName}`, { id, ip: ip || '', by: createdBy || '' });
+  log.info('设备', `新设备已配对: ${safeName}`, { id, ip: safeIp, by: typeof createdBy === 'string' ? createdBy.slice(0, 64) : '' });
   return { id, name: safeName, token, signKey };
 }
 
@@ -123,7 +147,8 @@ function createDevice({ name, ip, createdBy }) {
  * 返回行里带 sign_key —— 中间件紧接着要拿它校验请求签名。
  */
 function verifyToken(token) {
-  if (!token || typeof token !== 'string') return null;
+  // 生成的令牌固定 51 字符（pj_ + 48 hex）；上限 200 防止拿超长串反复做 sha256
+  if (!token || typeof token !== 'string' || token.length > 200) return null;
   const row = db.queryOne(
     'SELECT id, name, scope, sign_key, revoked_at FROM device WHERE token_hash = ?',
     [hashToken(token)]
@@ -137,11 +162,13 @@ const _lastTouch = new Map();
 const TOUCH_INTERVAL_MS = 60 * 1000;
 
 function touchDevice(id, ip) {
+  if (typeof id !== 'string' || !id) return;
   const now = Date.now();
   if (now - (_lastTouch.get(id) || 0) < TOUCH_INTERVAL_MS) return;
   _lastTouch.set(id, now);
+  const safeIp = typeof ip === 'string' ? ip.trim().slice(0, 64) : '';
   try {
-    db.run(`UPDATE device SET last_seen_at = datetime('now'), last_ip = ? WHERE id = ?`, [ip || '', id]);
+    db.run(`UPDATE device SET last_seen_at = datetime('now'), last_ip = ? WHERE id = ?`, [safeIp, id]);
   } catch (e) {
     log.warn('设备', `更新最后活跃时间失败: ${e.message}`);
   }
@@ -156,11 +183,13 @@ function listDevices() {
 
 /** @returns {boolean} 是否真的撤销了一条（false = 没有这个 id） */
 function revokeDevice(id) {
-  const row = db.queryOne('SELECT id, name FROM device WHERE id = ?', [id]);
+  if (typeof id !== 'string' || !id.trim()) return false;
+  const key = id.trim();
+  const row = db.queryOne('SELECT id, name FROM device WHERE id = ?', [key]);
   if (!row) return false;
-  db.run(`UPDATE device SET revoked_at = datetime('now') WHERE id = ? AND revoked_at IS NULL`, [id]);
-  _lastTouch.delete(id);
-  log.info('设备', `已撤销设备: ${row.name}`, { id });
+  db.run(`UPDATE device SET revoked_at = datetime('now') WHERE id = ? AND revoked_at IS NULL`, [key]);
+  _lastTouch.delete(key);
+  log.info('设备', `已撤销设备: ${row.name}`, { id: key });
   return true;
 }
 
@@ -182,6 +211,7 @@ module.exports = {
   hashToken,
   newToken,
   newSignKey,
+  sanitizeDeviceName,
   issuePairCode,
   consumePairCode,
   createDevice,

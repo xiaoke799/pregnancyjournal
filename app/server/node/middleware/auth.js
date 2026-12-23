@@ -21,18 +21,31 @@ const config = require('../config');
  * **不认 URL 查询参数** —— query 会进访问日志、Referer、浏览器历史，
  * 令牌一旦落到日志里就等于长期泄露（info.log 是明文追加写的）。
  */
+function _headerString(req, name) {
+  const v = req.headers[name];
+  if (Array.isArray(v)) return typeof v[0] === 'string' ? v[0].trim() : '';
+  return typeof v === 'string' ? v.trim() : '';
+}
+
+function _cleanHeaderText(v, max) {
+  const cleaned = String(v || '').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, '').trim();
+  return Array.from(cleaned).slice(0, max).join('');
+}
+
 function extractDeviceToken(req) {
-  const h = req.headers['authorization'] || '';
-  const m = /^Bearer\s+(\S+)\s*$/i.exec(String(h));
+  const h = _headerString(req, 'authorization');
+  const m = /^Bearer\s+(\S+)\s*$/i.exec(h);
   if (m) return m[1];
   const t = req.headers['x-device-token'];
+  if (Array.isArray(t)) return typeof t[0] === 'string' ? t[0].trim() : '';
   return typeof t === 'string' ? t.trim() : '';
 }
 
 function authMiddleware(req, res, next) {
-  const uid = (req.headers['x-trim-userid'] || '').trim();
-  const isAdmin = req.headers['x-trim-isadmin'] === 'true';
-  const username = (req.headers['x-trim-username'] || '').trim();
+  // 网关 Header 可能被重复发送变成数组（Node 对部分头会合并）；直接 .trim() 会 500
+  const uid = _cleanHeaderText(_headerString(req, 'x-trim-userid'), 128);
+  const isAdmin = _headerString(req, 'x-trim-isadmin') === 'true';
+  const username = _cleanHeaderText(_headerString(req, 'x-trim-username'), 64);
 
   req.state = {
     user_id: uid,
@@ -48,9 +61,10 @@ function authMiddleware(req, res, next) {
   //    （2026-12-21 实测，P3-36）。apiPath 只用于这里的路径闸门，req.state / req.path 不改写。
   const apiPath = String(req.path || '').toLowerCase();
 
-  // 公开白名单路由（无需鉴权）
-  const whitelist = ['/api/health', '/docs', '/openapi.json', '/redoc'];
-  if (whitelist.some(p => apiPath.startsWith(p))) return next();
+  // 公开白名单路由（无需鉴权）。API 侧只放精确的 /api/health（允许尾斜杠），
+  // 不再用前缀匹配把未来的 /api/health-xxx 也一并放成匿名可访问。
+  const whitelistExact = new Set(['/api/health', '/api/health/', '/docs', '/docs/', '/openapi.json', '/redoc']);
+  if (whitelistExact.has(apiPath)) return next();
 
   // 非 API 路由（静态文件等）放行
   if (!apiPath.startsWith('/api/')) return next();
@@ -106,8 +120,14 @@ function authMiddleware(req, res, next) {
     }
     // 令牌只证明"你是谁"；签名才证明"这条请求是你刚发的、中途没被改过"。
     // 明文端口上这两件事必须分开做 —— 只验令牌，同网段抓到包的人可以改请求体、可以重放。
-    const sig = require('../services/device-sign').verifyRequest(req, dev);
-    if (!sig.ok) {
+    let sig = null;
+    try {
+      sig = require('../services/device-sign').verifyRequest(req, dev);
+    } catch (e) {
+      // 签名模块意外异常（盘写失败 / 坏头）：按服务不可用处理，不把内部细节回给客户端
+      return res.status(503).json({ code: 503, data: null, message: '请求校验暂时不可用，请稍后重试' });
+    }
+    if (!sig || !sig.ok) {
       // 签名失败是最常见的"设备那头出问题"：时钟漂移、sign_key 丢了、重放。
       // 也要计数 —— 每一条都过一次 HMAC + nonce 落盘，狂刷能把盘写满。
       try { require('../services/device-guard').fail(req.ip, 'bad-sign'); } catch (e) { /* ignore */ }
@@ -162,14 +182,20 @@ function authMiddleware(req, res, next) {
  *    经 Unix Socket 进来、**根本没有 IP** ⇒ 那条「仅允许本地访问」在线上恒真、形同虚设。
  */
 function isDirectLocal(req) {
-  const ip = req.ip || '';
+  let ip = req && typeof req.ip === 'string' ? req.ip.trim() : '';
   if (!ip || ip === 'unknown') return false;
   if (ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1') return true;
-  if (ip.startsWith('192.168.') || ip.startsWith('::ffff:192.168.')) return true;
-  if (ip.startsWith('10.') || ip.startsWith('::ffff:10.')) return true;
-  // 172.16.0.0/12
-  if (/^172\.(1[6-9]|2\d|3[01])\./.test(ip)) return true;
-  if (/^::ffff:172\.(1[6-9]|2\d|3[01])\./.test(ip)) return true;
+  // 严格四段十进制校验：旧 startsWith('192.168.') 会把 '192.168.evil' 也当本地
+  const m = /^(?:::ffff:)?(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
+  if (!m) return false;
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  const c = Number(m[3]);
+  const d = Number(m[4]);
+  if ([a, b, c, d].some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  if (a === 10) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
   return false;
 }
 

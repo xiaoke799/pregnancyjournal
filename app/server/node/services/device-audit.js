@@ -27,6 +27,13 @@ const log = require('../logger');
 
 const FILE_MODE = 0o600;
 const MAX_BYTES = 2 * 1024 * 1024;
+const MAX_FIELD_CHARS = 200;
+const BAD_TEXT_RE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g;
+const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function _cleanText(v, max = MAX_FIELD_CHARS) {
+  return Array.from(String(v).replace(BAD_TEXT_RE, ' ')).slice(0, max).join('').trim();
+}
 
 function _file() {
   const dir = config.DATA_DIR || config.STORAGE_DIR || '.';
@@ -50,7 +57,7 @@ function _rotateIfNeeded(file) {
  */
 function record(action, fields) {
   const row = Object.assign(
-    { ts: new Date().toISOString(), action: String(action || '') },
+    { ts: new Date().toISOString(), action: _cleanText(typeof action === 'string' || typeof action === 'number' ? action : '', 64) || 'unknown' },
     _clean(fields)
   );
   const line = JSON.stringify(row) + '\n';
@@ -70,25 +77,38 @@ function record(action, fields) {
 }
 
 /** 去掉 undefined/null 之外，也挡掉明显是凭据的键（防手误把 token 传进来） */
-const SECRET_KEY = /token|sign_?key|secret|password|code$/i;
+const SECRET_KEY = /token|sign_?key|secret|password|code$|authorization|cookie|credential/i;
 function _clean(fields) {
   const out = {};
-  if (!fields) return out;
+  if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return out;
   for (const [k, v] of Object.entries(fields)) {
+    if (DANGEROUS_KEYS.has(k) || typeof k !== 'string' || !k || k.length > 64) continue;
     if (v === undefined || v === null || v === '') continue;
     if (SECRET_KEY.test(k)) continue;   // 凭据类键一律不落盘
-    out[k] = typeof v === 'string' ? v.slice(0, 200) : v;
+    if (typeof v === 'string') out[k] = _cleanText(v);
+    else if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+    else if (typeof v === 'boolean') out[k] = v;
+    else if (typeof v === 'bigint') out[k] = _cleanText(v);
+    // 对象 / 数组 / 函数 / Symbol 不落盘：避免 JSON.stringify 抛错或把整棵树/大对象写进来
   }
   return out;
 }
 
 /** 读最近 N 条（网页端「手机客户端」页可以显示，暂时只给接口用） */
 function tail(n = 20) {
+  const limit = Number.isInteger(n) ? Math.min(Math.max(n, 1), 500) : 20;
   const file = _file();
   try {
     const txt = fs.readFileSync(file, 'utf8');
-    const rows = txt.split('\n').filter(Boolean).slice(-Math.max(1, n));
-    return rows.map((s) => { try { return JSON.parse(s); } catch (e) { return { raw: s }; } });
+    const rows = txt.split('\n').filter(Boolean).slice(-limit);
+    return rows.map((s) => {
+      try {
+        const v = JSON.parse(s);
+        return v && typeof v === 'object' && !Array.isArray(v) ? v : { raw: _cleanText(s, 500) };
+      } catch (e) {
+        return { raw: _cleanText(s, 500) };
+      }
+    });
   } catch (e) {
     return [];
   }

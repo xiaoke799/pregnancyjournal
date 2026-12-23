@@ -22,24 +22,25 @@ function deviceOnly(req, res, next) {
     });
   }
   const devId = req.state && req.state.device_id;
-  if (!devId) {
+  if (typeof devId !== 'string' || !devId.trim()) {
     return res.status(403).json({ code: 403, data: null, message: '设备身份缺失，请重新配对' });
   }
   next();
 }
 
 function _fail(res, e) {
-  // 只把服务层有意抛出的业务错误（带数字 status）回给客户端；其余未预期异常（fs 报错原文、TypeError…）
-  // 一律记日志 + 固定 500 文案，绝不透出 e.message：Node 的 fs 错误原文带 DATA_DIR 绝对路径
-  // （fnos 模式还有 server.js 出口脱敏兜底，dev 模式 / 设备端口这层就是唯一防线）。
-  if (!e || typeof e.status !== 'number') {
+  // 只把服务层有意抛出的业务错误（带合法 HTTP 4xx/5xx 整数 status）回给客户端；其余未预期异常
+  // （fs 报错原文、TypeError、坏 status…）一律记日志 + 固定 500 文案，绝不透出 e.message：
+  // Node 的 fs 错误原文带 DATA_DIR 绝对路径（fnos 模式还有 server.js 出口脱敏兜底，dev 模式 / 设备端口这层就是唯一防线）。
+  const status = e && Number.isInteger(e.status) && e.status >= 400 && e.status <= 599 ? e.status : 0;
+  if (!status) {
     logger.warn('上传', `分块上传未预期异常: ${e && e.message ? e.message : e}`);
     return res.status(500).json({ code: 1001, data: null, message: '上传服务暂时不可用，请稍后重试' });
   }
-  const status = e.status;
-  const body = { code: status === 404 ? 1006 : 1001, data: null, message: e.message || '上传失败' };
+  const message = typeof e.message === 'string' && e.message ? e.message : '上传失败';
+  const body = { code: status === 404 ? 1006 : 1001, data: null, message };
   // 409 一律附上"服务端已收到的字节数"：客户端据此续传，而不是从头再来
-  if (status === 409 && typeof e.offset === 'number') body.data = { offset: e.offset };
+  if (status === 409 && typeof e.offset === 'number' && Number.isFinite(e.offset)) body.data = { offset: e.offset };
   // 存储类临时失败（磁盘满 / 只读 / 权限）：显式告诉客户端「字节先留着，等会儿再试」（Android 读 body.retryable）
   if (e.retryable === true) body.retryable = true;
   return res.status(status).json(body);
@@ -48,7 +49,10 @@ function _fail(res, e) {
 // 1) 建会话：声明整份文件的 size 与 sha256
 router.post('/uploads', deviceOnly, (req, res) => {
   try {
-    const b = req.body || {};
+    const b = req.body;
+    if (!b || typeof b !== 'object' || Array.isArray(b)) {
+      return res.status(400).json({ code: 1001, data: null, message: '请求体必须是 JSON 对象（含 filename / size / sha256）' });
+    }
     const out = chunked.create({
       deviceId: req.state.device_id,
       filename: b.filename,

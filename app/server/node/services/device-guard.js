@@ -37,8 +37,16 @@ const _m = new Map();
 let _now = () => Date.now();
 
 function _ip(ip) {
-  const s = String(ip || '').trim();
+  let s = String(ip == null ? '' : ip).trim();
+  // 双栈 socket 的 IPv4 映射地址归到同一来源：::ffff:192.168.1.9 == 192.168.1.9
+  if (/^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(s)) s = s.slice(7);
+  if (s.length > 64) s = s.slice(0, 64);
   return s || 'unknown';
+}
+
+function _safeKind(kind) {
+  if (typeof kind !== 'string' && typeof kind !== 'number') return '';
+  return String(kind).replace(/[^A-Za-z0-9_.:-]/g, '').slice(0, 32);
 }
 
 function _pruneFails(rec, now) {
@@ -74,21 +82,27 @@ function fail(ip, kind) {
   const now = _now();
   const key = _ip(ip);
   const rec = _entry(key, now);
+  // 封禁期内不再累计 fails：否则封禁 15 分钟里被脚本刷的几万次失败会把数组越堆越长，
+  // 且这些失败本来也不会触发第二次封禁（与 verify_device_guard 的「封禁期内不重复计」一致）
+  if (rec.blockedUntil > now) {
+    return { blocked: false, retryAfterMs: rec.blockedUntil - now };
+  }
   _pruneFails(rec, now);
   rec.fails.push(now);
+  const safeKind = _safeKind(kind);
   if (rec.fails.length >= FAIL_LIMIT && rec.blockedUntil <= now) {
     rec.blockedUntil = now + BLOCK_MS;
     rec.fails = [];
     rec.blockedTotal += 1;
     // 只记一条 warn：这类事件的后续请求已经被 429 挡住，不会刷屏
     log.warn('设备', `来源 ${key} 连续认证失败，已临时封禁 ${Math.round(BLOCK_MS / 60000)} 分钟`, {
-      kind: kind || '', limit: FAIL_LIMIT, window_min: Math.round(WINDOW_MS / 60000),
+      kind: safeKind, limit: FAIL_LIMIT, window_min: Math.round(WINDOW_MS / 60000),
     });
     // 审计要能回答"谁被封过" —— 但审计模块依赖本模块，这里只做一次惰性调用
-    try { require('./device-audit').record('guard_block', { ip: key, kind: kind || '' }); } catch (e) { /* 审计失败不影响限流 */ }
+    try { require('./device-audit').record('guard_block', { ip: key, kind: safeKind }); } catch (e) { /* 审计失败不影响限流 */ }
     return { blocked: true, retryAfterMs: BLOCK_MS };
   }
-  return { blocked: false, retryAfterMs: Math.max(0, rec.blockedUntil - now) };
+  return { blocked: false, retryAfterMs: 0 };
 }
 
 /** 认证成功：清掉失败计数（不动已有的封禁 —— 封禁期内本来也走不到这里） */

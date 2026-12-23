@@ -65,13 +65,15 @@ const TARGET_MAX_BYTES = {
 
 /** 未声明目标 / 目标不在表里时，回退到通用 500MB 上限。 */
 function capForTarget(target) {
-  const t = String(target || '').trim();
-  return TARGET_MAX_BYTES[t] || MAX_BYTES;
+  if (typeof target !== 'string') return MAX_BYTES;
+  const t = target.trim();
+  // hasOwn 防止 target='toString' / 'constructor' 命中原型链上的函数
+  return Object.prototype.hasOwnProperty.call(TARGET_MAX_BYTES, t) ? TARGET_MAX_BYTES[t] : MAX_BYTES;
 }
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const STAGING_TTL_MS = 6 * 60 * 60 * 1000;
 const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
-const ID_RE = /^[a-f0-9-]{36}$/;
+const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const SESSION_ROOT = path.join(config.DATA_DIR, '.upload-sessions');
 const STAGING_ROOT = path.join(config.DATA_DIR, '.upload-staging');
@@ -126,16 +128,33 @@ function sha256File(file) {
   });
 }
 
-/** 只留文件名，去掉任何目录成分；扩展名保留（业务层按扩展名判类型） */
+/** 只留文件名，去掉任何目录成分；按 Unicode 码点截 120（不劈开 emoji），扩展名保留（业务层按扩展名判类型） */
+const BAD_NAME_RE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff<>:"|?*]/g;
 function _safeName(name) {
-  let base = String(name || '').replace(/\\/g, '/').split('/').pop() || '';
-  base = base.replace(/[\u0000-\u001f<>:"|?*]/g, '').trim();
-  if (!base) base = 'upload.bin';
-  if (base.length > 120) {
-    const ext = path.extname(base).slice(0, 10);
-    base = base.slice(0, 120 - ext.length) + ext;
+  const source = (typeof name === 'string' || typeof name === 'number') ? String(name) : '';
+  let base = source.replace(/\\/g, '/').split('/').pop() || '';
+  base = base.replace(BAD_NAME_RE, '').trim();
+  if (!base || base === '.' || base === '..' || /^\.+$/.test(base)) base = 'upload.bin';
+  const chars = Array.from(base);
+  if (chars.length > 120) {
+    const extChars = Array.from(path.extname(base)).slice(0, 10);
+    const ext = extChars.length > 1 ? extChars.join('') : '';
+    base = chars.slice(0, 120 - ext.length).join('').trim() + ext;
   }
-  return base;
+  return base || 'upload.bin';
+}
+
+/** 暂存文件名用的扩展名：只留安全短后缀（.png / .jpg / .heic），其余回空串，避免怪字符进路径 */
+function _safeExt(filename) {
+  const ext = path.extname(String(filename || ''));
+  if (!ext || ext.length > 12) return '';
+  return /^\.[A-Za-z0-9]{1,11}$/.test(ext) ? ext : '';
+}
+
+function _safeMime(mime) {
+  if (typeof mime !== 'string' || /[\u0000-\u001f\u007f]/.test(mime)) return 'application/octet-stream';
+  const cleaned = mime.trim().slice(0, 120);
+  return /^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+$/.test(cleaned) ? cleaned : 'application/octet-stream';
 }
 
 function _rmDir(dir) {
@@ -183,7 +202,7 @@ function _fsFailure(e, what, opts) {
  * @returns {{ upload_id:string, offset:number, chunk_size:number, max_bytes:number }}
  */
 function create({ deviceId, filename, mime, size, sha256, target }) {
-  if (!deviceId) throw Object.assign(new Error('缺少设备身份'), { status: 403 });
+  if (typeof deviceId !== 'string' || !deviceId.trim()) throw Object.assign(new Error('缺少设备身份'), { status: 403 });
   // 只收 JSON 数字里的正整数。别用 Number(size) 隐式转换：Number(true)=1、Number([5])=5、
   // Number('100')=100 都会把非法类型放进来；1.5 这种小数更糟 —— append 只能整字节加、
   // complete 要求 got === meta.size，这个会话永远收不完，客户端对着它反复续传直到 24h TTL。
@@ -201,14 +220,17 @@ function create({ deviceId, filename, mime, size, sha256, target }) {
   }
   const id = crypto.randomUUID();
   const dir = _sessionDir(id);
+  const safeFilename = _safeName(filename);
+  const targetName = typeof target === 'string' ? target.trim() : '';
+  const knownTarget = Object.prototype.hasOwnProperty.call(TARGET_MAX_BYTES, targetName) ? targetName : null;
   try {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     fs.writeFileSync(_partPath(id), Buffer.alloc(0), { mode: 0o600 });
     _writeMeta(id, {
-      device_id: deviceId,
-      filename: _safeName(filename),
-      mime: String(mime || 'application/octet-stream').slice(0, 120),
-      target: String(target || '').trim() || null,
+      device_id: deviceId.trim(),
+      filename: safeFilename,
+      mime: _safeMime(mime),
+      target: knownTarget,
       size: total,
       sha256: declared,
       state: 'open',
@@ -219,16 +241,22 @@ function create({ deviceId, filename, mime, size, sha256, target }) {
     _rmDir(dir);
     throw _fsFailure(e, '创建分块会话', { gone: false });
   }
-  logger.info('上传', `分块会话已创建: ${id} size=${total} name=${_safeName(filename)}`);
+  logger.info('上传', `分块会话已创建: ${id} size=${total} name=${safeFilename}`);
   return { upload_id: id, offset: 0, chunk_size: CHUNK_SIZE, max_bytes: cap };
 }
 
 /** 取一个会话（校验归属）。找不到 / 不属于本设备 → null（对外统一"会话不存在"）。 */
 function _getOwned(id, deviceId) {
-  if (!ID_RE.test(String(id || ''))) return null;
+  if (typeof id !== 'string' || !ID_RE.test(id)) return null;
+  if (typeof deviceId !== 'string' || !deviceId.trim()) return null;
   const meta = _readMeta(id);
-  if (!meta) return null;
-  if (meta.device_id !== deviceId) return null;
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return null;
+  // 盘上的 meta 形状校验：坏文件（手改 / 半截写）按「会话不存在」处理，避免后面对 undefined 做运算
+  if (meta.device_id !== deviceId.trim()) return null;
+  if (!Number.isSafeInteger(meta.size) || meta.size <= 0) return null;
+  if (typeof meta.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(meta.sha256)) return null;
+  if (typeof meta.filename !== 'string' || typeof meta.mime !== 'string') return null;
+  if (meta.state !== 'open' && meta.state !== 'ready') return null;
   return meta;
 }
 
@@ -263,7 +291,10 @@ function append(id, deviceId, offset, buf) {
   }
   const part = _partPath(id);
   const current = _sizeOf(part);
-  if (Number(offset) !== current) {
+  if (!Number.isSafeInteger(offset) || offset < 0) {
+    throw Object.assign(new Error('offset 必须是非负整数'), { status: 400, offset: current });
+  }
+  if (offset !== current) {
     // 断点续传的关键：告诉客户端"我这儿到哪了"，它从那儿接着发，别从头再来
     throw Object.assign(new Error(`偏移不对：服务端已收到 ${current} 字节`), { status: 409, offset: current });
   }
@@ -333,7 +364,7 @@ function consume(id, deviceId) {
     _rmDir(_sessionDir(id));
     throw Object.assign(new Error('上传会话不存在或已过期'), { status: 404 });
   }
-  const ext = path.extname(meta.filename) || '';
+  const ext = _safeExt(meta.filename);
   const staged = path.join(STAGING_ROOT, `${crypto.randomUUID()}${ext}`);
   try {
     fs.renameSync(part, staged);
@@ -376,26 +407,35 @@ function _lastActiveMs(dir) {
   return last;
 }
 
-/** 启动/定时清理：过期会话、没被消费的暂存文件 */
+/** 启动/定时清理：过期会话、没被消费的暂存文件（两个根互不牵连，一个失败不影响另一个继续清） */
 function prune(now = Date.now()) {
   let removed = 0;
   try {
     for (const name of fs.readdirSync(SESSION_ROOT)) {
-      const dir = path.join(SESSION_ROOT, name);
-      const last = _lastActiveMs(dir);
-      if (!last) continue;
-      if (now - last > SESSION_TTL_MS) { _rmDir(dir); removed += 1; }
-    }
-    for (const name of fs.readdirSync(STAGING_ROOT)) {
-      const p = path.join(STAGING_ROOT, name);
-      let st;
-      try { st = fs.statSync(p); } catch (e) { continue; }
-      if (now - st.mtimeMs > STAGING_TTL_MS) {
-        try { fs.unlinkSync(p); removed += 1; } catch (e) { /* ignore */ }
-      }
+      try {
+        const dir = path.join(SESSION_ROOT, name);
+        const last = _lastActiveMs(dir);
+        if (!last) continue;
+        if (now - last > SESSION_TTL_MS) { _rmDir(dir); removed += 1; }
+      } catch (e) { continue; }
     }
   } catch (e) {
     logger.warn('上传', `清理过期上传会话失败：${e.message}`);
+  }
+  try {
+    for (const name of fs.readdirSync(STAGING_ROOT)) {
+      try {
+        const p = path.join(STAGING_ROOT, name);
+        let st;
+        try { st = fs.statSync(p); } catch (e) { continue; }
+        if (!st.isFile()) continue;
+        if (now - st.mtimeMs > STAGING_TTL_MS) {
+          try { fs.unlinkSync(p); removed += 1; } catch (e) { /* ignore */ }
+        }
+      } catch (e) { continue; }
+    }
+  } catch (e) {
+    logger.warn('上传', `清理上传暂存文件失败：${e.message}`);
   }
   if (removed) logger.info('上传', `清理过期上传会话 ${removed} 项`);
   return removed;
@@ -411,7 +451,8 @@ let _pruneTimer = null;
  */
 function startPruneTimer(intervalMs = PRUNE_INTERVAL_MS) {
   if (_pruneTimer) return _pruneTimer;
-  const ms = Math.max(10, Number(intervalMs) || PRUNE_INTERVAL_MS);
+  const n = Number(intervalMs);
+  const ms = Number.isFinite(n) && n > 0 ? Math.max(10, Math.floor(n)) : PRUNE_INTERVAL_MS;
   _pruneTimer = setInterval(() => {
     try { prune(); } catch (e) { /* prune 内部已记日志 */ }
   }, ms);
@@ -433,7 +474,9 @@ function stopPruneTimer() {
 function attachStaged(req, res, next, opts = {}) {
   const raw = req.headers['x-pj-staged-upload'];
   if (!raw) return false;
-  const id = String(raw).trim();
+  const id = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof id !== 'string') return false;
+  const uploadId = id.trim();
   const fail = (status, message, extra) => {
     res.status(status).json(Object.assign({ code: status === 404 ? 1006 : 1001, data: null, message }, extra || {}));
     return true;
@@ -442,7 +485,7 @@ function attachStaged(req, res, next, opts = {}) {
   if (!req._deviceChannel) return fail(403, '分块上传只对已配对的自建客户端开放');
   let file;
   try {
-    file = consume(id, req.state && req.state.device_id);
+    file = consume(uploadId, req.state && req.state.device_id);
   } catch (e) {
     // 带数字 status 的才是服务层有意给的业务错误（consume 的 fs 异常已在 _fsFailure 归一）；
     // 其余未预期异常只记日志、回固定 500 文案 —— e.message 可能是带绝对路径的 fs 原文，不能透给客户端
@@ -452,21 +495,29 @@ function attachStaged(req, res, next, opts = {}) {
     }
     return fail(e.status, e.message, e.retryable === true ? { retryable: true } : null);
   }
-  const maxBytes = Number(opts.maxBytes) || MAX_BYTES;
+  const rawMax = Number(opts.maxBytes);
+  const maxBytes = Number.isFinite(rawMax) && rawMax > 0 ? Math.floor(rawMax) : MAX_BYTES;
   if (file.size > maxBytes) {
     try { fs.unlinkSync(file.path); } catch (e) { /* ignore */ }
     return fail(413, `文件过大：最大 ${Math.floor(maxBytes / 1048576)}MB`);
   }
   if (typeof opts.check === 'function') {
-    const verdict = opts.check(file);
+    let verdict = null;
+    try {
+      verdict = opts.check(file);
+    } catch (e) {
+      logger.warn('上传', `分块收尾类型判定异常: ${e && e.message ? e.message : e}`);
+      try { fs.unlinkSync(file.path); } catch (err) { /* ignore */ }
+      return fail(500, '上传服务暂时不可用，请稍后重试');
+    }
     if (verdict && verdict.ok === false) {
       try { fs.unlinkSync(file.path); } catch (e) { /* ignore */ }
-      return fail(400, verdict.message || '不支持的文件类型');
+      return fail(400, typeof verdict.message === 'string' && verdict.message ? verdict.message : '不支持的文件类型');
     }
   }
   req.file = file;
-  req._stagedUploadId = id;
-  logger.info('上传', `分块会话已交付给业务接口: ${id} → ${path.basename(file.path)} (${file.size} B)`);
+  req._stagedUploadId = uploadId;
+  logger.info('上传', `分块会话已交付给业务接口: ${uploadId} → ${path.basename(file.path)} (${file.size} B)`);
   next();
   return true;
 }

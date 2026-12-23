@@ -103,10 +103,24 @@ function guardSameSite(req, res, next) {
 const _pairHits = new Map(); // ip -> { count, resetAt }
 const PAIR_WINDOW_MS = 10 * 60 * 1000;
 const PAIR_WINDOW_MAX = 10;
+const MAX_PAIR_TRACKED = 500;
 
 function pairRateLimit(req, res, next) {
   const ip = req.ip || 'unknown';
   const now = Date.now();
+  if (!_pairHits.has(ip) && _pairHits.size >= MAX_PAIR_TRACKED) {
+    pruneRateLimit();
+    // 过期清完仍满：淘汰重置时间最早的一条，保证 Map 有界（不能让伪造来源把内存撑爆）
+    while (_pairHits.size >= MAX_PAIR_TRACKED) {
+      let oldestKey = null;
+      let oldestReset = Infinity;
+      for (const [k, r] of _pairHits) {
+        if (r.resetAt < oldestReset) { oldestReset = r.resetAt; oldestKey = k; }
+      }
+      if (oldestKey === null) break;
+      _pairHits.delete(oldestKey);
+    }
+  }
   let rec = _pairHits.get(ip);
   if (!rec || rec.resetAt <= now) {
     rec = { count: 0, resetAt: now + PAIR_WINDOW_MS };
@@ -139,7 +153,8 @@ router.get('/devices', requireBrowserUser, (req, res) => {
   try {
     res.json({ code: 0, data: deviceAuth.listDevices(), message: 'success' });
   } catch (e) {
-    res.json({ code: 1001, data: null, message: e.message });
+    log.error('设备', '读取设备列表失败', { error: e.message });
+    res.json({ code: 1001, data: null, message: '读取设备列表失败，请稍后重试' });
   }
 });
 
@@ -150,7 +165,8 @@ router.post('/devices/pair-code', requireBrowserUser, guardSameSite, (req, res) 
     const { code, expiresIn } = deviceAuth.issuePairCode(st.username || st.user_id || '');
     res.json({ code: 0, data: { code, expires_in: expiresIn }, message: 'success' });
   } catch (e) {
-    res.json({ code: 1001, data: null, message: e.message });
+    log.error('设备', '生成配对码失败', { error: e.message });
+    res.json({ code: 1001, data: null, message: '生成配对码失败，请稍后重试' });
   }
 });
 
@@ -170,7 +186,8 @@ router.post('/devices/pair', pairRateLimit, (req, res) => {
     });
   }
   try {
-    const { code, name } = req.body || {};
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+    const { code, name } = body;
     if (!code) {
       return res.json({ code: 1001, data: null, message: '缺少配对码' });
     }
@@ -214,7 +231,7 @@ router.post('/devices/pair', pairRateLimit, (req, res) => {
     });
   } catch (e) {
     log.error('设备', '配对失败', { error: e.message });
-    res.json({ code: 1001, data: null, message: e.message });
+    res.json({ code: 1001, data: null, message: '配对失败，请稍后重试' });
   }
 });
 
@@ -232,7 +249,8 @@ router.post('/devices/revoke-all', requireBrowserUser, guardSameSite, (req, res)
     try { require('../services/device-audit').record('revoke_all', { by: (req.state || {}).username || '', revoked: n }); } catch (e) { /* ignore */ }
     res.json({ code: 0, data: { revoked: n }, message: 'success' });
   } catch (e) {
-    res.json({ code: 1001, data: null, message: e.message });
+    log.error('设备', '撤销全部设备失败', { error: e.message });
+    res.json({ code: 1001, data: null, message: '撤销设备失败，请稍后重试' });
   }
 });
 
@@ -257,7 +275,8 @@ router.delete('/devices/:id', guardSameSite, (req, res) => {
     } catch (e) { /* ignore */ }
     res.json({ code: 0, data: { revoked: true }, message: 'success' });
   } catch (e) {
-    res.json({ code: 1001, data: null, message: e.message });
+    log.error('设备', '撤销设备失败', { error: e.message });
+    res.json({ code: 1001, data: null, message: '撤销设备失败，请稍后重试' });
   }
 });
 
@@ -270,7 +289,8 @@ router.get('/devices/channel', requireBrowserUser, (req, res) => {
     const deviceChannel = require('../services/device-channel');
     res.json({ code: 0, data: deviceChannel.status(), message: 'success' });
   } catch (e) {
-    res.json({ code: 1001, data: null, message: e.message });
+    log.error('设备', '读取通道状态失败', { error: e.message });
+    res.json({ code: 1001, data: null, message: '读取通道状态失败，请稍后重试' });
   }
 });
 
@@ -285,11 +305,20 @@ router.get('/devices/channel', requireBrowserUser, (req, res) => {
 router.post('/devices/channel', requireBrowserUser, guardSameSite, async (req, res) => {
   try {
     const deviceChannel = require('../services/device-channel');
+    if (req.body !== undefined && (req.body === null || typeof req.body !== 'object' || Array.isArray(req.body))) {
+      return res.status(400).json({ code: 1001, data: null, message: '请求体必须是 JSON 对象' });
+    }
     const body = req.body || {};
+    if (body.enabled !== undefined && typeof body.enabled !== 'boolean') {
+      return res.status(400).json({ code: 1001, data: null, message: 'enabled 必须是布尔值' });
+    }
+    if (body.allow_public !== undefined && typeof body.allow_public !== 'boolean') {
+      return res.status(400).json({ code: 1001, data: null, message: 'allow_public 必须是布尔值' });
+    }
     const st = req.state || {};
     const by = st.username || st.user_id || '';
 
-    if (body.enabled) {
+    if (body.enabled === true) {
       if (body.consent !== true) {
         return res.json({ code: 1003, data: null, message: '开启前需要先阅读并勾选同意使用说明' });
       }
@@ -321,8 +350,12 @@ router.post('/devices/channel', requireBrowserUser, guardSameSite, async (req, r
     try { require('../services/device-audit').record('channel_off', { by, ip: req.ip }); } catch (e) { /* ignore */ }
     res.json({ code: 0, data: r.status, message: 'success' });
   } catch (e) {
-    res.json({ code: 1001, data: null, message: e.message });
+    log.error('设备', '切换设备通道失败', { error: e.message });
+    res.json({ code: 1001, data: null, message: '操作失败，请稍后重试' });
   }
 });
 
 module.exports = router;
+// 供回归套件直接验证限流窗口与 Map 容量（不改变路由行为）
+module.exports.pairRateLimit = pairRateLimit;
+module.exports._pairHits = _pairHits;

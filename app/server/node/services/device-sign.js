@@ -248,6 +248,9 @@ function verifyRequest(req, dev) {
     // 0.0.39 之前配对的设备没有 sign_key。没有就**不能放行**：那等于留了一条免签后门。
     return { ok: false, message: '这台设备的凭据过旧，请在网页端撤销后重新配对' };
   }
+  if (!dev.id || typeof dev.id !== 'string') {
+    return { ok: false, message: '设备身份无效，请重新配对' };
+  }
 
   const ts = String(req.headers['x-pj-ts'] || '').trim();
   const nonce = String(req.headers['x-pj-nonce'] || '').trim();
@@ -264,6 +267,10 @@ function verifyRequest(req, dev) {
   if (!NONCE_RE.test(nonce)) {
     return { ok: false, message: 'X-PJ-Nonce 含不支持的字符（只允许字母、数字与 . _ ~ + / = -）' };
   }
+  // 签名固定为 64 位小写 hex（上面已归一大小写与首尾空白）；其余长度/字符直接拒
+  if (!/^[0-9a-f]{64}$/.test(sign)) {
+    return { ok: false, message: '请求签名不正确' };
+  }
 
   // multipart 上传必须声明文件字节的 sha256：它是签名串的一部分，
   // 也是服务端落盘后复核的依据（services/upload-verify.js）。
@@ -275,9 +282,10 @@ function verifyRequest(req, dev) {
     }
   }
 
-  const tsNum = Number(ts);
-  if (!Number.isFinite(tsNum)) {
-    return { ok: false, message: 'X-PJ-Ts 必须是 Unix 秒' };
+  // 只认规范十进制 Unix 秒：Number() 会放过 0x.. / 1e9 / 1.5 / +1800000000 这类非规范写法
+  const tsNum = /^(0|[1-9]\d{0,11})$/.test(ts) ? Number(ts) : NaN;
+  if (!Number.isSafeInteger(tsNum)) {
+    return { ok: false, message: 'X-PJ-Ts 必须是 Unix 秒（纯十进制整数）' };
   }
   const nowSec = Math.floor(Date.now() / 1000);
   if (Math.abs(nowSec - tsNum) > TS_SKEW_SEC) {
