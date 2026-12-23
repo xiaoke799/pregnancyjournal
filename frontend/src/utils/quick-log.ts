@@ -36,6 +36,11 @@
  * 【一条硬规则】本次**没填**的字段一律返回 undefined（= 不提交）。
  *    后端 daily-record 的 UPDATE 按 `!== undefined` 判「写不写」这一列（铁律 #43），
  *    不提交 = 保持原值。绝不允许用 0 去"清空"用户已有的数据。
+ *
+ * 【脏输入口径】表单 / 已有值可能来自接口字符串或异常输入：
+ *   - 只接受有限非负 number 或纯十进制字符串（拒 bool / 数组 / 对象 / 十六进制 / 科学计数 / 空白 / 负数）；
+ *   - 空白字符串按「没填」；负数 / 非法数值不提交（不清空、也不参与累加减数）；
+ *   - 疼痛只接受非空字符串并 trim（纯空白不写）；已有值展示跳过非法数字，不伪造「0 次」。
  */
 
 export type QuickLogType = 'fetal_movement' | 'contraction'
@@ -71,15 +76,29 @@ export interface QuickLogFields {
   contraction_pain?: string
 }
 
-/** 一个数：不是有限数字就当 0（已有值可能是 null / '' / 脏字符串） */
-function num(v: unknown): number {
-  const n = typeof v === 'number' ? v : Number(v)
-  return Number.isFinite(n) ? n : 0
+/**
+ * 解析非负有限数：number 或纯十进制字符串；非法 / 负数 / 空白返回 null。
+ * 刻意不用 `Number(v)`：`Number(' ')`=0、`Number(true)`=1、`Number([5])`=5、
+ * `Number('0x10')`=16、`Number('1e2')`=100，脏输入会悄悄改掉用户当天的数字。
+ */
+function amount(v: unknown): number | null {
+  if (typeof v === 'number') return Number.isFinite(v) && v >= 0 ? v : null
+  if (typeof v !== 'string') return null
+  const s = v.trim()
+  if (!s || !/^\+?(?:\d+(?:\.\d+)?|\.\d+)$/.test(s)) return null
+  const n = Number(s)
+  return Number.isFinite(n) && n >= 0 ? n : null
 }
 
-/** 本次到底填了没有 —— 与 format.ts 的 filled() 同口径：0 算填了 */
-function filled(v: unknown): boolean {
-  return v != null && v !== ''
+/** 一个数：非法 / 负数按 0（仅用于已有汇总值的基线，展示时用 amount 跳过非法值） */
+function num(v: unknown): number {
+  return amount(v) ?? 0
+}
+
+function text(v: unknown): string | null {
+  if (typeof v !== 'string') return null
+  const s = v.trim()
+  return s ? s : null
 }
 
 /**
@@ -100,30 +119,31 @@ export function buildQuickLogFields(
 
   if (type === 'fetal_movement') {
     const out: QuickLogFields = {}
-    if (filled(form.count)) {
-      out.fetal_movement_count = append
-        ? num(ex.count) + num(form.count)
-        : num(form.count)
+    const count = amount(form.count)
+    const duration = amount(form.duration)
+    if (count != null) {
+      out.fetal_movement_count = append ? num(ex.count) + count : count
     }
-    if (filled(form.duration)) {
-      out.fetal_movement_duration = append
-        ? num(ex.duration) + num(form.duration)
-        : num(form.duration)
+    if (duration != null) {
+      out.fetal_movement_duration = append ? num(ex.duration) + duration : duration
     }
     return out
   }
 
   // ===== 宫缩 =====
   const out2: QuickLogFields = {}
-  // 🔴 只按「有没有填持续时间」判定本次算不算一次宫缩。
+  // 🔴 只按「有没有填有效持续时间」判定本次算不算一次宫缩。
   //    没填 ⇒ 连 contraction_count 这个键都不返回 ⇒ 后端保持原值。
   //    旧实现写 `duration ? 1 : 0`，那个 0 会把当天已有的 N 次清零。
-  if (filled(form.duration)) {
+  const duration = amount(form.duration)
+  if (duration != null) {
     out2.contraction_count = append ? num(ex.count) + 1 : 1
-    out2.contraction_duration = num(form.duration)
+    out2.contraction_duration = duration
   }
-  if (filled(form.interval)) out2.contraction_interval = num(form.interval)
-  if (filled(form.pain)) out2.contraction_pain = String(form.pain)
+  const interval = amount(form.interval)
+  if (interval != null) out2.contraction_interval = interval
+  const pain = text(form.pain)
+  if (pain != null) out2.contraction_pain = pain
   return out2
 }
 
@@ -136,14 +156,18 @@ export function buildQuickLogFields(
 export function describeExisting(type: QuickLogType, existing?: QuickLogExisting | null): string {
   const ex = existing || {}
   const parts: string[] = []
+  const count = amount(ex.count)
+  const duration = amount(ex.duration)
   if (type === 'fetal_movement') {
-    if (filled(ex.count)) parts.push(`${num(ex.count)} 次`)
-    if (filled(ex.duration)) parts.push(`用时 ${num(ex.duration)} 分钟`)
+    if (count != null) parts.push(`${count} 次`)
+    if (duration != null) parts.push(`用时 ${duration} 分钟`)
   } else {
-    if (filled(ex.count)) parts.push(`${num(ex.count)} 次`)
-    if (filled(ex.duration)) parts.push(`持续 ${num(ex.duration)} 秒`)
-    if (filled(ex.interval)) parts.push(`间隔 ${num(ex.interval)} 分钟`)
-    if (filled(ex.pain)) parts.push(`疼痛 ${ex.pain}`)
+    const interval = amount(ex.interval)
+    const pain = text(ex.pain)
+    if (count != null) parts.push(`${count} 次`)
+    if (duration != null) parts.push(`持续 ${duration} 秒`)
+    if (interval != null) parts.push(`间隔 ${interval} 分钟`)
+    if (pain != null) parts.push(`疼痛 ${pain}`)
   }
   return parts.length ? parts.join(' · ') : ''
 }
@@ -158,14 +182,18 @@ export function previewQuickLog(
   const ex = existing || {}
   const fields = buildQuickLogFields(type, mode, form, ex)
   const unit = type === 'fetal_movement' ? '次胎动' : '次宫缩'
-  if (type === 'fetal_movement' && !filled(form.count)) {
-    // 只填了用时：次数不动，说清楚次数保持原样，别让用户以为会变
-    return filled(ex.count) ? `胎动次数保持 ${num(ex.count)} 次` : ''
+  const formCount = amount(form.count)
+  const formDuration = amount(form.duration)
+  if (type === 'fetal_movement' && formCount == null) {
+    // 只填了用时（或次数无效）：次数不动，说清楚次数保持原样，别让用户以为会变
+    const oldCount = amount(ex.count)
+    return oldCount != null ? `胎动次数保持 ${oldCount} 次` : ''
   }
   const next = fields.fetal_movement_count ?? fields.contraction_count
   if (next == null) return ''
   const base = num(ex.count)
-  if (mode === 'append' && base > 0 && filled(form.count || form.duration)) {
+  const hasInput = formCount != null || formDuration != null
+  if (mode === 'append' && base > 0 && hasInput) {
     return `${base} + ${next - base} = ${next} ${unit}`
   }
   return `${next} ${unit}`

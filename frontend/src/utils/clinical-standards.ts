@@ -20,6 +20,7 @@
  *    - `alert` 级别的文案一律以「建议」「请及时就医 / 联系医院」收尾；
  *    - 判据里凡是**数据不全、没法折算**的一律返回 `unknown`，
  *      宁可不给结论，也不拿不完整的数据套公式（误报一次就医的代价远高于少提示一次）。
+ *    - 所有阈值 / 文案里的数字一律取自 FM_STANDARD / CT_STANDARD，不在提示里另写死一份。
  *
  * 【为什么零依赖】与 utils/quick-log.ts 同理：要能被 esbuild 单独转译后
  *   在 tools/verify/probe_quicklog_semantics.js 里直接跑断言。
@@ -45,10 +46,14 @@ export const FM_STANDARD = {
   perHourNormal: 3,
   /** 12 小时累计正常下限（次） */
   per12hNormal: 30,
-  /** 12 小时累计警戒线（次）：低于此值需复测警惕 */
+  /** 12 小时累计警戒线（次）：低于此值需提高警惕并复测 */
   per12hWatch: 20,
+  /** 12 小时累计就医线（次）：低于此值应尽快就医 */
+  per12hAlert: 10,
   /** 2 小时安静状态下限（次）：低于此值为胎动减少 */
   per2hMin: 10,
+  /** 单次记录的最长有效用时（分钟，24 小时）：超过视为录入错误 */
+  maxDurationMin: 1440,
 } as const
 
 export interface FmJudgeInput {
@@ -60,10 +65,37 @@ export interface FmJudgeInput {
   weeks?: number | null
 }
 
+/**
+ * 严格数值解析：只接受有限 number 或纯十进制字符串。
+ * 拒绝 bool / 数组 / 对象 / 空白 / 十六进制 / 科学计数 / Infinity ——
+ * 以前 `Number(' ')` = 0、`Number(true)` = 1、`Number([3])` = 3，脏输入会直接进临床判读。
+ */
 function n(v: unknown): number | null {
-  if (v == null || v === '') return null
-  const x = typeof v === 'number' ? v : Number(v)
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null
+  if (typeof v !== 'string') return null
+  const s = v.trim()
+  if (!s || !/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(s)) return null
+  const x = Number(s)
   return Number.isFinite(x) ? x : null
+}
+
+/** 非负数解析；负数 / 非法值返回 null（按「没填」处理） */
+function nonNeg(v: unknown): number | null {
+  const x = n(v)
+  return x != null && x >= 0 ? x : null
+}
+
+/** 非负整数解析；负数 / 小数 / 非法值返回 null */
+function nonNegInt(v: unknown): number | null {
+  const x = n(v)
+  return x != null && x >= 0 && Number.isInteger(x) ? x : null
+}
+
+/** 原始字段是否真的提供了内容（空白字符串按没填） */
+function hasRaw(v: unknown): boolean {
+  if (v == null) return false
+  if (typeof v === 'string') return v.trim() !== ''
+  return true
 }
 
 /**
@@ -73,17 +105,37 @@ function n(v: unknown): number | null {
  *    也不知道这一串数字是"1 小时数的"还是"一整天累计的"—— 拿 1 小时的 8 次
  *    去套"12 小时 ≥30 次"会得出"胎动偏少、建议就医"的**错误**结论。
  *    所以这种情况下只给参考值，请用户补记用时。
+ *
+ * ⚠️ **按用时长度选对应口径**：
+ *    - 用时 ≥12 小时：先按 12 小时累计口径（≥30 正常、<20 警戒、<10 尽快就医），
+ *      不再拿「每小时 <3」去否决 12 小时 35 次这类已达标的记录；
+ *    - 用时 ≥2 小时且 <12 小时：同时检查「折算 2 小时 <10 次」的胎动减少线，
+ *      避免 2 小时只数到 8 次（折合 4 次/小时）被每小时口径误判为正常；
+ *    - 其余仍按每小时口径（<3 次/小时分 watch / alert 两档）。
  */
 export function judgeFetalMovement(input: FmJudgeInput): ClinicalJudge {
-  const count = n(input.count)
-  const dur = n(input.durationMin)
-  const weeks = n(input.weeks)
+  const rawCount = input.count
+  const count = nonNegInt(rawCount)
+  const rawDur = input.durationMin
+  const durParsed = nonNeg(rawDur)
+  const dur =
+    durParsed != null && durParsed > 0 && durParsed <= FM_STANDARD.maxDurationMin
+      ? durParsed
+      : null
+  const weeks = nonNeg(input.weeks)
 
   if (count == null) {
+    if (hasRaw(rawCount)) {
+      return {
+        level: 'unknown',
+        text: '次数记录无效',
+        detail: '胎动次数需为 0 或正整数，请重新填写后再判读。',
+      }
+    }
     return {
       level: 'unknown',
       text: '还没记次数',
-      detail: `孕 ${FM_STANDARD.startWeek} 周起建议每天早、中、晚各数 1 小时，正常每小时 ≥3 次。`,
+      detail: `孕 ${FM_STANDARD.startWeek} 周起建议每天早、中、晚各数 1 小时，正常每小时 ≥${FM_STANDARD.perHourNormal} 次。`,
     }
   }
 
@@ -92,23 +144,73 @@ export function judgeFetalMovement(input: FmJudgeInput): ClinicalJudge {
     return {
       level: 'unknown',
       text: '已记 ' + count + ' 次',
-      detail: `一般从孕 ${FM_STANDARD.startWeek} 周起才规律计数，现在可以先熟悉宝宝的活動规律。`,
+      detail: `一般从孕 ${FM_STANDARD.startWeek} 周起才规律计数，现在可以先熟悉宝宝的活动规律。`,
     }
   }
 
-  // 有次数、没用时 ⇒ 折算不了，不判
-  if (dur == null || dur <= 0) {
+  // 有次数、没用时（或用时无效）⇒ 折算不了，不判
+  if (dur == null) {
+    const badDur = hasRaw(rawDur) && (durParsed == null || durParsed <= 0 || durParsed > FM_STANDARD.maxDurationMin)
     return {
       level: 'unknown',
       text: '已记 ' + count + ' 次',
-      detail:
-        `已记 ${count} 次；补上「用时」才能折算每小时次数。` +
-        `参考：每小时 ≥3 次，或 12 小时累计 ≥${FM_STANDARD.per12hNormal} 次。`,
+      detail: badDur
+        ? `已记 ${count} 次；用时需为 1–${FM_STANDARD.maxDurationMin} 分钟，请补充有效用时后再判读。`
+        : `已记 ${count} 次；补上「用时」才能折算每小时次数。` +
+          `参考：每小时 ≥${FM_STANDARD.perHourNormal} 次，或 12 小时累计 ≥${FM_STANDARD.per12hNormal} 次。`,
     }
   }
 
   const perHour = count / (dur / 60)
   const shown = Math.round(perHour * 10) / 10
+
+  // 12 小时累计口径（用时覆盖满 12 小时及以上）
+  if (dur >= 720) {
+    if (count >= FM_STANDARD.per12hNormal) {
+      return {
+        level: 'normal',
+        text: `12 小时 ${count} 次 · 正常`,
+        detail:
+          `12 小时累计 ${count} 次，达到 12 小时累计 ≥${FM_STANDARD.per12hNormal} 次的正常范围。` +
+          `继续保持规律记录；如胎动模式突然明显改变，请及时咨询产科医生。`,
+      }
+    }
+    if (count < FM_STANDARD.per12hAlert) {
+      return {
+        level: 'alert',
+        text: `12 小时 ${count} 次 · 明显偏少`,
+        detail:
+          `12 小时累计 ${count} 次，低于 ${FM_STANDARD.per12hAlert} 次的参考就医线。` +
+          `建议尽快到医院做胎心监护；若胎动明显减少请及时就医。`,
+      }
+    }
+    const belowWatch = count < FM_STANDARD.per12hWatch
+    return {
+      level: 'watch',
+      text: belowWatch ? `12 小时 ${count} 次 · 需警惕` : `12 小时 ${count} 次 · 偏少`,
+      detail:
+        `12 小时累计 ${count} 次，低于 ${FM_STANDARD.per12hNormal} 次正常下限` +
+        (belowWatch
+          ? `、已低于 ${FM_STANDARD.per12hWatch} 次警戒线，但尚未低于 ${FM_STANDARD.per12hAlert} 次就医线。`
+          : `，但未低于 ${FM_STANDARD.per12hWatch} 次警戒线。`) +
+        `建议左侧卧位、安静环境下复测；若继续减少或低于 ${FM_STANDARD.per12hAlert} 次，请及时就医。`,
+    }
+  }
+
+  // 2 小时胎动减少口径（用时 ≥2 小时且不足 12 小时）：按用时折算成 2 小时次数
+  if (dur >= 120) {
+    const per2h = (count * 120) / dur
+    if (per2h < FM_STANDARD.per2hMin) {
+      const shown2h = Math.round(per2h * 10) / 10
+      return {
+        level: 'alert',
+        text: `约 ${shown2h} 次/2小时 · 胎动减少`,
+        detail:
+          `按用时折算约 ${shown2h} 次/2 小时，低于安静状态下 2 小时 ${FM_STANDARD.per2hMin} 次的参考下限。` +
+          `建议左侧卧位、安静环境复测；若仍偏少或胎动明显减少，请尽快到医院做胎心监护。`,
+      }
+    }
+  }
 
   if (perHour >= FM_STANDARD.perHourNormal) {
     return {
@@ -164,15 +266,21 @@ export interface CtJudgeInput {
  *    必须写清"建议联系医院/就诊"，并说明最终以产科检查为准。
  */
 export function judgeContraction(input: CtJudgeInput): ClinicalJudge {
-  const dur = n(input.durationSec)
-  const itv = n(input.intervalMin)
-  const weeks = n(input.weeks)
+  const durParsed = nonNeg(input.durationSec)
+  const itvParsed = nonNeg(input.intervalMin)
+  const weeksParsed = nonNeg(input.weeks)
+  // 0 / 负数 / 非法值按「没填」处理：不能拿 -5 分钟当间隔去得出「还偏长」或「正常」
+  const dur = durParsed != null && durParsed > 0 ? durParsed : null
+  const itv = itvParsed != null && itvParsed > 0 ? itvParsed : null
+  const weeks = weeksParsed != null && weeksParsed > 0 ? weeksParsed : null
 
   if (dur == null && itv == null) {
     return {
       level: 'unknown',
       text: '还没记时长/间隔',
-      detail: '记下每次持续多久、隔多久一次，才能对照临产宫缩的参考值（持续 ≥30 秒、间隔 5~6 分钟）。',
+      detail:
+        `记下每次持续多久、隔多久一次，才能对照临产宫缩的参考值（持续 ≥${CT_STANDARD.laborDurationSec} 秒、` +
+        `间隔 ${CT_STANDARD.laborIntervalMin} 分钟内）。`,
     }
   }
 
@@ -202,7 +310,7 @@ export function judgeContraction(input: CtJudgeInput): ClinicalJudge {
   if (longEnough && !closeEnough) {
     return {
       level: 'watch',
-      text: itv == null ? '持续已达 30 秒' : `间隔 ${itv} 分钟 · 还偏长`,
+      text: itv == null ? `持续已达 ${CT_STANDARD.laborDurationSec} 秒` : `间隔 ${itv} 分钟 · 还偏长`,
       detail:
         `持续时间已达 ${CT_STANDARD.laborDurationSec} 秒，但间隔还长（临产参考为 ${CT_STANDARD.laborIntervalMin} 分钟内）。` +
         `先休息观察，若间隔逐渐缩短、强度逐渐增强，再联系医院。`,
@@ -215,7 +323,7 @@ export function judgeContraction(input: CtJudgeInput): ClinicalJudge {
       text: `间隔 ${itv} 分钟 · 持续偏短`,
       detail:
         `间隔已缩短到 ${itv} 分钟，但单次持续不足 ${CT_STANDARD.laborDurationSec} 秒。` +
-        `若持续时间逐渐延长到 30 秒以上，建议联系医院。`,
+        `若持续时间逐渐延长到 ${CT_STANDARD.laborDurationSec} 秒以上，建议联系医院。`,
     }
   }
 

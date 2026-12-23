@@ -41,15 +41,28 @@ export type RefVerdict = 'high' | 'low' | 'ok'
 
 /**
  * 判定单个数值。
- * `range` 为空、数值为空 / 非数字 ⇒ 返回 `ok`（"没有结论"绝不能当成"异常"，
+ * `range` 为空、数值为空 / 空白 / 非数字 / 非有限数 ⇒ 返回 `ok`（"没有结论"绝不能当成"异常"，
  * 否则空数据也会被算进"越界 N 次"）。
+ *
+ * 这里刻意只接收有限 number 或**纯十进制字符串**，不用裸 `Number(value)`：
+ *   - `Number('   ')` = 0 ⇒ 空白字符串会被误判成 0（低血压 / 低血糖）；
+ *   - `Number(true)` = 1、`Number([])` = 0 ⇒ 布尔 / 数组也会被当成有效测量值；
+ *   - `Number('Infinity')` = Infinity ⇒ 会被判成"偏高"；
+ *   - `Number('0x8c')` = 140、`Number('1e2')` = 100 ⇒ 十六进制 / 科学计数不是录入格式。
  */
-export function judgeValue(range: RefRange | null | undefined, value: number | null | undefined): RefVerdict {
+export function judgeValue(range: RefRange | null | undefined, value: number | string | null | undefined): RefVerdict {
   if (!range) return 'ok'
-  // 空串是后端把 SQLite 空列读出来的常见形态，按"没测"处理，绝不能当 0 判
-  if (value == null || String(value) === '') return 'ok'
-  const v = Number(value)
-  if (isNaN(v)) return 'ok'
+  let v = 0
+  if (typeof value === 'number') {
+    v = value
+  } else if (typeof value === 'string') {
+    const s = value.trim()
+    if (!s || !/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(s)) return 'ok'
+    v = Number(s)
+  } else {
+    return 'ok'
+  }
+  if (!Number.isFinite(v)) return 'ok'
   if (range.max != null) {
     const over = range.maxInclusive === false ? v >= range.max : v > range.max
     if (over) return 'high'
