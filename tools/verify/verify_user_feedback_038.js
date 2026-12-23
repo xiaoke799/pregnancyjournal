@@ -135,6 +135,17 @@ ok(/failedReasons\.push\(/.test(albumSrc) && /有 \$\{failedFiles\.length\} 个�
 ok(/uploadFiles\.value = failedFiles/.test(albumSrc), '失败的文件留在待传列表（按钮可原地重试）');
 ok(/if \(failedFiles\.length\) \{\s*\n\s*uploadFiles\.value = failedFiles/.test(albumSrc)
   && /uploadNote\.value = ''/.test(albumSrc), '只有全成功才清空描述/标签/日期');
+const photoApiSrc = fs.readFileSync(path.join(FE, 'api', 'photo.ts'), 'utf-8');
+ok(photoApiSrc.includes('signal: options.signal')
+  && photoApiSrc.includes('Number(e.loaded) || 0') && photoApiSrc.includes('Number(e.total) || 0'),
+  '相册上传支持中断信号并回报已传/总字节（大视频进度可见、可停止）');
+ok(/function cancelUpload\(\)/.test(albumSrc) && /停止上传/.test(albumSrc) && /uploadAbort\.abort\(\)/.test(albumSrc),
+  '上传中提供「停止上传」按钮（AbortController 中断在途请求，未传完的留在列表）');
+ok(/UPLOAD_STALL_MS = 45000/.test(albumSrc) && /uploadWatchdog = setInterval/.test(albumSrc)
+  && /uploadStalled = true/.test(albumSrc) && /uploadWatchdog = null/.test(albumSrc),
+  '45 秒无进度看门狗自动中止上传（弱网掉线不干等十几分钟超时）');
+ok(/uploadLoadedBytes = ref\(0\)/.test(albumSrc) && /uploadProgressDetail = computed/.test(albumSrc),
+  '进度文案显示已传/总字节（照片/视频上传到哪了一目了然）');
 const albumUploadBody = (() => {
   const at = albumSrc.indexOf('async function handleUploadSubmit');
   const end = albumSrc.indexOf('function humanizeUploadError', at);

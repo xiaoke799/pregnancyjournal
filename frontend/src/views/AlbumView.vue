@@ -326,7 +326,10 @@
                 <n-progress type="line" :percentage="uploadProgress" :height="8" :border-radius="4"
                   color="#c44680" rail-color="#f1ebf2" :show-indicator="false" />
                 <div class="upload-progress-text">
-                  {{ uploadFileLabel }}正在上传 {{ uploadProgress }}% —— 视频较大时请连接 Wi-Fi、不要关闭页面
+                  {{ uploadFileLabel }}正在上传 {{ uploadProgress }}%<template v-if="uploadProgressDetail">（{{ uploadProgressDetail }}）</template> —— 视频较大时请连接 Wi-Fi、不要关闭页面
+                </div>
+                <div class="upload-progress-actions">
+                  <n-button size="small" secondary :disabled="!uploading" @click="cancelUpload">停止上传</n-button>
                 </div>
               </div>
               <div class="format-hint">
@@ -597,6 +600,15 @@ const uploadDate = ref<string>(dayjs().format('YYYY-MM-DD'))
 const uploadFileIndex = ref(0)
 /** 上传进度（0-100），由 photoApi.upload 的 onUploadProgress 回调驱动 */
 const uploadProgress = ref(0)
+/** 当前文件已传 / 总字节（进度文案里显示「123.4 / 500.0 MB」） */
+const uploadLoadedBytes = ref(0)
+const uploadTotalBytes = ref(0)
+/** 大视频在弱网下不能干等十几分钟：45 秒没有任何进度就主动 abort 并提示 */
+const UPLOAD_STALL_MS = 45000
+let uploadAbort: AbortController | null = null
+let uploadWatchdog: ReturnType<typeof setInterval> | null = null
+let uploadCancelledByUser = false
+let uploadStalled = false
 /** 标签筛选：空串 = 不筛 */
 const activeTag = ref('')
 /** 分组方式：按月（默认）/ 按孕周 —— 孕期相册的主线其实是「孕几周」 */
@@ -644,6 +656,25 @@ const uploadFileLabel = computed(() => {
   if (n <= 1) return ''
   return `第 ${Math.min(uploadFileIndex.value + 1, n)}/${n} 个 · `
 })
+function uploadBytesText(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB'
+  const mb = bytes / 1024 / 1024
+  return mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`
+}
+const uploadProgressDetail = computed(() => (
+  uploadTotalBytes.value > 0
+    ? `${uploadBytesText(uploadLoadedBytes.value)} / ${uploadBytesText(uploadTotalBytes.value)}`
+    : ''
+))
+function clearUploadWatchdog() {
+  if (uploadWatchdog) { clearInterval(uploadWatchdog); uploadWatchdog = null }
+}
+/** 用户主动点「停止上传」：只停止当前这轮队列，未传完的文件留在待传列表可重试 */
+function cancelUpload() {
+  if (!uploading.value) return
+  uploadCancelledByUser = true
+  if (uploadAbort) uploadAbort.abort()
+}
 const fileInputRef = ref<HTMLInputElement | null>(null)
 
 // 照片预览
@@ -1336,7 +1367,15 @@ async function handleUploadSubmit(): Promise<boolean> {
 
   uploading.value = true
   uploadProgress.value = 0
+  uploadLoadedBytes.value = 0
+  uploadTotalBytes.value = 0
+  uploadCancelledByUser = false
+  uploadStalled = false
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+  uploadAbort = controller
   let done = 0
+  let cancelled = false
+  let remainingOnCancel: File[] = []
   const failedFiles: File[] = []
   const failedReasons: string[] = []
   try {
@@ -1344,6 +1383,8 @@ async function handleUploadSubmit(): Promise<boolean> {
       const file = okFiles[i]
       uploadFileIndex.value = i
       uploadProgress.value = 0
+      uploadLoadedBytes.value = 0
+      uploadTotalBytes.value = file.size
       const isVideo = file.type.startsWith('video/')
       const formData = new FormData()
       formData.append('file', file)
@@ -1354,40 +1395,76 @@ async function handleUploadSubmit(): Promise<boolean> {
       if (uploadDate.value) formData.append('photo_date', uploadDate.value)
       if (uploadNote.value) formData.append('note', uploadNote.value)
       if (uploadTags.value) formData.append('tags', uploadTags.value)
+      let lastProgressAt = Date.now()
+      clearUploadWatchdog()
+      if (controller) {
+        // 看门狗：45 秒没有进度事件（Wi-Fi 掉线 / 切后台被冻结）就主动中止，别让用户对着进度条干等十几分钟
+        uploadWatchdog = setInterval(() => {
+          if (Date.now() - lastProgressAt > UPLOAD_STALL_MS) {
+            uploadStalled = true
+            controller.abort()
+          }
+        }, 5000)
+      }
       try {
         // 按体积动态放宽超时：500MB 在较慢 Wi-Fi 上单次上传也要几分钟，固定 2 分钟会误报超时
         const timeoutMs = Math.max(120000, 120000 + Math.ceil(file.size / (1024 * 1024)) * 1500)
-        await photoApi.upload(formData, (pct) => { uploadProgress.value = pct }, { timeoutMs })
+        await photoApi.upload(formData, (pct, loaded, total) => {
+          uploadProgress.value = pct
+          uploadLoadedBytes.value = Number(loaded) || 0
+          if (total) uploadTotalBytes.value = Number(total) || file.size
+          lastProgressAt = Date.now()
+        }, { timeoutMs, signal: controller?.signal })
         done += 1
       } catch (e: any) {
+        if (uploadCancelledByUser || uploadStalled) {
+          const reason = uploadStalled ? '超过 45 秒没有上传进度，已自动停止' : '已手动停止上传'
+          failedFiles.push(file)
+          failedReasons.push(`${file.name}（${reason}）`)
+          remainingOnCancel = okFiles.slice(i + 1)
+          cancelled = true
+          break
+        }
         failedFiles.push(file)
         failedReasons.push(`${file.name}（${humanizeUploadError(e)}）`)
+      } finally {
+        clearUploadWatchdog()
       }
     }
-    if (failedFiles.length) {
-      message.error(`有 ${failedFiles.length} 个没传上去：${failedReasons.join('；')}。`
-        + `这几个已留在待传列表，再点一次「上传」只重试它们`)
-    }
-    if (done > 0) message.success(okFiles.length > 1 ? `${done} 个文件上传成功` : '上传成功')
-    // 🔴 2026-12-11 二修：原来不管成败都把选择清空 —— 部分失败时对话框还开着，
-    //    但"已选 0 个文件"，用户得关掉重开、重选一遍、把描述和标签再填一遍。
-    //    现在只有**全成功**才清空并关框；有失败就把失败的那几张留在选择里，
-    //    描述/标签/日期一并保留（重试的就是同一批，元信息不该被清掉）。
-    if (failedFiles.length) {
-      uploadFiles.value = failedFiles
+    if (cancelled) {
+      const left = failedFiles.concat(remainingOnCancel)
+      uploadFiles.value = left
+      message.info(`${uploadStalled ? '超过 45 秒没有上传进度，已自动停止' : '已停止上传'}；还有 ${left.length} 个文件没传完，已留在待传列表，检查网络后可再点「上传」重试`)
     } else {
-      uploadFiles.value = []
-      uploadNote.value = ''
-      uploadTags.value = ''
-      uploadDate.value = dayjs().format('YYYY-MM-DD')
-      if (fileInputRef.value) fileInputRef.value.value = ''
-      showUploadDialog.value = false
+      if (failedFiles.length) {
+        message.error(`有 ${failedFiles.length} 个没传上去：${failedReasons.join('；')}。`
+          + `这几个已留在待传列表，再点一次「上传」只重试它们`)
+      }
+      if (done > 0) message.success(okFiles.length > 1 ? `${done} 个文件上传成功` : '上传成功')
+      // 🔴 2026-12-11 二修：原来不管成败都把选择清空 —— 部分失败时对话框还开着，
+      //    但"已选 0 个文件"，用户得关掉重开、重选一遍、把描述和标签再填一遍。
+      //    现在只有**全成功**才清空并关框；有失败就把失败的那几张留在选择里，
+      //    描述/标签/日期一并保留（重试的就是同一批，元信息不该被清掉）。
+      if (failedFiles.length) {
+        uploadFiles.value = failedFiles
+      } else {
+        uploadFiles.value = []
+        uploadNote.value = ''
+        uploadTags.value = ''
+        uploadDate.value = dayjs().format('YYYY-MM-DD')
+        if (fileInputRef.value) fileInputRef.value.value = ''
+        showUploadDialog.value = false
+      }
     }
     uploadProgress.value = 0
+    uploadLoadedBytes.value = 0
+    uploadTotalBytes.value = 0
     uploadFileIndex.value = 0
     await loadPhotos()
     return done > 0
   } finally {
+    clearUploadWatchdog()
+    uploadAbort = null
     uploading.value = false
   }
 }
@@ -1415,6 +1492,8 @@ function resetUploadForm() {
   uploadDate.value = dayjs().format('YYYY-MM-DD')
   uploadPhotoType.value = 'belly'
   uploadProgress.value = 0
+  uploadLoadedBytes.value = 0
+  uploadTotalBytes.value = 0
   uploadFileIndex.value = 0
   if (fileInputRef.value) fileInputRef.value.value = ''
 }
@@ -2027,6 +2106,11 @@ onUnmounted(() => {
   color: var(--text-secondary, #64748b);
   margin-top: 4px;
   overflow-wrap: anywhere;
+}
+.upload-progress-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 6px;
 }
 
 /* 上传对话框里的「支持格式」说明 */
