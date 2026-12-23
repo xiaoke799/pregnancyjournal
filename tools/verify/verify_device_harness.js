@@ -120,6 +120,8 @@ for (const f of fs.readdirSync(DEV_DIR)) {
   //    注意只看非注释行：文件里必须留着这条事故注释（讲清为什么不能再用 bc）。
   const codeLines = src.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
   ok('round_check 磁盘判红不依赖 bc（缺 bc 时红线会失效）', !/\|\s*bc\b/.test(codeLines));
+  ok('round_check 磁盘判红计入 BAD：不许只打印 RED 却 exit 0（2026-12-24 假绿修补）',
+    /DISK_RED=1/.test(src) && /\[ "\$DISK_RED" -eq 0 \] \|\| BAD=\$\(\(BAD\+1\)\)/.test(src));
   ok('round_check 磁盘阈值用整数 KB（3145728KB = 3GiB）', /3145728/.test(src) && /AVAIL_KB/.test(src));
   const selfCases = (src.match(/case_check /g) || []).length;
   ok('round_check 自带磁盘判红自测（--selftest：红 / 正常 / 使用率优先）',

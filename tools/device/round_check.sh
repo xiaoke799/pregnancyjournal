@@ -59,8 +59,10 @@ echo "$DF"
 AVAIL_KB=$(df -P /vol1 | awk 'NR==2{print $4}')
 AVAIL_G=$(awk -v k="$AVAIL_KB" 'BEGIN{printf "%.1f", k/1048576}')
 USE_PCT=$(df -P /vol1 | awk 'NR==2{gsub("%","",$5); print $5+0}')
+DISK_RED=0
 if [ "$(disk_red "$AVAIL_KB" "$USE_PCT")" = "RED" ]; then
   echo "RED: 磁盘水位（可用 ${AVAIL_G}G / 使用 ${USE_PCT}%）"
+  DISK_RED=1
 else
   echo "OK: 磁盘水位（可用 ${AVAIL_G}G / 使用 ${USE_PCT}%）"
 fi
@@ -116,6 +118,8 @@ fi
 echo
 echo "=== 接口抽测（模板 22 条）==="
 BAD=0
+# 磁盘 RED 必须真计入退出码（2026-12-24 上线前测试发现：此前只打印 RED、exit 仍 0 ⇒ 假绿）
+[ "$DISK_RED" -eq 0 ] || BAD=$((BAD+1))
 for u in \
  "/api/v1/pregnancies/active" \
  "/api/v1/dashboard?pregnancy_id=$P" \
