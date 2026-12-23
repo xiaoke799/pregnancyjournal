@@ -50,7 +50,11 @@ object Tailnet {
 
     private var watcher: Thread? = null
 
-    fun start(ctx: Context, hostname: String, authKey: String?) {
+    /**
+     * @param probe 自检目标。由调用方给（配对页地址栏里刚填的 100.x）时优先用它 ——
+     *   未配对时 prefs 里还没有任何地址，只靠 probeAddrOf 会拿到 null、退回 Go 侧写死的默认地址。
+     */
+    fun start(ctx: Context, hostname: String, authKey: String?, probe: Pair<String, Int>? = null) {
         if (!available) return
         if (node != null) return
         try {
@@ -64,12 +68,13 @@ object Tailnet {
             if (!authKey.isNullOrBlank()) n.setAuthKey(authKey)
             // 自检打的就是 NAS 的组网地址：连上之后 Go 侧每 30 秒探一次，
             // 探不通会自己降级，通了再触发一次补同步。
-            probeAddrOf(ctx)?.let { (host, port) ->
+            (probe ?: probeAddrOf(ctx))?.let { (host, port) ->
                 // gomobile 把 Go 的 int 映射成 Java 的 long，这里必须显式 toLong()
                 n.setProbeAddr(host, port.toLong())
                 Log.i(TAG, "probe addr $host:$port")
             }
             runCatching { defaultIfaceName(ctx)?.let { pjts.Pjts.setDefaultRoute(it) } }
+                .onFailure { Log.w(TAG, "setDefaultRoute 失败：${it.javaClass.simpleName}") }
             n.start()
             node = n
             lastStartError = null
@@ -107,6 +112,7 @@ object Tailnet {
             pjts.Pjts.setInterfaces(collectInterfaces(ctx))
             defaultIfaceName(ctx)?.let { name ->
                 runCatching { pjts.Pjts.setDefaultRoute(name) }
+                    .onFailure { Log.w(TAG, "setDefaultRoute 失败：${it.javaClass.simpleName}") }
             }
             Log.i(TAG, "ifaces refreshed (count=" + pjts.Pjts.interfaceCount() + ")")
         } catch (e: Throwable) {
@@ -125,6 +131,7 @@ object Tailnet {
                 if (s == "connected" && prev != "connected") {
                     Log.i(TAG, "tsnet connected (was '$prev'), 补一次同步")
                     runCatching { onConnected?.invoke() }
+                        .onFailure { Log.w(TAG, "onConnected 回调失败：${it.javaClass.simpleName}") }
                 }
                 prev = s
                 try {
@@ -229,6 +236,7 @@ object Tailnet {
      * 把当前网卡与 IP 交给 Go 侧（因为 tsnet 在 Android 上没法自己读 netlink）。
      * 只取有地址的非 tailscale 网卡；失败时返回空清单，Go 侧会退回"没有网卡"的老行为。
      */
+    @Suppress("DEPRECATION") // allNetworks 在高版本被标记弃用；minSdk 26 没有低版本兼容的等价枚举 API，旧方法运行时仍可用
     private fun collectInterfaces(ctx: Context): String {
         val ifs = JSONArray()
         try {
@@ -300,13 +308,45 @@ object Tailnet {
         return a == 100 && b in 64..127
     }
 
+    /**
+     * 从用户填的 NAS 地址里取「内置组网自检目标」：只有 100.64/10 或 *.ts.net 才算。
+     * 局域网地址（192.168.x.x 等）返回 null —— 组网自检不该去打一条本来就能直连的地址。
+     * 端口没写时按设备端口 7801（与 ApiClient.normalizeBase 同口径）；中文标点先折半角。
+     */
+    fun parseTailnetBase(input: String): Pair<String, Int>? {
+        var s = ApiClient.halfWidth(input).trim()
+        if (s.isEmpty()) return null
+        s = s.substringAfter("://", s).trimEnd('/')
+        s = s.substringBefore('/')
+        if (s.isEmpty()) return null
+        val host = s.substringBefore(':')
+        val port = s.substringAfter(':', "").toIntOrNull() ?: 7801
+        if (host.isBlank() || port !in 1..65535) return null
+        if (!isTailnetHost(host)) return null
+        return host to port
+    }
+
+    /**
+     * 改自检目标（配对页在地址栏里换了 100.x 地址，但组网早就起着 —— 不用重启节点）。
+     * Go 侧 healthLoop 每轮都会重新读 probeTarget，所以直接写就行。
+     */
+    fun setProbe(host: String, port: Int) {
+        val n = node as? pjts.Node ?: return
+        runCatching { n.setProbeAddr(host, port.toLong()) }
+            .onFailure { Log.w(TAG, "setProbe 失败：${it.javaClass.simpleName}") }
+    }
+
+    /** 用户没填设备名时，组网里显示的默认名字（设置页与配对页同一个口径） */
+    fun defaultHostname(deviceName: String): String =
+        "孕程记-" + deviceName.ifBlank { "手机" }
+
     /** 按保存的设置决定要不要开机自启 */
     fun syncWithPrefs(ctx: Context, prefs: Prefs) {
         if (!prefs.tailnetEnabled) {
             stop()
             return
         }
-        val hostname = prefs.tailnetHostname.ifBlank { "孕程记-" + (prefs.deviceName.ifBlank { "手机" }) }
+        val hostname = prefs.tailnetHostname.ifBlank { defaultHostname(prefs.deviceName) }
         start(ctx, hostname, prefs.tailnetAuthKey)
     }
 }

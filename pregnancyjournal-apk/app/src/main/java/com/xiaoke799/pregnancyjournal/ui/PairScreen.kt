@@ -18,6 +18,7 @@ import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,6 +37,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xiaoke799.pregnancyjournal.data.AppContainer
 import com.xiaoke799.pregnancyjournal.data.strings
 import com.xiaoke799.pregnancyjournal.net.ApiClient
+import com.xiaoke799.pregnancyjournal.net.Disco
+import com.xiaoke799.pregnancyjournal.net.Tailnet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -52,6 +55,8 @@ fun PairScreen(app: AppContainer) {
     }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var discovering by remember { mutableStateOf(false) }
+    var discoMsg by remember { mutableStateOf<String?>(null) }
 
     Column(
         Modifier
@@ -106,6 +111,42 @@ fun PairScreen(app: AppContainer) {
                 supporting = "填一个就行：在家填 192.168.x.x:7801，出门配 100.x 组网地址；配对后会自动记下另一条",
                 onValueChange = { base = it; error = null },
             )
+            // 局域网 UDP 自动发现：扫到就回填地址，扫不到退回手输（发现只是省事，不是凭证）
+            OutlinedButton(
+                onClick = {
+                    discovering = true
+                    discoMsg = null
+                    scope.launch {
+                        val found = withContext(Dispatchers.IO) { Disco.discover() }
+                        val addr = Disco.pickBase(found)
+                        if (addr != null) {
+                            base = ApiClient.normalizeBase(addr)
+                            discoMsg = "已在局域网找到 NAS，核对后点「配对并连接」"
+                        } else {
+                            discoMsg = "没在局域网扫到 NAS（确认通道已开启、手机与 NAS 同一 Wi-Fi），仍可手动填写"
+                        }
+                        discovering = false
+                    }
+                },
+                enabled = !busy && !discovering,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                if (discovering) {
+                    CircularProgressIndicator(
+                        Modifier.width(20.dp).height(20.dp),
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(Modifier.width(10.dp))
+                }
+                Text(if (discovering) "正在扫描局域网…" else "自动发现 NAS")
+            }
+            discoMsg?.let {
+                Spacer(Modifier.height(6.dp))
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            // 不在家（没有家里 Wi-Fi）也能首次配对：未配对页直接开内置组网，再填 100.x 组网地址（P3-118）
+            PairTailnetCard(app, typedBase = base)
             Spacer(Modifier.height(12.dp))
             LabeledInput(
                 "6 位配对码",
@@ -171,11 +212,21 @@ fun PairScreen(app: AppContainer) {
                                 lanBase = lanList.ifBlank { if (!pairIsTailnet) normalized else "" },
                                 tailnetBase = tsList.ifBlank { if (pairIsTailnet) normalized else "" },
                             )
+                            // 换了服务器：把本地镜像（sync_row）与同步游标一起清掉（第 105 轮）。
+                            // 不清的话，上一台服务器的 `since` 会继续用在新服务器上 ——
+                            // 「比游标旧」的行一条都下不来，表现成换了 NAS 之后记录页 / 日记页
+                            // 突然空了一大半。待上传的 outbox 不清，留给下一次 push。
+                            app.sync.resetLocalMirrorForPairing()
                             // 配对成功后本屏马上会被 AppRoot 换掉，它的协程作用域随之取消，
                             // 所以首次同步交给 SyncEngine 自己的后台作用域，别在这里 await
                             app.sync.requestSync()
                         } catch (e: Exception) {
-                            error = e.message ?: "配对失败"
+                            val msg = e.message ?: "配对失败"
+                            // 填的是 100.x 组网地址却没开内置组网：把原因说明白，别只抛「连接超时」
+                            val hint = if (!app.prefs.tailnetEnabled && Tailnet.parseTailnetBase(base) != null) {
+                                "。如果是出门在外：先打开上面的「不在家？先启用内置组网」开关并登录一次"
+                            } else ""
+                            error = msg + hint
                         } finally {
                             busy = false
                         }
