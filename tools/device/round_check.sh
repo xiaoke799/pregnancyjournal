@@ -118,6 +118,7 @@ fi
 echo
 echo "=== 接口抽测（模板 22 条）==="
 BAD=0
+IFACE_BAD=0
 # 磁盘 RED 必须真计入退出码（2026-12-24 上线前测试发现：此前只打印 RED、exit 仍 0 ⇒ 假绿）
 [ "$DISK_RED" -eq 0 ] || BAD=$((BAD+1))
 for u in \
@@ -148,11 +149,11 @@ try:
     print(json.load(sys.stdin).get("code"))
 except Exception:
     print("NON-JSON")' 2>/dev/null)
-  [ "$code" = "0" ] || BAD=$((BAD+1))
+  [ "$code" = "0" ] || { IFACE_BAD=$((IFACE_BAD+1)); BAD=$((BAD+1)); }
   printf '  %-6s %s\n' "$code" "${u%%\?*}"
 done
 api -o /tmp/e.csv -w '  CSV=%{http_code} %{size_download}B\n' "http://localhost/api/v1/export/csv?pregnancy_id=$P"
-echo "  接口非 code:0 数量=$BAD"
+echo "  接口非 code:0 数量=$IFACE_BAD"
 
 echo
 echo "=== 日志 ERROR（必须 -F：'[ERROR]' 不加 -F 是字符类，会假报上万条）==="
