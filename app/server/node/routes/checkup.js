@@ -158,6 +158,197 @@ function _isSafeOwnerId(id) {
   return typeof id === 'string' && SAFE_OWNER_ID_REGEX.test(id);
 }
 
+// P3-128 入参边界：只收单值字符串/有限数字，去控制与零宽字符并按码点限长；对象/数组不进 SQL 绑定。
+const SAFE_ID_REGEX = /^[A-Za-z0-9_-]{1,128}$/;
+const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const BAD_SINGLE_RE = /[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\ufeff]/g;
+const BAD_MULTILINE_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200b-\u200f\u202a-\u202e\ufeff]/g;
+
+function _isPlainObject(v) {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+function _cleanText(raw, maxLen, allowNewline = false) {
+  if (typeof raw !== 'string') return null;
+  let s = raw.replace(/\r\n?/g, '\n');
+  s = s.replace(allowNewline ? BAD_MULTILINE_RE : BAD_SINGLE_RE, ' ').trim();
+  if (!s) return null;
+  if (Array.from(s).length > maxLen) return null;
+  return s;
+}
+function _cleanOptionalText(raw, maxLen, allowNewline = false) {
+  if (raw === undefined) return { ok: true, absent: true, value: undefined };
+  if (raw === null || raw === '') return { ok: true, value: null };
+  const v = _cleanText(raw, maxLen, allowNewline);
+  if (v === null) return { ok: false };
+  return { ok: true, value: v };
+}
+function _cleanId(raw, maxLen = 128) {
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim();
+  if (!s || s.length > maxLen || !SAFE_ID_REGEX.test(s)) return null;
+  return s;
+}
+function _cleanDateValue(raw, required = false) {
+  if (raw === undefined) return required ? { ok: false } : { ok: true, absent: true, value: undefined };
+  if (raw === null || raw === '') return required ? { ok: false } : { ok: true, value: null };
+  if (typeof raw !== 'string') return { ok: false };
+  if (/[\u0000-\u001f\u007f]/.test(raw)) return { ok: false };
+  const s = raw.trim();
+  if (!config.isValidDate(s)) return { ok: false };
+  return { ok: true, value: s };
+}
+function _parseNumberField(raw, { min = -Infinity, max = Infinity, integer = false, allowNull = true } = {}) {
+  if (raw === undefined) return { ok: true, absent: true, value: undefined };
+  if (raw === null || raw === '') return allowNull ? { ok: true, value: null } : { ok: false };
+  if (typeof raw === 'object') return { ok: false };
+  if (typeof raw === 'string') {
+    const t = raw.trim();
+    if (!/^-?\d+(?:\.\d+)?$/.test(t)) return { ok: false };
+    raw = Number(t);
+  }
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return { ok: false };
+  if (integer && !Number.isInteger(raw)) return { ok: false };
+  if (raw < min || raw > max) return { ok: false };
+  return { ok: true, value: raw };
+}
+function _parseScalarText(raw, maxLen) {
+  if (raw === undefined) return { ok: true, absent: true, value: undefined };
+  if (raw === null || raw === '') return { ok: true, value: null };
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return { ok: false };
+    return { ok: true, value: String(raw) };
+  }
+  const v = _cleanText(raw, maxLen, false);
+  if (v === null) return { ok: false };
+  return { ok: true, value: v };
+}
+function _parseBool01(raw) {
+  if (raw === undefined) return { ok: true, absent: true, value: undefined };
+  if (raw === null || raw === false || raw === 0 || raw === '0' || raw === 'false') return { ok: true, value: 0 };
+  if (raw === true || raw === 1 || raw === '1' || raw === 'true') return { ok: true, value: 1 };
+  return { ok: false };
+}
+function _logText(raw, maxLen = 120) {
+  return String(raw == null ? '' : raw).replace(BAD_SINGLE_RE, ' ').trim().slice(0, maxLen);
+}
+
+// POST/PUT /checkups 共用入参解析（partial=true 用于 PUT：只校验出现的字段）
+function _parseCheckupPayload(body, { partial = false } = {}) {
+  if (!_isPlainObject(body)) return { error: '请求体格式不正确' };
+  const has = (k) => Object.prototype.hasOwnProperty.call(body, k);
+  const nonEmpty = (v) => v !== undefined && v !== null && v !== '';
+  if (!partial && (!nonEmpty(body.pregnancy_id) || !nonEmpty(body.checkup_date) || !nonEmpty(body.gestational_week))) {
+    return { error: '缺少必填字段' };
+  }
+  const out = {};
+  if (!partial || has('pregnancy_id')) {
+    const pid = _cleanId(body.pregnancy_id, 128);
+    if (!pid) return { error: 'pregnancy_id 格式不正确' };
+    out.pregnancy_id = pid;
+  }
+  if (!partial || has('checkup_date')) {
+    const d = _cleanDateValue(body.checkup_date, true);
+    if (!d.ok) return { error: 'checkup_date 格式无效，应为 YYYY-MM-DD' };
+    out.checkup_date = d.value;
+  }
+  if (!partial || has('gestational_week')) {
+    const w = _parseNumberField(body.gestational_week, { min: 0, max: 50, integer: true, allowNull: false });
+    if (!w.ok || w.absent) return { error: 'gestational_week 格式无效（应为 0-50 的整数）' };
+    out.gestational_week = w.value;
+  }
+  if (has('gestational_day')) {
+    const d = _parseNumberField(body.gestational_day, { min: 0, max: 6, integer: true, allowNull: true });
+    if (!d.ok) return { error: 'gestational_day 格式无效（应为 0-6 的整数）' };
+    out.gestational_day = d.value;
+  }
+  const textSpecs = [
+    ['hospital', 100, false],
+    ['notes', 4000, true],
+  ];
+  for (const [k, max, multi] of textSpecs) {
+    if (has(k)) {
+      const r = _cleanOptionalText(body[k], max, multi);
+      if (!r.ok) return { error: `${k} 格式不正确（最多 ${max} 字，不含控制字符）` };
+      out[k] = r.value;
+    }
+  }
+  if (has('checkup_type')) {
+    const r = _cleanOptionalText(body.checkup_type, 64, false);
+    if (!r.ok) return { error: 'checkup_type 格式不正确（最多 64 字）' };
+    out.checkup_type = r.value;
+  }
+  if (has('blood_pressure')) {
+    const r = _parseScalarText(body.blood_pressure, 32);
+    if (!r.ok) return { error: 'blood_pressure 格式不正确（最多 32 字）' };
+    out.blood_pressure = r.value;
+  }
+  const numSpecs = [
+    ['weight', { min: 0, max: 500 }],
+    ['fetal_heart_rate', { min: 0, max: 300 }],
+    ['fundal_height', { min: 0, max: 200 }],
+    ['abdominal_circumference', { min: 0, max: 300 }],
+  ];
+  for (const [k, opt] of numSpecs) {
+    if (has(k)) {
+      const r = _parseNumberField(body[k], opt);
+      if (!r.ok) return { error: `${k} 格式不正确` };
+      out[k] = r.value;
+    }
+  }
+  for (const k of ['is_completed', 'is_recommended']) {
+    if (has(k)) {
+      const r = _parseBool01(body[k]);
+      if (!r.ok) return { error: `${k} 格式不正确（应为 0 或 1）` };
+      out[k] = r.value;
+    }
+  }
+  return { data: out };
+}
+
+function _parseCustomPayload(body, { partial = false } = {}) {
+  if (!_isPlainObject(body)) return { error: '请求体格式不正确' };
+  const has = (k) => Object.prototype.hasOwnProperty.call(body, k);
+  const nonEmpty = (v) => v !== undefined && v !== null && v !== '';
+  if (!partial && (!nonEmpty(body.pregnancy_id) || !nonEmpty(body.name))) {
+    return { error: '缺少必填字段' };
+  }
+  const out = {};
+  if (!partial || has('pregnancy_id')) {
+    const pid = _cleanId(body.pregnancy_id, 128);
+    if (!pid) return { error: 'pregnancy_id 格式不正确' };
+    out.pregnancy_id = pid;
+  }
+  if (!partial || has('name')) {
+    const name = _cleanText(body.name, 100, false);
+    if (!name) return { error: 'name 格式不正确（1-100 字，不含控制字符）' };
+    out.name = name;
+  }
+  if (has('checkup_date')) {
+    const d = _cleanDateValue(body.checkup_date, false);
+    if (!d.ok) return { error: 'checkup_date 格式无效，应为 YYYY-MM-DD' };
+    out.checkup_date = d.value;
+  }
+  if (has('notes')) {
+    const r = _cleanOptionalText(body.notes, 2000, true);
+    if (!r.ok) return { error: 'notes 格式不正确（最多 2000 字）' };
+    out.notes = r.value;
+  }
+  if (has('items')) {
+    if (!Array.isArray(body.items)) return { error: '检查项目格式不正确（应为数组）' };
+    if (body.items.length > 60) return { error: '检查项目最多 60 条' };
+    let json = '';
+    try { json = JSON.stringify(body.items); } catch (e) { return { error: '检查项目格式不正确' }; }
+    if (typeof json !== 'string' || json.length > 20000) return { error: '检查项目内容过大（最多 20000 字符）' };
+    out.items = body.items;
+  }
+  if (has('is_completed')) {
+    const r = _parseBool01(body.is_completed);
+    if (!r.ok) return { error: 'is_completed 格式不正确（应为 0 或 1）' };
+    out.is_completed = r.value;
+  }
+  return { data: out };
+}
+
 // NAS 可浏览根目录：应用共享目录 + 用户授权目录 + 常见存储卷
 // 分隔符用 path.delimiter（Linux 是 ':'，Windows 是 ';'）：写死 ':' 会把 Windows 盘符
 // （C:\...）从冒号处切成两段，本机回归里 /files/browse 连授权目录自己都进不去。
@@ -256,76 +447,82 @@ function _isNasPathSafe(p) {
 
 router.post('/checkups', async (req, res) => {
   try {
-    const { pregnancy_id, checkup_date, gestational_week, checkup_type } = req.body;
-    logger.info('checkup', `POST /checkups - pregnancy_id=${pregnancy_id}, date=${checkup_date}, week=${gestational_week}, type=${checkup_type}`);
-    if (!pregnancy_id || !checkup_date || !gestational_week) {
-      logger.warn('checkup', 'POST /checkups - missing required fields');
-      return res.json({ code: 1001, data: null, message: '缺少必填字段' });
+    const parsed = _parseCheckupPayload(req.body);
+    if (parsed.error) {
+      logger.warn('checkup', `POST /checkups - invalid payload: ${parsed.error}`);
+      return res.json({ code: 1001, data: null, message: parsed.error });
     }
-    if (!config.isValidDate(checkup_date)) {
-      return res.json({ code: 1001, data: null, message: 'checkup_date 格式无效，应为 YYYY-MM-DD' });
-    }
+    const d = parsed.data;
+    logger.info('checkup', `POST /checkups - pregnancy_id=${d.pregnancy_id}, date=${d.checkup_date}, week=${d.gestational_week}, type=${_logText(d.checkup_type || 'standard', 64)}`);
     const id = db.generateId();
     await db.run(
       `INSERT INTO prenatal_checkup (id, pregnancy_id, checkup_date, gestational_week, gestational_day, hospital, checkup_type, weight, blood_pressure, fetal_heart_rate, fundal_height, abdominal_circumference, notes, is_completed, is_recommended, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`,
-      [id, pregnancy_id, checkup_date, gestational_week, req.body.gestational_day || 0, req.body.hospital || null, checkup_type || 'standard', req.body.weight || null, req.body.blood_pressure || null, req.body.fetal_heart_rate || null, req.body.fundal_height || null, req.body.abdominal_circumference || null, req.body.notes || null, req.body.is_completed || 0, req.body.is_recommended || 0]
+      [id, d.pregnancy_id, d.checkup_date, d.gestational_week, d.gestational_day == null ? 0 : d.gestational_day, d.hospital == null ? null : d.hospital, d.checkup_type || 'standard', d.weight == null ? null : d.weight, d.blood_pressure == null ? null : d.blood_pressure, d.fetal_heart_rate == null ? null : d.fetal_heart_rate, d.fundal_height == null ? null : d.fundal_height, d.abdominal_circumference == null ? null : d.abdominal_circumference, d.notes == null ? null : d.notes, d.is_completed == null ? 0 : d.is_completed, d.is_recommended == null ? 0 : d.is_recommended]
     );
     const row = await db.queryOne('SELECT * FROM prenatal_checkup WHERE id = ?', [id]);
     logger.info('checkup', `POST /checkups - checkup created (id=${id})`);
     res.json({ code: 0, data: row, message: 'success' });
   } catch (e) {
-    logger.error('checkup', `POST /checkups 异常: ${e.message}, body={date:${req.body.checkup_date},week:${req.body.gestational_week},type:${req.body.checkup_type}}`);
-    res.json({ code: 1001, data: null, message: e.message });
+    logger.error('checkup', `POST /checkups 异常: ${_logText(e && e.message, 300)}`);
+    res.json({ code: 1001, data: null, message: '创建产检记录失败，请稍后重试' });
   }
 });
 
 router.get('/checkups', async (req, res) => {
   try {
-    const { pregnancy_id } = req.query;
+    const rawPid = req.query.pregnancy_id;
+    const pregnancyId = rawPid ? _cleanId(rawPid, 128) : null;
+    if (rawPid && !pregnancyId) {
+      return res.json({ code: 1001, data: null, message: 'pregnancy_id 格式不正确' });
+    }
     const pg = paging(req.query);
-    logger.info('checkup', `GET /checkups - pregnancy_id=${pregnancy_id}, page=${pg.page}, size=${pg.pageSize}`);
+    logger.info('checkup', `GET /checkups - pregnancy_id=${pregnancyId || 'all'}, page=${pg.page}, size=${pg.pageSize}`);
     let where = 'WHERE 1=1';
     const params = [];
-    if (pregnancy_id) { where += ' AND pregnancy_id = ?'; params.push(pregnancy_id); }
+    if (pregnancyId) { where += ' AND pregnancy_id = ?'; params.push(pregnancyId); }
     const total = await db.queryOne(`SELECT COUNT(*) as count FROM prenatal_checkup ${where}`, params);
     const rows = await db.queryAll(`SELECT * FROM prenatal_checkup ${where} ORDER BY checkup_date DESC LIMIT ? OFFSET ?`, [...params, pg.limit, pg.offset]);
     logger.info('checkup', `GET /checkups - found ${rows.length} records, total=${total.count}`);
     res.json({ code: 0, data: { list: rows, items: rows, total: total.count, page: pg.page, page_size: pg.pageSize }, message: 'success' });
   } catch (e) {
-    logger.error('checkup', `GET /checkups error: ${e.message}`);
-    res.json({ code: 1001, data: null, message: e.message });
+    logger.error('checkup', `GET /checkups error: ${_logText(e && e.message, 300)}`);
+    res.json({ code: 1001, data: null, message: '获取产检记录失败，请稍后重试' });
   }
 });
 
 router.get('/checkups/:id', async (req, res, next) => {
   try {
     // 非UUID的id（如 /checkups/custom）放行给后面注册的具名路由，避免被 :id 遮蔽
-    if (!UUID_REGEX.test(req.params.id)) return next();
+    if (!UUID_REGEX.test(req.params.id) || req.params.id.length > 64) return next();
     logger.info('checkup', `GET /checkups/${req.params.id}`);
     const row = await db.queryOne('SELECT * FROM prenatal_checkup WHERE id = ?', [req.params.id]);
     if (!row) return res.json({ code: 1001, data: null, message: '记录不存在' });
     logger.info('checkup', `GET /checkups/${req.params.id} - found`);
     res.json({ code: 0, data: row, message: 'success' });
   } catch (e) {
-    logger.error('checkup', `GET /checkups/:id error: ${e.message}`);
-    res.json({ code: 1001, data: null, message: e.message });
+    logger.error('checkup', `GET /checkups/:id error: ${_logText(e && e.message, 300)}`);
+    res.json({ code: 1001, data: null, message: '获取产检记录失败，请稍后重试' });
   }
 });
 
 router.put('/checkups/:id', async (req, res) => {
   try {
-    logger.info('checkup', `PUT /checkups/${req.params.id} - fields=${Object.keys(req.body).join(',')}`);
+    if (!_isSafeOwnerId(req.params.id)) return res.json({ code: 1001, data: null, message: '无效的ID格式' });
+    const parsed = _parseCheckupPayload(req.body, { partial: true });
+    if (parsed.error) {
+      logger.warn('checkup', `PUT /checkups/${req.params.id} - invalid payload: ${parsed.error}`);
+      return res.json({ code: 1001, data: null, message: parsed.error });
+    }
+    const d = parsed.data;
+    logger.info('checkup', `PUT /checkups/${req.params.id} - fields=${Object.keys(d).join(',')}`);
     const existing = await db.queryOne('SELECT id FROM prenatal_checkup WHERE id = ?', [req.params.id]);
     if (!existing) return res.json({ code: 1001, data: null, message: '记录不存在' });
-    const fields = ['pregnancy_id', 'checkup_date', 'gestational_week', 'gestational_day', 'hospital', 'checkup_type', 'weight', 'blood_pressure', 'fetal_heart_rate', 'fundal_height', 'abdominal_circumference', 'notes', 'is_completed', 'is_recommended'];
     const sets = [];
     const params = [];
-    for (const f of fields) {
-      if (req.body[f] !== undefined) {
-        sets.push(`${f} = ?`);
-        params.push(req.body[f]);
-      }
+    for (const f of Object.keys(d)) {
+      sets.push(`${f} = ?`);
+      params.push(d[f]);
     }
     sets.push("updated_at = datetime('now')");
     params.push(req.params.id);
@@ -334,13 +531,14 @@ router.put('/checkups/:id', async (req, res) => {
     logger.info('checkup', `PUT /checkups/${req.params.id} - updated successfully`);
     res.json({ code: 0, data: row, message: 'success' });
   } catch (e) {
-    logger.error('checkup', `PUT /checkups/:id error: ${e.message}`);
-    res.json({ code: 1001, data: null, message: e.message });
+    logger.error('checkup', `PUT /checkups/:id error: ${_logText(e && e.message, 300)}`);
+    res.json({ code: 1001, data: null, message: '更新产检记录失败，请稍后重试' });
   }
 });
 
 router.delete('/checkups/:id', (req, res) => serialize(async () => {
   try {
+    if (!_isSafeOwnerId(req.params.id)) return res.json({ code: 1001, data: null, message: '无效的ID格式' });
     logger.info('checkup', `DELETE /checkups/${req.params.id}`);
     const existing = await db.queryOne('SELECT id, pregnancy_id, notes FROM prenatal_checkup WHERE id = ?', [req.params.id]);
     if (!existing) return res.json({ code: 1001, data: null, message: '记录不存在' });
@@ -359,8 +557,8 @@ router.delete('/checkups/:id', (req, res) => serialize(async () => {
     logger.info('checkup', `DELETE /checkups/${req.params.id} - deleted with ${photos.length} photos, ${reports.length} reports`);
     res.json({ code: 0, data: null, message: 'success' });
   } catch (e) {
-    logger.error('checkup', `DELETE /checkups/:id error: ${e.message}`);
-    res.json({ code: 1001, data: null, message: e.message });
+    logger.error('checkup', `DELETE /checkups/:id error: ${_logText(e && e.message, 300)}`);
+    res.json({ code: 1001, data: null, message: '删除产检记录失败，请稍后重试' });
   }
 }));
 
@@ -373,7 +571,12 @@ router.post('/checkups/:id/photos', uploadSingle('file'), async (req, res) => {
       _dropUploaded(req);
       return res.json({ code: 1001, data: null, message: '无效的ID格式' });
     }
-    logger.info('checkup', `POST /checkups/${req.params.id}/photos - file=${req.file?.originalname}, mime=${req.file?.mimetype}, size=${req.file?.size}`);
+    const noteCheck = _cleanOptionalText(req.body && req.body.note, 500, false);
+    if (!noteCheck.ok) {
+      _dropUploaded(req);
+      return res.json({ code: 1001, data: null, message: 'note 格式不正确（最多 500 字）' });
+    }
+    logger.info('checkup', `POST /checkups/${req.params.id}/photos - file=${_logText(req.file.originalname, 120)}, mime=${_logText(req.file.mimetype, 60)}, size=${req.file.size}`);
     if (!req.file) return res.json({ code: 1001, data: null, message: '请上传文件' });
     if (!_isAllowedUpload(req.file, ALLOWED_PHOTO_MIMES, PHOTO_EXTS)) {
       _dropUploaded(req);
@@ -407,7 +610,7 @@ router.post('/checkups/:id/photos', uploadSingle('file'), async (req, res) => {
     await db.run(
       `INSERT INTO checkup_photo (id, checkup_id, file_path, thumbnail_path, note, created_at)
        VALUES (?, ?, ?, ?, ?, datetime('now'))`,
-      [id, req.params.id, photoPath, photoPath, req.body.note || null]
+      [id, req.params.id, photoPath, photoPath, noteCheck.value == null ? null : noteCheck.value]
     );
     const row = await db.queryOne('SELECT * FROM checkup_photo WHERE id = ?', [id]);
     logger.info('checkup', `POST /checkups/${req.params.id}/photos - photo saved (id=${id})`);
@@ -415,25 +618,27 @@ router.post('/checkups/:id/photos', uploadSingle('file'), async (req, res) => {
   } catch (e) {
     _cleanupStaged(staged);
     _dropUploaded(req);
-    logger.error('checkup', `POST /checkups/:id/photos error: ${e.message}`);
-    res.json({ code: 1001, data: null, message: e.message });
+    logger.error('checkup', `POST /checkups/:id/photos error: ${_logText(e && e.message, 300)}`);
+    res.json({ code: 1001, data: null, message: '照片保存失败，请稍后重试' });
   }
 });
 
 router.get('/checkups/:id/photos', async (req, res) => {
   try {
+    if (!_isSafeOwnerId(req.params.id)) return res.json({ code: 1001, data: null, message: '无效的ID格式' });
     logger.info('checkup', `GET /checkups/${req.params.id}/photos`);
     const rows = await db.queryAll('SELECT * FROM checkup_photo WHERE checkup_id = ? ORDER BY created_at DESC', [req.params.id]);
     logger.info('checkup', `GET /checkups/${req.params.id}/photos - ${rows.length} photos`);
     res.json({ code: 0, data: rows, message: 'success' });
   } catch (e) {
-    logger.error('checkup', `GET /checkups/:id/photos error: ${e.message}`);
-    res.json({ code: 1001, data: null, message: e.message });
+    logger.error('checkup', `GET /checkups/:id/photos error: ${_logText(e && e.message, 300)}`);
+    res.json({ code: 1001, data: null, message: '获取产检照片失败，请稍后重试' });
   }
 });
 
 router.delete('/checkups/photos/:photo_id', async (req, res) => {
   try {
+    if (!_isSafeOwnerId(req.params.photo_id)) return res.json({ code: 1001, data: null, message: '无效的ID格式' });
     logger.info('checkup', `DELETE /checkups/photos/${req.params.photo_id}`);
     const photo = await db.queryOne('SELECT * FROM checkup_photo WHERE id = ?', [req.params.photo_id]);
     if (!photo) return res.json({ code: 1001, data: null, message: '照片不存在' });
@@ -442,69 +647,77 @@ router.delete('/checkups/photos/:photo_id', async (req, res) => {
     logger.info('checkup', `DELETE /checkups/photos/${req.params.photo_id} - deleted`);
     res.json({ code: 0, data: null, message: 'success' });
   } catch (e) {
-    logger.error('checkup', `DELETE /checkups/photos/:id error: ${e.message}`);
-    res.json({ code: 1001, data: null, message: e.message });
+    logger.error('checkup', `DELETE /checkups/photos/:id error: ${_logText(e && e.message, 300)}`);
+    res.json({ code: 1001, data: null, message: '删除产检照片失败，请稍后重试' });
   }
 });
 
 router.post('/checkups/custom', async (req, res) => {
   try {
-    const { pregnancy_id, name } = req.body;
-    logger.info('checkup', `POST /checkups/custom - pregnancy_id=${pregnancy_id}, name=${name}`);
-    if (!pregnancy_id || !name) {
-      logger.warn('checkup', 'POST /checkups/custom - missing required fields');
-      return res.json({ code: 1001, data: null, message: '缺少必填字段' });
+    const parsed = _parseCustomPayload(req.body);
+    if (parsed.error) {
+      logger.warn('checkup', `POST /checkups/custom - invalid payload: ${parsed.error}`);
+      return res.json({ code: 1001, data: null, message: parsed.error });
     }
+    const d = parsed.data;
+    logger.info('checkup', `POST /checkups/custom - pregnancy_id=${d.pregnancy_id}, name=${_logText(d.name, 100)}`);
     const id = db.generateId();
-    const itemsJson = Array.isArray(req.body.items) ? JSON.stringify(req.body.items) : null;
+    const itemsJson = d.items !== undefined ? JSON.stringify(d.items) : null;
     await db.run(
       `INSERT INTO custom_checkup (id, pregnancy_id, name, items, checkup_date, notes, is_completed, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, 0, datetime('now'), datetime('now'))`,
-      [id, pregnancy_id, name, itemsJson, req.body.checkup_date || null, req.body.notes || null]
+      [id, d.pregnancy_id, d.name, itemsJson, d.checkup_date == null ? null : d.checkup_date, d.notes == null ? null : d.notes]
     );
     const row = await db.queryOne('SELECT * FROM custom_checkup WHERE id = ?', [id]);
     logger.info('checkup', `POST /checkups/custom - custom checkup created (id=${id})`);
     res.json({ code: 0, data: row, message: 'success' });
   } catch (e) {
-    logger.error('checkup', `POST /checkups/custom error: ${e.message}`);
-    res.json({ code: 1001, data: null, message: e.message });
+    logger.error('checkup', `POST /checkups/custom error: ${_logText(e && e.message, 300)}`);
+    res.json({ code: 1001, data: null, message: '创建自定义产检失败，请稍后重试' });
   }
 });
 
 router.get('/checkups/custom', async (req, res) => {
   try {
-    const { pregnancy_id } = req.query;
-
-    // [诊断] 先查全表总数（不带过滤），确认数据是否真的存进去了
-    const allRows = await db.queryAll('SELECT id, pregnancy_id, name, checkup_date FROM custom_checkup ORDER BY created_at DESC');
-    logger.info('checkup', `GET /checkups/custom pid=${pregnancy_id || '无'} | 全表=${allRows.length}条 ${JSON.stringify(allRows.map(r => r.id + ':' + r.name))}`);
+    const rawPid = req.query.pregnancy_id;
+    const pregnancyId = rawPid ? _cleanId(rawPid, 128) : null;
+    if (rawPid && !pregnancyId) return res.json({ code: 1001, data: null, message: 'pregnancy_id 格式不正确' });
 
     let where = 'WHERE 1=1';
     const params = [];
-    if (pregnancy_id) { where += ' AND pregnancy_id = ?'; params.push(pregnancy_id); }
+    if (pregnancyId) { where += ' AND pregnancy_id = ?'; params.push(pregnancyId); }
     const rows = await db.queryAll(`SELECT * FROM custom_checkup ${where} ORDER BY created_at DESC`, params);
-    logger.info('checkup', `GET /checkups/custom → 返回 ${rows.length} 条数据`);
+    // 只记录条数，不再把全表所有条目 id/名称打进日志（多胎家庭隐私 + 日志体积）
+    logger.info('checkup', `GET /checkups/custom pid=${pregnancyId || 'all'} → 返回 ${rows.length} 条数据`);
     res.json({ code: 0, data: rows, message: 'success' });
   } catch (e) {
-    logger.error('checkup', `GET /checkups/custom error: ${e.message}`);
-    res.json({ code: 1001, data: null, message: e.message });
+    logger.error('checkup', `GET /checkups/custom error: ${_logText(e && e.message, 300)}`);
+    res.json({ code: 1001, data: null, message: '获取自定义产检失败，请稍后重试' });
   }
 });
 
 router.put('/checkups/custom/:id', async (req, res) => {
   try {
-    logger.info('checkup', `PUT /checkups/custom/${req.params.id} - fields=${Object.keys(req.body).join(',')}`);
+    if (!_isSafeOwnerId(req.params.id)) return res.json({ code: 1001, data: null, message: '无效的ID格式' });
+    const parsed = _parseCustomPayload(req.body, { partial: true });
+    if (parsed.error) {
+      logger.warn('checkup', `PUT /checkups/custom/${req.params.id} - invalid payload: ${parsed.error}`);
+      return res.json({ code: 1001, data: null, message: parsed.error });
+    }
+    const d = parsed.data;
+    logger.info('checkup', `PUT /checkups/custom/${req.params.id} - fields=${Object.keys(d).join(',')}`);
     const existing = await db.queryOne('SELECT id FROM custom_checkup WHERE id = ?', [req.params.id]);
     if (!existing) return res.json({ code: 1001, data: null, message: '记录不存在' });
-    const fields = ['pregnancy_id', 'name', 'checkup_date', 'notes', 'is_completed'];
     const sets = [];
     const params = [];
-    if (req.body.items !== undefined) {
+    if (d.items !== undefined) {
       sets.push('items = ?');
-      params.push(Array.isArray(req.body.items) ? JSON.stringify(req.body.items) : req.body.items);
+      params.push(JSON.stringify(d.items));
     }
-    for (const f of fields) {
-      if (req.body[f] !== undefined) { sets.push(`${f} = ?`); params.push(req.body[f]); }
+    for (const f of Object.keys(d)) {
+      if (f === 'items') continue;
+      sets.push(`${f} = ?`);
+      params.push(d[f]);
     }
     sets.push("updated_at = datetime('now')");
     params.push(req.params.id);
@@ -513,13 +726,14 @@ router.put('/checkups/custom/:id', async (req, res) => {
     logger.info('checkup', `PUT /checkups/custom/${req.params.id} - updated successfully`);
     res.json({ code: 0, data: row, message: 'success' });
   } catch (e) {
-    logger.error('checkup', `PUT /checkups/custom/:id error: ${e.message}`);
-    res.json({ code: 1001, data: null, message: e.message });
+    logger.error('checkup', `PUT /checkups/custom/:id error: ${_logText(e && e.message, 300)}`);
+    res.json({ code: 1001, data: null, message: '更新自定义产检失败，请稍后重试' });
   }
 });
 
 router.delete('/checkups/custom/:id', (req, res) => serialize(async () => {
   try {
+    if (!_isSafeOwnerId(req.params.id)) return res.json({ code: 1001, data: null, message: '无效的ID格式' });
     logger.info('checkup', `DELETE /checkups/custom/${req.params.id}`);
     const existing = await db.queryOne('SELECT id, pregnancy_id FROM custom_checkup WHERE id = ?', [req.params.id]);
     if (!existing) return res.json({ code: 1001, data: null, message: '记录不存在' });
@@ -530,13 +744,14 @@ router.delete('/checkups/custom/:id', (req, res) => serialize(async () => {
     logger.info('checkup', `DELETE /checkups/custom/${req.params.id} - deleted`);
     res.json({ code: 0, data: null, message: 'success' });
   } catch (e) {
-    logger.error('checkup', `DELETE /checkups/custom/:id error: ${e.message}`);
-    res.json({ code: 1001, data: null, message: e.message });
+    logger.error('checkup', `DELETE /checkups/custom/:id error: ${_logText(e && e.message, 300)}`);
+    res.json({ code: 1001, data: null, message: '删除自定义产检失败，请稍后重试' });
   }
 }));
 
 router.put('/checkups/custom/:id/complete', async (req, res) => {
   try {
+    if (!_isSafeOwnerId(req.params.id)) return res.json({ code: 1001, data: null, message: '无效的ID格式' });
     logger.info('checkup', `PUT /checkups/custom/${req.params.id}/complete`);
     const existing = await db.queryOne('SELECT id FROM custom_checkup WHERE id = ?', [req.params.id]);
     if (!existing) return res.json({ code: 1001, data: null, message: '记录不存在' });
@@ -545,14 +760,15 @@ router.put('/checkups/custom/:id/complete', async (req, res) => {
     logger.info('checkup', `PUT /checkups/custom/${req.params.id}/complete - marked as completed`);
     res.json({ code: 0, data: row, message: 'success' });
   } catch (e) {
-    logger.error('checkup', `PUT /checkups/custom/:id/complete error: ${e.message}`);
-    res.json({ code: 1001, data: null, message: e.message });
+    logger.error('checkup', `PUT /checkups/custom/:id/complete error: ${_logText(e && e.message, 300)}`);
+    res.json({ code: 1001, data: null, message: '更新自定义产检失败，请稍后重试' });
   }
 });
 
 // 取消完成（给「标记完成」误按兜底）。只把 is_completed 改回 0，记录本身保留，随时可以再标记回来。
 router.put('/checkups/custom/:id/uncomplete', async (req, res) => {
   try {
+    if (!_isSafeOwnerId(req.params.id)) return res.json({ code: 1001, data: null, message: '无效的ID格式' });
     logger.info('checkup', `PUT /checkups/custom/${req.params.id}/uncomplete`);
     const existing = await db.queryOne('SELECT id FROM custom_checkup WHERE id = ?', [req.params.id]);
     if (!existing) return res.json({ code: 1001, data: null, message: '记录不存在' });
@@ -561,8 +777,8 @@ router.put('/checkups/custom/:id/uncomplete', async (req, res) => {
     logger.info('checkup', `PUT /checkups/custom/${req.params.id}/uncomplete - marked as not completed`);
     res.json({ code: 0, data: row, message: 'success' });
   } catch (e) {
-    logger.error('checkup', `PUT /checkups/custom/:id/uncomplete error: ${e.message}`);
-    res.json({ code: 1001, data: null, message: e.message });
+    logger.error('checkup', `PUT /checkups/custom/:id/uncomplete error: ${_logText(e && e.message, 300)}`);
+    res.json({ code: 1001, data: null, message: '更新自定义产检失败，请稍后重试' });
   }
 });
 
@@ -579,15 +795,23 @@ router.post('/checkups/:id/reports', uploadSingle('file'), async (req, res) => {
       return res.json({ code: 1001, data: null, message: '无效的ID格式' });
     }
     if (!req.file) return res.json({ code: 1001, data: null, message: '请上传文件' });
-    logger.info('checkup', `POST /checkups/${req.params.id}/reports - file=${req.file.originalname}, mime=${req.file.mimetype}, size=${req.file.size}`);
+    logger.info('checkup', `POST /checkups/${req.params.id}/reports - file=${_logText(req.file.originalname, 120)}, mime=${_logText(req.file.mimetype, 60)}, size=${req.file.size}`);
     if (!_isAllowedUpload(req.file, ALLOWED_REPORT_MIMES, REPORT_EXTS)) {
       _dropUploaded(req);
-      return res.json({ code: 1001, data: null, message: `不支持的文件类型(${req.file.mimetype || '未知'})，仅支持图片(JPEG/PNG/WebP/HEIC)和PDF` });
+      return res.json({ code: 1001, data: null, message: `不支持的文件类型(${_logText(req.file.mimetype || '未知', 40)})，仅支持图片(JPEG/PNG/WebP/HEIC)和PDF` });
     }
-    const { checkup_type, report_category, sub_item } = req.body;
-    if (!checkup_type || !report_category) {
+    const body = req.body || {};
+    if (!body.checkup_type || !body.report_category) {
       _dropUploaded(req);
       return res.json({ code: 1001, data: null, message: '缺少checkup_type或report_category字段' });
+    }
+    const checkup_type = _cleanText(body.checkup_type, 64, false);
+    const report_category = _cleanText(body.report_category, 64, false);
+    const subRaw = body.sub_item;
+    const sub_item = subRaw == null || subRaw === '' ? null : _cleanText(subRaw, 100, false);
+    if (!checkup_type || !report_category || (subRaw != null && subRaw !== '' && !sub_item)) {
+      _dropUploaded(req);
+      return res.json({ code: 1001, data: null, message: 'checkup_type / report_category / sub_item 格式不正确' });
     }
     const ext = path.extname(req.file.originalname);
     // 只按扩展名/mime 收 PDF 不够：改了后缀的任意二进制会一路入库，直到「检查单合集」
@@ -645,16 +869,20 @@ router.post('/checkups/:id/reports', uploadSingle('file'), async (req, res) => {
   } catch (e) {
     _cleanupStaged(staged);
     _dropUploaded(req);
-    res.json({ code: 1001, data: null, message: e.message });
+    logger.error('checkup', `POST /checkups/:id/reports error: ${_logText(e && e.message, 300)}`);
+    res.json({ code: 1001, data: null, message: '报告保存失败，请稍后重试' });
   }
 });
 
 router.get('/checkups/:id/reports', async (req, res) => {
   try {
-    const { checkup_type } = req.query;
+    if (!_isSafeOwnerId(req.params.id)) return res.json({ code: 1001, data: null, message: '无效的ID格式' });
+    const rawType = req.query.checkup_type;
+    const checkupType = rawType ? _cleanText(rawType, 64, false) : null;
+    if (rawType && !checkupType) return res.json({ code: 1001, data: null, message: 'checkup_type 格式不正确' });
     let where = 'WHERE checkup_id = ?';
     const params = [req.params.id];
-    if (checkup_type) { where += ' AND checkup_type = ?'; params.push(checkup_type); }
+    if (checkupType) { where += ' AND checkup_type = ?'; params.push(checkupType); }
     const rows = await db.queryAll(`SELECT * FROM checkup_report ${where} ORDER BY created_at DESC`, params);
     // 读时归一（不写库）：① 历史子项旧名 → 现名；② 附件种类 / MIME / 体积。
     // 前端缩略图判定以前写死 file_type === 'image'，而库里存的是扩展名 ⇒ 恒假。
@@ -662,7 +890,8 @@ router.get('/checkups/:id/reports', async (req, res) => {
     rows.forEach(r => { normalizeReportSubItem(r); reportMeta.normalizeReportRow(r); });
     res.json({ code: 0, data: rows, message: 'success' });
   } catch (e) {
-    res.json({ code: 1001, data: null, message: e.message });
+    logger.error('checkup', `GET /checkups/:id/reports error: ${_logText(e && e.message, 300)}`);
+    res.json({ code: 1001, data: null, message: '获取报告列表失败，请稍后重试' });
   }
 });
 
@@ -693,6 +922,7 @@ function _ocrUserMessage(reason) {
 
 router.post('/checkups/reports/:id/ocr', async (req, res) => {
   try {
+    if (!_isSafeOwnerId(req.params.id)) return res.json({ code: 1001, data: null, message: '无效的ID格式' });
     const report = await db.queryOne('SELECT * FROM checkup_report WHERE id = ?', [req.params.id]);
     if (!report) return res.json({ code: 1001, data: null, message: '报告不存在' });
 
@@ -754,6 +984,7 @@ router.post('/checkups/reports/:id/ocr', async (req, res) => {
 
 router.get('/checkups/reports/:id/download', async (req, res) => {
   try {
+    if (!_isSafeOwnerId(req.params.id)) return res.status(400).json({ code: 1001, data: null, message: '无效的ID格式' });
     const report = await db.queryOne('SELECT * FROM checkup_report WHERE id = ?', [req.params.id]);
     if (!report || !report.file_path) return res.status(404).json({ code: 1001, data: null, message: '报告不存在' });
     const resolvedPath = path.resolve(report.file_path);
@@ -791,13 +1022,15 @@ router.get('/checkups/reports/:id/download', async (req, res) => {
 
 router.delete('/checkups/reports/:id', async (req, res) => {
   try {
+    if (!_isSafeOwnerId(req.params.id)) return res.json({ code: 1001, data: null, message: '无效的ID格式' });
     const report = await db.queryOne('SELECT * FROM checkup_report WHERE id = ?', [req.params.id]);
     if (!report) return res.json({ code: 1001, data: null, message: '报告不存在' });
     _deleteReportFile(report.file_path);
     await db.run('DELETE FROM checkup_report WHERE id = ?', [req.params.id]);
     res.json({ code: 0, data: null, message: 'success' });
   } catch (e) {
-    res.json({ code: 1001, data: null, message: e.message });
+    logger.error('checkup', `DELETE /checkups/reports/:id error: ${_logText(e && e.message, 300)}`);
+    res.json({ code: 1001, data: null, message: '删除报告失败，请稍后重试' });
   }
 });
 
@@ -877,15 +1110,23 @@ router.post('/checkups/:id/reports/from-nas', parseFromNasFields, async (req, re
     if (!_isSafeOwnerId(req.params.id)) {
       return res.json({ code: 1001, data: null, message: '无效的ID格式' });
     }
-    const { nas_path, checkup_type, report_category, sub_item } = req.body || {};
-    if (!nas_path || !checkup_type || !report_category) {
+    const body = req.body || {};
+    const { nas_path: rawNasPath, checkup_type: rawCheckupType, report_category: rawReportCategory, sub_item: rawSubItem } = body;
+    if (!rawNasPath || !rawCheckupType || !rawReportCategory) {
       return res.json({ code: 1001, data: null, message: '缺少必填字段' });
     }
     // 类型校验（P3-56）：nas_path=123 之类非字符串会让 path.normalize 抛 Node 内部 TypeError，
     // 原文（The "path" argument must be of type string…）会经 catch 直接回给客户端。
-    if (typeof nas_path !== 'string' || typeof checkup_type !== 'string' || typeof report_category !== 'string'
-      || (sub_item != null && typeof sub_item !== 'string')) {
+    if (typeof rawNasPath !== 'string' || typeof rawCheckupType !== 'string' || typeof rawReportCategory !== 'string'
+      || (rawSubItem != null && typeof rawSubItem !== 'string')) {
       return res.json({ code: 1001, data: null, message: '字段类型不正确' });
+    }
+    const nas_path = _cleanText(rawNasPath, 4096, false);
+    const checkup_type = _cleanText(rawCheckupType, 64, false);
+    const report_category = _cleanText(rawReportCategory, 64, false);
+    const sub_item = rawSubItem == null || rawSubItem === '' ? null : _cleanText(rawSubItem, 100, false);
+    if (!nas_path || !checkup_type || !report_category || (rawSubItem != null && rawSubItem !== '' && !sub_item)) {
+      return res.json({ code: 1001, data: null, message: '字段格式不正确或内容过长' });
     }
     const normalized = path.normalize(nas_path).replace(/\\/g, '/');
     if (!_isNasPathSafe(normalized)) {
@@ -959,7 +1200,8 @@ router.post('/checkups/:id/reports/from-nas', parseFromNasFields, async (req, re
     res.json({ code: 0, data: row, message: 'success' });
   } catch (e) {
     _cleanupStaged(staged);
-    res.json({ code: 1001, data: null, message: e.message });
+    logger.error('checkup', `POST /checkups/:id/reports/from-nas error: ${_logText(e && e.message, 300)}`);
+    res.json({ code: 1001, data: null, message: '从 NAS 导入报告失败，请稍后重试' });
   }
 });
 
@@ -1041,22 +1283,39 @@ function _sanitizeResultLabs(raw) {
     const it = raw[i];
     if (!it || typeof it !== 'object' || Array.isArray(it)) return { error: `第 ${i + 1} 行格式不正确` };
     const rawName = it.name != null ? it.name : it.item_name;
-    const name = String(rawName == null ? '' : rawName).trim();
+    if (rawName != null && typeof rawName !== 'string' && typeof rawName !== 'number') {
+      return { error: `第 ${i + 1} 行项目名称格式不正确` };
+    }
+    const name = rawName == null ? '' : (_cleanText(String(rawName), 40, false) || '');
     // 只认数字或非空数字字符串（不接受 true / [] 这类 Number() 会强转成 0/1 的值）
     const rawVal = it.value;
     const valueNum = typeof rawVal === 'number'
       ? rawVal
-      : (typeof rawVal === 'string' && rawVal.trim() !== '' ? Number(rawVal) : NaN);
+      : (typeof rawVal === 'string' && rawVal.trim() !== '' && /^[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?$/.test(rawVal.trim()) ? Number(rawVal.trim()) : NaN);
     const hasValue = Number.isFinite(valueNum);
     if (!name && !hasValue) continue;
-    if (!name) return { error: `第 ${i + 1} 行缺少项目名称` };
-    if (name.length > 40) return { error: `「${name.slice(0, 12)}…」项目名称太长（最多 40 字）` };
+    if (!name) {
+      if (rawName != null && String(rawName).trim()) return { error: `第 ${i + 1} 行项目名称过长或含非法字符（最多 40 字）` };
+      return { error: `第 ${i + 1} 行缺少项目名称` };
+    }
     if (!hasValue) return { error: `「${name}」还没填有效数值` };
     if (Math.abs(valueNum) > 1e12) return { error: `「${name}」数值超出范围` };
-    const unit = String(it.unit == null ? '' : it.unit).trim();
-    if (unit.length > 20) return { error: `「${name}」单位太长（最多 20 字）` };
-    const category = String(it.category == null ? '' : it.category).trim().slice(0, 40) || '检查结果';
-    const statusRaw = String(it.status == null ? '' : it.status).trim();
+    const unitRaw = it.unit;
+    let unit = '';
+    if (unitRaw != null && unitRaw !== '') {
+      if (typeof unitRaw !== 'string' && typeof unitRaw !== 'number') return { error: `「${name}」单位格式不正确` };
+      unit = _cleanText(String(unitRaw), 20, false) || '';
+      if (!unit) return { error: `「${name}」单位过长或含非法字符（最多 20 字）` };
+    }
+    const categoryRaw = it.category;
+    let category = '检查结果';
+    if (categoryRaw != null && categoryRaw !== '') {
+      if (typeof categoryRaw !== 'string' && typeof categoryRaw !== 'number') return { error: `「${name}」分类格式不正确` };
+      const cleanedCat = _cleanText(String(categoryRaw), 40, false);
+      if (!cleanedCat) return { error: `「${name}」分类过长或含非法字符（最多 40 字）` };
+      category = cleanedCat;
+    }
+    const statusRaw = typeof it.status === 'string' || typeof it.status === 'number' ? String(it.status).trim() : '';
     const status = ['normal', 'high', 'low', 'abnormal'].includes(statusRaw) ? statusRaw : 'normal';
     list.push({ name, value: valueNum, unit: unit || null, category, status });
   }
@@ -1110,21 +1369,27 @@ async function _loadCheckupResultData(pregnancyId, id) {
 // 让产检页刷新后卡片也能直接显示「查看/修改 + 摘要」，不用逐项发请求。
 router.get('/checkups/results', async (req, res) => {
   try {
-    const pregnancyId = String(req.query.pregnancy_id || '').trim();
-    if (!pregnancyId) return res.json({ code: 1001, data: null, message: '缺少 pregnancy_id' });
-    const items = {};
-    const labCounts = {};
+    const rawPid = req.query.pregnancy_id;
+    const pregnancyId = _cleanId(rawPid, 128);
+    if (!rawPid) return res.json({ code: 1001, data: null, message: '缺少 pregnancy_id' });
+    if (!pregnancyId) return res.json({ code: 1001, data: null, message: 'pregnancy_id 格式不正确' });
+    const items = Object.create(null);
+    const labCounts = Object.create(null);
     const prefix = `${pregnancyId}::`;
     const labRows = await db.queryAll(
       'SELECT checkup_id, COUNT(*) AS n FROM lab_result WHERE checkup_id LIKE ? GROUP BY checkup_id',
       [prefix + '%']
     );
-    for (const r of labRows) {
+    for (const r of (Array.isArray(labRows) ? labRows : [])) {
+      if (!r || typeof r !== 'object') continue;
       const key = String(r.checkup_id || '');
-      if (key.startsWith(prefix)) labCounts[key.slice(prefix.length)] = Number(r.n) || 0;
+      if (key.startsWith(prefix)) {
+        const itemId = key.slice(prefix.length);
+        if (itemId && !DANGEROUS_KEYS.has(itemId)) labCounts[itemId] = Number(r.n) || 0;
+      }
     }
     const putSummary = (itemId, notes, checkupDate) => {
-      if (!itemId || items[itemId]) return;
+      if (!itemId || DANGEROUS_KEYS.has(itemId) || items[itemId]) return;
       const text = _extractScheduleResultText(notes);
       const labsCount = labCounts[itemId] || 0;
       if (text.trim() || labsCount > 0) {
@@ -1135,14 +1400,15 @@ router.get('/checkups/results', async (req, res) => {
       'SELECT id, notes, checkup_date FROM custom_checkup WHERE pregnancy_id = ?',
       [pregnancyId]
     );
-    for (const r of customRows) putSummary(r.id, r.notes, r.checkup_date);
+    for (const r of (Array.isArray(customRows) ? customRows : [])) if (r && typeof r === 'object') putSummary(r.id, r.notes, r.checkup_date);
     const schedRows = await db.queryAll(
       'SELECT notes, checkup_date, checkup_type, gestational_week FROM prenatal_checkup WHERE pregnancy_id = ? AND notes LIKE ? ORDER BY updated_at DESC',
       [pregnancyId, '%' + checkupIdentity.MARK + '%']
     );
-    const scheduleById = {};
-    for (const s of _getResultScheduleItems()) if (s && s.id) scheduleById[s.id] = s;
-    for (const r of schedRows) {
+    const scheduleById = Object.create(null);
+    for (const s of _getResultScheduleItems()) if (s && s.id && !DANGEROUS_KEYS.has(s.id)) scheduleById[s.id] = s;
+    for (const r of (Array.isArray(schedRows) ? schedRows : [])) {
+      if (!r || typeof r !== 'object') continue;
       for (const tagId of checkupIdentity.tagIdsOf(r.notes)) {
         if (items[tagId]) continue;       // 同一条目多行时，最新更新的那行优先
         const item = scheduleById[tagId] || null;
@@ -1152,17 +1418,19 @@ router.get('/checkups/results', async (req, res) => {
     }
     res.json({ code: 0, data: { items }, message: 'success' });
   } catch (e) {
-    logger.error('checkup', `GET /checkups/results error: ${e.message}`);
-    res.json({ code: 1001, data: null, message: e.message });
+    logger.error('checkup', `GET /checkups/results error: ${_logText(e && e.message, 300)}`);
+    res.json({ code: 1001, data: null, message: '获取检查结果摘要失败，请稍后重试' });
   }
 });
 
 router.get('/checkups/:id/result', async (req, res) => {
   try {
     const id = req.params.id;
-    const pregnancyId = String(req.query.pregnancy_id || '').trim();
+    const rawPid = req.query.pregnancy_id;
+    const pregnancyId = _cleanId(rawPid, 128);
     if (!_isSafeOwnerId(id)) return res.json({ code: 1001, data: null, message: '无效的ID格式' });
-    if (!pregnancyId) return res.json({ code: 1001, data: null, message: '缺少 pregnancy_id' });
+    if (!rawPid) return res.json({ code: 1001, data: null, message: '缺少 pregnancy_id' });
+    if (!pregnancyId) return res.json({ code: 1001, data: null, message: 'pregnancy_id 格式不正确' });
     const data = await _loadCheckupResultData(pregnancyId, id);
     res.json({
       code: 0,
@@ -1170,8 +1438,8 @@ router.get('/checkups/:id/result', async (req, res) => {
       message: 'success',
     });
   } catch (e) {
-    logger.error('checkup', `GET /checkups/${req.params.id}/result error: ${e.message}`);
-    res.json({ code: 1001, data: null, message: e.message });
+    logger.error('checkup', `GET /checkups/${_logText(req.params.id, 64)}/result error: ${_logText(e && e.message, 300)}`);
+    res.json({ code: 1001, data: null, message: '获取检查结果失败，请稍后重试' });
   }
 });
 
@@ -1179,13 +1447,21 @@ router.put('/checkups/:id/result', (req, res) => serialize(async () => {
   try {
     const id = req.params.id;
     if (!_isSafeOwnerId(id)) return res.json({ code: 1001, data: null, message: '无效的ID格式' });
-    const body = req.body || {};
-    const pregnancyId = String(body.pregnancy_id || '').trim();
-    if (!pregnancyId) return res.json({ code: 1001, data: null, message: '缺少 pregnancy_id' });
-    const rawText = body.result_text != null ? String(body.result_text).trim() : '';
-    if (rawText.length > 1000) return res.json({ code: 1001, data: null, message: '检查结果最多 1000 字' });
-    const dateRaw = String(body.checkup_date || '').trim();
-    if (dateRaw && !config.isValidDate(dateRaw)) return res.json({ code: 1001, data: null, message: '检查日期格式不正确' });
+    if (!_isPlainObject(req.body)) return res.json({ code: 1001, data: null, message: '请求体格式不正确' });
+    const body = req.body;
+    const pregnancyId = _cleanId(body.pregnancy_id, 128);
+    if (!body.pregnancy_id) return res.json({ code: 1001, data: null, message: '缺少 pregnancy_id' });
+    if (!pregnancyId) return res.json({ code: 1001, data: null, message: 'pregnancy_id 格式不正确' });
+    let rawText = '';
+    if (body.result_text != null) {
+      if (typeof body.result_text !== 'string') return res.json({ code: 1001, data: null, message: 'result_text 格式不正确' });
+      const cleanedText = body.result_text.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200b-\u200f\u202a-\u202e\ufeff]/g, ' ').trim();
+      if (Array.from(cleanedText).length > 1000) return res.json({ code: 1001, data: null, message: '检查结果最多 1000 字' });
+      rawText = cleanedText;
+    }
+    const dateParsed = _cleanDateValue(body.checkup_date, false);
+    if (!dateParsed.ok) return res.json({ code: 1001, data: null, message: '检查日期格式不正确' });
+    const dateRaw = dateParsed.value || '';
     const checked = _sanitizeResultLabs(body.labs);
     if (checked.error) return res.json({ code: 1001, data: null, message: checked.error });
     const labs = checked.list;
@@ -1251,9 +1527,26 @@ router.put('/checkups/:id/result', (req, res) => serialize(async () => {
       message: 'success',
     });
   } catch (e) {
-    logger.error('checkup', `PUT /checkups/${req.params.id}/result error: ${e.message}`);
-    res.json({ code: 1001, data: null, message: e.message });
+    logger.error('checkup', `PUT /checkups/${_logText(req.params.id, 64)}/result error: ${_logText(e && e.message, 300)}`);
+    res.json({ code: 1001, data: null, message: '保存检查结果失败，请稍后重试' });
   }
 }));
+
+router._helpers = {
+  _isPlainObject,
+  _cleanText,
+  _cleanOptionalText,
+  _cleanId,
+  _cleanDateValue,
+  _parseNumberField,
+  _parseScalarText,
+  _parseBool01,
+  _logText,
+  _parseCheckupPayload,
+  _parseCustomPayload,
+  _sanitizeResultLabs,
+  _extractScheduleResultText,
+  _composeResultNotes,
+};
 
 module.exports = router;

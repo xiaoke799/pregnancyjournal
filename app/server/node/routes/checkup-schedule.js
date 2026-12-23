@@ -12,6 +12,46 @@ const config = require('../config');
 const { serialize } = require('../services/write-queue');
 const checkupIdentity = require('../services/checkup-identity');
 
+const SAFE_ID_REGEX = /^[A-Za-z0-9_-]{1,128}$/;
+const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+// 查询/路径参数统一清洗：只收单值字符串、去首尾空白、限长、拒绝空白/控制字符与原型危险键。
+function normalizePregnancyId(raw) {
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim();
+  if (!s || s.length > 128 || !SAFE_ID_REGEX.test(s)) return null;
+  return s;
+}
+function normalizeScheduleItemId(raw) {
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim();
+  if (!s || s.length > 64 || !SAFE_ID_REGEX.test(s)) return null;
+  return s;
+}
+function _escapeLike(text) {
+  return String(text).replace(/[\\%_]/g, '\\$&');
+}
+function _cleanScheduleList(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const id = normalizeScheduleItemId(raw.id);
+    if (!id || DANGEROUS_KEYS.has(id) || seen.has(id)) continue;
+    const wsNum = Number(raw.week_start);
+    const weNum = raw.week_end == null ? wsNum : Number(raw.week_end);
+    const ws = Number.isFinite(wsNum) ? Math.min(50, Math.max(0, Math.trunc(wsNum))) : 0;
+    const we = Number.isFinite(weNum) ? Math.min(50, Math.max(ws, Math.trunc(weNum))) : ws;
+    const items = Array.isArray(raw.items)
+      ? raw.items.filter(x => typeof x === 'string' || (x && typeof x === 'object' && !Array.isArray(x))).slice(0, 60)
+      : [];
+    seen.add(id);
+    out.push({ ...raw, id, week_start: ws, week_end: we, items });
+  }
+  return out;
+}
+
 let _scheduleCache = null;
 let _scheduleMtime = -1;
 function getSchedule() {
@@ -20,11 +60,11 @@ function getSchedule() {
     const mtime = fs.existsSync(jsonPath) ? fs.statSync(jsonPath).mtimeMs : 0;
     if (_scheduleCache && _scheduleMtime === mtime) return _scheduleCache;
     const list = mtime ? JSON.parse(fs.readFileSync(jsonPath, 'utf-8')) : [];
-    _scheduleCache = Array.isArray(list) ? list : [];
+    _scheduleCache = _cleanScheduleList(list);
     _scheduleMtime = mtime;
     return _scheduleCache;
   } catch (e) {
-    logger.error('checkup-schedule', 'load checkup_schedule.json failed', e);
+    logger.error('checkup-schedule', 'load checkup_schedule.json failed', e && e.message);
     return _scheduleCache || [];
   }
 }
@@ -38,37 +78,53 @@ function getSchedule() {
 //   （SQLite 原文是英文且可能带内部细节）；PUT /:item_id/complete 另补「孕期档案不存在」预检（同 P3-73）。
 router.get('/checkup-schedule/completed-weeks', async (req, res) => {
   try {
-    const { pregnancy_id } = req.query;
-    logger.info('checkup-schedule', `GET /completed-weeks - pregnancy_id=${pregnancy_id}`);
-    if (!pregnancy_id) {
+    const rawPid = req.query.pregnancy_id;
+    const pregnancyId = normalizePregnancyId(rawPid);
+    logger.info('checkup-schedule', `GET /completed-weeks - pregnancy_id=${pregnancyId || 'invalid'}`);
+    if (!rawPid) {
       logger.warn('checkup-schedule', 'GET /completed-weeks - missing pregnancy_id');
       return res.json({ code: 1001, data: null, message: '缺少pregnancy_id参数' });
     }
+    if (!pregnancyId) {
+      logger.warn('checkup-schedule', 'GET /completed-weeks - invalid pregnancy_id');
+      return res.json({ code: 1001, data: null, message: 'pregnancy_id 格式不正确' });
+    }
     const completedCheckups = await db.queryAll(
       'SELECT gestational_week FROM prenatal_checkup WHERE pregnancy_id = ? AND is_completed = 1',
-      [pregnancy_id]
+      [pregnancyId]
     );
-    logger.info('checkup-schedule', `GET /completed-weeks - found ${completedCheckups.length} completed weeks`);
+    const weeks = (Array.isArray(completedCheckups) ? completedCheckups : [])
+      .map(c => {
+        if (!c || c.gestational_week == null || c.gestational_week === '' || typeof c.gestational_week === 'boolean' || typeof c.gestational_week === 'object') return NaN;
+        const n = Number(c.gestational_week);
+        return Number.isFinite(n) ? n : NaN;
+      })
+      .filter(w => Number.isFinite(w));
+    logger.info('checkup-schedule', `GET /completed-weeks - found ${weeks.length} completed weeks`);
     res.json({
       code: 0,
-      data: completedCheckups.map(c => c.gestational_week),
+      data: weeks,
       message: 'success'
     });
   } catch (error) {
-    logger.error('checkup-schedule', 'GET /completed-weeks error', error);
+    logger.error('checkup-schedule', 'GET /completed-weeks error', error && error.message);
     res.json({ code: 1001, data: null, message: '获取已完成孕周失败，请稍后重试' });
   }
 });
 
 router.get('/checkup-schedule', async (req, res) => {
   try {
-    const { pregnancy_id } = req.query;
-    logger.info('checkup-schedule', `GET /checkup-schedule - pregnancy_id=${pregnancy_id}`);
+    const rawPid = req.query.pregnancy_id;
+    const pregnancyId = normalizePregnancyId(rawPid);
+    logger.info('checkup-schedule', `GET /checkup-schedule - pregnancy_id=${pregnancyId || (rawPid ? 'invalid' : 'none')}`);
+    if (rawPid && !pregnancyId) {
+      return res.json({ code: 1001, data: null, message: 'pregnancy_id 格式不正确' });
+    }
     const schedule = getSchedule();
 
     // ⚠️ 未传 pregnancy_id（用户还没建档/还没选孕期）时也返回排期本体，
     // 只是不带完成状态 —— 保证产检页在任何情况下都有内容，不会白屏/空白。
-    if (!pregnancy_id) {
+    if (!pregnancyId) {
       const plain = schedule.map(item => ({ ...item, is_completed: false, is_recommended: true, completed_at: null }));
       logger.info('checkup-schedule', `GET /checkup-schedule - no pregnancy_id, returned ${plain.length} items (no status)`);
       return res.json({ code: 0, data: plain, message: 'success' });
@@ -81,7 +137,7 @@ router.get('/checkup-schedule', async (req, res) => {
     // 老记录写入的 gestational_week 可能已不在新区间内，但标记本身仍明确指向同一条目。
     const completedCheckups = await db.queryAll(
       'SELECT gestational_week, notes, checkup_date, checkup_type FROM prenatal_checkup WHERE pregnancy_id = ? AND is_completed = 1',
-      [pregnancy_id]
+      [pregnancyId]
     );
     // ⚠️ tag 是「序号」不是身份（F4，2026-12-10）：排期从 16 条校正为 15 条后序号前移，
     //    老记录里的 [cs_00X] 会指到邻居项目上。判定统一走 checkupIdentity.summarizeCompleted：
@@ -89,7 +145,7 @@ router.get('/checkup-schedule', async (req, res) => {
     const identity = checkupIdentity.summarizeCompleted(completedCheckups, schedule);
     const completedWeeks = identity.weeks;
     const completedItemIds = identity.ids;
-    const completedAtById = identity.atById;
+    const completedAtById = identity.atById || {};
 
     const itemsWithStatus = schedule.map(item => {
       const weekStart = item.week_start || 0;
@@ -97,32 +153,42 @@ router.get('/checkup-schedule', async (req, res) => {
       const hitByWeek = Array.from({ length: weekEnd - weekStart + 1 }, (_, i) => weekStart + i)
         .some(w => completedWeeks.has(w));
       const isCompleted = hitByWeek || completedItemIds.has(item.id);
+      const completedAt = !DANGEROUS_KEYS.has(item.id) && Object.prototype.hasOwnProperty.call(completedAtById, item.id)
+        ? completedAtById[item.id] : null;
       return {
         ...item,
         is_completed: isCompleted,
         is_recommended: !isCompleted,
         // 实际完成日期（YYYY-MM-DD），未完成/推导不出时为 null。前端优先用用户手填的「完成日期」。
-        completed_at: completedAtById[item.id] || null,
+        completed_at: completedAt || null,
       };
     });
 
     logger.info('checkup-schedule', `GET /checkup-schedule - returned ${itemsWithStatus.length} items`);
     res.json({ code: 0, data: itemsWithStatus, message: 'success' });
   } catch (error) {
-    logger.error('checkup-schedule', 'GET /checkup-schedule error', error);
+    logger.error('checkup-schedule', 'GET /checkup-schedule error', error && error.message);
     res.json({ code: 1001, data: null, message: '获取产检时间表失败，请稍后重试' });
   }
 });
 
 router.put('/checkup-schedule/:item_id/complete', (req, res) => serialize(async () => {
   try {
-    const { item_id } = req.params;
-    const { pregnancy_id } = req.query;
-    logger.info('checkup-schedule', `PUT /:item_id/complete - pregnancy_id=${pregnancy_id}, item_id=${item_id}`);
+    const item_id = normalizeScheduleItemId(req.params.item_id);
+    const pregnancy_id = normalizePregnancyId(req.query.pregnancy_id);
+    logger.info('checkup-schedule', `PUT /:item_id/complete - pregnancy_id=${pregnancy_id || 'invalid'}, item_id=${item_id || 'invalid'}`);
 
-    if (!pregnancy_id) {
+    if (!req.query.pregnancy_id) {
       logger.warn('checkup-schedule', 'PUT /:item_id/complete - missing pregnancy_id');
       return res.json({ code: 1001, data: null, message: '缺少pregnancy_id参数' });
+    }
+    if (!pregnancy_id) {
+      logger.warn('checkup-schedule', 'PUT /:item_id/complete - invalid pregnancy_id');
+      return res.json({ code: 1001, data: null, message: 'pregnancy_id 格式不正确' });
+    }
+    if (!item_id) {
+      logger.warn('checkup-schedule', 'PUT /:item_id/complete - invalid item_id');
+      return res.json({ code: 1001, data: null, message: '产检项目参数格式不正确' });
     }
 
     // P3-75（2026-12-22）：pregnancy_id 只判空、不验存在 —— 真 server 实测传不存在的档案时，
@@ -151,12 +217,12 @@ router.put('/checkup-schedule/:item_id/complete', (req, res) => serialize(async 
     //    置了之后界面会把完成状态挂到别的检查上；正确做法是另建一条属于本条目的记录。
     var existing = null;
     try {
-      existing = db.queryOne(
-        'SELECT id, is_completed, notes, checkup_type, gestational_week FROM prenatal_checkup WHERE pregnancy_id = ? AND notes LIKE ? LIMIT 1',
-        [pregnancy_id, '%从产检时间表标记完成%' + item_id + '%']
+      existing = await db.queryOne(
+        "SELECT id, is_completed, notes, checkup_type, gestational_week FROM prenatal_checkup WHERE pregnancy_id = ? AND notes LIKE ? ESCAPE '\\' LIMIT 1",
+        [pregnancy_id, '%从产检时间表标记完成%' + _escapeLike(item_id) + '%']
       );
     } catch (queryErr) {
-      logger.error('checkup-schedule', 'PUT /:item_id/complete queryOne error', queryErr);
+      logger.error('checkup-schedule', 'PUT /:item_id/complete queryOne error', queryErr && queryErr.message);
     }
     if (existing && !checkupIdentity.tagIsFresh(existing, item)) {
       logger.warn('checkup-schedule',
@@ -164,7 +230,7 @@ router.put('/checkup-schedule/:item_id/complete', (req, res) => serialize(async 
       existing = null;
     }
 
-    if (existing && existing.is_completed === 1) {
+    if (existing && Number(existing.is_completed) === 1) {
       logger.info('checkup-schedule', `PUT /:item_id/complete - already marked complete (id=${existing.id})`);
       return res.json({
         code: 0,
@@ -175,12 +241,12 @@ router.put('/checkup-schedule/:item_id/complete', (req, res) => serialize(async 
 
     var weekStart = item.week_start || 0;
     var itemNames = [];
-    var itemsArr = item.items || [];
+    var itemsArr = Array.isArray(item.items) ? item.items : [];
     for (var ii = 0; ii < itemsArr.length; ii++) {
-      var iname = typeof itemsArr[ii] === 'string' ? itemsArr[ii] : (itemsArr[ii].name || '');
-      if (iname) itemNames.push(iname);
+      var iname = typeof itemsArr[ii] === 'string' ? itemsArr[ii] : (itemsArr[ii] && itemsArr[ii].name || '');
+      if (iname) itemNames.push(String(iname));
     }
-    var itemNamesStr = itemNames.join(', ');
+    var itemNamesStr = itemNames.join(', ').slice(0, 2000);
     var checkupId = existing ? existing.id : db.generateId();
     var nowStr = new Date().toISOString().replace('T', ' ').substring(0, 19);
 
@@ -238,13 +304,21 @@ router.put('/checkup-schedule/:item_id/complete', (req, res) => serialize(async 
 // （即确认是我们自动写的）；用户手填的完成日期保留不动。
 router.delete('/checkup-schedule/:item_id/complete', (req, res) => serialize(async () => {
   try {
-    const { item_id } = req.params;
-    const { pregnancy_id } = req.query;
-    logger.info('checkup-schedule', `DELETE /:item_id/complete - pregnancy_id=${pregnancy_id}, item_id=${item_id}`);
+    const item_id = normalizeScheduleItemId(req.params.item_id);
+    const pregnancy_id = normalizePregnancyId(req.query.pregnancy_id);
+    logger.info('checkup-schedule', `DELETE /:item_id/complete - pregnancy_id=${pregnancy_id || 'invalid'}, item_id=${item_id || 'invalid'}`);
 
-    if (!pregnancy_id) {
+    if (!req.query.pregnancy_id) {
       logger.warn('checkup-schedule', 'DELETE /:item_id/complete - missing pregnancy_id');
       return res.json({ code: 1001, data: null, message: '缺少pregnancy_id参数' });
+    }
+    if (!pregnancy_id) {
+      logger.warn('checkup-schedule', 'DELETE /:item_id/complete - invalid pregnancy_id');
+      return res.json({ code: 1001, data: null, message: 'pregnancy_id 格式不正确' });
+    }
+    if (!item_id) {
+      logger.warn('checkup-schedule', 'DELETE /:item_id/complete - invalid item_id');
+      return res.json({ code: 1001, data: null, message: '产检项目参数格式不正确' });
     }
 
     const MARK = '从产检时间表标记完成';
@@ -252,10 +326,11 @@ router.delete('/checkup-schedule/:item_id/complete', (req, res) => serialize(asy
       'SELECT id, checkup_date, notes, gestational_week FROM prenatal_checkup WHERE pregnancy_id = ? AND is_completed = 1',
       [pregnancy_id]
     );
+    const completedRows = Array.isArray(completed) ? completed.filter(r => r && typeof r === 'object') : [];
 
     // 主口径：notes 里同时带 MARK 和 [本条目的 id] —— 就是「标记完成」写的那条
     const markerId = '[' + item_id + ']';
-    let targets = completed.filter(r => {
+    let targets = completedRows.filter(r => {
       const n = String((r && r.notes) || '');
       return n.indexOf(MARK) !== -1 && n.indexOf(markerId) !== -1;
     });
@@ -270,7 +345,7 @@ router.delete('/checkup-schedule/:item_id/complete', (req, res) => serialize(asy
       if (item) {
         const ws = item.week_start || 0;
         const we = item.week_end || item.week_start || 0;
-        targets = completed.filter(r => {
+        targets = completedRows.filter(r => {
           const n = String((r && r.notes) || '');
           if (n.indexOf(MARK) === -1) return false;
           if (/\[cs_[A-Za-z0-9_-]+\]/.test(n)) return false;
@@ -309,12 +384,13 @@ router.delete('/checkup-schedule/:item_id/complete', (req, res) => serialize(asy
         const we = item.week_end || item.week_start || 0;
         const undoneIds = new Set(targets.map(t => t.id));
         const remaining = await db.queryAll(
-          'SELECT gestational_week FROM prenatal_checkup WHERE pregnancy_id = ? AND is_completed = 1',
+          'SELECT id, gestational_week FROM prenatal_checkup WHERE pregnancy_id = ? AND is_completed = 1',
           [pregnancy_id]
         );
-        stillCompleted = remaining.some(r => {
-          if (undoneIds.has(r.id)) return false; // id 不在查询里也没关系，被撤销的已置 0
-          const w = Number(r && r.gestational_week);
+        stillCompleted = (Array.isArray(remaining) ? remaining : []).some(r => {
+          if (!r || typeof r !== 'object') return false;
+          if (undoneIds.has(r.id)) return false; // 被撤销的已置 0，不参与仍完成判定
+          const w = Number(r.gestational_week);
           return Number.isFinite(w) && w >= ws && w <= we;
         });
       }
@@ -382,18 +458,25 @@ router.delete('/checkup-schedule/:item_id/complete', (req, res) => serialize(asy
 router.post('/checkup-schedule/schedule-date', async (req, res) => {
   try {
     const body = req.body || {};
-    const { pregnancy_id, schedule_id, date } = body;
-    logger.info('checkup-schedule', `POST /schedule-date - pregnancy_id=${pregnancy_id}, schedule_id=${schedule_id}, date=${date}`);
-    if (!pregnancy_id || !schedule_id || !date) {
+    const { pregnancy_id: rawPid, schedule_id: rawSid, date: rawDate } = body;
+    if (!rawPid || !rawSid || !rawDate) {
       logger.warn('checkup-schedule', 'POST /schedule-date - missing required params');
       return res.json({ code: 1001, data: null, message: '参数缺失' });
     }
-    if (typeof pregnancy_id !== 'string' || typeof schedule_id !== 'string' || typeof date !== 'string') {
+    if (typeof rawPid !== 'string' || typeof rawSid !== 'string' || typeof rawDate !== 'string') {
       logger.warn('checkup-schedule', 'POST /schedule-date - non-string params');
       return res.json({ code: 1001, data: null, message: '参数格式不正确：pregnancy_id / schedule_id / date 须为字符串' });
     }
-    if (!config.isValidDate(date)) {
-      logger.warn('checkup-schedule', `POST /schedule-date - invalid date: ${date}`);
+    const pregnancy_id = normalizePregnancyId(rawPid);
+    const schedule_id = normalizeScheduleItemId(rawSid);
+    if (!pregnancy_id || !schedule_id) {
+      logger.warn('checkup-schedule', 'POST /schedule-date - invalid id format');
+      return res.json({ code: 1001, data: null, message: '参数格式不正确：pregnancy_id 或 schedule_id 格式不正确' });
+    }
+    const date = rawDate.trim();
+    logger.info('checkup-schedule', `POST /schedule-date - pregnancy_id=${pregnancy_id}, schedule_id=${schedule_id}, date=${date.slice(0, 40)}`);
+    if (/[\u0000-\u001f\u007f]/.test(rawDate) || !config.isValidDate(date)) {
+      logger.warn('checkup-schedule', `POST /schedule-date - invalid date: ${date.slice(0, 40)}`);
       return res.json({ code: 1001, data: null, message: 'date 不是合法日期（应为 YYYY-MM-DD）' });
     }
     const scheduleItem = getSchedule().find(s => s && s.id === schedule_id);
@@ -438,11 +521,16 @@ router.post('/checkup-schedule/schedule-date', async (req, res) => {
 // 获取所有已设置的产检日期
 router.get('/checkup-schedule/dates', async (req, res) => {
   try {
-    const { pregnancy_id } = req.query;
-    logger.info('checkup-schedule', `GET /dates - pregnancy_id=${pregnancy_id}`);
-    if (!pregnancy_id) {
+    const rawPid = req.query.pregnancy_id;
+    const pregnancy_id = normalizePregnancyId(rawPid);
+    logger.info('checkup-schedule', `GET /dates - pregnancy_id=${pregnancy_id || 'invalid'}`);
+    if (!rawPid) {
       logger.warn('checkup-schedule', 'GET /dates - missing pregnancy_id');
       return res.json({ code: 1001, data: null, message: '缺少pregnancy_id' });
+    }
+    if (!pregnancy_id) {
+      logger.warn('checkup-schedule', 'GET /dates - invalid pregnancy_id');
+      return res.json({ code: 1001, data: null, message: 'pregnancy_id 格式不正确' });
     }
 
     const rows = await db.queryAll(
@@ -450,17 +538,30 @@ router.get('/checkup-schedule/dates', async (req, res) => {
       [pregnancy_id]
     );
 
-    const dates = {};
-    for (const row of rows) {
-      dates[row.schedule_id] = row.checkup_date;
+    // null 原型防止历史脏 schedule_id（__proto__/constructor）污染对象或改写原型
+    const dates = Object.create(null);
+    for (const row of (Array.isArray(rows) ? rows : [])) {
+      if (!row || typeof row !== 'object') continue;
+      const sid = normalizeScheduleItemId(row.schedule_id);
+      if (!sid || DANGEROUS_KEYS.has(sid)) continue;
+      if (typeof row.checkup_date !== 'string' || !row.checkup_date.trim()) continue;
+      dates[sid] = row.checkup_date.trim();
     }
 
-    logger.info('checkup-schedule', `GET /dates - returned ${rows.length} dates`);
+    logger.info('checkup-schedule', `GET /dates - returned ${Object.keys(dates).length} dates`);
     res.json({ code: 0, data: dates });
   } catch (error) {
-    logger.error('checkup-schedule', 'GET /dates error', error);
+    logger.error('checkup-schedule', 'GET /dates error', error && error.message);
     res.json({ code: 1002, data: null, message: '获取产检日期失败，请稍后重试' });
   }
 });
+
+router._helpers = {
+  normalizePregnancyId,
+  normalizeScheduleItemId,
+  _escapeLike,
+  _cleanScheduleList,
+  getSchedule,
+};
 
 module.exports = router;
