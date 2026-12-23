@@ -7,7 +7,7 @@ const path = require('path');
 const logger = require('../logger');
 // 推荐食谱「孕周 × 阶段」筛选口径（阶段换算 + 周窗/阶段双过滤）收在 services/diet-filter.js 一处：
 // 2026-12-22（P3-67）week>42 的 nursing（产后）此前被周窗 week<=42 全部剔掉，服务端永远空池。
-const { weekToStage, matchesWeekStage } = require('../services/diet-filter');
+const { parseWeekValue, pickSpinWeek, weekToStage, matchesWeekStage } = require('../services/diet-filter');
 
 let _recipesCache = null;
 let _foodSafetyCache = null;
@@ -223,7 +223,7 @@ router.get('/diet/recipes', (req, res) => {
       return res.json({ code: 0, data: recipesData, message: 'success' });
     }
 
-    const week = parseInt(req.query.week) || 0;
+    const week = parseWeekValue(req.query.week);
     const stage = weekToStage(week);
     logger.info('diet', `GET /recipes - week=${week}, stage=${stage}, total recipes=${recipesData.length}`);
 
@@ -233,14 +233,14 @@ router.get('/diet/recipes', (req, res) => {
     res.json({ code: 0, data: filteredRecipes, message: 'success' });
   } catch (error) {
     logger.error('diet', `GET /recipes error: ${error.message}`);
-    res.json({ code: 1001, data: null, message: error.message });
+    res.json({ code: 1001, data: null, message: '获取食谱失败，请稍后重试' });
   }
 });
 
 router.post('/diet/spin', (req, res) => {
   try {
     const body = req.body || {};
-    const week = parseInt(req.query.week) || parseInt(body.week) || 0;
+    const week = pickSpinWeek(req.query.week, body.week);
     const stage = weekToStage(week);
     const recipesData = loadRecipes();
     logger.info('diet', `POST /spin - week=${week}, stage=${stage}`);
@@ -257,13 +257,19 @@ router.post('/diet/spin', (req, res) => {
     res.json({ code: 0, data: candidates[randomIndex], message: 'success' });
   } catch (error) {
     logger.error('diet', `POST /spin error: ${error.message}`);
-    res.json({ code: 1001, data: null, message: error.message });
+    res.json({ code: 1001, data: null, message: '获取推荐食谱失败，请稍后重试' });
   }
 });
 
 router.get('/diet/food-safety', (req, res) => {
   try {
-    const category = req.query.category;
+    const categoryRaw = req.query.category;
+    const hasCategory = categoryRaw !== undefined && categoryRaw !== null;
+    if (hasCategory && (typeof categoryRaw !== 'string' || !categoryRaw.trim())) {
+      logger.warn('diet', 'GET /food-safety - invalid category query');
+      return res.json({ code: 1001, data: null, message: '未找到该分类' });
+    }
+    const category = hasCategory ? categoryRaw.trim() : '';
     logger.info('diet', `GET /food-safety - category=${category || 'all'}`);
     const foodSafetyData = loadFoodSafety();
     const allCategories = foodSafetyData.categories || [];
@@ -303,18 +309,20 @@ router.get('/diet/food-safety', (req, res) => {
     res.json({ code: 0, data: result, message: 'success' });
   } catch (error) {
     logger.error('diet', `GET /food-safety error: ${error.message}`);
-    res.json({ code: 1001, data: null, message: error.message });
+    res.json({ code: 1001, data: null, message: '获取食材安全信息失败，请稍后重试' });
   }
 });
 
 router.get('/diet/food-safety/search', (req, res) => {
   try {
-    const keyword = (req.query.keyword || '').trim();
+    const keywordRaw = req.query.keyword;
+    const keyword = typeof keywordRaw === 'string' ? keywordRaw.trim() : '';
     logger.info('diet', `GET /food-safety/search - keyword="${keyword}"`);
     if (!keyword) {
       logger.warn('diet', 'GET /food-safety/search - empty keyword');
       return res.json({ code: 1001, data: null, message: '请输入搜索关键词' });
     }
+    const kw = keyword.toLowerCase();
 
     const foodSafetyData = loadFoodSafety();
     const scored = [];
@@ -324,17 +332,21 @@ router.get('/diet/food-safety/search', (req, res) => {
         const name = item.name || '';
         const aliases = Array.isArray(item.aliases) ? item.aliases : [];
         const note = item.note || '';
+        const nameLower = String(name).toLowerCase();
+        const aliasesLower = aliases.map(a => String(a || '').toLowerCase());
+        const noteLower = String(note).toLowerCase();
 
         // 相关度打分：同名 > 别名同名 > 名称前缀 > 名称包含 > 别名包含 > 备注包含。
         // 「别名同名」必须排在「名称包含」之上 —— 用户搜「木耳」时要先看到「黑木耳」，
         // 而不是碰巧含这两个字的「木耳菜」。以前不排序、按分类顺序原样返回，就是这个毛病。
+        // 英文/拼音别名按忽略大小写比较（DHA / dha 都能命中）。
         let score = 0;
-        if (name === keyword) score = 100;
-        else if (aliases.some(a => a === keyword)) score = 90;
-        else if (name.startsWith(keyword)) score = 80;
-        else if (name.includes(keyword)) score = 60;
-        else if (aliases.some(a => (a || '').includes(keyword))) score = 40;
-        else if (note.includes(keyword)) score = 20;
+        if (nameLower === kw) score = 100;
+        else if (aliasesLower.some(a => a === kw)) score = 90;
+        else if (nameLower.startsWith(kw)) score = 80;
+        else if (nameLower.includes(kw)) score = 60;
+        else if (aliasesLower.some(a => a.includes(kw))) score = 40;
+        else if (noteLower.includes(kw)) score = 20;
         if (!score) return;
 
         scored.push({
@@ -359,7 +371,7 @@ router.get('/diet/food-safety/search', (req, res) => {
     res.json({ code: 0, data: results, message: 'success' });
   } catch (error) {
     logger.error('diet', `GET /food-safety/search error: ${error.message}`);
-    res.json({ code: 1001, data: null, message: error.message });
+    res.json({ code: 1001, data: null, message: '搜索食材失败，请稍后重试' });
   }
 });
 
