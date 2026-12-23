@@ -2,26 +2,60 @@
   <div class="exercise-guide">
     <!-- 顶部介绍 -->
     <div class="eg-header">
-      <span class="eg-icon">🤸</span>
+      <span class="eg-icon" aria-hidden="true">🤸</span>
       <div class="eg-title">
-        <h2>孕期运动指南</h2>
+        <h2 id="eg-title">孕期运动指南</h2>
         <p>科学运动，助力顺产 · 根据孕周自动推荐</p>
       </div>
     </div>
 
     <!-- 当前阶段推荐卡片 -->
-    <div class="eg-current-stage" :class="'stage-' + stageKey">
-      <div class="stage-label">当前阶段</div>
-      <h3>{{ currentStage.name }}</h3>
+    <section class="eg-current-stage" :class="'stage-' + cardStageKey" aria-labelledby="eg-stage-title">
+      <div class="stage-label">当前阶段 · {{ stageContextText }}</div>
+      <h3 id="eg-stage-title">{{ currentStage.name }}</h3>
       <p class="stage-desc">{{ currentStage.desc }}</p>
-      <p class="stage-goal">🎯 {{ currentStage.goal }}</p>
-      <div class="stage-tags">
-        <n-tag v-for="ex in currentStage.exercises" :key="ex" size="small" :type="currentStage.tagType" round>{{ ex }}</n-tag>
+      <p class="stage-goal"><span aria-hidden="true">🎯</span> {{ currentStage.goal }}</p>
+      <div v-if="currentStage.exercises.length" class="stage-tags" role="list" aria-label="本阶段推荐运动">
+        <n-tag
+          v-for="ex in currentStage.exercises"
+          :key="ex"
+          role="listitem"
+          size="small"
+          :type="currentStage.tagType"
+          round
+        >{{ ex }}</n-tag>
       </div>
+      <button
+        v-if="canJumpToPanel"
+        type="button"
+        class="eg-jump-btn"
+        :aria-expanded="isStagePanelOpen"
+        aria-controls="eg-collapse"
+        @click="goStagePanel"
+      >
+        {{ isStagePanelOpen ? '收起本阶段详细建议' : '查看本阶段详细建议' }}
+        <span aria-hidden="true">{{ isStagePanelOpen ? '↑' : '↓' }}</span>
+      </button>
+    </section>
+
+    <!-- 阶段状态提示：未设置 / 备孕 / 档案读取失败时，不把用户晾在默认内容里 -->
+    <div v-if="cardStageKey === 'unknown'" class="eg-hint">
+      <span>尚未获取到孕周，下面先展示最保守的孕早期内容；补齐档案后会自动按孕周推荐。</span>
+      <router-link class="eg-inline-link" to="/settings">去设置孕周</router-link>
+    </div>
+    <div v-else-if="cardStageKey === 'preparing'" class="eg-hint">
+      <span>当前处于备孕期，下面先展示可长期坚持的低强度内容；确认怀孕并设置孕周后会自动切换。</span>
+    </div>
+    <div v-else-if="cardStageKey === 'profile-error'" class="eg-hint eg-hint-error" role="alert">
+      <span>孕期档案没有读取成功，下面暂按孕早期内容显示。</span>
+      <button type="button" class="eg-retry-btn" :disabled="store.loading" @click="reloadProfile">
+        {{ store.loading ? '读取中…' : '重新读取' }}
+      </button>
     </div>
 
     <!-- 各阶段详情 -->
-    <n-collapse :default-expanded-names="[stageKey]" accordion>
+    <div id="eg-collapse" ref="collapseTop" class="eg-collapse">
+      <n-collapse v-model:expanded-names="expandedNames" accordion>
       <!-- 运动量标准 -->
       <n-collapse-item name="basics" title="先看这个：多少算合适？">
         <div class="eg-tip eg-tip-good">
@@ -98,7 +132,7 @@
 
         <div class="eg-card">
           <div class="card-head"><strong>散步</strong> <n-tag size="tiny" type="warning">首选</n-tag></div>
-          <p>最安全的运动方式。步伐放缓，每次15~30分钟，饭后稍作休息再进行。不必追求速度，走到身体微微发热、呼吸略快即可。</p>
+          <p>最安全的运动方式。步伐放缓，每次15~30分钟，饭后至少 1 小时再进行。不必追求速度，走到身体微微发热、呼吸略快即可。</p>
         </div>
 
         <div class="eg-card">
@@ -131,7 +165,7 @@
               <ol>
                 <li>坐着或躺着，脚尖用力向上勾，停 2 秒</li>
                 <li>再用力向下绷，停 2 秒</li>
-                <li>一小时做 20 次，办公时每小时提醒自己一轮</li>
+                <li>每小时做 20 次，办公时可以在整点提醒自己一轮</li>
               </ol>
             </div>
             <div class="step-block">
@@ -314,7 +348,7 @@
         </div>
 
         <div class="eg-tip eg-tip-warn">
-          <span><strong>必须有家人陪同</strong>外出散步或做呼吸练习时确保安全，出现规律宫缩、破水、见红或胎动明显减少，立即就医。</span>
+          <span><strong>必须有家人陪同</strong>外出散步或做呼吸练习时确保安全，出现规律宫缩、破水、阴道出血（尤其量多）或胎动明显减少，立即就医。</span>
         </div>
       </n-collapse-item>
 
@@ -403,15 +437,15 @@
 
       <!-- 运动禁忌 -->
       <n-collapse-item name="forbid" title="运动禁忌&停止信号">
-        <div style="font-weight:600;margin-bottom:8px;color:var(--error-ink,#b32d2d);">出现以下症状，立即停止运动并就医：</div>
-        <div class="signal-list">
-          <n-tag v-for="s in stopSignals" :key="s" type="error" size="small" round bordered>{{ s }}</n-tag>
+        <div class="forbid-heading">出现以下症状，立即停止运动并就医：</div>
+        <div class="signal-list" role="list" aria-label="需要立即停止运动并就医的信号">
+          <n-tag v-for="s in stopSignals" :key="s" role="listitem" type="error" size="small" round bordered>{{ s }}</n-tag>
         </div>
 
-        <div style="font-weight:600;margin:16px 0 8px;">这些情况不宜运动或需先咨询产科医生：</div>
-        <div class="forbid-grid">
-          <div class="forbid-item" v-for="f in forbidItems" :key="f.icon">
-            <span class="fi-icon">{{ f.icon }}</span>
+        <div class="forbid-heading forbid-heading-sub">这些情况不宜运动或需先咨询产科医生：</div>
+        <div class="forbid-grid" role="list" aria-label="不宜运动或需先咨询产科医生的情况">
+          <div class="forbid-item" v-for="f in forbidItems" :key="f.title" role="listitem">
+            <span class="fi-icon" aria-hidden="true">{{ f.icon }}</span>
             <strong>{{ f.title }}</strong>
             <small>{{ f.desc }}</small>
           </div>
@@ -444,28 +478,39 @@
         </div>
       </n-collapse-item>
     </n-collapse>
+    </div>
 
     <!-- 底部声明 -->
     <div class="eg-footer">
       <p>内容参考：《协和医院产科专家·备孕怀孕营养胎教全书》马良坤 著</p>
       <p>运动量标准参考 ACOG 2020 孕期运动意见（健康孕妇每周至少 150 分钟中等强度有氧运动）与《妊娠期与产后女性运动专家共识（2025 版）》；增重区间采用《妊娠期妇女体重增长推荐值标准》WS/T 801—2022</p>
-      <p>仅供参考，具体运动方案请遵医嘱 · 不适请立即停止并就医</p>
+      <p>内容仅供参考，不构成诊断或治疗建议；具体运动方案请遵医嘱 · 运动中出现不适请立即停止并就医</p>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { NCollapse, NCollapseItem, NTag } from 'naive-ui'
 import { useGestationalAge } from '@/composables/useGestationalAge'
+import { usePregnancyStore } from '@/stores/pregnancy'
 
+type PanelKey = 'early' | 'mid' | 'late' | 'prepartum'
+type CardKey = 'early' | 'mid' | 'late' | 'prepartum' | 'preparing' | 'unknown' | 'overdue' | 'loading' | 'profile-error'
+
+interface StageInfo {
+  name: string
+  desc: string
+  goal: string
+  exercises: string[]
+  tagType: 'default' | 'primary' | 'info' | 'success' | 'warning' | 'error'
+}
+
+const store = usePregnancyStore()
 const { stageKey: rawStageKey, age } = useGestationalAge()
 
-// 映射到折叠面板的 key（原生 stageKey 取值：preparing/early/mid/late/nursing/unknown）：
-//   preparing（备孕）、early（孕早期）→ early；mid → mid；
-//   late 孕晚期：足月（≥37 周）后 → prepartum（临产前面板）；
-//   nursing（已过预产期）→ prepartum；unknown（未设置孕周）→ early（内容最保守）
-const stageKey = computed(() => {
+/** 折叠面板对应的阶段：备孕 / 未设置 / 档案未就绪时，先看最保守的孕早期内容。 */
+const panelStageKey = computed<PanelKey>(() => {
   const key = rawStageKey.value
   if (key === 'mid') return 'mid'
   if (key === 'late') return (age.value?.weeks ?? 0) >= 37 ? 'prepartum' : 'late'
@@ -473,42 +518,130 @@ const stageKey = computed(() => {
   return 'early'
 })
 
-const currentStage = computed(() => {
-  const map: Record<string, any> = {
-    early: {
-      name: '孕早期（1~3月）',
-      desc: '以缓慢为主，打好基础',
-      goal: '本阶段目标：每周 3~5 次、每次 15~30 分钟，先把习惯建立起来',
-      exercises: ['缓慢散步', '温和孕妇瑜伽', '凯格尔', '踝泵抬腿', '放松呼吸'],
-      tagType: 'warning' as const,
-    },
-    mid: {
-      name: '孕中期（4~7月）',
-      desc: '胎儿稳定，运动黄金期',
-      goal: '本阶段目标：每周累计 150 分钟中等强度，约每天 30 分钟、每周 5 天',
-      exercises: ['游泳', '散步', '普拉提', '有氧操', '瑜伽'],
-      tagType: 'info' as const,
-    },
-    late: {
-      name: '孕晚期（8~9月+）',
-      desc: '减轻水肿，锻炼盆底，备战分娩',
-      goal: '本阶段目标：每周 3~5 次、每次 20~30 分钟，以"不疲劳"为上限',
-      exercises: ['普拉提', '凯格尔', '散步', '提肛练习'],
-      tagType: 'error' as const,
-    },
-    prepartum: {
-      name: '临产前（足月 · 孕10月）',
-      desc: '保持体力，放松身心，迎接分娩',
-      goal: '本阶段目标：在医生允许的范围内坚持散步和呼吸练习，外出全程有人陪同',
-      exercises: ['散步', '孕妇瑜伽', '呼吸法练习', '分娩球操'],
-      tagType: 'success' as const,
-    },
-  }
-  return map[stageKey.value] || map.early
+/** 阶段卡片状态：备孕 / 未设置 / 过期 / 加载中 / 加载失败都不能冒充「孕早期」。 */
+const cardStageKey = computed<CardKey>(() => {
+  if (store.loading && !store.currentPregnancy) return 'loading'
+  if (store.loadError && !store.currentPregnancy) return 'profile-error'
+  const raw = rawStageKey.value
+  if (raw === 'preparing') return 'preparing'
+  if (!age.value || raw === 'unknown') return 'unknown'
+  if (raw === 'nursing' || age.value.isOverdue) return 'overdue'
+  return panelStageKey.value
 })
 
+/** 卡片上方的具体孕周 / 状态；让用户知道推荐是按哪一天算的。 */
+const stageContextText = computed(() => {
+  if (store.loading && !store.currentPregnancy) return '正在读取档案'
+  if (store.loadError && !store.currentPregnancy) return '档案读取失败'
+  if (!age.value) return '未设置孕周'
+  if (age.value.isPrePregnancy) return '备孕期'
+  if (age.value.isOverdue) return `已过预产期 ${Math.abs(age.value.daysUntilDue)} 天`
+  return `孕 ${age.value.weeks} 周 ${age.value.days} 天`
+})
+
+const STAGE_INFO: Record<CardKey, StageInfo> = {
+  loading: {
+    name: '正在读取孕期档案',
+    desc: '读取完成后会按实际孕周自动推荐运动阶段',
+    goal: '本阶段目标：请稍候，正在同步你的孕期档案与孕周',
+    exercises: [],
+    tagType: 'default',
+  },
+  'profile-error': {
+    name: '孕期档案没拉到',
+    desc: '可能是网络或 NAS 服务暂时不可用，下面先展示最保守的孕早期内容',
+    goal: '本阶段目标：点击上方「重新读取」再试；若仍失败，请检查 NAS 服务后再回来',
+    exercises: [],
+    tagType: 'default',
+  },
+  unknown: {
+    name: '尚未设置孕周',
+    desc: '先到「设置」完善孕期档案，这里才能按实际孕周推荐',
+    goal: '本阶段目标：设置末次月经或预产期后再按孕周运动；在此之前先参考下方保守的孕早期内容',
+    exercises: ['散步', '放松呼吸'],
+    tagType: 'default',
+  },
+  preparing: {
+    name: '备孕期',
+    desc: '先把规律运动的习惯建立起来，怀孕后会更从容',
+    goal: '本阶段目标：每周累计 150 分钟中等强度（如快走、游泳、骑行），或先从每周 3~5 次、每次 20~30 分钟开始',
+    exercises: ['快走', '游泳', '骑行', '力量训练', '放松呼吸'],
+    tagType: 'info',
+  },
+  overdue: {
+    name: '已过预产期',
+    desc: '预产期已过，多数宝宝会在 41 周前出生；到 41 周仍未分娩请按医生安排住院评估引产，不要自行催产',
+    goal: '本阶段目标：以产检医生评估为准；安全前提下可平地散步、做呼吸练习，出现规律宫缩、破水、阴道出血或胎动明显减少立即就医',
+    exercises: ['平地散步（有人陪同）', '腹式呼吸', '拉梅兹呼吸法'],
+    tagType: 'warning',
+  },
+  early: {
+    name: '孕早期（1~3月）',
+    desc: '以缓慢为主，打好基础',
+    goal: '本阶段目标：每周 3~5 次、每次 15~30 分钟，先把习惯建立起来',
+    exercises: ['缓慢散步', '温和孕妇瑜伽', '凯格尔', '踝泵抬腿', '放松呼吸'],
+    tagType: 'warning',
+  },
+  mid: {
+    name: '孕中期（4~7月）',
+    desc: '胎儿稳定，运动黄金期',
+    goal: '本阶段目标：每周累计 150 分钟中等强度，约每天 30 分钟、每周 5 天',
+    exercises: ['游泳', '散步', '普拉提', '有氧操', '瑜伽'],
+    tagType: 'info',
+  },
+  late: {
+    name: '孕晚期（8~9月+）',
+    desc: '减轻水肿，锻炼盆底，备战分娩',
+    goal: '本阶段目标：每周 3~5 次、每次 20~30 分钟，以"不疲劳"为上限',
+    exercises: ['普拉提', '凯格尔', '散步', '坐姿盆底肌'],
+    tagType: 'error',
+  },
+  prepartum: {
+    name: '足月与临产前（37 周起）',
+    desc: '保持体力，放松身心，迎接分娩',
+    goal: '本阶段目标：在医生允许的范围内坚持散步和呼吸练习，外出全程有人陪同',
+    exercises: ['散步', '孕妇瑜伽', '呼吸法练习', '分娩球操'],
+    tagType: 'success',
+  },
+}
+
+const currentStage = computed<StageInfo>(() => STAGE_INFO[cardStageKey.value])
+
+/** 折叠面板受控：孕周异步加载 / 跨天切换阶段时，自动展开对应面板（旧的静态默认展开只认首帧）。 */
+const expandedNames = ref<Array<string | number>>([panelStageKey.value])
+watch(panelStageKey, (key) => {
+  expandedNames.value = [key]
+})
+const isStagePanelOpen = computed(() => expandedNames.value.includes(panelStageKey.value))
+const canJumpToPanel = computed(() => cardStageKey.value !== 'loading' && cardStageKey.value !== 'profile-error')
+
+const collapseTop = ref<HTMLElement | null>(null)
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+async function goStagePanel() {
+  const key = panelStageKey.value
+  const willOpen = !expandedNames.value.includes(key)
+  expandedNames.value = willOpen ? [key] : []
+  if (!willOpen) return
+  await nextTick()
+  collapseTop.value?.scrollIntoView({
+    behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+    block: 'start',
+  })
+}
+
+async function reloadProfile() {
+  if (store.loading) return
+  await store.fetchActivePregnancy()
+}
+
 const stopSignals = [
-  '阴道出血', '腹部疼痛', '规律宫缩', '胎膜早破（流液）', '呼吸困难', '头晕', '头痛', '胸痛', '肌肉无力影响平衡', '小腿疼痛或肿胀',
+  '阴道出血', '腹部疼痛', '规律宫缩', '胎膜早破（流液）', '胎动明显减少', '呼吸困难', '头晕', '头痛', '胸痛', '肌肉无力影响平衡', '小腿疼痛或肿胀',
 ]
 
 const forbidItems = [
@@ -516,6 +649,7 @@ const forbidItems = [
   { icon: '💉', title: '重度子痫前期 / 未控制的高血压', desc: '属运动绝对禁忌；轻度高血压能否运动需产科医生评估' },
   { icon: '💧', title: '胎膜早破（破水）', desc: '立即停止活动，平卧垫高臀部并尽快就医' },
   { icon: '🔒', title: '宫颈机能不全', desc: '属运动绝对禁忌；但不需要绝对卧床，活动范围遵医嘱' },
+  { icon: '🩺', title: '未控制的慢性病 / 严重贫血', desc: '未控制的糖尿病、甲状腺疾病或严重贫血，需先由产科医生评估能否运动' },
   { icon: '🧖', title: '热瑜伽 / 高温汗蒸 / 温泉', desc: '核心体温升高有风险，避免长时间高温环境' },
   { icon: '🤿', title: '潜水（全程）', desc: '气压变化威胁胎儿，孕期禁止' },
   { icon: '⛷️', title: '有跌倒风险的运动', desc: '滑雪、骑马、滑冰、对抗性球类' },
@@ -575,6 +709,61 @@ const forbidItems = [
   color: var(--text-color);
 }
 .stage-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.eg-jump-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  margin-top: 12px;
+  padding: 0 16px;
+  border: 1px solid var(--primary-color);
+  border-radius: var(--radius-full);
+  background: var(--bg-card);
+  color: var(--primary-700);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.eg-jump-btn:hover { background: var(--primary-50); }
+.eg-jump-btn:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+
+/* ── 阶段状态提示（未设置 / 备孕 / 读取失败）── */
+.eg-collapse { scroll-margin-top: 72px; }
+.eg-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 0 0 16px;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-tint-blue);
+  color: var(--info-ink);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.eg-hint-error { background: var(--bg-tint-danger); color: var(--error-ink); }
+.eg-inline-link {
+  color: var(--primary-700);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.eg-inline-link:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; border-radius: var(--radius-xs); }
+.eg-retry-btn {
+  min-height: 40px;
+  margin-left: auto;
+  padding: 0 14px;
+  border: 1px solid var(--error-color);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--error-ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.eg-retry-btn:disabled { opacity: 0.6; cursor: default; }
+.eg-retry-btn:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
 
 /* ── 提示框 ── */
 .eg-tip {
@@ -658,6 +847,17 @@ const forbidItems = [
 .phase-item.pink   { background: var(--stage-late-bg, #fde7ed);      border-color: var(--primary-color, #c44680); }
 
 /* ── 停止信号 ── */
+.forbid-heading {
+  margin-bottom: 8px;
+  color: var(--error-ink);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.forbid-heading-sub {
+  margin: 16px 0 8px;
+  color: var(--text-color);
+}
 .signal-list {
   display: flex;
   flex-wrap: wrap;
