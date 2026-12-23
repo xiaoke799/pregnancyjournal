@@ -1,6 +1,7 @@
 /** 孕程记 - 每日记录 API。 */
 
 import client from './client'
+import { encodeApiPathSegment } from '@/utils/api-base'
 
 export const dailyRecordApi = {
   upsert: (data: any) => client.post('/daily-records', data),
@@ -8,7 +9,7 @@ export const dailyRecordApi = {
   list: (pregnancyId: string, params?: { start_date?: string; end_date?: string; page?: number; page_size?: number }) =>
     client.get('/daily-records', { params: { pregnancy_id: pregnancyId, ...params } }),
   getByDate: (pregnancyId: string, date: string) =>
-    client.get(`/daily-records/by-date/${date}`, { params: { pregnancy_id: pregnancyId } }),
+    client.get(`/daily-records/by-date/${encodeApiPathSegment(date)}`, { params: { pregnancy_id: pregnancyId } }),
   /**
    * 当天「胎动 / 宫缩」每次会话的明细（计数器 / 计时器产生的原始记录）。
    * 汇总值在 daily_record 里，这里取的是「几点到几点、那一次记了多少」。
@@ -22,6 +23,6 @@ export const dailyRecordApi = {
    */
   getSessionDaily: (pregnancyId: string, params?: { start_date?: string; end_date?: string }) =>
     client.get('/daily-records/session-daily', { params: { pregnancy_id: pregnancyId, ...params } }),
-  update: (id: string, data: any) => client.put(`/daily-records/${id}`, data),
-  delete: (id: string) => client.delete(`/daily-records/${id}`),
+  update: (id: string, data: any) => client.put(`/daily-records/${encodeApiPathSegment(id)}`, data),
+  delete: (id: string) => client.delete(`/daily-records/${encodeApiPathSegment(id)}`),
 }

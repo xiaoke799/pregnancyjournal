@@ -5,6 +5,7 @@
  */
 
 import client from './client'
+import { encodeApiPathSegment } from '@/utils/api-base'
 
 export interface SyncConflict {
   id: string
@@ -36,5 +37,5 @@ export const syncApi = {
 
   /** resolution='client' 用手机那份（删除类冲突 = 采纳删除）；'server' 保留服务器那份 */
   resolveConflict: (id: string, resolution: 'client' | 'server') =>
-    client.post(`/sync/conflicts/${id}/resolve`, { resolution }),
+    client.post(`/sync/conflicts/${encodeApiPathSegment(id)}/resolve`, { resolution }),
 }

@@ -6,59 +6,100 @@ import './styles/global.css'
 
 import logger from './utils/logger'
 
+/** 全局错误/日志路径上的任意值安全转文本：对象 toString 抛错、Symbol 等都不能二次炸掉日志。 */
+function safeErrText(value: unknown): string {
+  try {
+    if (typeof value === 'string') return value
+    if (value instanceof Error) return value.message || value.name || 'Error'
+    return String(value)
+  } catch {
+    return '[不可序列化值]'
+  }
+}
+
+function safeStack(value: unknown, max: number): string | undefined {
+  try {
+    if (value && typeof value === 'object') {
+      const stack = (value as any).stack
+      if (typeof stack === 'string') return stack.substring(0, max)
+    }
+  } catch { /* 读取 stack 抛错（代理/宿主对象）：忽略 */ }
+  return undefined
+}
+
+function safeProp(obj: any, key: string): string {
+  try {
+    const v = obj && obj[key]
+    return typeof v === 'string' ? v : ''
+  } catch {
+    return ''
+  }
+}
+
 const app = createApp(App)
 const pinia = createPinia()
 
 // ============ 全局错误捕获 ============
 app.config.errorHandler = (err, instance, info) => {
-  logger.error('组件', `Vue渲染异常: ${info}`, {
-    message: (err as Error)?.message,
-    stack: (err as Error)?.stack?.substring(0, 300),
-    component: (instance?.$options?.__name || instance?.$options?.name || 'unknown'),
+  let component = 'unknown'
+  try {
+    const opts: any = instance && instance.$options
+    component = opts && (opts.__name || opts.name) ? safeErrText(opts.__name || opts.name) : 'unknown'
+  } catch { /* 组件实例代理不可读 */ }
+  logger.error('组件', `Vue渲染异常: ${safeErrText(info)}`, {
+    message: safeErrText(err),
+    stack: safeStack(err, 300),
+    component: component.substring(0, 80),
   })
 }
 
 // 全局未捕获 Promise 异常
 window.addEventListener('unhandledrejection', (event) => {
-  event.preventDefault()
+  try { event.preventDefault() } catch { /* 非标准事件对象 */ }
+  const reason = event ? event.reason : undefined
   logger.error('Promise', '未处理的Promise拒绝', {
-    reason: String(event.reason),
-    stack: event.reason?.stack?.substring(0, 200),
+    reason: safeErrText(reason),
+    stack: safeStack(reason, 200),
   })
 })
 
 // 全局 JS 运行时错误
 window.addEventListener('error', (event) => {
   // ResizeObserver 循环通知是浏览器保护机制，不影响功能，忽略
-  if (event.message?.includes('ResizeObserver loop')) {
-    event.stopImmediatePropagation()
+  const msg = safeProp(event, 'message')
+  if (msg.includes('ResizeObserver loop')) {
+    try { event.stopImmediatePropagation() } catch { /* 忽略 */ }
     return
   }
   // 资源加载错误（图片、脚本等）单独处理，级别降低
-  if (event.target && event.target !== window) {
-    logger.warn('资源', `加载失败: ${(event.target as any)?.src || event.message}`)
+  const target = event && event.target
+  if (target && target !== window) {
+    logger.warn('资源', `加载失败: ${safeProp(target, 'src') || msg}`)
     return
   }
-  logger.error('运行时', event.message, { filename: event.filename, lineno: event.lineno })
+  logger.error('运行时', msg, { filename: safeProp(event, 'filename'), lineno: event && event.lineno })
 })
 
 // BFCache 处理：防止页面离开时 WebSocket 断开后无法恢复
 window.addEventListener('pageshow', (event) => {
-  if (event.persisted) {
+  if (event && event.persisted) {
     logger.info('页面', '从 Back-Forward Cache 恢复')
   }
 })
 window.addEventListener('pagehide', (event) => {
-  if (event.persisted) {
+  if (event && event.persisted) {
     logger.debug('页面', '进入 Back-Forward Cache（WebSocket 可能被挂起）')
   }
 })
 
 // 记录应用启动。版本号由 vite.config.ts 从包根 manifest 注入（见 define）。
 // 兜底用 '0.0.0' 而不是某个真实版本号 —— 宁可显示"未知"，也不要谎报成旧版本。
+const ua = (typeof navigator !== 'undefined' && typeof navigator.userAgent === 'string')
+  ? navigator.userAgent
+  : ''
 logger.info('启动', `孕程记 v${import.meta.env.VITE_APP_VERSION || '0.0.0'} 已加载`, {
   sessionId: logger.getSessionId(),
-  userAgent: navigator.userAgent.substring(0, 80),
+  userAgent: ua.substring(0, 80),
 })
 
 app.use(pinia)

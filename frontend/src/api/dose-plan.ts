@@ -10,6 +10,7 @@
  *  · dose-checkins= 打卡，一天一种一条（打完卡当天就不再提醒）
  */
 import client from './client'
+import { encodeApiPathSegment } from '@/utils/api-base'
 
 export const dosePlanApi = {
   /** 方案列表 */
@@ -17,8 +18,8 @@ export const dosePlanApi = {
     client.get('/dose-plans', { params: { pregnancy_id: pregnancyId } }),
 
   create: (data: any) => client.post('/dose-plans', data),
-  update: (id: string, data: any) => client.put(`/dose-plans/${id}`, data),
-  remove: (id: string) => client.delete(`/dose-plans/${id}`),
+  update: (id: string, data: any) => client.put(`/dose-plans/${encodeApiPathSegment(id)}`, data),
+  remove: (id: string) => client.delete(`/dose-plans/${encodeApiPathSegment(id)}`),
 
   /** 今日待办（date 不传＝今天） */
   today: (pregnancyId: string, date?: string) =>

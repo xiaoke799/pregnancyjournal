@@ -1,6 +1,7 @@
 /** 孕程记 - 月子（产后 42 天）API。 */
 
 import client from './client'
+import { encodeApiPathSegment } from '@/utils/api-base'
 
 /** 每日恢复记录。列与后端 postpartum_record 一一对应。 */
 export interface PostpartumRecord {
@@ -41,18 +42,21 @@ export const postpartumApi = {
   summary: (pregnancyId: string) =>
     client.get<PostpartumSummary>('/postpartum/summary', { params: { pregnancy_id: pregnancyId } }),
 
-  records: (pregnancyId: string, limit = 30) =>
-    client.get<PostpartumRecord[]>('/postpartum/records', { params: { pregnancy_id: pregnancyId, limit } }),
+  records: (pregnancyId: string, limit = 30) => {
+    const raw = Number(limit)
+    const safeLimit = Number.isFinite(raw) && raw > 0 ? Math.min(365, Math.floor(raw)) : 30
+    return client.get<PostpartumRecord[]>('/postpartum/records', { params: { pregnancy_id: pregnancyId, limit: safeLimit } })
+  },
 
   /** 单日记录；没记过时 data 为 null（不是 404） */
   getRecord: (recordDate: string, pregnancyId: string) =>
-    client.get<PostpartumRecord | null>(`/postpartum/records/${recordDate}`, { params: { pregnancy_id: pregnancyId } }),
+    client.get<PostpartumRecord | null>(`/postpartum/records/${encodeApiPathSegment(recordDate)}`, { params: { pregnancy_id: pregnancyId } }),
 
   saveRecord: (recordDate: string, data: Partial<PostpartumRecord> & { pregnancy_id: string }) =>
-    client.put<PostpartumRecord>(`/postpartum/records/${recordDate}`, data),
+    client.put<PostpartumRecord>(`/postpartum/records/${encodeApiPathSegment(recordDate)}`, data),
 
   removeRecord: (recordDate: string, pregnancyId: string) =>
-    client.delete(`/postpartum/records/${recordDate}`, { params: { pregnancy_id: pregnancyId } }),
+    client.delete(`/postpartum/records/${encodeApiPathSegment(recordDate)}`, { params: { pregnancy_id: pregnancyId } }),
 
   saveProfile: (data: { pregnancy_id: string; delivery_date?: string | null; delivery_type?: string | null }) =>
     client.put('/postpartum/profile', data),

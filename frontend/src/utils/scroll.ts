@@ -8,15 +8,44 @@
  * 做法：从给定元素往上找第一个真正能滚的祖先；都找不到才退回 window。
  * 传页面的根元素（ref）即可，不必知道布局层叫什么类名。
  */
-export function scrollPageToTop(from?: HTMLElement | null, behavior: ScrollBehavior = 'smooth') {
-  let el: HTMLElement | null = from || null
-  while (el) {
-    const oy = getComputedStyle(el).overflowY
-    if (oy === 'auto' || oy === 'scroll') {
+function normalizeBehavior(behavior: ScrollBehavior): ScrollBehavior {
+  return behavior === 'smooth' || behavior === 'auto' ? behavior : 'auto'
+}
+
+function scrollElementToTop(el: HTMLElement, behavior: ScrollBehavior): void {
+  try {
+    if (typeof el.scrollTo === 'function') {
       el.scrollTo({ top: 0, behavior })
+    } else {
+      el.scrollTop = 0
+    }
+  } catch {
+    try { el.scrollTop = 0 } catch { /* 不可滚动的宿主元素：忽略 */ }
+  }
+}
+
+export function scrollPageToTop(from?: HTMLElement | null, behavior: ScrollBehavior = 'smooth') {
+  const safeBehavior = normalizeBehavior(behavior)
+  let el: HTMLElement | null = from && from.nodeType === 1 ? from : null
+  while (el) {
+    let oy = ''
+    try {
+      oy = typeof getComputedStyle === 'function' ? getComputedStyle(el).overflowY : ''
+    } catch {
+      oy = ''
+    }
+    if (oy === 'auto' || oy === 'scroll') {
+      scrollElementToTop(el, safeBehavior)
       return
     }
     el = el.parentElement
   }
-  window.scrollTo({ top: 0, behavior })
+  if (typeof window === 'undefined') return
+  try {
+    const w = window as any
+    if (typeof w.scrollTo === 'function') w.scrollTo({ top: 0, behavior: safeBehavior })
+    else w.scrollTo(0, 0)
+  } catch {
+    try { (window as any).scrollTo(0, 0) } catch { /* 非浏览器宿主：忽略 */ }
+  }
 }

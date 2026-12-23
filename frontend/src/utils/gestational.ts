@@ -18,6 +18,13 @@ export interface GestationalAge {
 
 /** 基于 LMP 计算孕周。 */
 export function calculateGestationalAge(lmpDate: Dayjs | string): GestationalAge {
+  // 运行时脏值（undefined/null/空白串）不能交给 dayjs —— dayjs(undefined) 会变成「现在」。
+  if (lmpDate == null || (typeof lmpDate === 'string' && !lmpDate.trim())) {
+    return {
+      weeks: 0, days: 0, totalDays: 0, daysUntilDue: 0,
+      trimester: '孕早期', stageKey: 'unknown', isOverdue: false, isPrePregnancy: false,
+    }
+  }
   const lmp = dayjs(lmpDate)
   // 🔴 无效日期（空串 / 历史脏数据 / 导入的异常值）不能一路算下去：
   // dayjs(invalid).diff() 是 NaN，最后界面显示「NaN 周」，而且 isPrePregnancy 之类的
@@ -98,6 +105,12 @@ export function gestationalAgeOn(lmpDate: Dayjs | string, onDate: Dayjs | string
 
 /** 根据预产期直接计算孕周（实时修正核心函数）。 */
 export function calculateGestationalAgeFromDueDate(dueDateStr: string): GestationalAge {
+  if (typeof dueDateStr !== 'string' || !dueDateStr.trim()) {
+    return {
+      weeks: 0, days: 0, totalDays: 0, daysUntilDue: 0,
+      trimester: '孕早期', stageKey: 'unknown', isOverdue: false, isPrePregnancy: false,
+    }
+  }
   const dueDate = dayjs(dueDateStr)
   if (!dueDate.isValid()) {
     return {
@@ -209,14 +222,20 @@ export function gestationalAgeForPregnancyOn(
   return { weeks: age.weeks, days: age.days, decimal, valid: true, beforePregnancy: false }
 }
 
-/** 根据 LMP 计算预产期。 */
+/** 根据 LMP 计算预产期；非法/空日期返回空串（不再输出 "Invalid Date"）。 */
 export function calculateDueDate(lmpDate: string): string {
-  return dayjs(lmpDate).add(280, 'day').format('YYYY-MM-DD')
+  if (typeof lmpDate !== 'string' || !lmpDate.trim()) return ''
+  const lmp = dayjs(lmpDate)
+  if (!lmp.isValid()) return ''
+  return lmp.add(280, 'day').format('YYYY-MM-DD')
 }
 
-/** 根据受精日期计算预产期。 */
+/** 根据受精日期计算预产期；非法/空日期返回空串。 */
 export function calculateDueDateFromConception(conceptionDate: string): string {
-  return dayjs(conceptionDate).add(266, 'day').format('YYYY-MM-DD')
+  if (typeof conceptionDate !== 'string' || !conceptionDate.trim()) return ''
+  const conception = dayjs(conceptionDate)
+  if (!conception.isValid()) return ''
+  return conception.add(266, 'day').format('YYYY-MM-DD')
 }
 
 /** 获取当前时间戳（用于强制响应式更新）。 */

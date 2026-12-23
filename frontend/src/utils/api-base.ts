@@ -7,6 +7,30 @@
  * 开发（vite dev server）：页面在 /，返回 /api/v1（由 vite proxy 转发）。
  */
 export function getApiBase(): string {
-  const m = window.location.pathname.match(/^(\/app\/[^/]+)/)
+  if (typeof window === 'undefined' || !window.location) return '/api/v1'
+  const pathname = window.location.pathname
+  if (typeof pathname !== 'string') return '/api/v1'
+  const m = pathname.match(/^(\/app\/[^/]+)/)
   return m ? `${m[1]}/api/v1` : '/api/v1'
+}
+
+/**
+ * 把单个 ID / 日期编码成安全的 URL 路径段。
+ *
+ * - 只接受 string / 有限 number，其余（null/undefined/布尔/对象/NaN/Infinity）返回空串；
+ * - `a/b?c#d` 编成 `a%2Fb%3Fc%23d`，不会注入额外路径段或查询串；
+ * - 孤立代理项（坏 unicode）不抛 URIError，替换为 U+FFFD 后再编码。
+ */
+export function encodeApiPathSegment(value: unknown): string {
+  const raw = typeof value === 'string'
+    ? value
+    : typeof value === 'number' && Number.isFinite(value)
+      ? String(value)
+      : ''
+  if (!raw) return ''
+  try {
+    return encodeURIComponent(raw)
+  } catch {
+    return encodeURIComponent(raw.replace(/[\uD800-\uDFFF]/g, '\uFFFD'))
+  }
 }

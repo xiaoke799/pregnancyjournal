@@ -113,13 +113,15 @@ export const recordTypeGroups: RecordTypeGroup[] = [
   },
 ]
 
-/** 取某个类型的类目色；未知类型返回中性色（别让页面因为一个脏 type 就崩）。 */
+/** 取某个类型的类目色；未知类型/非字符串返回中性色（别让页面因为一个脏 type 就崩）。 */
 export function categoryColor(type: string): string {
+  if (typeof type !== 'string' || !type) return '#94a3b8'
   const c = allCategories.find((x) => x.type === type)
   return c ? c.color : '#94a3b8'
 }
 
-/** 取某个类型的完整元数据（label/icon 等）；未知类型返回 null，由调用方兜底。 */
+/** 取某个类型的完整元数据（label/icon 等）；未知类型/非字符串返回 null，由调用方兜底。 */
 export function categoryOf(type: string): CategoryDef | null {
+  if (typeof type !== 'string' || !type) return null
   return allCategories.find((x) => x.type === type) || null
 }

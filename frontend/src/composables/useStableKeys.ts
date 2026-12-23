@@ -25,6 +25,14 @@
  */
 import { reactive } from 'vue'
 
+const MAX_KEYS = 10000
+
+/** 数量归一：NaN/负数/非有限值按 0，小数取整，封顶 MAX_KEYS，防 Array.from 巨量/负值异常。 */
+function normalizeCount(count: number): number {
+  if (!Number.isFinite(count) || count <= 0) return 0
+  return Math.min(Math.floor(count), MAX_KEYS)
+}
+
 export function useStableKeys(initialCount: number = 0) {
   let seq = 0
   /**
@@ -36,7 +44,7 @@ export function useStableKeys(initialCount: number = 0) {
    *    TS 报 TS7053（number 不能索引 Ref），运行时会取到 undefined。
    *    `reactive` 数组没有这层问题：直接索引、直接被模板追踪更新。
    */
-  const keyList = reactive<number[]>(Array.from({ length: initialCount }, () => seq++))
+  const keyList = reactive<number[]>(Array.from({ length: normalizeCount(initialCount) }, () => seq++))
 
   /** 追加一个 key（配合数据数组的 push） */
   function push(): number {
@@ -45,8 +53,9 @@ export function useStableKeys(initialCount: number = 0) {
     return k
   }
 
-  /** 删除第 i 个 key（配合数据数组的 splice(i, 1)） */
+  /** 删除第 i 个 key（配合数据数组的 splice(i, 1)）；非法下标（负数/小数/越界）直接忽略 */
   function removeAt(index: number): void {
+    if (!Number.isInteger(index) || index < 0 || index >= keyList.length) return
     keyList.splice(index, 1)
   }
 
@@ -59,13 +68,15 @@ export function useStableKeys(initialCount: number = 0) {
    *    对**中间增删**是不够的（那必须用 push/removeAt）。
    */
   function sync(count: number): void {
-    while (keyList.length < count) push()
-    while (keyList.length > count) keyList.pop()
+    const target = normalizeCount(count)
+    while (keyList.length < target) push()
+    while (keyList.length > target) keyList.pop()
   }
 
   /** 全部重置（换了一批全新数据） */
   function reset(count: number = 0): void {
-    keyList.splice(0, keyList.length, ...Array.from({ length: count }, () => seq++))
+    const target = normalizeCount(count)
+    keyList.splice(0, keyList.length, ...Array.from({ length: target }, () => seq++))
   }
 
   return { keyList, push, removeAt, sync, reset }

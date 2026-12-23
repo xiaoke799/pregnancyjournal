@@ -1,6 +1,7 @@
 /** 孕程记 - 日记 API（独立于 daily-record，使用 diary_entry 表）。 */
 
 import client from './client'
+import { encodeApiPathSegment } from '@/utils/api-base'
 
 /**
  * 日记的心情分值。
@@ -29,12 +30,12 @@ export const diaryApi = {
     client.get('/diaries', { params: { pregnancy_id: pregnancyId, ...params } }),
 
   /** 获取单篇日记 */
-  get: (id: string) => client.get(`/diaries/${id}`),
+  get: (id: string) => client.get(`/diaries/${encodeApiPathSegment(id)}`),
 
   /** 更新日记 */
   update: (id: string, data: { entry_date?: string; content?: string; mood?: string; title?: string; image_urls?: string[] }) =>
-    client.put(`/diaries/${id}`, data),
+    client.put(`/diaries/${encodeApiPathSegment(id)}`, data),
 
   /** 删除日记 */
-  delete: (id: string) => client.delete(`/diaries/${id}`),
+  delete: (id: string) => client.delete(`/diaries/${encodeApiPathSegment(id)}`),
 }

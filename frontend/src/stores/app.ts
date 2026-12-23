@@ -12,16 +12,19 @@ export const useAppStore = defineStore('app', () => {
   // ⚠️ 持久化到 localStorage：刷新后不丢；首次进入读不到时默认 'system'（跟系统走最省心）。
   type ThemeMode = 'light' | 'dark' | 'system'
   const THEME_KEY = 'pj-theme-mode'
+  const isThemeMode = (v: unknown): v is ThemeMode => v === 'light' || v === 'dark' || v === 'system'
   const readStored = (): ThemeMode => {
     try {
       const v = localStorage.getItem(THEME_KEY)
-      if (v === 'light' || v === 'dark' || v === 'system') return v
+      if (isThemeMode(v)) return v
     } catch { /* 隐私模式 / 无 localStorage 时静默回落 */ }
     return 'system'
   }
   const themeMode = ref<ThemeMode>(readStored())
 
   function setThemeMode(mode: ThemeMode) {
+    // 运行时只接受白名单值：非法值（旧缓存/脚本传参）不写状态也不污染 localStorage
+    if (!isThemeMode(mode)) return
     themeMode.value = mode
     try { localStorage.setItem(THEME_KEY, mode) } catch { /* 同上 */ }
   }
@@ -32,19 +35,26 @@ export const useAppStore = defineStore('app', () => {
   //    App.vue 仍负责把这个值落到 <html> 的 dark 类上（激活 variables.css 那套变量）。
   const systemDark = ref(false)
   let themeMql: MediaQueryList | null = null
-  function onThemeMql(e: MediaQueryListEvent) { systemDark.value = e.matches }
+  function onThemeMql(e: MediaQueryListEvent) { systemDark.value = !!e && !!e.matches }
 
-  if (typeof window !== 'undefined' && window.matchMedia) {
-    themeMql = window.matchMedia('(prefers-color-scheme: dark)')
-    systemDark.value = themeMql.matches
-    // 旧浏览器没有 addEventListener → 兼容写法
-    if (themeMql.addEventListener) themeMql.addEventListener('change', onThemeMql)
-    else if ((themeMql as any).addListener) (themeMql as any).addListener(onThemeMql)
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    try {
+      themeMql = window.matchMedia('(prefers-color-scheme: dark)')
+      systemDark.value = !!(themeMql && themeMql.matches)
+      // 旧浏览器没有 addEventListener → 兼容写法
+      if (themeMql && typeof themeMql.addEventListener === 'function') themeMql.addEventListener('change', onThemeMql)
+      else if (themeMql && typeof (themeMql as any).addListener === 'function') (themeMql as any).addListener(onThemeMql)
+    } catch {
+      themeMql = null
+      systemDark.value = false
+    }
   }
   onScopeDispose(() => {
     if (!themeMql) return
-    if (themeMql.removeEventListener) themeMql.removeEventListener('change', onThemeMql)
-    else if ((themeMql as any).removeListener) (themeMql as any).removeListener(onThemeMql)
+    try {
+      if (typeof themeMql.removeEventListener === 'function') themeMql.removeEventListener('change', onThemeMql)
+      else if (typeof (themeMql as any).removeListener === 'function') (themeMql as any).removeListener(onThemeMql)
+    } catch { /* 监听器已随宿主销毁：忽略 */ }
   })
 
   const effectiveDark = computed(() =>

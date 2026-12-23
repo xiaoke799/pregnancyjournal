@@ -1,6 +1,6 @@
 /** 孕程记 - 孕周计算 Hook（支持实时修正）。 */
 
-import { computed, ref, onMounted, onUnmounted } from 'vue'
+import { computed, ref, onMounted, onUnmounted, getCurrentScope, onScopeDispose } from 'vue'
 import { usePregnancyStore } from '@/stores/pregnancy'
 import { calculateGestationalAge, calculateGestationalAgeFromDueDate, getCurrentTimestamp } from '@/utils/gestational'
 
@@ -12,9 +12,10 @@ export function useGestationalAge() {
   const ticker = ref(getCurrentTimestamp())
   let timer: ReturnType<typeof setInterval> | null = null
 
-  /** 启动实时计时器。 */
+  /** 启动实时计时器（重复调用不叠加；启动时立即刷一次时间戳）。 */
   function startRealtimeTicker() {
-    if (timer) return
+    ticker.value = getCurrentTimestamp()
+    if (timer !== null) return
     timer = setInterval(() => {
       ticker.value = getCurrentTimestamp()
     }, REALTIME_INTERVAL)
@@ -22,7 +23,7 @@ export function useGestationalAge() {
 
   /** 停止实时计时器。 */
   function stopRealtimeTicker() {
-    if (timer) {
+    if (timer !== null) {
       clearInterval(timer)
       timer = null
     }
@@ -30,6 +31,7 @@ export function useGestationalAge() {
 
   onMounted(() => startRealtimeTicker())
   onUnmounted(() => stopRealtimeTicker())
+  if (getCurrentScope && getCurrentScope()) onScopeDispose(() => stopRealtimeTicker())
 
   /**
    * 核心计算：优先使用预产期实时计算，其次 LMP，最后用 store 缓存。
