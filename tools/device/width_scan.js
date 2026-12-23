@@ -113,6 +113,14 @@ const PROBE = `
   const cw = document.documentElement.clientWidth;
   const DECOR = ['orb'];           // 装饰性出血光斑，父级 overflow:hidden 是设计
   const isDecor = (el) => DECOR.some((c) => el.classList && el.classList.contains(c));
+  // 无障碍隐藏文本（.sr-only / clip 1px）视觉上不展示，不算溢出/被裁/窄列
+  const isSrOnly = (el) => {
+    if (el.classList && el.classList.contains('sr-only')) return true;
+    const cs = getComputedStyle(el);
+    if (cs.clip !== 'rect(0px, 0px, 0px, 0px)' && cs.clipPath !== 'inset(50%)') return false;
+    const r = el.getBoundingClientRect();
+    return r.width <= 1 && r.height <= 1;
+  };
   const clippedByAncestor = (el) => {
     let p = el.parentElement;
     while (p && p !== document.documentElement) {
@@ -132,7 +140,7 @@ const PROBE = `
 
   const overflow = [];
   for (const el of document.querySelectorAll('body *')) {
-    if (isDecor(el)) continue;
+    if (isDecor(el) || isSrOnly(el)) continue;
     if (!el.offsetParent && el.tagName !== 'BODY') continue;
     const r = el.getBoundingClientRect();
     if (r.width === 0 || r.height === 0) continue;
@@ -143,7 +151,7 @@ const PROBE = `
 
   const clipped = [];
   for (const el of document.querySelectorAll('body *')) {
-    if (isDecor(el)) continue;
+    if (isDecor(el) || isSrOnly(el)) continue;
     if (!el.offsetParent && el.tagName !== 'BODY') continue;
     const cs = getComputedStyle(el);
     const ox = cs.overflowX;
@@ -175,7 +183,7 @@ const PROBE = `
   //    不会被裁（字都换行了），但会变成「一字一行」，和图形上的「挤扁」一样是布局缺陷。
   const narrow = [];
   for (const el of document.querySelectorAll('body *')) {
-    if (isDecor(el)) continue;
+    if (isDecor(el) || isSrOnly(el)) continue;
     if (!el.offsetParent && el.tagName !== 'BODY') continue;
     const own = [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').trim();
     if (own.length < 30) continue;
@@ -249,6 +257,11 @@ async function selftest(session) {
       orb.style.cssText = 'position:absolute;left:120px;top:0;width:140px;height:100px;';
       box.appendChild(orb);
       document.body.appendChild(box);
+      const sr = document.createElement('span');
+      sr.className = 'sr-only';
+      sr.style.cssText = 'position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;';
+      sr.textContent = '无障碍隐藏标题';
+      document.body.appendChild(sr);
       return true;
     })()`);
     await sleep(400);
@@ -256,8 +269,9 @@ async function selftest(session) {
     const sawClip = m.clippedTotal > 0 && m.clipped.some((c) => String(c.sel).includes('__pj_clip_probe'));
     const sawOverflow = m.overflowTotal > 0 && m.overflow.some((o) => String(o.sel).includes('__pj_overflow_probe'));
     const orbQuiet = ![...m.overflow, ...m.clipped].some((x) => String(x.sel).includes('orb'));
-    console.log(`自检 ${w}px：被裁判据=${sawClip ? '红✓' : '绿✗'} 越界判据=${sawOverflow ? '红✓' : '绿✗'} 装饰光斑=${orbQuiet ? '未报✓' : '误报✗'}`);
-    return sawClip && sawOverflow && orbQuiet;
+    const srQuiet = ![...m.overflow, ...m.clipped].some((x) => String(x.sel).includes('sr-only'));
+    console.log(`自检 ${w}px：被裁判据=${sawClip ? '红✓' : '绿✗'} 越界判据=${sawOverflow ? '红✓' : '绿✗'} 装饰光斑=${orbQuiet ? '未报✓' : '误报✗'} 无障碍隐藏=${srQuiet ? '未报✓' : '误报✗'}`);
+    return sawClip && sawOverflow && orbQuiet && srQuiet;
   } finally {
     cdp.close();
     try { await getJson(`http://127.0.0.1:${session.port}/json/close/${target.id}`, 'GET', 3000); } catch (e) { /* 忽略 */ }

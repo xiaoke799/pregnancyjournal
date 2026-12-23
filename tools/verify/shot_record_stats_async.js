@@ -59,7 +59,10 @@ const PROBE = `
   } catch(e) {}
 
   const wait = (ms) => new Promise(r=>setTimeout(r,ms));
-  const isEcharts = (u) => /installCanvasRenderer|echarts|zrender/i.test(u);
+  // 2026-12-23：ChartContainer 改为直接 echarts.init（去掉 vue-echarts 以消除 CSP eval），
+  // Vite 动态 import 产物按模块名为 charts-/components-/renderers-/Axis-/graphic-/core- 等；
+  // 仍必须能在点「统计」后识别到这些图表 chunk，防止「首屏不拉、点了也不拉」假绿。
+  const isEcharts = (u) => /installCanvasRenderer|echarts|zrender|[/](charts|components|renderers|Axis|graphic|createSeriesData|customGraphicKeyframeAnimation|core)-[A-Za-z0-9_-]+[.]js(?:$|[?])/i.test(u);
 
   (async () => {
     const out = { steps: [], errors: [] };
