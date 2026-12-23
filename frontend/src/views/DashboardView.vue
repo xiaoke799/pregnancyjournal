@@ -234,9 +234,19 @@
            说清楚「今天已经记了什么」，而不是给一个空盒子，也不能谎称「今天还没有记录」。 -->
       <div v-else-if="hasTodayRecord" class="record-content">
         <div class="other-recorded">
-          <span class="or-lead">今天已记录</span>
-          <span class="or-chip" v-for="t in otherRecordedItems" :key="t">{{ t }}</span>
-          <span class="or-hint">健康数据（体重 / 血压 / 胎心…）还没填，点右上角去补 →</span>
+          <template v-if="otherRecordedItems.length">
+            <span class="or-lead">今天已记录</span>
+            <span class="or-chip" v-for="t in otherRecordedItems" :key="t">{{ t }}</span>
+            <span class="or-hint">{{ hiddenTodayItems > 0 ? '部分记录项已隐藏，可在记录页「＋ 添加记录项」里调整' : '健康数据（体重 / 血压 / 胎心…）还没填，点右上角去补 →' }}</span>
+          </template>
+          <template v-else-if="hiddenTodayItems > 0">
+            <span class="or-lead">今天的记录项已隐藏</span>
+            <span class="or-hint">在记录页右上角「＋ 添加记录项」里可以重新打开</span>
+          </template>
+          <template v-else>
+            <span class="or-lead">今天已记录</span>
+            <span class="or-hint">健康数据（体重 / 血压 / 胎心…）还没填，点右上角去补 →</span>
+          </template>
         </div>
       </div>
       <router-link v-else :to="{ path: '/record', query: { date: todayStr } }" class="empty-record">
@@ -403,6 +413,7 @@ import AppIcon from '@/components/common/AppIcon.vue'
 // 自定义记录条目（用户自建，2026-12-22）：首页「今日记录」兜底里也要报出今天记过的自定义项
 import { customRecordTypes, customRecordValue, loadCustomRecordTypes } from '@/utils/custom-record'
 import { weightDisplay, weightUnitLabel } from '@/utils/weight-unit'
+import { isRecordTypeVisible } from '@/utils/record-visibility'
 
 // ECharts 的 `use([...])` 注册也一并搬进了 ChartContainer ——
 // 这里再调一次等于把 echarts 又静态引进来（注册语句本身就要 import echarts/core）。
@@ -966,32 +977,32 @@ const healthCards = computed<Array<{ key: string; icon?: string; value: any; uni
   const r: any = todayRecord.value
   if (!r) return []
   const cards: Array<{ key: string; icon?: string; value: any; unit?: string; label: string }> = []
-  if (r.weight != null) {
+  if (isRecordTypeVisible('weight') && r.weight != null) {
     cards.push({ key: 'weight', value: weightDisplay(r.weight), unit: weightUnitLabel.value, label: '体重' })
   }
-  if (r.mood != null) {
+  if (isRecordTypeVisible('mood') && r.mood != null) {
     cards.push({ key: 'mood', icon: moodEmoji(r.mood), value: moodLabel(r.mood), label: '心情' })
   }
-  if (r.fetal_heart_rate != null) {
+  if (isRecordTypeVisible('fetal_heart_rate') && r.fetal_heart_rate != null) {
     cards.push({ key: 'fetal_heart_rate', value: r.fetal_heart_rate, unit: 'bpm', label: '胎心' })
   }
-  if (r.sleep_hours != null || r.sleep_quality) {
+  if (isRecordTypeVisible('sleep') && (r.sleep_hours != null || r.sleep_quality)) {
     const q = sleepQualityLabel(r.sleep_quality)
     cards.push({ key: 'sleep', value: r.sleep_hours ?? '--', unit: 'h', label: q ? '睡眠 ' + q : '睡眠' })
   }
-  if (r.blood_pressure_systolic) {
+  if (isRecordTypeVisible('blood_pressure') && r.blood_pressure_systolic) {
     cards.push({ key: 'blood_pressure', value: `${r.blood_pressure_systolic}/${r.blood_pressure_diastolic || '--'}`, label: '血压' })
   }
-  if (r.body_temperature) {
+  if (isRecordTypeVisible('temperature') && r.body_temperature) {
     cards.push({ key: 'body_temperature', value: r.body_temperature, unit: '°C', label: '体温' })
   }
-  if (hasGlucose.value) {
+  if (isRecordTypeVisible('blood_glucose') && hasGlucose.value) {
     cards.push({ key: 'blood_glucose', value: glucoseDisplayText.value, label: '血糖' })
   }
-  if (r.uric_acid != null) {
+  if (isRecordTypeVisible('uric_acid') && r.uric_acid != null) {
     cards.push({ key: 'uric_acid', value: r.uric_acid, unit: 'μmol/L', label: '尿酸' })
   }
-  if (r.hcg_value != null) {
+  if (isRecordTypeVisible('hcg') && r.hcg_value != null) {
     cards.push({ key: 'hcg', value: r.hcg_value, label: 'HCG' })
   }
   return cards
@@ -1020,53 +1031,79 @@ function parseJsonArray(v: any): any[] {
  * 胎动 / 宫缩虽然下面各有一张工具卡，也照样列 —— 它们确实写回了当天的 daily_record
  * （见后端 services/daily-rollup.js），只说「今天已记录」却不说是哪两类，读起来是断的。
  */
-const OTHER_RECORD_CATEGORIES: Array<{ label: string; has: (r: any) => boolean }> = [
-  { label: '胎动', has: r => !!(r.fetal_movement_count || r.fetal_movement_duration) },
-  { label: '宫缩', has: r => !!(r.contraction_duration || r.contraction_interval) },
+const OTHER_RECORD_CATEGORIES: Array<{ label: string; type?: string; has: (r: any) => boolean }> = [
+  { label: '胎动', type: 'fetal_movement', has: r => !!(r.fetal_movement_count || r.fetal_movement_duration) },
+  { label: '宫缩', type: 'contraction', has: r => !!(r.contraction_duration || r.contraction_interval) },
   // 早孕激素化验（2026-12-22 新增）：记录页每新增一个类别，这里必须报到（verify_record_entrypoints 有断言）
-  { label: '孕酮', has: r => r.progesterone != null && r.progesterone !== '' },
-  { label: '雌二醇', has: r => r.estradiol != null && r.estradiol !== '' },
-  { label: '促黄体生成素', has: r => r.lh != null && r.lh !== '' },
+  { label: '孕酮', type: 'progesterone', has: r => r.progesterone != null && r.progesterone !== '' },
+  { label: '雌二醇', type: 'estradiol', has: r => r.estradiol != null && r.estradiol !== '' },
+  { label: '促黄体生成素', type: 'lh', has: r => r.lh != null && r.lh !== '' },
   // 产检 / B超测量 + 孕期常见化验（2026-12-22 补全遗漏的记录字段）：记录页每新增一个类别，这里必须报到
-  { label: '宫高', has: r => r.fundal_height != null && r.fundal_height !== '' },
-  { label: '腹围', has: r => r.abdominal_girth != null && r.abdominal_girth !== '' },
-  { label: '胎位', has: r => r.fetal_position != null && r.fetal_position !== '' },
-  { label: '宫颈长度', has: r => r.cervical_length != null && r.cervical_length !== '' },
-  { label: '羊水指数', has: r => r.amniotic_fluid_index != null && r.amniotic_fluid_index !== '' },
-  { label: '脐动脉S/D', has: r => r.umbilical_sd != null && r.umbilical_sd !== '' },
-  { label: '胎儿估重', has: r => r.fetal_weight_est != null && r.fetal_weight_est !== '' },
-  { label: '血红蛋白', has: r => r.hemoglobin != null && r.hemoglobin !== '' },
-  { label: '促甲状腺激素', has: r => r.tsh != null && r.tsh !== '' },
-  { label: '铁蛋白', has: r => r.ferritin != null && r.ferritin !== '' },
-  { label: '维生素D', has: r => r.vitamin_d != null && r.vitamin_d !== '' },
-  { label: '糖化血红蛋白', has: r => r.hba1c != null && r.hba1c !== '' },
-  { label: '总胆汁酸', has: r => r.bile_acid != null && r.bile_acid !== '' },
-  { label: '三围', has: r => (r.bust != null && r.bust !== '') || (r.waist != null && r.waist !== '') || (r.hip != null && r.hip !== '') },
-  { label: '水肿', has: r => r.edema_level != null && r.edema_level !== '' },
-  { label: '症状', has: r => parseJsonArray(r.symptoms).length > 0 },
-  { label: '分泌物', has: r => r.vaginal_discharge != null && r.vaginal_discharge !== '' },
-  { label: '皮肤状况', has: r => r.skin_condition != null && r.skin_condition !== '' },
-  { label: '排尿情况', has: r => r.urination_frequency != null && r.urination_frequency !== '' },
-  { label: '便便', has: r => !!r.stool_record },
-  { label: '饮水', has: r => !!r.water_intake },
-  { label: '饮食备注', has: r => !!r.diet_note },
-  { label: '运动', has: r => !!(r.exercise_type || r.exercise_duration || r.exercise_intensity) },
-  { label: '营养补充', has: r => !!r.supplement_record },
-  { label: '用药', has: r => parseJsonArray(r.medication).length > 0 },
-  { label: '好习惯', has: r => !!r.habit_text },
-  { label: '爱爱', has: r => !!(r.intimacy_record || r.intimacy_note) },
+  { label: '宫高', type: 'fundal_height', has: r => r.fundal_height != null && r.fundal_height !== '' },
+  { label: '腹围', type: 'abdominal_girth', has: r => r.abdominal_girth != null && r.abdominal_girth !== '' },
+  { label: '胎位', type: 'fetal_position', has: r => r.fetal_position != null && r.fetal_position !== '' },
+  { label: '宫颈长度', type: 'cervical_length', has: r => r.cervical_length != null && r.cervical_length !== '' },
+  { label: '羊水指数', type: 'amniotic_fluid_index', has: r => r.amniotic_fluid_index != null && r.amniotic_fluid_index !== '' },
+  { label: '脐动脉S/D', type: 'umbilical_sd', has: r => r.umbilical_sd != null && r.umbilical_sd !== '' },
+  { label: '胎儿估重', type: 'fetal_weight_est', has: r => r.fetal_weight_est != null && r.fetal_weight_est !== '' },
+  { label: '血红蛋白', type: 'hemoglobin', has: r => r.hemoglobin != null && r.hemoglobin !== '' },
+  { label: '促甲状腺激素', type: 'tsh', has: r => r.tsh != null && r.tsh !== '' },
+  { label: '铁蛋白', type: 'ferritin', has: r => r.ferritin != null && r.ferritin !== '' },
+  { label: '维生素D', type: 'vitamin_d', has: r => r.vitamin_d != null && r.vitamin_d !== '' },
+  { label: '糖化血红蛋白', type: 'hba1c', has: r => r.hba1c != null && r.hba1c !== '' },
+  { label: '总胆汁酸', type: 'bile_acid', has: r => r.bile_acid != null && r.bile_acid !== '' },
+  { label: '三围', type: 'waist', has: r => (r.bust != null && r.bust !== '') || (r.waist != null && r.waist !== '') || (r.hip != null && r.hip !== '') },
+  { label: '水肿', type: 'edema', has: r => r.edema_level != null && r.edema_level !== '' },
+  { label: '症状', type: 'symptoms', has: r => parseJsonArray(r.symptoms).length > 0 },
+  { label: '分泌物', type: 'discharge', has: r => r.vaginal_discharge != null && r.vaginal_discharge !== '' },
+  { label: '皮肤状况', type: 'skin', has: r => r.skin_condition != null && r.skin_condition !== '' },
+  { label: '排尿情况', type: 'urination', has: r => r.urination_frequency != null && r.urination_frequency !== '' },
+  { label: '便便', type: 'stool', has: r => !!r.stool_record },
+  { label: '饮水', type: 'water', has: r => !!r.water_intake },
+  { label: '饮食备注', type: 'diet', has: r => !!r.diet_note },
+  { label: '运动', type: 'exercise', has: r => !!(r.exercise_type || r.exercise_duration || r.exercise_intensity) },
+  { label: '营养补充', type: 'supplement', has: r => !!r.supplement_record },
+  { label: '用药', type: 'medication', has: r => parseJsonArray(r.medication).length > 0 },
+  { label: '好习惯', type: 'habit', has: r => !!r.habit_text },
+  { label: '爱爱', type: 'intimacy', has: r => !!(r.intimacy_record || r.intimacy_note) },
   { label: '备注', has: r => !!r.note },
 ]
 
 const otherRecordedItems = computed<string[]>(() => {
   const r: any = todayRecord.value
   if (!r) return []
-  const items = OTHER_RECORD_CATEGORIES.filter(c => c.has(r)).map(c => c.label)
+  const items = OTHER_RECORD_CATEGORIES
+    .filter(c => (!c.type || isRecordTypeVisible(c.type)) && c.has(r))
+    .map(c => c.label)
   // 自定义记录条目（用户自建，2026-12-22）：今天记了哪几项就报哪几项（与记录页同读 daily_record.custom_records）
   for (const t of customRecordTypes.value) {
-    if (customRecordValue(r, t.id) !== undefined) items.push(t.name)
+    if (isRecordTypeVisible(t.id) && customRecordValue(r, t.id) !== undefined) items.push(t.name)
   }
   return items
+})
+
+/** 今天实际记了、但被用户在「管理记录项」里关掉的内容条数（只用于全隐藏时给一句引导，不泄露具体值） */
+const hiddenTodayItems = computed<number>(() => {
+  const r: any = todayRecord.value
+  if (!r) return 0
+  let n = 0
+  const check = (type: string, has: boolean) => { if (has && !isRecordTypeVisible(type)) n += 1 }
+  check('weight', r.weight != null)
+  check('mood', r.mood != null)
+  check('fetal_heart_rate', r.fetal_heart_rate != null)
+  check('sleep', r.sleep_hours != null || !!r.sleep_quality)
+  check('blood_pressure', !!r.blood_pressure_systolic)
+  check('temperature', !!r.body_temperature)
+  check('blood_glucose', hasGlucose.value)
+  check('uric_acid', r.uric_acid != null)
+  check('hcg', r.hcg_value != null)
+  for (const c of OTHER_RECORD_CATEGORIES) {
+    if (c.type && c.has(r) && !isRecordTypeVisible(c.type)) n += 1
+  }
+  for (const t of customRecordTypes.value) {
+    if (!isRecordTypeVisible(t.id) && customRecordValue(r, t.id) !== undefined) n += 1
+  }
+  return n
 })
 
 /**

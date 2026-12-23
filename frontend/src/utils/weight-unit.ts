@@ -39,6 +39,13 @@ export function setWeightUnit(unit: WeightUnit) {
   } catch (e) { /* 存不下也不影响本次会话内的换算 */ }
 }
 
+// 同一台设备的另一个标签页切了单位 → 当前页跟着变（与 record-visibility 同一套 storage 同步）
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('storage', (e: StorageEvent) => {
+    if (e.key === WEIGHT_UNIT_STORAGE_KEY) weightUnit.value = e.newValue === 'jin' ? 'jin' : 'kg'
+  })
+}
+
 function roundTo(v: number, digits: number): number {
   const p = 10 ** digits
   return Math.round(v * p) / p

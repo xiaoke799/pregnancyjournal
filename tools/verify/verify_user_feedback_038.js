@@ -144,6 +144,12 @@ ok(/function cancelUpload\(\)/.test(albumSrc) && /停止上传/.test(albumSrc) &
 ok(/UPLOAD_STALL_MS = 45000/.test(albumSrc) && /uploadWatchdog = setInterval/.test(albumSrc)
   && /uploadStalled = true/.test(albumSrc) && /uploadWatchdog = null/.test(albumSrc),
   '45 秒无进度看门狗自动中止上传（弱网掉线不干等十几分钟超时）');
+ok(/let allBytesSent = false/.test(albumSrc) && /if \(totalN > 0 && loadedN >= totalN\)/.test(albumSrc)
+  && /allBytesSent = true/.test(albumSrc) && /if \(!allBytesSent && Date\.now\(\) - lastProgressAt > UPLOAD_STALL_MS\)/.test(albumSrc),
+  '看门狗在字节传完后自动解除（500MB 视频传完后服务端处理超过 45 秒不会被误杀）');
+ok(/const serverMsg = String\(e\?\.response\?\.data\?\.message \|\| ''\)\.trim\(\)/.test(albumSrc)
+  && /Number\(e\?\.response\?\.status\) === 413/.test(albumSrc) && /e\?\.code === 'ERR_CANCELED'/.test(albumSrc),
+  '上传失败优先带出服务端原因（如大小/格式），413/取消也有可读兜底');
 ok(/uploadLoadedBytes = ref\(0\)/.test(albumSrc) && /uploadProgressDetail = computed/.test(albumSrc),
   '进度文案显示已传/总字节（照片/视频上传到哪了一目了然）');
 const albumUploadBody = (() => {

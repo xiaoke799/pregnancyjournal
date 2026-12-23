@@ -509,7 +509,7 @@
             <div v-if="resultForm.labs.length === 0" class="result-state">
               还没有数值项，点「＋ 添加数值项」填写（如：血红蛋白 125 g/L）
             </div>
-            <div v-for="(row, idx) in resultForm.labs" :key="idx" class="result-lab-row">
+            <div v-for="(row, idx) in resultForm.labs" :key="resultLabKeys.keyList[idx]" class="result-lab-row">
               <n-input v-model:value="row.name" size="small" maxlength="40" placeholder="项目名称（如 血红蛋白）" aria-label="项目名称" />
               <n-input-number v-model:value="row.value" size="small" :show-button="false" placeholder="数值" aria-label="数值" />
               <n-input v-model:value="row.unit" size="small" maxlength="20" placeholder="单位（g/L）" aria-label="单位" />
@@ -548,6 +548,7 @@ import StateBlock from '@/components/common/StateBlock.vue'
 import { checkupApi } from '@/api/checkup'
 import { exportApi } from '@/api/export'
 import { getApiBase } from '@/utils/api-base'
+import { isValidDateStr } from '@/utils/format'
 import dayjs from 'dayjs'
 
 const pregnancyStore = usePregnancyStore()
@@ -1561,6 +1562,8 @@ const resultLoading = ref(false)
 const resultLoadError = ref('')
 const resultSaving = ref(false)
 const resultForm = ref<{ date: string; text: string; labs: ResultLabRow[] }>({ date: '', text: '', labs: [] })
+/** 数值项每行稳定 key（按行下标当 key 时，删中间一行会让后面输入框的焦点/校验状态错位） */
+const resultLabKeys = useStableKeys(0)
 let resultSeq = 0
 
 function resultCacheKey(item: MergedItem) {
@@ -1591,6 +1594,7 @@ function resetResultDialog() {
   resultLoadError.value = ''
   resultLoading.value = false
   resultForm.value = { date: '', text: '', labs: [] }
+  resultLabKeys.reset(0)
 }
 async function fetchResultFor(item: MergedItem) {
   const pid = pregnancyStore.currentPregnancy?.id
@@ -1621,6 +1625,7 @@ async function fetchResultFor(item: MergedItem) {
       text: d.result_text || '',
       labs: labs.map((l: any) => ({ name: l.name || '', value: l.value ?? null, unit: l.unit || '' })),
     }
+    resultLabKeys.reset(resultForm.value.labs.length)
   } catch (e: any) {
     if (mySeq === resultSeq) resultLoadError.value = e?.message || '读取结果失败，请重试'
   } finally {
@@ -1630,6 +1635,7 @@ async function fetchResultFor(item: MergedItem) {
 function openResultDialog(item: MergedItem) {
   resultItem.value = item
   resultForm.value = { date: '', text: '', labs: [] }
+  resultLabKeys.reset(0)
   showResultModal.value = true
   fetchResultFor(item)
 }
@@ -1637,10 +1643,15 @@ function reloadResultDialog() {
   if (resultItem.value) fetchResultFor(resultItem.value)
 }
 function addResultLabRow() {
-  if (resultForm.value.labs.length < 60) resultForm.value.labs.push({ name: '', value: null, unit: '' })
+  if (resultForm.value.labs.length < 60) {
+    resultForm.value.labs.push({ name: '', value: null, unit: '' })
+    resultLabKeys.push()
+  }
 }
 function removeResultLabRow(idx: number) {
+  if (idx < 0 || idx >= resultForm.value.labs.length) return
   resultForm.value.labs.splice(idx, 1)
+  resultLabKeys.removeAt(idx)
 }
 async function saveCheckupResult() {
   const item = resultItem.value
@@ -1653,7 +1664,8 @@ async function saveCheckupResult() {
     return
   }
   const date = String(resultForm.value.date || '').trim()
-  if (!date || !dayjs(date).isValid()) { message.warning('请选择检查日期'); return }
+  // 用共享的严格校验：dayjs('2026-02-30').isValid() 会溢位进位成 3 月，放过非法日期
+  if (!date || !isValidDateStr(date)) { message.warning('请选择有效的检查日期'); return }
   const labs: Array<{ name: string; value: number; unit: string }> = []
   for (let i = 0; i < resultForm.value.labs.length; i++) {
     const row = resultForm.value.labs[i]

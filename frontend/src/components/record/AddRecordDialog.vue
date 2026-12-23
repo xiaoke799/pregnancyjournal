@@ -672,10 +672,12 @@
                   1. 列表
                 </n-button>
                 <n-button
+                  :loading="imageUploading"
+                  :disabled="imageUploading"
                   @click="handleInsertImage"
                   title="插入图片"
                 >
-                  <AppIcon name="image" :size="15" /> 图片
+                  <AppIcon name="image" :size="15" /> {{ imageUploading ? '上传中…' : '图片' }}
                 </n-button>
               </n-button-group>
             </div>
@@ -703,8 +705,10 @@
     </div>
 
     <template #action>
-      <n-button @click="handleCancel">取消</n-button>
-      <n-button type="primary" :loading="saving" @click="saveRecord">保存</n-button>
+      <n-button :disabled="imageUploading" @click="handleCancel">取消</n-button>
+      <n-button type="primary" :loading="saving" :disabled="imageUploading" @click="saveRecord">
+        {{ imageUploading ? '图片上传中…' : '保存' }}
+      </n-button>
     </template>
   </n-modal>
 </template>
@@ -755,6 +759,8 @@ const pregnancyStore = usePregnancyStore()
 const saving = ref(false)
 const selectedType = ref('weight')
 const imageInputRef = ref<HTMLInputElement | null>(null)
+/** 插图上传中（防连点并发解码多张大图把手机内存打爆；也防止图片还没插完就点保存） */
+const imageUploading = ref(false)
 
 const visible = computed({
   get: () => props.show,
@@ -1316,6 +1322,12 @@ async function onImageSelected(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   if (!file) return
+  // 上一次插图还在压缩/上传：忽略这次选择（input 已禁用时正常点不到，这里兜底粘贴/程序触发）
+  if (imageUploading.value) {
+    input.value = ''
+    return
+  }
+  imageUploading.value = true
 
   // 大于 5MB 的手机实拍原图先在本地自动压缩再传；<= 5MB 原样上传，不重编码不损画质
   const loadingMsg = message.loading('正在上传图片...', { duration: 0 })
@@ -1330,6 +1342,11 @@ async function onImageSelected(event: Event) {
     })
 
     if (res.code === 0 && res.data?.url) {
+      // 上传期间弹窗被关闭：编辑器已卸载，别再往看不见的编辑器里插图
+      if (!props.show) {
+        message.warning('记录窗口已关闭，这张图没有插入')
+        return
+      }
       // 用网关前缀拼完整地址（开发/生产环境都能加载），避免插入的地址缺 /app/pregnancyjournal 前缀
       const fullUrl = getApiBase() + res.data.url.replace(/^\/api\/v1/, '')
       // 在编辑器中插入图片
@@ -1343,6 +1360,7 @@ async function onImageSelected(event: Event) {
   } finally {
     // 只关自己的 loading：destroyAll 会把「图片已插入 / 失败原因」这类刚弹的提示一起灭掉
     loadingMsg.destroy()
+    imageUploading.value = false
     input.value = ''
   }
 }
@@ -1359,6 +1377,10 @@ function toggleSymptom(symptom: string) {
 async function saveRecord() {
   if (!props.pregnancyId) {
     message.error('缺少孕期信息')
+    return
+  }
+  if (imageUploading.value) {
+    message.warning('图片还在上传，请稍候再保存')
     return
   }
 

@@ -1427,7 +1427,7 @@ const previewItems = computed<PreviewItem[]>(() => {
     }
   }
 
-  if (r.weight) items.push({ type: 'weight', icon: 'weight', label: '体重', value: formatWeightDisplay(r.weight), color: '#a78bfa' })
+  if (r.weight != null) items.push({ type: 'weight', icon: 'weight', label: '体重', value: formatWeightDisplay(r.weight), color: '#a78bfa' })
   if (r.blood_pressure_systolic || r.blood_pressure_diastolic) {
     items.push({
       type: 'blood_pressure', icon: '🩺', label: '血压',
@@ -1443,6 +1443,8 @@ const previewItems = computed<PreviewItem[]>(() => {
     items.push({ type: 'blood_glucose', icon: '🩸', label: '血糖', value: parts.join(' ') + ' mmol/L', color: '#f59e0b' })
   }
   if (r.fetal_heart_rate) items.push({ type: 'fetal_heart_rate', icon: 'heart', label: '胎心', value: r.fetal_heart_rate + ' bpm', color: '#f472b6' })
+  // HCG / 尿酸此前漏在预览之外（记录列表、首页宫格都有，预览卡没有）
+  if (r.hcg_value) items.push({ type: 'hcg', icon: '🧬', label: 'HCG', value: r.hcg_value + ' mIU/mL' + (r.hcg_weeks ? ' · 孕' + r.hcg_weeks + '周' : ''), color: '#ec4899' })
   // 三围合并成一张预览卡（预览位有限，最多 6 张），只显示已填的那些
   {
     const parts: string[] = []
@@ -1489,6 +1491,7 @@ const previewItems = computed<PreviewItem[]>(() => {
   if (r.vitamin_d) items.push({ type: 'vitamin_d', icon: '☀️', label: '维生素D', value: r.vitamin_d + ' ng/mL', color: '#eab308' })
   if (r.hba1c) items.push({ type: 'hba1c', icon: '🍬', label: '糖化血红蛋白', value: r.hba1c + ' %', color: '#f43f5e' })
   if (r.bile_acid) items.push({ type: 'bile_acid', icon: '🧪', label: '总胆汁酸', value: r.bile_acid + ' μmol/L', color: '#a855f7' })
+  if (r.uric_acid) items.push({ type: 'uric_acid', icon: '🧪', label: '尿酸', value: r.uric_acid + ' μmol/L', color: '#8b5cf6' })
 
   // 隐藏的记录项不进今日预览（「管理记录项」里关掉的整项不显示）
   return items.filter(i => isRecordTypeVisible(i.type)).slice(0, 6) // 最多显示6个预览项
@@ -2031,7 +2034,11 @@ function openCustomRecordModal(id: string) {
  * 「这天还没记录」是正常情况，返回 {}（后端 GET /daily-records/:date 找不到时回 code=1001 + 「记录不存在」）。
  */
 async function customRecordsOfDate(date: string): Promise<Record<string, string | number> | null> {
-  if (date === selectedDate.value) return parseCustomRecords((currentRecords.value[0] || {}).custom_records)
+  if (date === selectedDate.value) {
+    // 当天记录还在加载 / 加载失败时不能拿空对象当「这天没记过」——整列覆盖写会把旧的自定义项抹掉
+    if (recordsLoading.value || recordsError.value) return null
+    return parseCustomRecords((currentRecords.value[0] || {}).custom_records)
+  }
   const pid = pregnancyStore.currentPregnancy?.id
   if (!pid) return {}
   try {
@@ -2042,6 +2049,16 @@ async function customRecordsOfDate(date: string): Promise<Record<string, string 
   } catch (e) {
     return null
   }
+}
+
+/** 自定义项弹窗的日期：空 ⇒ 默认选中日；非法 ⇒ 报错并返回 null（不要静默落到今天） */
+function customFormDateOrWarn(): string | null {
+  const raw = customForm.value.date
+  if (raw && !isValidDateStr(raw)) {
+    message.error('日期无效，请重新选择日期')
+    return null
+  }
+  return raw ? String(raw) : defaultDate()
 }
 
 async function saveCustom() {
@@ -2061,7 +2078,8 @@ async function saveCustom() {
     if (!text) { message.warning('请输入内容'); return }
     value = text.slice(0, 500)
   }
-  const date = isValidDateStr(customForm.value.date) ? customForm.value.date : defaultDate()
+  const date = customFormDateOrWarn()
+  if (!date) return
   const map = await customRecordsOfDate(date)
   if (map === null) { message.warning('读取当天已有记录失败，请稍后重试（避免覆盖当天其它自定义记录）'); return }
   map[t.id] = value
@@ -2075,7 +2093,8 @@ async function saveCustom() {
 async function clearCustomValue() {
   const t = customTarget.value
   if (!t) return
-  const date = isValidDateStr(customForm.value.date) ? customForm.value.date : defaultDate()
+  const date = customFormDateOrWarn()
+  if (!date) return
   const map = await customRecordsOfDate(date)
   if (map === null) { message.warning('读取当天已有记录失败，请稍后重试（避免覆盖当天其它自定义记录）'); return }
   delete map[t.id]

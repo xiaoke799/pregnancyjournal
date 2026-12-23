@@ -1396,11 +1396,14 @@ async function handleUploadSubmit(): Promise<boolean> {
       if (uploadNote.value) formData.append('note', uploadNote.value)
       if (uploadTags.value) formData.append('tags', uploadTags.value)
       let lastProgressAt = Date.now()
+      // 字节已经全部发完、正在等服务端落盘/生成缩略图时，不能再按「无进度」中止：
+      // 500MB 视频传完后服务端还要移动临时文件、跑 ffmpeg 首帧，耗时可能超过 45 秒；这段由 axios 超时兜底
+      let allBytesSent = false
       clearUploadWatchdog()
       if (controller) {
         // 看门狗：45 秒没有进度事件（Wi-Fi 掉线 / 切后台被冻结）就主动中止，别让用户对着进度条干等十几分钟
         uploadWatchdog = setInterval(() => {
-          if (Date.now() - lastProgressAt > UPLOAD_STALL_MS) {
+          if (!allBytesSent && Date.now() - lastProgressAt > UPLOAD_STALL_MS) {
             uploadStalled = true
             controller.abort()
           }
@@ -1410,9 +1413,16 @@ async function handleUploadSubmit(): Promise<boolean> {
         // 按体积动态放宽超时：500MB 在较慢 Wi-Fi 上单次上传也要几分钟，固定 2 分钟会误报超时
         const timeoutMs = Math.max(120000, 120000 + Math.ceil(file.size / (1024 * 1024)) * 1500)
         await photoApi.upload(formData, (pct, loaded, total) => {
+          const loadedN = Number(loaded) || 0
+          const totalN = Number(total) || 0
           uploadProgress.value = pct
-          uploadLoadedBytes.value = Number(loaded) || 0
-          if (total) uploadTotalBytes.value = Number(total) || file.size
+          uploadLoadedBytes.value = loadedN
+          if (totalN) uploadTotalBytes.value = totalN
+          // 字节全部发完 ⇒ 关掉看门狗（否则服务端处理稍慢就会被误判成「上传卡住」）
+          if (totalN > 0 && loadedN >= totalN) {
+            allBytesSent = true
+            clearUploadWatchdog()
+          }
           lastProgressAt = Date.now()
         }, { timeoutMs, signal: controller?.signal })
         done += 1
@@ -1471,9 +1481,14 @@ async function handleUploadSubmit(): Promise<boolean> {
 
 /** 把 axios 的英文错误翻成人话（原来只显示一句泛泛的"上传失败"，原因被吞掉） */
 function humanizeUploadError(e: any): string {
+  // 服务端明确给的原因（如「文件过大，最大支持 500MB」「视频格式不支持」）优先原样带出来
+  const serverMsg = String(e?.response?.data?.message || '').trim()
+  if (serverMsg) return serverMsg
   const raw = String(e?.message || '')
   if (/timeout/i.test(raw)) return '上传超时，请检查网络后重试（大视频建议连接 Wi-Fi）'
   if (/network/i.test(raw)) return '网络中断，未传完'
+  if (e?.code === 'ERR_CANCELED' || /canceled/i.test(raw)) return '已取消'
+  if (Number(e?.response?.status) === 413) return '文件太大，服务器拒绝了这次上传'
   return raw || '未知原因'
 }
 

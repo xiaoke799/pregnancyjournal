@@ -1284,6 +1284,8 @@ out.push('【自定义记录条目】');
     && has('view', 'delete map[t.id]'));
   check('记录页：今日预览含自定义条目（有值才进、数值带单位）',
     has('view', 'for (const t of customRecordTypes.value)') && has('view', 'items.push({ type: t.id, icon: t.icon, label: t.name'));
+  check('记录页今日预览补齐 HCG / 尿酸（不再只在记录列表 / 首页宫格有）',
+    has('view', "items.push({ type: 'hcg'") && has('view', "items.push({ type: 'uric_acid'"));
   check('记录列表：自定义条目进 displayCategories（同样按可见性过滤）且点条目走 add-type（弹窗里回填当天值）',
     has('list', 'const custom = customRecordTypes.value') && has('list', '.filter(t => isRecordTypeVisible(t.id))')
     && has('list', 'isCustomRecordTypeId(cat.type)')
@@ -1308,10 +1310,11 @@ out.push('【自定义记录条目】');
     /function describeCustomRecords\(raw, typesById\)/.test(expSrc2)
     && /f\.key === 'custom_records' \? describeCustomRecords\(row\.custom_records, customTypesById\)/.test(expSrc2)
     && /custom_record_types/.test(expSrc2));
-  check('首页「今日记录」兜底里也报出今天记过的自定义条目（同读 daily_record.custom_records）',
+  check('首页「今日记录」兜底里也报出今天记过的自定义条目（同读 daily_record.custom_records，且尊重显示偏好）',
     has('dash', "from '@/utils/custom-record'") && has('dash', 'loadCustomRecordTypes()')
     && has('dash', 'for (const t of customRecordTypes.value)')
-    && has('dash', 'if (customRecordValue(r, t.id) !== undefined) items.push(t.name)'));
+    && has('dash', 'if (isRecordTypeVisible(t.id) && customRecordValue(r, t.id) !== undefined) items.push(t.name)')
+    && has('dash', 'items.push(t.name)'));
   check('管理弹窗：自定义项不许和内置 42 项 / 其它自定义项重名（即时提示，后端也会拦）',
     has('visDialog', '已经是内置记录项的名字了') && has('visDialog', '已经有同名的自定义记录项')
     && has('visDialog', 'allCategories.find((c) => c.label === name)'));
@@ -1342,8 +1345,14 @@ out.push('【自定义记录条目】');
   check('统计面板：自定义趋势卡 / 汇总卡都先判可见性（隐藏的自定义项统计里不显示）',
     count('panel', /if \(!isRecordTypeVisible\(t\.id\)\) continue/g) >= 2
     && has('panel', "if (t.kind !== 'number') continue"));
-  check('首页「今日记录」兜底仍报自定义条目（首页不是统计 / 列表，内置其它项在首页也不按隐藏过滤，口径一致）',
-    has('dash', 'if (customRecordValue(r, t.id) !== undefined) items.push(t.name)'));
+  check('首页「今日记录」也按显示偏好过滤（隐藏的宫格/兜底项不在首页露出，全隐藏时给重新打开引导）',
+    has('dash', "from '@/utils/record-visibility'")
+    && has('dash', "if (isRecordTypeVisible('weight') && r.weight != null)")
+    && has('dash', "if (isRecordTypeVisible('uric_acid') && r.uric_acid != null)")
+    && has('dash', '(!c.type || isRecordTypeVisible(c.type)) && c.has(r)')
+    && has('dash', 'const hiddenTodayItems = computed')
+    && has('dash', '今天的记录项已隐藏')
+    && has('dash', '在记录页右上角「＋ 添加记录项」里可以重新打开'));
 
   // ---- 第四轮完善（2026-12-22「继续完善」）：自定义条目置顶 + custom_records 落库归一 ----
   const dailyRecSrc = fs.readFileSync(`${ROOT}/app/server/node/routes/daily-record.js`, 'utf-8');
@@ -1352,11 +1361,16 @@ out.push('【自定义记录条目】');
     && src.view.indexOf('v-for="t in customQuickTypes"') > -1
     && src.view.indexOf('v-for="t in customQuickTypes"') < src.view.indexOf('v-for="t in visibleQuickTypes"')
     && src.view.indexOf('for (const t of customRecordTypes.value)') > -1
-    && src.view.indexOf('for (const t of customRecordTypes.value)') < src.view.indexOf('if (r.weight) items.push'));
+    && src.view.indexOf('for (const t of customRecordTypes.value)') < src.view.indexOf('if (r.weight != null) items.push'));
   check('记录页：合并保存自定义取值时读不到当天旧值就中止（整列覆盖写，不能拿空对象抹掉当天其它自定义项）',
     has('view', 'Promise<Record<string, string | number> | null>')
     && has('view', "if (res && res.code === 1001 && /不存在/.test(String(res.message || ''))) return {}")
     && count('view', /if \(map === null\) \{ message\.warning\(/g) >= 2);
+  check('自定义记录保存/清除：当天记录加载中或失败时拒绝合并写；非法日期报错不静默落到今天',
+    has('view', 'if (recordsLoading.value || recordsError.value) return null')
+    && has('view', 'function customFormDateOrWarn(): string | null')
+    && has('view', "message.error('日期无效，请重新选择日期')")
+    && count('view', /const date = customFormDateOrWarn\(\)/g) >= 2);
   check('daily-record：custom_records 落库前走 sanitizeCustomRecords（POST 更新 / POST 插入 / PUT 三处全接，不再原样入库）',
     /function sanitizeCustomRecords\(raw\)/.test(dailyRecSrc)
     && /const CUSTOM_RECORDS_MAX_KEYS = 60/.test(dailyRecSrc)
@@ -1374,7 +1388,7 @@ out.push('【自定义记录条目】');
   check('体重单位可切换（kg / 斤）：库里仍存 kg，录入 / 列表 / 今日预览 / 统计 / 首页全部按偏好换算',
     /pj-weight-unit/.test(weightUtilSrc) && /export function weightToKg/.test(weightUtilSrc)
     && /export function weightDisplay/.test(weightUtilSrc) && /export function formatWeightDisplay/.test(weightUtilSrc)
-    && /1 kg = 2 斤/.test(weightUtilSrc)
+    && /1 kg = 2 斤/.test(weightUtilSrc) && /addEventListener\('storage'/.test(weightUtilSrc)
     && has('view', "from '@/utils/weight-unit'") && has('view', 'class="qf-unit-switch"')
     && has('view', 'changeWeightUnit(u.value)') && has('view', 'const kg = weightToKg(weightForm.value.value)')
     && has('view', 'weight: kg,') && has('view', 'formatWeightDisplay(r.weight)')
@@ -1419,6 +1433,14 @@ out.push('【自定义记录条目】');
     && checkupViewSrc.includes('labs_count')
     && /DELETE FROM lab_result WHERE checkup_id = \?', \[_labScopeKey\(existing\.pregnancy_id, req\.params\.id\)\]/.test(checkupSrvSrc)
     && /DELETE FROM lab_result WHERE checkup_id = \?', \[_labScopeKey\(existing\.pregnancy_id, tagId\)\]/.test(checkupSrvSrc));
+  check('产检检查结果：日期走共享严格校验（拦截 2026-02-30 溢位）；数值行用稳定 key（删中间行焦点不错位）',
+    checkupViewSrc.includes("import { isValidDateStr } from '@/utils/format'")
+    && checkupViewSrc.includes('!date || !isValidDateStr(date)')
+    && !checkupViewSrc.includes('!dayjs(date).isValid()')
+    && checkupViewSrc.includes('const resultLabKeys = useStableKeys(0)')
+    && checkupViewSrc.includes(':key="resultLabKeys.keyList[idx]"')
+    && checkupViewSrc.includes('resultLabKeys.push()') && checkupViewSrc.includes('resultLabKeys.removeAt(idx)')
+    && checkupViewSrc.includes('resultLabKeys.reset(resultForm.value.labs.length)'));
 
 // ---- 日记 / 记录插图：上传前自动压缩（2026-12-24，用户反馈「为啥限制图片大小」） ----
   const compressSrc = fs.readFileSync(`${ROOT}/frontend/src/utils/image-compress.ts`, 'utf-8');
@@ -1446,6 +1468,13 @@ out.push('【自定义记录条目】');
     && !diarySrc.includes('图片大小不能超过 5MB') && !diarySrc.includes('file.size > 5 * 1024 * 1024')
     && dailyRecordSrvSrc.includes('maxBytes: 5 * 1024 * 1024')
     && chunkedSrvSrc.includes('diary_image: 5 * 1024 * 1024'));
+  check('记录大弹窗插图上传加并发保护：上传中禁用图片/保存按钮、忽略重复选择，弹窗关了不往编辑器硬插',
+    addDlgSrc.includes('const imageUploading = ref(false)')
+    && addDlgSrc.includes('if (imageUploading.value) {')
+    && addDlgSrc.includes("if (!props.show) {")
+    && addDlgSrc.includes(':disabled="imageUploading"')
+    && /if \(imageUploading\.value\) \{\s*message\.warning\('图片还在上传，请稍候再保存'\)/.test(addDlgSrc)
+    && addDlgSrc.includes('imageUploading.value = false'));
 
 // ---- 运行时：把 utils/custom-record.ts 打成 CJS，起一个 node 子进程真跑一遍 ----
   // （parse/value/format 是纯函数；load/create/update/delete 用假 API 验证响应式列表的增删改与错误分支。
