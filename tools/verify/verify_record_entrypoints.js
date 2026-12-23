@@ -1364,6 +1364,46 @@ out.push('【自定义记录条目】');
     && /sanitizeCustomRecords\(req\.body\.custom_records\),/.test(dailyRecSrc)
     && !/req\.body\.custom_records \|\| null/.test(dailyRecSrc));
 
+  // ---- 第五轮（2026-12-23 用户反馈 1~4）：体重单位 / HCG 自动孕周 / 添加记录项入口 / 产检检查结果 ----
+  const addDlgSrc = fs.readFileSync(`${ROOT}/frontend/src/components/record/AddRecordDialog.vue`, 'utf-8');
+  const weightUtilSrc = fs.readFileSync(`${ROOT}/frontend/src/utils/weight-unit.ts`, 'utf-8');
+  const checkupViewSrc = fs.readFileSync(`${ROOT}/frontend/src/views/CheckupScheduleView.vue`, 'utf-8');
+  const checkupSrvSrc = fs.readFileSync(`${ROOT}/app/server/node/routes/checkup.js`, 'utf-8');
+  const checkupApiSrc = fs.readFileSync(`${ROOT}/frontend/src/api/checkup.ts`, 'utf-8');
+  check('体重单位可切换（kg / 斤）：库里仍存 kg，录入 / 列表 / 今日预览 / 统计全部按偏好换算',
+    /pj-weight-unit/.test(weightUtilSrc) && /export function weightToKg/.test(weightUtilSrc)
+    && /export function weightDisplay/.test(weightUtilSrc) && /export function formatWeightDisplay/.test(weightUtilSrc)
+    && /1 kg = 2 斤/.test(weightUtilSrc)
+    && has('view', "from '@/utils/weight-unit'") && has('view', 'class="qf-unit-switch"')
+    && has('view', 'changeWeightUnit(u.value)') && has('view', 'const kg = weightToKg(weightForm.value.value)')
+    && has('view', 'weight: kg,') && has('view', 'formatWeightDisplay(r.weight)')
+    && addDlgSrc.includes("from '@/utils/weight-unit'") && addDlgSrc.includes('class="weight-unit-switch"')
+    && addDlgSrc.includes('changeWeightUnit(u.value)') && addDlgSrc.includes('const kg = weightToKg(formData.value.weight)')
+    && addDlgSrc.includes('data.weight = kg')
+    && has('list', "from '@/utils/weight-unit'") && has('list', 'formatWeightDisplay(r.weight)')
+    && has('panel', ':unit="weightUnitLabel"') && has('panel', 'weightChartValues') && has('panel', 'weightTableData'));
+  check('HCG 孕周自动计算：按记录日期 + 档案末次月经/预产期自动填入，可手动改并一键按日期重算',
+    /export function gestationalAgeForPregnancyOn/.test(fs.readFileSync(`${ROOT}/frontend/src/utils/gestational.ts`, 'utf-8'))
+    && has('view', 'gestationalAgeForPregnancyOn')
+    && has('view', 'autoFillHcgWeeks(true)') && has('view', 'onHcgWeeksInput')
+    && has('view', 'hcgAutoAge.valid') && has('view', '按日期自动计算')
+    && addDlgSrc.includes('gestationalAgeForPregnancyOn') && addDlgSrc.includes('autoHcgAge.valid')
+    && addDlgSrc.includes('applyAutoHcgWeeks(true)') && addDlgSrc.includes('onHcgWeeksInput')
+    && addDlgSrc.includes(':value="formData.hcgWeeks"'));
+  check('记录项添加入口：快捷菜单 / 管理栏都有「＋ 添加记录项」，弹窗说明打开即添加、关闭即隐藏',
+    has('view', 'class="type-menu-item type-menu-add"') && has('view', '>＋ 添加记录项</button>')
+    && has('visDialog', '想加哪个就打开哪个') && has('visDialog', '已记录的数据不会删除'));
+  check('产检检查结果：前后端有 GET/PUT /checkups/:id/result（文字 + 数值项），视图有填写/查看结果弹窗与读失败禁存',
+    /router\.get\('\/checkups\/:id\/result'/.test(checkupSrvSrc)
+    && /router\.put\('\/checkups\/:id\/result'/.test(checkupSrvSrc)
+    && /function _sanitizeResultLabs/.test(checkupSrvSrc)
+    && /function _labScopeKey/.test(checkupSrvSrc) && /RESULT_SUFFIX/.test(checkupSrvSrc)
+    && /const checkupIdentity = require\('\.\.\/services\/checkup-identity'\)/.test(checkupSrvSrc)
+    && /getResult:/.test(checkupApiSrc) && /saveResult:/.test(checkupApiSrc)
+    && checkupViewSrc.includes('class="checkup-result-section"') && checkupViewSrc.includes('openResultDialog(item)')
+    && checkupViewSrc.includes('saveCheckupResult') && checkupViewSrc.includes(':disabled="resultLoading || !!resultLoadError"')
+    && checkupViewSrc.includes('if (resultLoading.value || resultLoadError.value)') && checkupViewSrc.includes('hasResultOf(item)'));
+
 // ---- 运行时：把 utils/custom-record.ts 打成 CJS，起一个 node 子进程真跑一遍 ----
   // （parse/value/format 是纯函数；load/create/update/delete 用假 API 验证响应式列表的增删改与错误分支。
   //   子进程是因为断言里要 await，而本脚本结尾是同步 process.exit，微任务排不到。）

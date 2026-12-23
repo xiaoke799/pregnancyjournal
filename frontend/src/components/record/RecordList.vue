@@ -62,6 +62,7 @@ import {
 // 统计页的参考带与"越界几次"用的是同一份）。列表这里只负责把结果翻成三档颜色，
 // 不再自己写 140 / 5.1 / 110 这些数字 —— 否则同一笔记录在列表和统计里会给出两种判断。
 import { REF_RANGES, judgeValue } from '@/utils/metric-ranges'
+import { formatWeightDisplay } from '@/utils/weight-unit'
 
 const props = defineProps<{
   date: string
@@ -291,7 +292,7 @@ function getPreview(type: string): string {
   const r = record.value
   switch (type) {
     case 'weight':
-      return r.weight ? r.weight + ' kg' : ''
+      return r.weight ? formatWeightDisplay(r.weight) : ''
     case 'waist': {
       // 三围：只显示已填的那些，顺序固定为 胸/腰/臀
       const parts: string[] = []

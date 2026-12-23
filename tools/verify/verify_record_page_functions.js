@@ -563,6 +563,78 @@ function killTree(pid) {
       !!(csvRes2.status === 200 && csvRaw2.includes('喝水打卡：1500 ml') && csvRaw2.includes(textType.id + '：小红帽')),
       `含喝水打卡=${csvRaw2.includes('喝水打卡：1500 ml')} 含旧id=${csvRaw2.includes(textType.id + '：小红帽')}`);
 
+    // ===== 产检检查结果（2026-12-23 用户反馈 4）：文字结论 + 数值项 =====
+    const scGet0 = await req('GET', `${API}/checkups/cs_001/result?pregnancy_id=${pid}`);
+    check('产检检查结果：初始读取返回空文字 / 空数值项（不报错）',
+      !!(scGet0.json && scGet0.json.code === 0 && scGet0.json.data
+        && Array.isArray(scGet0.json.data.labs) && scGet0.json.data.labs.length === 0
+        && !scGet0.json.data.result_text),
+      `body=${JSON.stringify(scGet0.json).slice(0, 200)}`);
+    const scPut1 = await req('PUT', `${API}/checkups/cs_001/result`, {
+      pregnancy_id: pid,
+      checkup_date: '2026-12-20',
+      result_text: '血常规未见明显异常，建议补铁',
+      labs: [{ name: '血红蛋白', value: 125, unit: 'g/L' }, { name: '白细胞', value: 8.2, unit: '×10^9/L' }],
+    });
+    const scGet1 = await req('GET', `${API}/checkups/cs_001/result?pregnancy_id=${pid}`);
+    const d1 = (scGet1.json && scGet1.json.data) || {};
+    check('产检检查结果：抽血这类项能填数值项 + 文字结论，并能读回',
+      !!(scPut1.json && scPut1.json.code === 0
+        && d1.result_text === '血常规未见明显异常，建议补铁' && d1.checkup_date === '2026-12-20'
+        && Array.isArray(d1.labs) && d1.labs.length === 2
+        && d1.labs.some(l => l.name === '血红蛋白' && l.value === 125 && l.unit === 'g/L')
+        && d1.labs.some(l => l.name === '白细胞' && l.value === 8.2)),
+      `put=${scPut1.json && scPut1.json.code} 读回=${JSON.stringify(d1).slice(0, 260)}`);
+    await req('PUT', `${API}/checkups/cs_001/result`, {
+      pregnancy_id: pid,
+      checkup_date: '2026-12-20',
+      result_text: '复查正常',
+      labs: [{ name: '', value: null, unit: '' }, { name: '血红蛋白', value: 128, unit: 'g/L' }],
+    });
+    const scGet2 = await req('GET', `${API}/checkups/cs_001/result?pregnancy_id=${pid}`);
+    const d2 = (scGet2.json && scGet2.json.data) || {};
+    check('产检检查结果：再次保存整组覆盖数值项（空白行忽略、旧的两项不残留）',
+      !!(d2.result_text === '复查正常' && Array.isArray(d2.labs) && d2.labs.length === 1
+        && d2.labs[0].name === '血红蛋白' && d2.labs[0].value === 128),
+      `读回=${JSON.stringify(d2).slice(0, 220)}`);
+    const scBad1 = await req('PUT', `${API}/checkups/cs_001/result`, { pregnancy_id: pid, labs: [{ name: '血糖', value: null, unit: 'mmol/L' }] });
+    const scBad2 = await req('PUT', `${API}/checkups/cs_001/result`, { pregnancy_id: pid, labs: [{ name: '', value: 5.1 }] });
+    const scGet3 = await req('GET', `${API}/checkups/cs_001/result?pregnancy_id=${pid}`);
+    const d3 = (scGet3.json && scGet3.json.data) || {};
+    check('产检检查结果：有名称没数值 / 没名称有数值都被拒绝并报清原因，且不破坏已存结果',
+      !!(scBad1.json && scBad1.json.code === 1001 && /有效数值/.test(String(scBad1.json.message || ''))
+        && scBad2.json && scBad2.json.code === 1001 && /项目名称/.test(String(scBad2.json.message || ''))
+        && Array.isArray(d3.labs) && d3.labs.length === 1 && d3.labs[0].value === 128 && d3.result_text === '复查正常'),
+      `bad1=${scBad1.json && scBad1.json.message} bad2=${scBad2.json && scBad2.json.message} 读回=${JSON.stringify(d3).slice(0, 160)}`);
+    const scOther = await req('GET', `${API}/checkups/cs_001/result?pregnancy_id=another-pregnancy-id`);
+    check('产检检查结果：数值项按孕期隔离（另一份孕期档案的同名排期项读不到）',
+      !!(scOther.json && scOther.json.code === 0 && Array.isArray(scOther.json.data.labs) && scOther.json.data.labs.length === 0 && !scOther.json.data.result_text),
+      `other=${JSON.stringify(scOther.json && scOther.json.data).slice(0, 160)}`);
+    const scComplete = await req('PUT', `${API}/checkup-schedule/cs_001/complete?pregnancy_id=${pid}`);
+    const scGet4 = await req('GET', `${API}/checkups/cs_001/result?pregnancy_id=${pid}`);
+    const d4 = (scGet4.json && scGet4.json.data) || {};
+    const scSched = await req('GET', `${API}/checkup-schedule?pregnancy_id=${pid}`);
+    const schedItem = ((scSched.json && scSched.json.data) || []).find(i => i.id === 'cs_001');
+    check('产检检查结果：先填结果再点「标记完成」复用同一记录，完成状态挂得上且检查结果不丢',
+      !!(scComplete.json && scComplete.json.code === 0 && d4.completed === true
+        && d4.result_text === '复查正常' && Array.isArray(d4.labs) && d4.labs.length === 1
+        && schedItem && schedItem.is_completed === true && schedItem.completed_at === '2026-12-20'),
+      `complete=${scComplete.json && scComplete.json.code} completed=${d4.completed} text=${JSON.stringify(d4.result_text)} item=${schedItem ? JSON.stringify({ c: schedItem.is_completed, at: schedItem.completed_at }) : '未找到'}`);
+    // 自定义产检同理：结果文字存 custom_checkup.notes，数值同样按（孕期+id）隔离
+    const ccCreate = await req('POST', `${API}/checkups/custom`, { pregnancy_id: pid, name: '糖耐复查（临时）' });
+    const ccId = ccCreate.json && ccCreate.json.data && ccCreate.json.data.id;
+    const ccPut = await req('PUT', `${API}/checkups/${ccId}/result`, {
+      pregnancy_id: pid, checkup_date: '2026-12-21', result_text: '空腹 4.6 正常',
+      labs: [{ name: '空腹血糖', value: 4.6, unit: 'mmol/L' }],
+    });
+    const ccGet = await req('GET', `${API}/checkups/${ccId}/result?pregnancy_id=${pid}`);
+    const cd = (ccGet.json && ccGet.json.data) || {};
+    check('产检检查结果：自定义产检项同样能填文字 + 数值并读回',
+      !!(ccId && ccPut.json && ccPut.json.code === 0 && cd.result_text === '空腹 4.6 正常'
+        && Array.isArray(cd.labs) && cd.labs.length === 1 && cd.labs[0].name === '空腹血糖' && cd.labs[0].value === 4.6),
+      `id=${ccId} 读回=${JSON.stringify(cd).slice(0, 200)}`);
+    if (ccId) await req('DELETE', `${API}/checkups/custom/${ccId}`);
+
     // 清理：把本轮建的另两项也删掉，避免临时库跨次运行越攒越多
     await req('DELETE', `${API}/custom-record-types/${numType.id}`);
     await req('DELETE', `${API}/custom-record-types/${optType.id}`);

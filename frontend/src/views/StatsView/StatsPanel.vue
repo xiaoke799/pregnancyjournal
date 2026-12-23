@@ -85,10 +85,10 @@
     <!-- 图表区域 -->
     <div v-if="!loadError && records.length > 0" class="charts-section">
       <!-- 体重（多一格「孕期增重」：从孕期第一条记录算起，与所选时段无关） -->
-      <MetricCard v-if="hasData('weight')" title="体重变化" unit="kg" color="#a78bfa"
-        hint="孕期增重按孕期第一条体重记录起算，不受所选时段影响"
-        :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('weight')" :extra-stats="weightExtraStats"
-        :table-data="tableData('weight', 'weight')" />
+      <MetricCard v-if="hasData('weight')" title="体重变化" :unit="weightUnitLabel" color="#a78bfa"
+        hint="孕期增重按孕期第一条体重记录起算，不受所选时段影响（单位可在记录页体重弹窗切换 kg / 斤）"
+        :dates="chartDates" :full-dates="chartFullDates" :values="weightChartValues" :extra-stats="weightExtraStats"
+        :table-data="weightTableData" />
 
       <!-- 血压 -->
       <MetricCard v-if="hasData('bp')" data-metric="bp" :class="{ 'card-flash': flashKey === 'bp' }"
@@ -325,6 +325,7 @@ import { isRecordTypeVisible, hiddenRecordTypeCount } from '@/utils/record-visib
 // 自定义记录条目（用户自建）：按原样读 daily_record.custom_records 里的值出汇总卡
 import { customRecordTypes, customRecordValue, formatCustomRecordValue, loadCustomRecordTypes } from '@/utils/custom-record'
 import { REF_RANGES, judgeValue, type RefRange } from '@/utils/metric-ranges'
+import { weightUnitLabel, weightDisplay, formatWeightDisplay } from '@/utils/weight-unit'
 import MetricCard from './MetricCard.vue'
 import SummaryCard from './SummaryCard.vue'
 import RecordVisibilityDialog from '@/components/record/RecordVisibilityDialog.vue'
@@ -1074,9 +1075,15 @@ const weightExtraStats = computed(() => {
   const first = rows[0].w
   const last = rows[rows.length - 1].w
   const d = last - first
-  const val = Number.isInteger(d) ? String(Math.abs(d)) : Math.abs(d).toFixed(1)
-  return [{ label: '孕期增重', value: (d > 0 ? '+' : d < 0 ? '−' : '±') + val + ' kg' }]
+  // 按当前体重单位展示（kg / 斤；库里始终是 kg）
+  const disp = weightDisplay(Math.abs(d)) ?? Math.abs(d)
+  const val = Number.isInteger(disp) ? String(disp) : disp.toFixed(1)
+  return [{ label: '孕期增重', value: (d > 0 ? '+' : d < 0 ? '−' : '±') + val + ' ' + weightUnitLabel.value }]
 })
+
+// 体重曲线 / 明细表按当前单位换算（用户反馈 1：可切 kg / 斤）
+const weightChartValues = computed(() => chartValues('weight').map(v => weightDisplay(v)))
+const weightTableData = computed(() => tableData('weight', 'weight', { format: (r: any) => formatWeightDisplay(r.weight) || '--' }))
 
 interface TableCol {
   date: string

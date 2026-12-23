@@ -1,0 +1,73 @@
+/**
+ * 体重单位偏好（2026-12-23 用户反馈 1：「体重的重量单位不能自定义，有时候要转化才方便填入」）。
+ *
+ * 口径：
+ *   · 数据库 daily_record.weight 永远存 kg（历史数据 / 统计 / 备份 / 导出 / 纪念册口径全部不变）；
+ *   · 只在「录入 / 展示 / 统计」按当前设备偏好换算：1 kg = 2 斤；
+ *   · 偏好存 localStorage（键 pj-weight-unit），跟「管理记录项」的隐藏偏好一样按设备走，不上云、互不影响。
+ */
+import { computed, ref } from 'vue'
+
+export type WeightUnit = 'kg' | 'jin'
+
+export const WEIGHT_UNIT_STORAGE_KEY = 'pj-weight-unit'
+export const WEIGHT_UNIT_OPTIONS: Array<{ value: WeightUnit; label: string }> = [
+  { value: 'kg', label: 'kg' },
+  { value: 'jin', label: '斤' },
+]
+
+function readStoredUnit(): WeightUnit {
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage.getItem(WEIGHT_UNIT_STORAGE_KEY) === 'jin') return 'jin'
+  } catch (e) { /* 隐私模式等读不到 localStorage，就当默认 kg */ }
+  return 'kg'
+}
+
+export const weightUnit = ref<WeightUnit>(readStoredUnit())
+export const weightUnitLabel = computed(() => (weightUnit.value === 'jin' ? '斤' : 'kg'))
+
+/** 1 kg 等于当前单位下多少（kg=1，斤=2） */
+export function weightFactor(unit: WeightUnit = weightUnit.value): number {
+  return unit === 'jin' ? 2 : 1
+}
+
+export function setWeightUnit(unit: WeightUnit) {
+  const next: WeightUnit = unit === 'jin' ? 'jin' : 'kg'
+  weightUnit.value = next
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(WEIGHT_UNIT_STORAGE_KEY, next)
+  } catch (e) { /* 存不下也不影响本次会话内的换算 */ }
+}
+
+function roundTo(v: number, digits: number): number {
+  const p = 10 ** digits
+  return Math.round(v * p) / p
+}
+
+/** kg → 当前单位的展示 / 输入值（保留 1 位小数；空值返回 null） */
+export function weightDisplay(kg: number | null | undefined, unit: WeightUnit = weightUnit.value): number | null {
+  if (kg == null) return null
+  const n = Number(kg)
+  if (!isFinite(n)) return null
+  return roundTo(n * weightFactor(unit), 1)
+}
+
+/** 当前单位的输入值 → kg（保留 2 位小数：斤换算回 kg 可能是 0.05 的倍数） */
+export function weightToKg(value: number | string | null | undefined, unit: WeightUnit = weightUnit.value): number | null {
+  if (value == null || value === '') return null
+  const n = Number(value)
+  if (!isFinite(n)) return null
+  return roundTo(n / weightFactor(unit), 2)
+}
+
+/** 展示文本：如 "60.2 kg" / "120.4 斤"；没有值返回空串 */
+export function formatWeightDisplay(kg: number | null | undefined, unit: WeightUnit = weightUnit.value): string {
+  const v = weightDisplay(kg, unit)
+  if (v == null) return ''
+  return `${v} ${unit === 'jin' ? '斤' : 'kg'}`
+}
+
+/** 输入框范围（按单位给合理区间，避免斤显示成 30~200 明显不对） */
+export function weightInputBounds(unit: WeightUnit = weightUnit.value): { min: number; max: number } {
+  return unit === 'jin' ? { min: 60, max: 400 } : { min: 30, max: 200 }
+}

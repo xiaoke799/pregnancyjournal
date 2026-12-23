@@ -17,11 +17,32 @@
 
       <!-- 动态表单 -->
       <div class="form-area">
-        <!-- 体重 -->
+        <!-- 体重（2026-12-23：单位可切换 kg / 斤，库里仍统一存 kg） -->
         <template v-if="selectedType === 'weight'">
           <div class="form-group">
-            <label>体重 (kg)</label>
-            <n-input-number v-model:value="formData.weight" :min="30" :max="200" :step="0.1" placeholder="请输入体重" style="width: 100%" />
+            <div class="weight-unit-head">
+              <label>体重 ({{ weightUnitLabel }})</label>
+              <div class="weight-unit-switch" role="group" aria-label="体重单位">
+                <button
+                  v-for="u in WEIGHT_UNIT_OPTIONS"
+                  :key="u.value"
+                  type="button"
+                  class="weight-unit-btn"
+                  :class="{ active: weightUnit === u.value }"
+                  :aria-pressed="weightUnit === u.value"
+                  @click="changeWeightUnit(u.value)"
+                >{{ u.label }}</button>
+              </div>
+            </div>
+            <n-input-number
+              v-model:value="formData.weight"
+              :min="weightInputBounds().min"
+              :max="weightInputBounds().max"
+              :step="0.1"
+              :placeholder="`请输入体重（${weightUnitLabel}）`"
+              style="width: 100%"
+            />
+            <div class="weight-unit-hint">按 kg 统一保存{{ weightUnit === 'jin' ? '；填「斤」会自动换算（1 kg = 2 斤）' : '；可切到「斤」直接填' }}</div>
           </div>
           <div class="form-hint">孕早期体重变化通常不大，整个孕期增重范围因孕前 BMI 而异（可参考统计页增重参考）；短期明显增重或下降请咨询医生</div>
         </template>
@@ -339,8 +360,12 @@
             <n-input-number v-model:value="formData.hcgValue" :min="0" :step="1" placeholder="如：50000" style="width: 100%" />
           </div>
           <div class="form-group">
-            <label>孕周</label>
-            <n-input-number v-model:value="formData.hcgWeeks" :min="0" :max="42" :step="0.1" placeholder="如：6.5" style="width: 100%" />
+            <label>孕周（按记录日期自动计算，可手动改）</label>
+            <n-input-number :value="formData.hcgWeeks" @update:value="onHcgWeeksInput" :min="0" :max="42" :step="0.1" placeholder="如：6.5" style="width: 100%" />
+            <div v-if="autoHcgAge.valid" class="auto-week-hint">
+              按末次月经/预产期自动算：孕 {{ autoHcgAge.weeks }} 周 {{ autoHcgAge.days }} 天（{{ hcgWeeksTouched ? '当前为手动填写' : `已自动填入 ${autoHcgAge.decimal} 周` }}）
+              <button v-if="hcgWeeksTouched" type="button" class="auto-week-redo" @click="reAutoFillHcgWeeks">按日期重算</button>
+            </div>
           </div>
           <div class="form-hint">孕早期约 8~10 周达到峰值，之后逐渐下降；参考范围因孕周和检测方法不同而异，请以检验报告单为准</div>
         </template>
@@ -703,6 +728,12 @@ import { isRecordTypeVisible } from '@/utils/record-visibility'
 import { MOOD_OPTIONS as moodOptions, SLEEP_QUALITY_OPTIONS as sleepQualityOptions, normalizeSleepQuality, EXERCISE_INTENSITY_OPTIONS as exerciseIntensityOptions, SYMPTOM_OPTIONS, type SleepQuality, type ExerciseIntensity, isValidDateStr, normalizeContractionPain } from '@/utils/format'
 import dayjs from 'dayjs'
 import AppIcon from '@/components/common/AppIcon.vue'
+import { usePregnancyStore } from '@/stores/pregnancy'
+import { gestationalAgeForPregnancyOn } from '@/utils/gestational'
+import {
+  weightUnit, weightUnitLabel, setWeightUnit, weightDisplay, weightToKg,
+  weightInputBounds, WEIGHT_UNIT_OPTIONS, type WeightUnit,
+} from '@/utils/weight-unit'
 
 const props = defineProps<{
   show: boolean
@@ -718,6 +749,7 @@ const emit = defineEmits<{
 }>()
 
 const message = useMessage()
+const pregnancyStore = usePregnancyStore()
 const saving = ref(false)
 const selectedType = ref('weight')
 const imageInputRef = ref<HTMLInputElement | null>(null)
@@ -960,9 +992,38 @@ const editor = useEditor({
   },
 })
 
+// 孕周自动计算（2026-12-23）：按记录日期 + 当前档案末次月经/预产期算，用户手动改过就不再覆盖
+const hcgWeeksTouched = ref(false)
+const autoHcgAge = computed(() => gestationalAgeForPregnancyOn(pregnancyStore.currentPregnancy, formData.value.recordDate || dayjs().format('YYYY-MM-DD')))
+function applyAutoHcgWeeks(force = false) {
+  if (!force && hcgWeeksTouched.value) return
+  const a = autoHcgAge.value
+  if (!a.valid || a.beforePregnancy) return
+  formData.value.hcgWeeks = a.decimal
+}
+function onHcgWeeksInput(v: number | null) {
+  formData.value.hcgWeeks = v
+  hcgWeeksTouched.value = true
+}
+function reAutoFillHcgWeeks() {
+  hcgWeeksTouched.value = false
+  applyAutoHcgWeeks(true)
+}
+function changeWeightUnit(next: WeightUnit) {
+  if (weightUnit.value === next) return
+  const prev = weightUnit.value
+  const kg = weightToKg(formData.value.weight, prev)
+  setWeightUnit(next)
+  formData.value.weight = weightDisplay(kg, next)
+}
+watch(() => formData.value.recordDate, () => {
+  if (props.show && selectedType.value === 'hcg' && !hcgWeeksTouched.value) applyAutoHcgWeeks()
+})
+
 // 当对话框打开时初始化编辑器内容和日期
 watch(() => props.show, (val) => {
   if (val) {
+    hcgWeeksTouched.value = false
     formData.value.recordDate = props.date || dayjs().format('YYYY-MM-DD')
 
     if (props.editRecord) {
@@ -978,7 +1039,7 @@ watch(() => props.show, (val) => {
       }
       switch (selectedType.value) {
         case 'weight':
-          formData.value.weight = r.weight ?? null
+          formData.value.weight = weightDisplay(r.weight)
           break
         case 'waist':
           formData.value.bust = r.bust ?? null
@@ -1212,6 +1273,8 @@ watch(() => props.show, (val) => {
         editor.value.commands.setContent('')
       }
     }
+    // 新建 / 编辑时孕周为空 → 按记录日期自动算一个填进去（已有孕周不覆盖）
+    if (selectedType.value === 'hcg' && formData.value.hcgWeeks == null) applyAutoHcgWeeks(true)
   }
 })
 
@@ -1221,6 +1284,10 @@ watch(selectedType, (newType) => {
     nextTick(() => {
       editor.value?.commands.focus()
     })
+  }
+  if (newType === 'hcg' && props.show && formData.value.hcgWeeks == null) {
+    hcgWeeksTouched.value = false
+    applyAutoHcgWeeks(true)
   }
 })
 
@@ -1304,10 +1371,13 @@ async function saveRecord() {
     }
 
     switch (selectedType.value) {
-      case 'weight':
-        if (!formData.value.weight) { message.warning('请输入体重'); saving.value = false; return }
-        data.weight = formData.value.weight
+      case 'weight': {
+        const kg = weightToKg(formData.value.weight)
+        if (kg == null) { message.warning('请输入体重'); saving.value = false; return }
+        if (kg < 20 || kg > 400) { message.warning('体重数值看起来不太对，请检查单位是否选对'); saving.value = false; return }
+        data.weight = kg
         break
+      }
       case 'waist':
         // 三围：允许只填其中一两项（有的人只量腰围），但一项都不填就没意义
         if (formData.value.bust == null && formData.value.waist == null && formData.value.hip == null) {
@@ -1415,6 +1485,8 @@ async function saveRecord() {
         break
       case 'hcg':
         if (!formData.value.hcgValue) { message.warning('请输入HCG值'); saving.value = false; return }
+        // 孕周没手动填 / 还没自动填上时，再按记录日期算一次（避免用户直接点保存时是空的）
+        if (formData.value.hcgWeeks == null && !hcgWeeksTouched.value) applyAutoHcgWeeks(true)
         data.hcg_value = formData.value.hcgValue
         if (formData.value.hcgWeeks) data.hcg_weeks = formData.value.hcgWeeks
         break
@@ -1606,6 +1678,7 @@ const handleCancel = () => {
 }
 
 function resetForm() {
+  hcgWeeksTouched.value = false
   formData.value = {
     recordDate: dayjs().format('YYYY-MM-DD'),
     weight: null,
@@ -1922,6 +1995,14 @@ onBeforeUnmount(() => {
   border-color: var(--primary-color, #c44680);
 }
 .form-hint { font-size: 12px; color: var(--text-hint, #94a3b8); margin-top: 6px; padding: 6px 10px; background: var(--bg-tint-blue, #f0f9ff); border-radius: 6px; }
+.weight-unit-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.weight-unit-head label { margin-bottom: 0; }
+.weight-unit-switch { display: inline-flex; border: 1px solid var(--border-color, #e2e8f0); border-radius: 8px; overflow: hidden; flex-shrink: 0; }
+.weight-unit-btn { border: none; background: transparent; padding: 3px 10px; font-size: 12px; line-height: 1.5; color: var(--text-secondary, #64748b); cursor: pointer; }
+.weight-unit-btn.active { background: var(--primary-color, #c44680); color: #fff; font-weight: 600; }
+.weight-unit-hint { margin-top: 4px; font-size: 12px; color: var(--text-hint, #94a3b8); }
+.auto-week-hint { margin-top: 6px; font-size: 12px; line-height: 1.6; color: var(--text-hint, #94a3b8); }
+.auto-week-redo { border: none; background: transparent; padding: 0 2px; font-size: 12px; color: var(--primary-color, #c44680); text-decoration: underline; cursor: pointer; }
 
 .mood-selector { display: flex; gap: 8px; flex-wrap: wrap; }
 .mood-btn {

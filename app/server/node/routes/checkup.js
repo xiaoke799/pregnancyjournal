@@ -23,6 +23,7 @@ const { paging } = require('../services/paging');
 const { moveFileSync } = require('../services/fs-move');
 // 🔴 多语句「读-改-写」共用进程内写队列，见 services/write-queue.js / CS-26
 const { serialize } = require('../services/write-queue');
+const checkupIdentity = require('../services/checkup-identity');
 
 const ALLOWED_PHOTO_MIMES = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif', 'image/heic', 'image/heif', 'application/pdf'];
 const PHOTO_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.heic', '.heif', '.pdf'];
@@ -868,5 +869,228 @@ router.post('/checkups/:id/reports/from-nas', parseFromNasFields, async (req, re
     res.json({ code: 1001, data: null, message: e.message });
   }
 });
+
+// ========== 产检检查结果（文字结论 + 数值项，2026-12-23 用户反馈 4） ==========
+// 背景：产检页（时间表）此前只能标完成 / 传报告图片，抽血这些检查没地方填数值与结论。
+// 存储复用既有两张表（都已在备份 / 导出白名单里，不改 schema、不做迁移）：
+//   · 文字结论：标准产检条目存 prenatal_checkup.notes —— 必须保留「从产检时间表标记完成… [cs_00X]」
+//     身份标记（checkup-identity 用它认领完成状态），所以结果文字用换行 + 【检查结果】后缀拼在后面；
+//     自定义产检条目直接存 custom_checkup.notes。
+//   · 数值项：lab_result（checkup_id / category / item_name / value / unit / status）。
+//     ⚠️ 排期 id（cs_001）在不同孕期档案里会复用，lab_result 统一存 `${pregnancy_id}::${checkup_id}`
+//     做隔离，避免二胎时抽血数值串到一胎上；接口对外仍只认 item id + pregnancy_id。
+const RESULT_SCHEDULE_FILE = path.join(config.ASSETS_DIR, 'checkup_schedule.json');
+let _resultScheduleCache = null;
+let _resultScheduleMtime = -1;
+function _getResultScheduleItems() {
+  try {
+    const mtime = fs.existsSync(RESULT_SCHEDULE_FILE) ? fs.statSync(RESULT_SCHEDULE_FILE).mtimeMs : 0;
+    if (_resultScheduleCache && _resultScheduleMtime === mtime) return _resultScheduleCache;
+    let items = [];
+    if (mtime) {
+      const parsed = JSON.parse(fs.readFileSync(RESULT_SCHEDULE_FILE, 'utf-8'));
+      if (Array.isArray(parsed)) items = parsed;
+    }
+    _resultScheduleCache = items;
+    _resultScheduleMtime = mtime;
+    return items;
+  } catch (e) {
+    logger.warn('checkup', 'load checkup_schedule.json for result failed, fallback to cache', e && e.message);
+    return _resultScheduleCache || [];
+  }
+}
+function _findResultScheduleItem(id) {
+  return _getResultScheduleItems().find(it => it && it.id === id) || null;
+}
+const RESULT_SUFFIX = '\n【检查结果】';
+function _extractScheduleResultText(notes) {
+  const s2 = String(notes || '');
+  const i = s2.lastIndexOf(RESULT_SUFFIX);
+  return i >= 0 ? s2.slice(i + RESULT_SUFFIX.length) : '';
+}
+function _stripScheduleResultSuffix(notes) {
+  const s2 = String(notes || '');
+  const i = s2.lastIndexOf(RESULT_SUFFIX);
+  return i >= 0 ? s2.slice(0, i) : s2;
+}
+function _isCustomCheckupId(id) {
+  return UUID_REGEX.test(String(id || ''));
+}
+function _labScopeKey(pregnancyId, checkupId) {
+  return `${pregnancyId}::${checkupId}`;
+}
+function _labResultToDto(r) {
+  return {
+    id: r.id,
+    category: r.category,
+    name: r.item_name,
+    value: r.value,
+    unit: r.unit || '',
+    reference_min: r.reference_min,
+    reference_max: r.reference_max,
+    status: r.status || 'normal',
+  };
+}
+/** 校验并归一数值项列表：整行空白忽略；有名称没数值 / 没名称有数值都算错误（明确报给用户，不静默丢） */
+function _sanitizeResultLabs(raw) {
+  if (raw == null) return { list: [] };
+  if (!Array.isArray(raw)) return { error: '数值项格式不正确' };
+  if (raw.length > 60) return { error: '数值项最多 60 条' };
+  const list = [];
+  for (let i = 0; i < raw.length; i++) {
+    const it = raw[i];
+    if (!it || typeof it !== 'object' || Array.isArray(it)) return { error: `第 ${i + 1} 行格式不正确` };
+    const rawName = it.name != null ? it.name : it.item_name;
+    const name = String(rawName == null ? '' : rawName).trim();
+    const valueNum = Number(it.value);
+    const hasValue = it.value !== null && it.value !== undefined && it.value !== '' && isFinite(valueNum);
+    if (!name && !hasValue) continue;
+    if (!name) return { error: `第 ${i + 1} 行缺少项目名称` };
+    if (name.length > 40) return { error: `「${name.slice(0, 12)}…」项目名称太长（最多 40 字）` };
+    if (!hasValue) return { error: `「${name}」还没填有效数值` };
+    if (Math.abs(valueNum) > 1e12) return { error: `「${name}」数值超出范围` };
+    const unit = String(it.unit == null ? '' : it.unit).trim();
+    if (unit.length > 20) return { error: `「${name}」单位太长（最多 20 字）` };
+    const category = String(it.category == null ? '' : it.category).trim().slice(0, 40) || '检查结果';
+    const statusRaw = String(it.status == null ? '' : it.status).trim();
+    const status = ['normal', 'high', 'low', 'abnormal'].includes(statusRaw) ? statusRaw : 'normal';
+    list.push({ name, value: valueNum, unit: unit || null, category, status });
+  }
+  if (list.length > 60) return { error: '数值项最多 60 条' };
+  return { list };
+}
+function _findScheduleResultRow(rows, itemId, item) {
+  return (rows || []).find((row) => {
+    if (!checkupIdentity.tagIdsOf(row.notes).includes(itemId)) return false;
+    return !item || checkupIdentity.tagIsFresh(row, item);
+  }) || null;
+}
+async function _loadCheckupResultData(pregnancyId, id) {
+  const scopeKey = _labScopeKey(pregnancyId, id);
+  const labRows = await db.queryAll(
+    'SELECT id, category, item_name, value, unit, reference_min, reference_max, status FROM lab_result WHERE checkup_id = ? ORDER BY created_at ASC, id ASC',
+    [scopeKey]
+  );
+  let row = null;
+  let resultText = '';
+  let checkupDate = null;
+  if (_isCustomCheckupId(id)) {
+    row = await db.queryOne('SELECT id, notes, checkup_date, is_completed FROM custom_checkup WHERE id = ? AND pregnancy_id = ?', [id, pregnancyId]);
+    if (row) {
+      resultText = String(row.notes || '');
+      checkupDate = row.checkup_date || null;
+    }
+  } else {
+    const item = _findResultScheduleItem(id);
+    const rows = await db.queryAll(
+      'SELECT * FROM prenatal_checkup WHERE pregnancy_id = ? AND notes LIKE ? ORDER BY updated_at DESC',
+      [pregnancyId, '%' + checkupIdentity.MARK + '%']
+    );
+    row = _findScheduleResultRow(rows, id, item);
+    if (row) {
+      resultText = _extractScheduleResultText(row.notes);
+      checkupDate = row.checkup_date || null;
+    }
+  }
+  return {
+    row,
+    result_text: resultText,
+    checkup_date: checkupDate,
+    completed: !!(row && Number(row.is_completed) === 1),
+    labs: labRows.map(_labResultToDto),
+  };
+}
+
+router.get('/checkups/:id/result', async (req, res) => {
+  try {
+    const id = req.params.id;
+    const pregnancyId = String(req.query.pregnancy_id || '').trim();
+    if (!_isSafeOwnerId(id)) return res.json({ code: 1001, data: null, message: '无效的ID格式' });
+    if (!pregnancyId) return res.json({ code: 1001, data: null, message: '缺少 pregnancy_id' });
+    const data = await _loadCheckupResultData(pregnancyId, id);
+    res.json({
+      code: 0,
+      data: { result_text: data.result_text, checkup_date: data.checkup_date, completed: data.completed, labs: data.labs },
+      message: 'success',
+    });
+  } catch (e) {
+    logger.error('checkup', `GET /checkups/${req.params.id}/result error: ${e.message}`);
+    res.json({ code: 1001, data: null, message: e.message });
+  }
+});
+
+router.put('/checkups/:id/result', (req, res) => serialize(async () => {
+  try {
+    const id = req.params.id;
+    if (!_isSafeOwnerId(id)) return res.json({ code: 1001, data: null, message: '无效的ID格式' });
+    const body = req.body || {};
+    const pregnancyId = String(body.pregnancy_id || '').trim();
+    if (!pregnancyId) return res.json({ code: 1001, data: null, message: '缺少 pregnancy_id' });
+    const rawText = body.result_text != null ? String(body.result_text).trim() : '';
+    if (rawText.length > 1000) return res.json({ code: 1001, data: null, message: '检查结果最多 1000 字' });
+    const dateRaw = String(body.checkup_date || '').trim();
+    if (dateRaw && !config.isValidDate(dateRaw)) return res.json({ code: 1001, data: null, message: '检查日期格式不正确' });
+    const checked = _sanitizeResultLabs(body.labs);
+    if (checked.error) return res.json({ code: 1001, data: null, message: checked.error });
+    const labs = checked.list;
+    const checkupDate = dateRaw || config.localToday();
+
+    if (_isCustomCheckupId(id)) {
+      const existing = await db.queryOne('SELECT id FROM custom_checkup WHERE id = ? AND pregnancy_id = ?', [id, pregnancyId]);
+      if (!existing) return res.json({ code: 1001, data: null, message: '产检记录不存在' });
+      await db.run(
+        "UPDATE custom_checkup SET notes = ?, checkup_date = COALESCE(?, checkup_date), updated_at = datetime('now') WHERE id = ?",
+        [rawText || null, dateRaw || null, id]
+      );
+    } else {
+      const item = _findResultScheduleItem(id);
+      const rows = await db.queryAll(
+        'SELECT * FROM prenatal_checkup WHERE pregnancy_id = ? AND notes LIKE ? ORDER BY updated_at DESC',
+        [pregnancyId, '%' + checkupIdentity.MARK + '%']
+      );
+      const existing = _findScheduleResultRow(rows, id, item);
+      if (existing) {
+        const base = _stripScheduleResultSuffix(existing.notes);
+        const nextNotes = rawText ? base + RESULT_SUFFIX + rawText : base;
+        await db.run(
+          "UPDATE prenatal_checkup SET notes = ?, checkup_date = ?, updated_at = datetime('now') WHERE id = ?",
+          [nextNotes, checkupDate, existing.id]
+        );
+      } else {
+        // 尚未「标记完成」也要能先写结果：建一条 is_completed=0 的记录，notes 带同款身份标记，
+        // 之后用户再点「标记完成」时 markComplete 会复用这行（不会多出一条重复产检）。
+        const marker = `${checkupIdentity.MARK}: ${(item && item.name) || id} [${id}]`;
+        const nextNotes = rawText ? marker + RESULT_SUFFIX + rawText : marker;
+        const weekStart = item && Number.isFinite(Number(item.week_start)) ? Number(item.week_start) : 0;
+        await db.run(
+          `INSERT INTO prenatal_checkup (id, pregnancy_id, checkup_date, gestational_week, gestational_day, checkup_type, notes, is_completed, is_recommended, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 0, ?, ?, 0, 0, datetime('now'), datetime('now'))`,
+          [db.generateId(), pregnancyId, checkupDate, weekStart, (item && item.name) || id, nextNotes]
+        );
+      }
+    }
+
+    // 数值项整组覆盖：先删该（孕期+产检项）旧值再写新值，走写队列串行
+    const scopeKey = _labScopeKey(pregnancyId, id);
+    await db.run('DELETE FROM lab_result WHERE checkup_id = ?', [scopeKey]);
+    for (const l of labs) {
+      await db.run(
+        `INSERT INTO lab_result (id, checkup_id, category, item_name, value, unit, reference_min, reference_max, status, updated_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`,
+        [db.generateId(), scopeKey, l.category, l.name, l.value, l.unit, null, null, l.status]
+      );
+    }
+    const data = await _loadCheckupResultData(pregnancyId, id);
+    logger.info('checkup', `PUT /checkups/${id}/result - saved text=${rawText.length}字 labs=${labs.length}项`);
+    res.json({
+      code: 0,
+      data: { result_text: data.result_text, checkup_date: data.checkup_date, completed: data.completed, labs: data.labs },
+      message: 'success',
+    });
+  } catch (e) {
+    logger.error('checkup', `PUT /checkups/${req.params.id}/result error: ${e.message}`);
+    res.json({ code: 1001, data: null, message: e.message });
+  }
+}));
 
 module.exports = router;

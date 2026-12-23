@@ -18,7 +18,7 @@
   >
     <div class="rv-dialog">
       <div class="rv-tip">
-        只显示你关心的记录项（自定义的也在内）。关闭后它不会出现在记录列表、添加入口和统计里；<b>已记录的数据不会删除</b>，随时可以重新打开。
+        用不上这么多记录项？在这里<b>想加哪个就打开哪个</b>：打开开关＝加到记录列表、「＋」快捷菜单和统计里；关掉＝不再显示（自定义的也在内）。<b>已记录的数据不会删除</b>，随时可以重新打开。
       </div>
       <div class="rv-toolbar">
         <span class="rv-count" aria-live="polite">已显示 {{ visibleRecordTypeCount }} / {{ totalRecordTypeCount }} 项</span>

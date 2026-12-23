@@ -238,6 +238,17 @@
           <div v-else class="report-empty">暂无报告，点击上方上传</div>
         </div>
 
+        <!-- 检查结果（2026-12-23 用户反馈 4）：抽血等检查可以填数值 + 写结论，不再只有「已完成」和报告图片 -->
+        <div class="checkup-result-section">
+          <div class="checkup-result-head">
+            <span class="checkup-result-title">检查结果</span>
+            <span v-if="resultSummaryOf(item)" class="checkup-result-summary">{{ resultSummaryOf(item) }}</span>
+            <button type="button" class="checkup-result-btn" @click="openResultDialog(item)">
+              {{ hasResultOf(item) ? '查看 / 修改' : '填写结果' }}
+            </button>
+          </div>
+        </div>
+
         <div class="card-footer">
           <n-button
             v-if="!item.is_completed"
@@ -416,13 +427,84 @@
         </div>
       </template>
     </n-modal>
+
+    <!-- 检查结果弹窗（2026-12-23 用户反馈 4）：文字结论 + 可增删的数值项（如抽血：血红蛋白 125 g/L） -->
+    <n-modal
+      v-model:show="showResultModal"
+      preset="card"
+      :title="resultItem ? `检查结果 · ${resultItem.name}` : '检查结果'"
+      style="max-width: 520px; width: 94vw;"
+      :mask-closable="!resultSaving"
+      @after-leave="resetResultDialog"
+    >
+      <div class="result-dialog">
+        <div class="result-row">
+          <label class="result-label">检查日期</label>
+          <input v-model="resultForm.date" type="date" class="date-input-small result-date-input" />
+        </div>
+        <div class="result-row">
+          <label class="result-label">检查结果 / 医生结论（选填）</label>
+          <n-input
+            v-model:value="resultForm.text"
+            type="textarea"
+            :rows="3"
+            maxlength="1000"
+            show-count
+            placeholder="如：血常规未见明显异常，医生建议补铁…"
+          />
+        </div>
+        <div class="result-row">
+          <div class="result-labs-head">
+            <label class="result-label">数值指标（选填，比如抽血各项）</label>
+            <n-button
+              size="tiny"
+              quaternary
+              type="primary"
+              :disabled="resultLoading || resultSaving || resultForm.labs.length >= 60"
+              @click="addResultLabRow"
+            >＋ 添加数值项</n-button>
+          </div>
+          <div v-if="resultLoading" class="result-state">正在读取已保存的结果…</div>
+          <div v-else-if="resultLoadError" class="result-state result-error" role="alert">
+            <span>{{ resultLoadError }}</span>
+            <button type="button" class="result-retry" @click="reloadResultDialog">重试</button>
+          </div>
+          <template v-else>
+            <div v-if="resultForm.labs.length === 0" class="result-state">
+              还没有数值项，点「＋ 添加数值项」填写（如：血红蛋白 125 g/L）
+            </div>
+            <div v-for="(row, idx) in resultForm.labs" :key="idx" class="result-lab-row">
+              <n-input v-model:value="row.name" size="small" maxlength="40" placeholder="项目名称（如 血红蛋白）" aria-label="项目名称" />
+              <n-input-number v-model:value="row.value" size="small" :show-button="false" placeholder="数值" aria-label="数值" />
+              <n-input v-model:value="row.unit" size="small" maxlength="20" placeholder="单位（g/L）" aria-label="单位" />
+              <button
+                type="button"
+                class="result-lab-del"
+                :disabled="resultSaving"
+                aria-label="删除这一行"
+                @click="removeResultLabRow(idx)"
+              >×</button>
+            </div>
+          </template>
+        </div>
+      </div>
+      <template #action>
+        <n-button :disabled="resultSaving" @click="showResultModal = false">取消</n-button>
+        <n-button
+          type="primary"
+          :loading="resultSaving"
+          :disabled="resultLoading || !!resultLoadError"
+          @click="saveCheckupResult"
+        >保存结果</n-button>
+      </template>
+    </n-modal>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
 import { useStableKeys } from '@/composables/useStableKeys'
-import { NTag, NButton, NModal, NForm, NFormItem, NInput, useMessage, useDialog } from 'naive-ui'
+import { NTag, NButton, NModal, NForm, NFormItem, NInput, NInputNumber, useMessage, useDialog } from 'naive-ui'
 import { usePregnancyStore } from '@/stores/pregnancy'
 import { markCheckupCompleted, unmarkCheckupCompleted, getCheckupSchedule } from '@/api/checkup-schedule'
 import AppIcon from '@/components/common/AppIcon.vue'
@@ -1322,6 +1404,145 @@ onMounted(async () => {
   if (!pregnancyStore.currentPregnancy?.id) loadAll()
 })
 watch(() => pregnancyStore.currentPregnancy?.id, (pid) => { if (pid) loadAll() })
+
+// ========== 检查结果（2026-12-23 用户反馈 4） ==========
+interface ResultLabRow { name: string; value: number | null; unit: string }
+interface CheckupResultData { result_text: string; checkup_date: string | null; labs: Array<{ name: string; value: number; unit?: string }> }
+
+const resultCache = ref<Record<string, CheckupResultData>>({})
+const showResultModal = ref(false)
+const resultItem = ref<MergedItem | null>(null)
+const resultLoading = ref(false)
+const resultLoadError = ref('')
+const resultSaving = ref(false)
+const resultForm = ref<{ date: string; text: string; labs: ResultLabRow[] }>({ date: '', text: '', labs: [] })
+let resultSeq = 0
+
+function resultCacheKey(item: MergedItem) {
+  return `${pregnancyStore.currentPregnancy?.id || 'none'}::${item.id}`
+}
+function cachedResultOf(item: MergedItem): CheckupResultData | null {
+  return resultCache.value[resultCacheKey(item)] || null
+}
+function hasResultOf(item: MergedItem) {
+  const d = cachedResultOf(item)
+  return !!(d && ((d.result_text || '').trim() || (d.labs || []).length))
+}
+function resultSummaryOf(item: MergedItem) {
+  const d = cachedResultOf(item)
+  if (!d) return ''
+  const parts: string[] = []
+  const text = (d.result_text || '').trim()
+  if (text) parts.push(text.length > 18 ? text.slice(0, 18) + '…' : text)
+  const n = (d.labs || []).length
+  if (n) parts.push(n + ' 项数值')
+  return parts.join(' · ')
+}
+function resetResultDialog() {
+  resultSeq++
+  resultItem.value = null
+  resultLoadError.value = ''
+  resultLoading.value = false
+  resultForm.value = { date: '', text: '', labs: [] }
+}
+async function fetchResultFor(item: MergedItem) {
+  const pid = pregnancyStore.currentPregnancy?.id
+  if (!pid) {
+    resultLoadError.value = '还没有孕期档案，暂时无法读取检查结果'
+    return
+  }
+  const mySeq = ++resultSeq
+  resultLoading.value = true
+  resultLoadError.value = ''
+  try {
+    const res: any = await checkupApi.getResult(item.id, pid)
+    if (mySeq !== resultSeq) return
+    if (!res || res.code !== 0) {
+      resultLoadError.value = (res && res.message) || '读取结果失败，请重试'
+      return
+    }
+    const d = res.data || { result_text: '', checkup_date: null, labs: [] }
+    const labs = Array.isArray(d.labs) ? d.labs : []
+    resultCache.value[resultCacheKey(item)] = {
+      result_text: d.result_text || '',
+      checkup_date: d.checkup_date || null,
+      labs: labs.map((l: any) => ({ name: l.name || '', value: Number(l.value), unit: l.unit || '' })),
+    }
+    resultForm.value = {
+      date: d.checkup_date || scheduleDates.value[item.id] || dayjs().format('YYYY-MM-DD'),
+      text: d.result_text || '',
+      labs: labs.map((l: any) => ({ name: l.name || '', value: l.value ?? null, unit: l.unit || '' })),
+    }
+  } catch (e: any) {
+    if (mySeq === resultSeq) resultLoadError.value = e?.message || '读取结果失败，请重试'
+  } finally {
+    if (mySeq === resultSeq) resultLoading.value = false
+  }
+}
+function openResultDialog(item: MergedItem) {
+  resultItem.value = item
+  resultForm.value = { date: '', text: '', labs: [] }
+  showResultModal.value = true
+  fetchResultFor(item)
+}
+function reloadResultDialog() {
+  if (resultItem.value) fetchResultFor(resultItem.value)
+}
+function addResultLabRow() {
+  if (resultForm.value.labs.length < 60) resultForm.value.labs.push({ name: '', value: null, unit: '' })
+}
+function removeResultLabRow(idx: number) {
+  resultForm.value.labs.splice(idx, 1)
+}
+async function saveCheckupResult() {
+  const item = resultItem.value
+  if (!item) return
+  const pid = pregnancyStore.currentPregnancy?.id
+  if (!pid) { message.warning('还没有孕期档案'); return }
+  // 读取失败 / 读取中一律不许保存：数值项是整组覆盖写，空表单保存会把已存的数值全清掉
+  if (resultLoading.value || resultLoadError.value) {
+    message.warning('还没读到已保存的结果，请先点重试再保存')
+    return
+  }
+  const date = String(resultForm.value.date || '').trim()
+  if (!date || !dayjs(date).isValid()) { message.warning('请选择检查日期'); return }
+  const labs: Array<{ name: string; value: number; unit: string }> = []
+  for (let i = 0; i < resultForm.value.labs.length; i++) {
+    const row = resultForm.value.labs[i]
+    const name = String(row.name || '').trim()
+    const unit = String(row.unit || '').trim()
+    if (!name && row.value == null && !unit) continue
+    if (!name) { message.warning(`第 ${i + 1} 行缺少项目名称`); return }
+    if (row.value == null || !isFinite(Number(row.value))) { message.warning(`「${name}」还没填有效数值`); return }
+    labs.push({ name, value: Number(row.value), unit })
+  }
+  resultSaving.value = true
+  try {
+    const res: any = await checkupApi.saveResult(item.id, {
+      pregnancy_id: pid,
+      checkup_date: date,
+      result_text: String(resultForm.value.text || '').trim(),
+      labs,
+    })
+    if (!res || res.code !== 0) {
+      message.error((res && res.message) || '保存失败，请重试')
+      return
+    }
+    const d = res.data || { result_text: String(resultForm.value.text || '').trim(), checkup_date: date, labs }
+    const savedLabs = Array.isArray(d.labs) ? d.labs : []
+    resultCache.value[resultCacheKey(item)] = {
+      result_text: d.result_text || '',
+      checkup_date: d.checkup_date || null,
+      labs: savedLabs.map((l: any) => ({ name: l.name || '', value: Number(l.value), unit: l.unit || '' })),
+    }
+    showResultModal.value = false
+    message.success('检查结果已保存')
+  } catch (e: any) {
+    message.error(e?.message || '保存失败，请重试')
+  } finally {
+    resultSaving.value = false
+  }
+}
 </script>
 
 <style scoped>
@@ -1825,4 +2046,76 @@ watch(() => pregnancyStore.currentPregnancy?.id, (pid) => { if (pid) loadAll() }
   .action-bar { gap: 6px; }
   .action-bar-btns { gap: 6px; }
 }
+
+/* ====== 检查结果区（2026-12-23） ====== */
+.checkup-result-section {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg-color, #f8fafc);
+  border: 1px solid var(--border-color, #e2e8f0);
+}
+.checkup-result-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.checkup-result-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-color, #1e293b);
+}
+.checkup-result-summary {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-secondary, #64748b);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.checkup-result-btn {
+  margin-left: auto;
+  border: 1px solid var(--primary-color, #c44680);
+  background: transparent;
+  color: var(--primary-color, #c44680);
+  border-radius: 8px;
+  padding: 3px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  min-height: 30px;
+}
+.result-dialog { display: flex; flex-direction: column; gap: 12px; }
+.result-row { display: flex; flex-direction: column; gap: 6px; }
+.result-label { font-size: 13px; color: var(--text-secondary, #64748b); }
+.result-date-input { width: 170px; max-width: 100%; }
+.result-labs-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.result-state { font-size: 12px; color: var(--text-hint, #94a3b8); padding: 6px 0; line-height: 1.6; }
+.result-error { color: var(--error-color, #e88080); display: flex; align-items: center; gap: 8px; }
+.result-retry {
+  border: none;
+  background: transparent;
+  color: var(--primary-color, #c44680);
+  text-decoration: underline;
+  font-size: 12px;
+  cursor: pointer;
+  min-height: 30px;
+}
+.result-lab-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 0.9fr) minmax(0, 0.9fr) 30px;
+  gap: 6px;
+  align-items: center;
+}
+.result-lab-del {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary, #64748b);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  min-height: 30px;
+}
+.result-lab-del:disabled { opacity: 0.5; cursor: not-allowed; }
 </style>

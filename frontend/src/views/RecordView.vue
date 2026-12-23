@@ -41,6 +41,11 @@
             <span class="type-menu-icon"><AppIcon :name="t.icon" :size="18" /></span>
             <span class="type-menu-label">{{ t.label }}</span>
           </div>
+          <!-- 用户反馈 2（2026-12-23）：选项太多用不上 —— 想加哪个就点这里，打开开关＝加到列表和本菜单 -->
+          <button type="button" class="type-menu-item type-menu-add" @click="openVisibilityFromMenu">
+            <span class="type-menu-icon">＋</span>
+            <span class="type-menu-label">添加记录项</span>
+          </button>
         </div>
         <div class="type-menu-footer">
           <span class="type-menu-count">{{ visibleRecordTypeCount }} / {{ totalRecordTypeCount }} 项</span>
@@ -105,10 +110,10 @@
         <span class="record-manage-count">
           {{ visibleRecordTypeCount > 0 ? `显示 ${visibleRecordTypeCount} / ${totalRecordTypeCount} 个记录项` : '已隐藏全部记录项' }}
         </span>
-        <button type="button" class="record-manage-link" @click="showVisibilityDialog = true">管理记录项</button>
+        <button type="button" class="record-manage-link" @click="showVisibilityDialog = true">＋ 添加记录项</button>
       </div>
       <div v-if="!recordsLoading && !recordsError && visibleRecordTypeCount === 0" class="record-manage-empty">
-        点「管理记录项」把需要的项目重新打开即可（已记录的数据都还在）。
+        点「＋ 添加记录项」勾选需要的项目即可（已记录的数据都还在）。
       </div>
       <RecordList
         v-if="!recordsLoading && !recordsError"
@@ -148,8 +153,29 @@
           <n-date-picker v-model:formatted-value="weightForm.date" type="date" value-format="yyyy-MM-dd" style="width: 100%" />
         </div>
         <div class="qf-group">
-          <label>体重 (kg)</label>
-          <n-input-number v-model:value="weightForm.value" :min="30" :max="200" :step="0.1" placeholder="请输入体重" style="width: 100%" />
+          <div class="qf-label-row">
+            <label>体重 ({{ weightUnitLabel }})</label>
+            <div class="qf-unit-switch" role="group" aria-label="体重单位">
+              <button
+                v-for="u in WEIGHT_UNIT_OPTIONS"
+                :key="u.value"
+                type="button"
+                class="qf-unit-btn"
+                :class="{ active: weightUnit === u.value }"
+                :aria-pressed="weightUnit === u.value"
+                @click="changeWeightUnit(u.value)"
+              >{{ u.label }}</button>
+            </div>
+          </div>
+          <n-input-number
+            v-model:value="weightForm.value"
+            :min="weightInputBounds().min"
+            :max="weightInputBounds().max"
+            :step="0.1"
+            :placeholder="`请输入体重（${weightUnitLabel}）`"
+            style="width: 100%"
+          />
+          <div class="qf-unit-hint">按 kg 统一保存{{ weightUnit === 'jin' ? '；填「斤」会自动换算（1 kg = 2 斤）' : '；可切到「斤」直接填' }}</div>
         </div>
         <div class="qf-group">
           <label>当天备注（可选）</label>
@@ -587,7 +613,14 @@
       <div class="quick-form">
         <div class="qf-group"><label>日期</label><n-date-picker v-model:formatted-value="hcgForm.date" type="date" value-format="yyyy-MM-dd" style="width:100%" /></div>
         <div class="qf-group"><label>HCG 值 (mIU/mL)</label><n-input-number v-model:value="hcgForm.value" :min="0" :max="1000000" :step="100" placeholder="如：50000" style="width:100%" /></div>
-        <div class="qf-group"><label>孕周（可选，用于参考范围）</label><n-input-number v-model:value="hcgForm.weeks" :min="3" :max="15" :step="1" placeholder="如：6" style="width:100%" /></div>
+        <div class="qf-group">
+          <label>孕周（按日期自动计算，可手动改）</label>
+          <n-input-number :value="hcgForm.weeks" @update:value="onHcgWeeksInput" :min="0" :max="42" :step="0.1" placeholder="如：6.5" style="width:100%" />
+          <div v-if="hcgAutoAge.valid" class="form-hint-text">
+            按末次月经/预产期自动算：孕 {{ hcgAutoAge.weeks }} 周 {{ hcgAutoAge.days }} 天（{{ hcgWeeksManual ? '当前为手动填写' : `已自动填入 ${hcgAutoAge.decimal} 周` }}）
+            <button v-if="hcgWeeksManual" type="button" class="qf-inline-link" @click="reAutoFillHcgWeeks">按日期重算</button>
+          </div>
+        </div>
         <div class="form-hint-text">孕3-4周: 50-500 | 孕4-5周: 100-5000 | 孕5-6周: 1000-50000 | 孕6-8周达峰值后逐渐下降</div>
         <div class="qf-group"><label>当天备注（可选）</label><n-input v-model:value="hcgForm.note" placeholder="如：翻倍情况、医生建议等" /></div>
       </div>
@@ -1010,6 +1043,11 @@ import {
 import SessionDetailDialog from '@/components/record/SessionDetailDialog.vue'
 import { getMoodEmoji as moodEmojiOf, MOOD_OPTIONS as moodOptions, SLEEP_QUALITY_OPTIONS as sleepQualityOptions, EXERCISE_INTENSITY_OPTIONS as exerciseIntensityOptions, SYMPTOM_OPTIONS, type SleepQuality, type ExerciseIntensity, isValidDateStr } from '@/utils/format'
 import { scrollPageToTop } from '@/utils/scroll'
+import { gestationalAgeForPregnancyOn } from '@/utils/gestational'
+import {
+  weightUnit, weightUnitLabel, setWeightUnit, weightDisplay, weightToKg,
+  formatWeightDisplay, weightInputBounds, WEIGHT_UNIT_OPTIONS, type WeightUnit,
+} from '@/utils/weight-unit'
 // 统计面板已抽成共享组件 views/StatsView/StatsPanel.vue（本页与「统计」页共用，避免两份实现漂移）
 // 🔴 但这里必须用**异步**组件：StatsPanel → MetricCard → echarts + zrender（488KB / gzip 165KB）。
 //   它由 `v-if="activeSubTab === 'stats'"` 控制，不切到「统计」子标签就不渲染；
@@ -1233,6 +1271,26 @@ const planForm = ref({ date: '', time: null as string | null, text: '' })
 const intimacyForm = ref({ date: '', count: null as number | null, hasProtection: 'no' as 'yes' | 'no', protectionType: '' as string, note: '' })
 // HCG
 const hcgForm = ref({ date: '', value: null as number | null, weeks: null as number | null, note: '' })
+// 孕周自动计算（2026-12-23 用户反馈 3）：按记录日期 + 当前档案末次月经/预产期算；用户手动改过就尊重手动值
+const hcgWeeksManual = ref(false)
+const hcgAutoAge = computed(() => gestationalAgeForPregnancyOn(pregnancyStore.currentPregnancy, hcgForm.value.date || defaultDate()))
+function autoFillHcgWeeks(force = false) {
+  if (!force && hcgWeeksManual.value) return
+  const a = hcgAutoAge.value
+  if (!a.valid || a.beforePregnancy) return
+  hcgForm.value.weeks = a.decimal
+}
+function onHcgWeeksInput(v: number | null) {
+  hcgForm.value.weeks = v
+  hcgWeeksManual.value = true
+}
+function reAutoFillHcgWeeks() {
+  hcgWeeksManual.value = false
+  autoFillHcgWeeks(true)
+}
+watch(() => hcgForm.value.date, () => {
+  if (showHcgModal.value) autoFillHcgWeeks()
+})
 // 孕酮 / 雌二醇 / 促黄体生成素（早孕激素化验，2026-12-22 新增）
 const progForm = ref({ date: '', value: null as number | null, note: '' })
 const estForm = ref({ date: '', value: null as number | null, note: '' })
@@ -1357,7 +1415,7 @@ const previewItems = computed<PreviewItem[]>(() => {
     }
   }
 
-  if (r.weight) items.push({ type: 'weight', icon: 'weight', label: '体重', value: r.weight + ' kg', color: '#a78bfa' })
+  if (r.weight) items.push({ type: 'weight', icon: 'weight', label: '体重', value: formatWeightDisplay(r.weight), color: '#a78bfa' })
   if (r.blood_pressure_systolic || r.blood_pressure_diastolic) {
     items.push({
       type: 'blood_pressure', icon: '🩺', label: '血压',
@@ -1529,7 +1587,7 @@ function openQuickAdd(type: string) {
     case 'contraction': showContrModal.value = true; break
     case 'plan': resetPlanForm(); planForm.value.date = d; showPlanModal.value = true; break
     case 'intimacy': resetIntimacyForm(); intimacyForm.value.date = d; showIntimacyModal.value = true; break
-    case 'hcg': resetHcgForm(); hcgForm.value.date = d; showHcgModal.value = true; break
+    case 'hcg': resetHcgForm(); hcgForm.value.date = d; autoFillHcgWeeks(true); showHcgModal.value = true; break
     case 'progesterone': resetProgForm(); progForm.value.date = d; showProgModal.value = true; break
     case 'estradiol': resetEstForm(); estForm.value.date = d; showEstModal.value = true; break
     case 'lh': resetLhForm(); lhForm.value.date = d; showLhModal.value = true; break
@@ -1616,11 +1674,22 @@ async function doUpsert(data: any) {
 }
 
 // ====== 各类型保存函数 ======
+function changeWeightUnit(next: WeightUnit) {
+  if (weightUnit.value === next) return
+  const prev = weightUnit.value
+  // 已填的数值按旧单位换算成 kg，再换成新单位的展示值（60.5 kg ↔ 121 斤，不让人重填）
+  const kg = weightToKg(weightForm.value.value, prev)
+  setWeightUnit(next)
+  weightForm.value.value = weightDisplay(kg, next)
+}
+
 async function saveWeight() {
-  if (!weightForm.value.value) { message.warning('请输入体重'); return }
+  const kg = weightToKg(weightForm.value.value)
+  if (kg == null) { message.warning('请输入体重'); return }
+  if (kg < 20 || kg > 400) { message.warning('体重数值看起来不太对，请检查单位是否选对'); return }
   const ok = await doUpsert({
     record_date: weightForm.value.date,
-    weight: weightForm.value.value,
+    weight: kg,
     note: weightForm.value.note,
   })
   if (ok) showWeightModal.value = false
@@ -1873,7 +1942,7 @@ async function saveIntimacy() {
 }
 
 // ====== HCG & 尿酸 ======
-function resetHcgForm() { hcgForm.value = { date: '', value: null, weeks: null, note: '' } }
+function resetHcgForm() { hcgForm.value = { date: '', value: null, weeks: null, note: '' }; hcgWeeksManual.value = false }
 function resetProgForm() { progForm.value = { date: '', value: null, note: '' } }
 function resetEstForm() { estForm.value = { date: '', value: null, note: '' } }
 function resetLhForm() { lhForm.value = { date: '', value: null, note: '' } }
@@ -2366,6 +2435,58 @@ function toggleSuppItem(s: string) {
 .record-manage-count {
   font-size: 12px;
   color: var(--text-hint, #94a3b8);
+}
+.type-menu-add {
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  text-align: left;
+  color: var(--primary-color, #c44680);
+  font-weight: 600;
+  border: 1px dashed var(--primary-color, #c44680);
+}
+.qf-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.qf-label-row label { margin-bottom: 0; }
+.qf-unit-switch {
+  display: inline-flex;
+  border: 1px solid var(--border-color, #e2e8f0);
+  border-radius: 8px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.qf-unit-btn {
+  border: none;
+  background: transparent;
+  padding: 3px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary, #64748b);
+  cursor: pointer;
+}
+.qf-unit-btn.active {
+  background: var(--primary-color, #c44680);
+  color: #fff;
+  font-weight: 600;
+}
+.qf-unit-hint {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-hint, #94a3b8);
+}
+.qf-inline-link {
+  border: none;
+  background: transparent;
+  padding: 0 2px;
+  font-size: 12px;
+  color: var(--primary-color, #c44680);
+  text-decoration: underline;
+  cursor: pointer;
 }
 .record-manage-link {
   border: none;

@@ -176,6 +176,39 @@ export function pregnancyStageLabelOn(
   return ''
 }
 
+/**
+ * 计算某个日期对应的孕周（2026-12-23：HCG 记录的孕周自动填入）。
+ * 口径与 pregnancyStageLabelOn 一致：优先按预产期反推末次月经（预产期 - 280 天），没有预产期再退回末次月经。
+ * 返回 decimal 为「周 + 天/7」保留 1 位小数（如 6 周 3 天 → 6.4），供 hcg_weeks 这类可含小数的字段使用；
+ * 日期早于末次月经 / 晚于 42 周 / 档案缺少两个日期时 valid=false（调用方不要自动填）。
+ */
+export function gestationalAgeForPregnancyOn(
+  pregnancy: { last_period_date?: string | null; due_date?: string | null } | null | undefined,
+  onDate: dayjs.ConfigType,
+): { weeks: number; days: number; decimal: number; valid: boolean; beforePregnancy: boolean } {
+  const invalid = { weeks: 0, days: 0, decimal: 0, valid: false, beforePregnancy: false }
+  if (!pregnancy) return invalid
+  let referenceLmp: dayjs.Dayjs | null = null
+  const due = pregnancy.due_date ? dayjs(pregnancy.due_date).startOf('day') : null
+  const lmp = pregnancy.last_period_date ? dayjs(pregnancy.last_period_date).startOf('day') : null
+  if (due && due.isValid()) referenceLmp = due.subtract(280, 'day')
+  else if (lmp && lmp.isValid()) referenceLmp = lmp
+  if (!referenceLmp) return invalid
+
+  // doc: onDate 允许 dayjs 支持的任意输入（number / Date / null…），先统一成有效的 Dayjs 再算
+  const target = onDate == null ? null : dayjs(onDate)
+  if (!target || !target.isValid()) return invalid
+  const age = gestationalAgeOn(referenceLmp, target)
+  if (!age.valid) return invalid
+  // 记录日期早于末次月经（孕前）不填：gestationalAgeOn 此时返回 beforePregnancy=true 且周数归零
+  if (age.beforePregnancy) return { ...invalid, beforePregnancy: true }
+  const totalDays = age.weeks * 7 + age.days
+  const decimal = Math.round((totalDays / 7) * 10) / 10
+  // 42 周 + 6 天以外不再有意义
+  if (totalDays < 0 || totalDays > 42 * 7 + 6) return invalid
+  return { weeks: age.weeks, days: age.days, decimal, valid: true, beforePregnancy: false }
+}
+
 /** 根据 LMP 计算预产期。 */
 export function calculateDueDate(lmpDate: string): string {
   return dayjs(lmpDate).add(280, 'day').format('YYYY-MM-DD')
