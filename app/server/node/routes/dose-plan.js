@@ -16,8 +16,6 @@ const { serialize } = require('../services/write-queue');
 
 const KINDS = ['medication', 'supplement'];
 const FREQS = ['daily', 'interval2', 'weekdays'];
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 function fail(res, message) {
   return res.json({ code: 1001, data: null, message });
@@ -27,16 +25,55 @@ function ok(res, data, message = '成功') {
   return res.json({ code: 0, data, message });
 }
 
+/** 日期参数：留空 = 今天；传了就必须是真实存在的 YYYY-MM-DD（不能把 2026-02-30 静默当今天）。 */
+function resolveDateParam(v) {
+  if (v === undefined || v === null || v === '') return { value: config.localToday() };
+  if (typeof v !== 'string') return { error: 'date 格式应为 YYYY-MM-DD' };
+  const s = v.trim();
+  if (!config.isValidDate(s)) return { error: 'date 格式应为 YYYY-MM-DD' };
+  return { value: s };
+}
+
 function normDate(v) {
   if (v === null || v === undefined || v === '') return null;
-  const s = String(v).slice(0, 10);
-  return DATE_RE.test(s) ? s : undefined;      // undefined = 传了但格式不对
+  if (typeof v !== 'string') return undefined;
+  const s = v.trim();
+  return config.isValidDate(s) ? s : undefined;      // undefined = 传了但格式不对
 }
 
 function normInt(v) {
   if (v === null || v === undefined || v === '') return null;
   const n = Number(v);
   return Number.isInteger(n) && n >= 0 && n <= 45 ? n : undefined;
+}
+
+function normReminderTimes(v) {
+  const raw = dosePlan.toPlainArray(v);
+  if (raw === null) return { error: '提醒时间格式不对（应为 HH:mm）' };
+  // 只要有一个非法项就拒绝，不能静默丢掉它（用户以为 08:00 和 12:00 都设了，实际只存了一个）
+  for (const item of raw) {
+    if (typeof item !== 'string' || !dosePlan.isValidTimeStr(item)) {
+      return { error: '提醒时间格式不对（应为 HH:mm）' };
+    }
+  }
+  const times = Array.from(new Set(raw.map((t) => t.trim()))).sort();
+  if (times.length > 6) return { error: '提醒时间点最多 6 个' };
+  return { value: JSON.stringify(times.length ? times : dosePlan.DEFAULT_TIMES) };
+}
+
+function normWeekdays(v) {
+  const raw = dosePlan.toPlainArray(v);
+  if (raw === null) return { error: 'weekdays 应为 1~7 的整数数组' };
+  const parsed = raw.map((item) => dosePlan.parseWeekday(item));
+  if (parsed.some((n) => n === null)) return { error: 'weekdays 只能包含 1~7 的整数' };
+  const days = Array.from(new Set(parsed)).sort((a, b) => a - b);
+  return { value: JSON.stringify(days) };
+}
+
+function normEnabled(v) {
+  if (v === true || v === 1 || v === '1') return 1;
+  if (v === false || v === 0 || v === '0') return 0;
+  return undefined;
 }
 
 /** 校验并归一化方案入参；返回 { values } 或 { error } */
@@ -58,19 +95,18 @@ function normalizePlanBody(body, { partial = false } = {}) {
   if (b.dosage !== undefined) out.dosage = String(b.dosage || '').trim().slice(0, 40);
 
   if (b.reminder_times !== undefined) {
-    const raw = dosePlan.safeJsonArray(b.reminder_times);
-    const times = Array.from(new Set(raw.map((t) => String(t).trim()).filter((t) => TIME_RE.test(t)))).sort();
-    if (raw.length && !times.length) return { error: '提醒时间格式不对（应为 HH:mm）' };
-    if (times.length > 6) return { error: '提醒时间点最多 6 个' };
-    out.reminder_times = JSON.stringify(times.length ? times : dosePlan.DEFAULT_TIMES);
+    const r = normReminderTimes(b.reminder_times);
+    if (r.error) return { error: r.error };
+    out.reminder_times = r.value;
   }
   if (b.frequency !== undefined) {
     if (!FREQS.includes(b.frequency)) return { error: 'frequency 只能是 daily / interval2 / weekdays' };
     out.frequency = b.frequency;
   }
   if (b.weekdays !== undefined) {
-    const days = dosePlan.safeJsonArray(b.weekdays).map(Number).filter((n) => n >= 1 && n <= 7);
-    out.weekdays = JSON.stringify(Array.from(new Set(days)).sort());
+    const r = normWeekdays(b.weekdays);
+    if (r.error) return { error: r.error };
+    out.weekdays = r.value;
   }
   for (const k of ['start_date', 'end_date']) {
     if (b[k] !== undefined) {
@@ -93,7 +129,11 @@ function normalizePlanBody(body, { partial = false } = {}) {
     return { error: '开始孕周不能大于结束孕周' };
   }
   if (b.note !== undefined) out.note = String(b.note || '').trim().slice(0, 120);
-  if (b.is_enabled !== undefined) out.is_enabled = b.is_enabled ? 1 : 0;
+  if (b.is_enabled !== undefined) {
+    const flag = normEnabled(b.is_enabled);
+    if (flag === undefined) return { error: 'is_enabled 只能是 0 或 1' };
+    out.is_enabled = flag;
+  }
   if (b.sort_order !== undefined) {
     const n = Number(b.sort_order);
     out.sort_order = Number.isInteger(n) ? n : 0;
@@ -113,7 +153,7 @@ router.get('/dose-plans', async (req, res) => {
     return ok(res, list.map((p) => ({
       ...p,
       reminder_times: dosePlan.planTimes(p),
-      weekdays: dosePlan.safeJsonArray(p.weekdays),
+      weekdays: dosePlan.normalizeWeekdayList(p.weekdays),
     })));
   } catch (error) {
     return fail(res, error.message);
@@ -134,6 +174,10 @@ router.post('/dose-plans', (req, res) => serialize(async () => {
     if ((values.frequency || 'daily') === 'interval2' && !values.start_date) {
       values.start_date = config.localToday();
     }
+    // 自动补的锚点也可能晚于用户填的结束日期（例如结束日期填了昨天）——补完再校验一次
+    if (values.start_date && values.end_date && values.start_date > values.end_date) {
+      return fail(res, '开始日期不能晚于结束日期');
+    }
     // ⚠️「每周指定」一个都不勾 = 服务层不过滤 = 每天都提醒（上线前检查 #5）
     if (values.frequency === 'weekdays' && !dosePlan.safeJsonArray(values.weekdays).length) {
       return fail(res, '每周指定至少要勾一天');
@@ -151,6 +195,7 @@ router.post('/dose-plans', (req, res) => serialize(async () => {
     db.commitTransaction();
     return ok(res, { id }, '创建成功');
   } catch (error) {
+    // 孤儿 pregnancy_id 的外键错误保持原样抛给 server.js 脱敏中间件（t13_error_sanitize 依赖此探针）
     db.rollbackTransaction();
     return fail(res, error.message);
   }
@@ -164,6 +209,8 @@ router.put('/dose-plans/:id', (req, res) => serialize(async () => {
 
     const { values, error } = normalizePlanBody(req.body, { partial: true });
     if (error) return fail(res, error);
+    // 先挡「没有任何字段」：否则下面给隔天方案自动补锚时，空 PUT 会偷偷改掉 start_date
+    if (!Object.keys(values).length) return fail(res, '没有需要更新的字段');
 
     // ⚠️「隔天」锚点（上线前检查 #4）：POST 会钉 start_date，PUT 曾漏掉 ——
     //    前端每次保存都带 start_date（可能为 null），PUT 原样写库后服务层以
@@ -173,6 +220,24 @@ router.put('/dose-plans/:id', (req, res) => serialize(async () => {
     // 注意条件用 falsy：前端保存时显式传 start_date: null，normDate 会原样放行 null
     if (effFreq === 'interval2' && !values.start_date) {
       values.start_date = existing.start_date || config.localToday();
+    }
+    // 部分更新也要把「本次改的值」和「旧的另一半」合起来校验，不能让区间翻转落库
+    if (values.start_date !== undefined || values.end_date !== undefined) {
+      const start = values.start_date !== undefined ? values.start_date : existing.start_date;
+      const end = values.end_date !== undefined ? values.end_date : existing.end_date;
+      if (start && end && String(start).slice(0, 10) > String(end).slice(0, 10)) {
+        return fail(res, '开始日期不能晚于结束日期');
+      }
+    }
+    if (values.start_week !== undefined || values.end_week !== undefined) {
+      const startW = values.start_week !== undefined ? values.start_week : existing.start_week;
+      const endW = values.end_week !== undefined ? values.end_week : existing.end_week;
+      if (startW !== null && startW !== undefined && startW !== ''
+        && endW !== null && endW !== undefined && endW !== ''
+        && Number.isFinite(Number(startW)) && Number.isFinite(Number(endW))
+        && Number(startW) > Number(endW)) {
+        return fail(res, '开始孕周不能大于结束孕周');
+      }
     }
     // ⚠️「每周指定」一个都不勾 = 每天都提醒（上线前检查 #5）。
     //    PUT 是部分更新：本次没传 weekdays 就看旧值，改后仍为空则拒绝。
@@ -184,8 +249,6 @@ router.put('/dose-plans/:id', (req, res) => serialize(async () => {
     }
 
     const keys = Object.keys(values);
-    if (!keys.length) return fail(res, '没有需要更新的字段');
-
     const updates = keys.map((k) => `${k} = ?`);
     db.beginTransaction();
     await db.run(
@@ -224,7 +287,9 @@ router.get('/dose-today', async (req, res) => {
   try {
     const { pregnancy_id, date } = req.query;
     if (!pregnancy_id) return fail(res, '缺少pregnancy_id参数');
-    const d = date && DATE_RE.test(String(date)) ? String(date) : config.localToday();
+    const dateParam = resolveDateParam(date);
+    if (dateParam.error) return fail(res, dateParam.error);
+    const d = dateParam.value;
     const items = dosePlan.buildTodayList(pregnancy_id, d);
     return ok(res, {
       date: d,
@@ -242,17 +307,29 @@ router.post('/dose-checkins', (req, res) => serialize(async () => {
   try {
     const { pregnancy_id, plan_id, date } = req.body || {};
     if (!pregnancy_id || !plan_id) return fail(res, '缺少必要参数pregnancy_id或plan_id');
-    const d = date && DATE_RE.test(String(date)) ? String(date) : config.localToday();
+    const dateParam = resolveDateParam(date);
+    if (dateParam.error) return fail(res, dateParam.error);
+    const d = dateParam.value;
 
-    const plan = await db.queryOne('SELECT id FROM dose_plan WHERE id = ? AND pregnancy_id = ?', [plan_id, pregnancy_id]);
+    const plan = await db.queryOne('SELECT * FROM dose_plan WHERE id = ? AND pregnancy_id = ?', [plan_id, pregnancy_id]);
     if (!plan) return fail(res, '方案不存在');
+    // 只有「当天按医嘱该服」的方案才允许打卡；停用/超出起止范围/非指定星期一律拒绝
+    if (!dosePlan.isPlanDueOn(plan, d, dosePlan.gestationalWeekOn(pregnancy_id, d))) {
+      return fail(res, '该方案当天不在服药计划内');
+    }
 
     // 读放在事务之外（与 habit-checkin / supplement-checkin 同一口径）
     const existing = await db.queryOne(
       'SELECT id FROM dose_checkin WHERE plan_id = ? AND date = ?',
       [plan_id, d]
     );
-    if (existing) return ok(res, { id: existing.id, duplicated: true }, '今天已经打过卡了');
+    if (existing) {
+      return ok(
+        res,
+        { id: existing.id, duplicated: true },
+        d === config.localToday() ? '今天已经打过卡了' : '该日期已经打过卡了'
+      );
+    }
 
     const id = db.generateId();
     db.beginTransaction();
@@ -272,7 +349,11 @@ router.delete('/dose-checkins', (req, res) => serialize(async () => {
   try {
     const { plan_id, date } = req.query;
     if (!plan_id) return fail(res, '缺少plan_id参数');
-    const d = date && DATE_RE.test(String(date)) ? String(date) : config.localToday();
+    const dateParam = resolveDateParam(date);
+    if (dateParam.error) return fail(res, dateParam.error);
+    const d = dateParam.value;
+    const plan = await db.queryOne('SELECT id FROM dose_plan WHERE id = ?', [plan_id]);
+    if (!plan) return fail(res, '方案不存在');
     db.beginTransaction();
     await db.run('DELETE FROM dose_checkin WHERE plan_id = ? AND date = ?', [plan_id, d]);
     db.commitTransaction();
