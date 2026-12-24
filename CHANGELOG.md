@@ -39,16 +39,21 @@
   `migrateDb()` 自动 `ADD COLUMN`（默认 NULL，不动既有数据；外键重建的 `cols` 列表刻意不含 ocr_*，老库没这列）。
 - 前端：`CheckupScheduleView.vue` 预览弹窗加「识别文字 / 重新识别 / 复制全部」与结果面板；
   `api/checkup.ts` 新增 `ocrReport(reportId, force)`（单独 200s 超时，不走全局短超时）。
+- 兼容修复（2026-12-25 真机）：点「识别文字」报「请求体不是合法的 JSON」——`ocrReport` 传了 `null`，
+  axios 会序列化成 JSON 字面量 `null`，`express.json` 严格模式只认对象/数组直接 400；
+  前端改传 `{}`，后端只对 OCR 这条无参 POST 路径把顶层 `null` / 空体当空对象放行（旧前端与网关补
+  `Content-Length: 0` 的形态也能用），其它路径和畸形 JSON 仍照旧回 400。
 - 构建：`prune_node_modules.js` 给 `onnxruntime-web` 加白名单规则（只留 `dist/ort.node.min.js` +
   `ort-wasm-simd-threaded.mjs/.wasm`，其余 108MB 的 wasm 变体 / 浏览器构建 / `lib` 全裁）；
   `smoke_deps.js` 新增「记录单 OCR 真跑」冒烟（样张 `tools/verify/fixtures/ocr/sample-checkup.png`）；
   `build.ps1` 打包前校验三份模型文件与 wasm 入口在包内。
-- 护栏 `tools/verify/verify_report_ocr.js`（73 项，真 server + 真 OCR 子进程：识别 / 落库 / 缓存 / force /
+- 护栏 `tools/verify/verify_report_ocr.js`（78 项，真 server + 真 OCR 子进程：识别 / 落库 / 缓存 / force /
   webp 与 PDF 口径 / 并发合并 / 老库补列 / 源码静态；补齐 force 重跑撞坏原件不覆盖好结果、
   EXIF Orientation=6 与 Orientation=8（XMP 在前）自动转正、`PJ_MEDIA_OCR_TIMEOUT_MS` 超时口径与队列恢复、
   并发两份时排队等待计入超时（第二份直接「排队超时」不白起子进程）、
   >30MB / 假图 / PNG 与 JPEG 头部 4000 万像素上限的整链路守卫、空图 done 后命中缓存且只真跑一次、
-  手机同步隔离：pull 不含 ocr_* 且保留 filename 等元数据、push 夹带 ocr_* 不覆盖已有识别结果），
+  手机同步隔离：pull 不含 ocr_* 且保留 filename 等元数据、push 夹带 ocr_* 不覆盖已有识别结果、
+  OCR 接口带 JSON `null` / 空体也命中缓存（畸形 JSON 仍 400）），
   接入 `report-ocr` 规则。补漏：备份/恢复列白名单 `TABLE_COLUMNS.checkup_report` 补上 `ocr_text / ocr_status / ocr_at`
   （否则恢复一次备份识别结果会被永久清空，`verify_backup_schema_coverage` 守）；损坏/改后缀假图统一中文口径；
   前端慢请求回来时若已关弹窗或切到另一份报告，不再把旧结果写进当前界面；上次识别失败的报告打开即提示可重试。
