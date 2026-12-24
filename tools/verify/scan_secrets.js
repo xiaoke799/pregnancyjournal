@@ -547,6 +547,54 @@ async function pushHits() {
   return hits;
 }
 
+/**
+ * 对一组已读出的提交做统一审计（纯函数，便于注入正反例自检）。
+ * 与 pushEventHits 口径一致：查 patch 里的凭据/路径、message 里的路径/私人邮箱、
+ * 以及 committer（推送者）邮箱；不查 author 邮箱，避免合并贡献者 PR 时误伤。
+ */
+function auditCommitList(items) {
+  const hits = [];
+  for (const it of items) {
+    const short = String(it.sha || '').slice(0, 7);
+    if (it.diff) for (const h of scanDiff(it.diff, it.sha)) hits.push({ ...h, commit: short });
+    if (it.message !== undefined) hits.push(...scanMessage(it.message, { file: '提交信息', commit: short }));
+    if (it.committerEmail) hits.push(...identityHits(it.committerEmail, { where: '推送者身份' }).map(h => ({ ...h, commit: short })));
+  }
+  return hits;
+}
+
+/**
+ * 按 git 范围审计推送（解决 GitHub push 事件最多只带 20 个提交的截断问题）。
+ * 安全口径与 pushEventHits 相同，但提交清单直接来自完整 git 历史（CI 已 fetch-depth: 0），
+ * 因此 30 个、170 个提交都会逐个数到、逐个扫到，不存在「事件里没带就没审」。
+ * fail-closed：参数不是完整 before..after、git 读不到 before（比如浅克隆）一律抛错退出非零；
+ * 范围内 0 个提交也判红（拒绝把空输入当成「干净」）。
+ */
+async function pushRangeHits(range) {
+  if (!/^[0-9a-f]{7,40}\.\.[0-9a-f]{7,40}$/i.test(String(range || ''))) {
+    throw new Error('非法的推送范围参数（应为 <before_sha>..<after_sha>）：' + range);
+  }
+  const revs = await git(['rev-list', range]);
+  if (revs.code !== 0) throw new Error(`git rev-list ${range} 失败：` + revs.err);
+  const list = revs.out.split('\n').filter(Boolean);
+  if (!list.length) {
+    return [{
+      file: '推送范围', line: 0, rule: 'range-empty', level: 'block', kind: 'other',
+      why: '推送范围内 0 个提交 —— 拒绝把空结果当成审计通过',
+      sample: range, snippet: '确认 before..after 是否为本次推送的真实起止提交',
+    }];
+  }
+  const items = [];
+  for (const sha of list) {
+    const d = await git(['show', sha, '--format=', '-U0', '--no-color']);
+    const m = await git(['log', '-1', '--format=%B', sha]);
+    const c = await git(['log', '-1', '--format=%ce', sha]);
+    if (d.code !== 0 || m.code !== 0 || c.code !== 0) throw new Error('读取提交内容失败：' + sha);
+    items.push({ sha, diff: d.out, message: m.out, committerEmail: c.out.trim() });
+  }
+  return auditCommitList(items);
+}
+
 async function allHits() {
   const list = await git(['ls-files', '-z']);
   if (list.code !== 0) throw new Error('git ls-files 失败');
@@ -604,6 +652,11 @@ async function main() {
     if (has('history')) { label = '全部历史'; hits = await historyHits(); }
     else if (has('all')) { label = '工作区全量'; hits = await allHits(); }
     else if (has('push')) { label = '待推送'; hits = await pushHits(); }
+    else if (argOf('push-range')) {
+      const r = argOf('push-range');
+      label = '推送范围 ' + r;
+      hits = await pushRangeHits(r);
+    }
     else if (argOf('range')) { label = argOf('range'); hits = await rangeHits(argOf('range')); }
     else if (argOf('push-event')) {
       // CI 兜底：GitHub Actions 的事件 JSON。不需要 git 历史，纯文本审计。
@@ -687,6 +740,7 @@ async function main() {
 
 module.exports = {
   scanText, scanDiff, scanFileName, scanMessage, identityHits, pushEventHits,
+  auditCommitList, pushRangeHits,
   RULES, PATH_RULES, MSG_RULES, BAD_FILES, looksLikePlaceholder, obviouslyFake,
 };
 

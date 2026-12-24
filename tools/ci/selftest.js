@@ -1031,6 +1031,47 @@ const AI_BLOCK = JSON.stringify({
       try { fs.unlinkSync(tmp); } catch (e) { /* 临时文件删不掉不影响结论 */ }
     }
 
+    // 按 git 范围审计（替代被 20 条截断限制的 push 事件数组，pushEventHits 本身语义保持不变）
+    {
+      const cleanItem = { sha: 'a'.repeat(40), diff: '', message: 'feat: 正常提交\n', committerEmail: 'x@users.noreply.github.com' };
+      ok('推送范围：干净提交不误报', S.auditCommitList([cleanItem]).length === 0);
+      const badMsg = S.auditCommitList([{ ...cleanItem, message: 'fix: 从 D:/some-project 跑起来' }]);
+      ok('推送范围：message 盘符路径被拦（反例）', badMsg.some(h => h.rule === 'win-drive-msg'));
+      const badMail = S.auditCommitList([{ ...cleanItem, committerEmail: 'someone' + '@qq.com' }]);
+      ok('推送范围：committer 私人邮箱被拦（反例）', badMail.some(h => h.rule === 'private-email'));
+      const okAuthor = S.auditCommitList([{ ...cleanItem, authorEmail: 'contributor' + '@gmail.com' }]);
+      ok('推送范围：不查 author 邮箱不误伤贡献者', okAuthor.length === 0);
+      const fakeKeyHeader = '-----BEGIN RSA ' + 'PRIVATE KEY-----';
+      const badDiff = S.auditCommitList([{ ...cleanItem, diff: '+++ b/a.js\n@@ -1 +1,2 @@\n+' + fakeKeyHeader }]);
+      ok('推送范围：patch 里的私钥块被拦（反例）', badDiff.some(h => h.rule === 'private-key-block'));
+
+      let threwBad = false;
+      try { await S.pushRangeHits('not-a-range'); } catch (e) { threwBad = true; }
+      ok('推送范围：非法参数抛错 fail-closed（不假绿）', threwBad);
+
+      let threwMissing = false;
+      try { await S.pushRangeHits('0000000..HEAD'); } catch (e) { threwMissing = true; }
+      ok('推送范围：before 提交不存在时抛错 fail-closed', threwMissing);
+
+      const headSha40 = (await runCmd('git', ['rev-parse', 'HEAD'])).out.trim();
+      const emptyHits = await S.pushRangeHits(`${headSha40}..${headSha40}`);
+      ok('推送范围：范围内 0 个提交时判红 range-empty（不把空输入当干净）',
+        emptyHits.some(h => h.rule === 'range-empty'));
+
+      // 真实仓库 >20 个提交的区间验证（浅克隆或历史不足 21 个时跳过真实大区间，仅验证不报错）
+      const shallow = (await runCmd('git', ['rev-parse', '--is-shallow-repository'])).out.trim() === 'true';
+      if (!shallow) {
+        const revOut = (await runCmd('git', ['rev-list', '--max-count=21', 'HEAD'])).out.split('\n').filter(Boolean);
+        if (revOut.length === 21) {
+          const rangeHits = await S.pushRangeHits(`${revOut[revOut.length - 1]}..${revOut[0]}`);
+          // 这里只断言扫描能完整跑完（不返回截断/空输入错误），不断言历史 message 内容
+          ok('推送范围：跨 20 个提交的 git 区间审计不被截断',
+            !rangeHits.some(h => h.rule === 'event-truncated' || h.rule === 'range-empty'),
+            `hits=${rangeHits.length}`);
+        }
+      }
+    }
+
     // ---- tag 必须挂在主干上 ----
     // 起因（2026-11-13）：重写历史时把 master 的提交全换了新 SHA，tag 却还指着旧提交 ——
     // 于是仓库变成**两条线**。GitHub 上 tag 页面照常能打开、下载照常能下，

@@ -102,13 +102,25 @@ jobs:
         run: node tools/verify/scan_secrets.js --all
 
       # 提交信息与提交身份 —— 只扫**当前快照**看不到这一层。
-      # 直接读事件 JSON（github.event.commits），不需要全量 checkout：
-      # push 事件里每个提交的 message / committer.email 都在里面。
       # 为什么放 CI：commit-msg 钩子可以被 --no-verify 绕过，也可能根本没装；
-      # 这是唯一"绕不过去"的一层。（历史重写时也用它兜底核查。）
-      - name: 提交信息与身份（push 事件兜底）
+      # 这是唯一"绕不过去"的一层。
+      # 优先按 git 范围（before..sha）审计：GitHub 的 push 事件 JSON 最多只带 20 个提交，
+      # 一次推 21 个以上会被截断而触发 fail-closed；本 job 已 fetch-depth: 0，
+      # 用完整 git 历史逐提交审计不受 20 条上限影响，且范围为空/读不到 before 都会判红。
+      # before 不可用（新建分支/强推根）时回退事件 JSON（其内部仍保留截断 fail-closed）。
+      - name: 提交信息与身份（push 全量逐提交兜底）
         if: github.event_name == 'push'
-        run: node tools/verify/scan_secrets.js --push-event="$GITHUB_EVENT_PATH"
+        run: |
+          before="${{ github.event.before }}"
+          after="${{ github.sha }}"
+          zero="0000000000000000000000000000000000000000"
+          if [ -n "$before" ] && [ "$before" != "$zero" ] && git cat-file -e "$before^{commit}" 2>/dev/null; then
+            echo "按 git 范围审计全部提交：$before..$after"
+            node tools/verify/scan_secrets.js --push-range="$before..$after"
+          else
+            echo "before 不可用，回退审计 push 事件 JSON"
+            node tools/verify/scan_secrets.js --push-event="$GITHUB_EVENT_PATH"
+          fi
 
       - name: 仓库卫生（不应出现调试产物）
         run: |
