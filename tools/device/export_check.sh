@@ -48,7 +48,22 @@ probe album-weekly-zip "http://localhost/api/v1/export/album-weekly-zip?pregnanc
 probe checkup-weekly-zip "http://localhost/api/v1/export/checkup-weekly-zip?pregnancy_id=$PID" zip ""
 probe checkup-reports-zip "http://localhost/api/v1/export/checkup-reports-zip?pregnancy_id=$PID" zip ""
 echo "== 3 CSV（不走重依赖，作对照） =="
-probe csv "http://localhost/api/v1/export/csv?pregnancy_id=$PID" "" 1145
+# 🔴 2026-12-24 多角度测试：原先这里把 CSV 期望字节写死 1145，真机记录涨到 5 行 / 1748B 后
+#    明明 HTTP 200 且表头+数据齐全却判 FAIL（假红）。改为结构校验：UTF-8 BOM + 首行表头
+#    含「日期,体重(kg),胸围(cm)」+ 至少 1 个换行；数据增长不再算失败。
+probe csv "http://localhost/api/v1/export/csv?pregnancy_id=$PID" "" ""
+python3 - "$OUT/csv.bin" <<'PY'
+import sys
+b = open(sys.argv[1], 'rb').read()
+bom = b.startswith(b'\xef\xbb\xbf')
+head = '日期,体重(kg),胸围(cm)'.encode('utf-8') in b.split(b'\n', 1)[0]
+lines = b.count(b'\n')
+ok = bom and head and lines >= 1
+print('  csv 结构校验             BOM=%s header=%s lines=%d bytes=%d  → %s' % (
+    'OK' if bom else 'MISSING', 'OK' if head else 'BAD', lines, len(b), 'OK' if ok else 'FAIL'))
+sys.exit(0 if ok else 1)
+PY
+[ $? -eq 0 ] || FAIL=1
 if [ "${PJ_BACKUP:-1}" = "1" ]; then
   echo "== 4 备份（POST /backup，走 archiver） =="
   code=$(api -o "$OUT/backup.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' "http://localhost/api/v1/backup")

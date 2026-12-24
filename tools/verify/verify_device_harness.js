@@ -276,6 +276,9 @@ const bkOptionalExport = (src) =>
     /备份份数=\$NB/.test(r) && /1288490188/.test(r));
   ok('export_check 的 POST /backup 可关（PJ_BACKUP=0），避免与恢复脚本同轮双写', bkOptionalExport(e));
   ok('export_check 关掉备份时必须明说「未新建」，不许静默跳过', /未新建备份/.test(e));
+  // 🔴 2026-12-24 多角度真机测试：CSV 期望字节写死 1145，真机 5 条记录导出 1748B 被判 FAIL（假红）。
+  ok('export_check 的 CSV 校验不写死字节数（BOM + 表头结构校验），数据增长不算失败',
+    !/probe csv[^\n]*\s1145\s*$/m.test(e) && /csv 结构校验/.test(e) && /xef\\xbb\\xbf/.test(e));
   ok('两个脚本都不写死 pregnancy_id（可由 PJ_PID 覆盖）',
     /PID=\$\{PJ_PID:-/.test(r) && /PID=\$\{PJ_PID:-/.test(e));
 }
