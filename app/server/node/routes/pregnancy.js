@@ -204,7 +204,17 @@ router.put('/pregnancies/:id/activate', async (req, res) => {
       return res.json({ code: 1001, data: null, message: '孕期档案不存在' });
     }
 
-    await db.run(`UPDATE pregnancy SET is_active = CASE WHEN id = ? THEN 1 ELSE 0 END, updated_at = CASE WHEN id = ? THEN datetime('now') ELSE updated_at END`, [id, id]);
+    // 所有档案一起抬手 updated_at：客户端是增量 pull（updated_at >= since），
+    // 只抬目标行的话，手机本地那几条永远停在 is_active=1 —— 首页会继续按旧孕期渲染
+    // （产后档案会让「宫缩计时器 / 胎动计数器」整块消失），设置页还会并排出现好几个「当前」。
+    // 档案是几条的量级，全量抬一次比逐行判断「active 变没变」更稳：
+    // 早先已经存了错值、这次恰好没翻面的老行，也能借这一次 pull 纠正回来。
+    await db.run(
+      `UPDATE pregnancy
+          SET is_active = CASE WHEN id = ? THEN 1 ELSE 0 END,
+              updated_at = datetime('now')`,
+      [id],
+    );
 
     const activated = db.queryOne('SELECT * FROM pregnancy WHERE id = ?', [id]);
     logger.info('pregnancy', `PUT /pregnancies/${id}/activate - activated`, { id });

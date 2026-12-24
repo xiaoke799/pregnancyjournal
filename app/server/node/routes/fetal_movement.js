@@ -4,6 +4,8 @@ const db = require('../db');
 const config = require('../config');
 const rollup = require('../services/daily-rollup');
 const { serialize } = require('../services/write-queue');
+const { toHmsLocal } = require('../services/hms-time');
+const { prevLocalDate, carryMeta } = require('../services/session-carry');
 
 router.post('/fetal-movements/sessions', async (req, res) => {
   try {
@@ -28,13 +30,41 @@ router.post('/fetal-movements/sessions', async (req, res) => {
 
 router.get('/fetal-movements/sessions', async (req, res) => {
   try {
-    const { pregnancy_id, date } = req.query;
+    const { pregnancy_id, date, include_open, open_only } = req.query;
+    // 与宫缩同一个口径（`services/session-carry.js`）：计数页用 `include_open=1&open_only=1`
+    // 只要「还没结束」的会话，参考日取 NAS 本机今天；每行附
+    // `carry_over / resumable / close_at_hms / idle_minutes`。
+    const wantOpen = include_open === '1' || include_open === 'true';
+    const openOnly = open_only === '1' || open_only === 'true';
     let where = 'WHERE 1=1';
     const params = [];
     if (pregnancy_id) { where += ' AND pregnancy_id = ?'; params.push(pregnancy_id); }
+    if (openOnly) { where += ' AND end_time IS NULL'; }
     // 记录页按「某一天」取会话明细，用它展示当天数了几次、各多少次
-    if (date) { where += ' AND session_date = ?'; params.push(date); }
+    if (date) {
+      const prev = wantOpen ? prevLocalDate(date) : null;
+      if (prev) {
+        where += ' AND (session_date = ? OR (session_date = ? AND end_time IS NULL))';
+        params.push(date, prev);
+      } else {
+        where += ' AND session_date = ?';
+        params.push(date);
+      }
+    }
     const rows = await db.queryAll(`SELECT * FROM fetal_movement_session ${where} ORDER BY session_date DESC, start_time DESC`, params);
+    const refDate = date || (wantOpen ? config.localToday() : null);
+    if (refDate) {
+      const nowMs = Date.now();
+      for (const row of rows) {
+        if (row.end_time) continue;  // 已结束的行没有「接不接得回来」这回事（第 179 轮，同宫缩）
+        // 「最后一次记录」= 最后一条胎动的时刻（ISO UTC）；一次都没数就用会话创建时刻
+        const last = await db.queryOne(
+          `SELECT MAX(timestamp) AS t FROM fetal_movement WHERE session_id = ?`,
+          [row.id]
+        );
+        Object.assign(row, carryMeta(row.session_date, refDate, (last && last.t) || row.created_at, nowMs));
+      }
+    }
     res.json({ code: 0, data: rows, message: 'success' });
   } catch (e) {
     res.json({ code: 1001, data: null, message: e.message });
@@ -58,6 +88,9 @@ router.put('/fetal-movements/sessions/:id', (req, res) => serialize(async () => 
     const existing = await db.queryOne('SELECT * FROM fetal_movement_session WHERE id = ?', [req.params.id]);
     if (!existing) return res.json({ code: 1001, data: null, message: '会话不存在' });
     const now = new Date().toTimeString().slice(0, 8);
+    // 同宫缩：跨零点的会话第二天才收尾时，允许显式给 end_time（默认 now）。
+    // 不给的话「昨晚 23:50 开始、00:12 最后一次胎动」会被算成数到今天早上。
+    const endHms = toHmsLocal(req.body && req.body.end_time) || now;
     const countResult = await db.queryOne(
       `SELECT COUNT(*) as count FROM fetal_movement WHERE session_id = ?`,
       [req.params.id]
@@ -67,7 +100,7 @@ router.put('/fetal-movements/sessions/:id', (req, res) => serialize(async () => 
     // 否则当天的胎动汇总时长会被重试/重放改大。
     await db.run(
       `UPDATE fetal_movement_session SET end_time = COALESCE(end_time, ?), total_count = ? WHERE id = ?`,
-      [now, total_count, req.params.id]
+      [endHms, total_count, req.params.id]
     );
     // 「结束计数」= 这次胎动记录真正生效的时刻：把当天所有会话汇总写回 daily_record，
     // 否则记录列表 / 统计 / CSV（都只读 daily_record）永远看不到计数器的成果。

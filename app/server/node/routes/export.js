@@ -37,6 +37,8 @@ const diaryImages = require('../services/diary-images');
 const openApi = require('../services/open-api');
 // 导出落点的「当前用户能不能写」判定（纯函数，三条分支见模块注释）
 const writeGate = require('../services/export-write-gate');
+// 备份文件的唯一化写入器（同源只复制一次、同名不同源加后缀、计数=真实落盘数）
+const { createBackupFileWriter } = require('../services/backup-files');
 const gestationalCalculator = require('../services/gestational-calculator');
 const reportMeta = require('../services/report-meta');
 // 恢复码：会覆盖数据的那 5 条接口先校验口令（防误恢复），见文件头注释
@@ -206,6 +208,14 @@ const WRITABLE_CONFIG_FILES = new Set([
   // 用户在「备份/导出 → 手动指定目录」里添加的目录（写入测试通过才记下来）。
   // 同属用户填写的配置：不登记就会被当成内置资源写到安装目录，升级即丢。
   'trusted_dirs.json',
+  // 自定义推送出口（多条 HTTP 接口 / 多个 Bark，2026-12-22 新增）。
+  // 存在 DATA_DIR/push-custom.json：里面有用户填的推送地址、请求头与密钥。
+  // 漏登记的后果：① 不进备份 ⇒ 换机恢复后自定义出口全丢；② 恢复时落到 ASSETS_DIR ⇒ 升级即丢。
+  'push-custom.json',
+  // 定时全量备份的配置与运行状态（2026-12-23 新增，services/backup-schedule.js 读写）。
+  // 存 DATA_DIR/backup_schedule.json：里面有用户选的目标目录 / 频率 / 保留份数。
+  // 漏登记的后果与上面相同：不进备份 ⇒ 换机恢复后定时备份设置全丢；恢复时落到 ASSETS_DIR ⇒ 升级即丢。
+  'backup_schedule.json',
 ]);
 
 // 内置知识库：随安装包发布、随升级更新的「只读资源」，不是用户数据。
@@ -223,8 +233,15 @@ const BUILTIN_RESOURCE_FILES = new Set([
   'default_checklist_delivery_room.json',
 ]);
 
+/**
+ * 把备份里的 files/config/ 回写到 DATA_DIR / ASSETS_DIR。
+ * @returns {{copied:number, kept:string[]}} copied = 真正写进去的个数；
+ *   kept = **有意没覆盖**的内置知识库（recipes / food_safety 等随版本升级的只读资源）。
+ *   2026-12-17 第 87 轮：原来只返回数字，于是「备份清单 25 个文件、恢复完只剩 22 个」的样子
+ *   让用户以为丢了 3 份，实际是 3 个内置知识库被保留。数字必须能自证。
+ */
 function restoreConfigDir(srcConfigDir) {
-  if (!fs.existsSync(srcConfigDir)) return 0;
+  if (!fs.existsSync(srcConfigDir)) return { copied: 0, kept: [] };
   let n = 0;
   const skipped = [];
   for (const fn of fs.readdirSync(srcConfigDir)) {
@@ -247,8 +264,9 @@ function restoreConfigDir(srcConfigDir) {
   if (skipped.length) {
     log.info('恢复', `保留当前版本的内置知识库，未被旧备份覆盖: ${skipped.join(', ')}`);
   }
-  return n;
+  return { copied: n, kept: skipped };
 }
+
 
 // 读一张表进备份/导出。
 // 🔴 2026-12-11 修（台账 P2-1）：旧实现 `catch { return [] }` 把「读失败」和「表是空的」
@@ -513,6 +531,62 @@ function _isUnderAnyRoot(target, roots) {
   });
 }
 
+/** 路径所在存储空间的设备号（取最近的已存在祖先，目录可能还没建）。判断不了返回 null。 */
+function _deviceIdOf(p) {
+  let cur = path.resolve(p);
+  for (let i = 0; i < 30; i += 1) {
+    try { return fs.statSync(cur).dev; } catch (e) {
+      const parent = path.dirname(cur);
+      if (!parent || parent === cur) return null;
+      cur = parent;
+    }
+  }
+  return null;
+}
+
+/**
+ * 两个路径是否在**同一个存储空间**（同盘 / 同一卷）。
+ * 判据：`fs.statSync().dev` 相等（Linux 上 /vol1 与 /vol2 若是不同挂载点就是不同 dev；
+ * 同一 btrfs 卷上的子卷 / 同一块盘上的不同目录 dev 相同 ⇒ 判为同盘，这正是要提醒用户的场景）。
+ * 判断不了（平台不给 dev / 路径全不存在）返回 null —— 调用方按「不提示」处理，绝不把 null 当 false。
+ */
+function _sameStorageSpace(a, b) {
+  if (!a || !b) return null;
+  const da = _deviceIdOf(a);
+  const db = _deviceIdOf(b);
+  if (da == null || db == null) return null;
+  return da === db;
+}
+
+/**
+ * 「定时备份」落点体检（只读：不 mkdir、不写测试文件），给设置页卡片显示与保存前校验用：
+ *   target_base      实际会写的目录（未指定 ⇒ 默认备份落点的候选里第一个存在的，否则第一个候选）
+ *   target_is_default 是否用的默认落点
+ *   target_allowed   目录是否在授权范围内（默认落点恒 true —— 它本来就在白名单里）
+ *   same_disk        是否与数据目录（DATA_DIR）同一存储空间：true / false / null（判断不了）
+ */
+function inspectBackupTarget(rawDir) {
+  const dataDir = config.DATA_DIR || config.STORAGE_DIR || '';
+  if (rawDir && String(rawDir).trim()) {
+    const target = path.resolve(String(rawDir).trim());
+    return {
+      target_base: target,
+      target_is_default: false,
+      target_allowed: _isUnderAnyRoot(target, _exportAllowedRoots()),
+      same_disk: _sameStorageSpace(target, dataDir),
+    };
+  }
+  const candidates = _backupAllowedRoots();
+  const existing = candidates.find((c) => { try { return fs.existsSync(c); } catch (e) { return false; } });
+  const target = existing || candidates[0] || '';
+  return {
+    target_base: target,
+    target_is_default: true,
+    target_allowed: true,
+    same_disk: target ? _sameStorageSpace(target, dataDir) : null,
+  };
+}
+
 // 表名 → 允许的列名白名单（防止 SQL 列名注入）
 //
 // ⚠️ 这份白名单同时决定了**恢复时会写回哪些列**：/restore-latest 先 `DELETE FROM 表`
@@ -577,6 +651,42 @@ function sanitizeColumns(table, row) {
 // 防止 import/restore 投毒把指针指向数据目录之外的任意文件（再经下载/删除读出或删掉）；
 // 不能置 null：file_path 列是 NOT NULL，置空会让整行插入失败、导入计数失真。
 // 返回该行走丢弃的原因列数（>0 = 该行不可信）。
+/**
+ * 派生路径列：**可以由本机重新生成**的路径（照片缩略图 / 视频封面）。
+ *
+ * 【为什么单列一张表（2026-12-17 第 87 轮，跨机器恢复实测抓到的丢数据）】
+ * 备份为了不让体积翻倍，**不备份** `_thumb.jpg` 这类派生缩略图（恢复后由
+ * services/media-backfill.js 重新生成）。但 `guardRowPaths()` 的判据是「这一行里
+ * 每个路径列都必须①在本机允许目录内，或②在 _file_map 里登记过」——
+ * 派生缩略图的旧路径两条都不满足（本机没这个目录、备份里也没登记），于是**整行被丢弃**。
+ * 实测：从 nas-r46 拷到另一个目录后恢复 6 条相册记录，只回来 4 条 —— 照片本体文件
+ * 静静地躺在盘上，记录却没了，界面上就是「照片不见了」，而且只在跨机器恢复时出现。
+ *
+ * 正确口径：派生列越界 → 置 null（恢复后自动重建），**不能连累整行**；
+ * 主路径（file_path）越界且未登记 → 仍然整行丢弃（这是防投毒的底线，别放宽）。
+ */
+const DERIVABLE_PATH_COLUMNS = {
+  pregnancy_photo: ['thumbnail_path'],
+  checkup_photo: ['thumbnail_path'],
+};
+
+/** 把越界的派生列置 null（返回被清掉的列数），保证它们不会触发整行丢弃。 */
+function stripDerivedPaths(table, row, fileMap) {
+  const cols = DERIVABLE_PATH_COLUMNS[table];
+  if (!cols) return 0;
+  const sections = fileMap
+    ? [fileMap.album, fileMap.media, fileMap.checkup_photos, fileMap.checkup_reports, fileMap.diary]
+    : [];
+  let stripped = 0;
+  for (const col of cols) {
+    const v = row[col];
+    if (!v) continue;
+    const mapped = sections.some((sec) => sec && Object.prototype.hasOwnProperty.call(sec, v));
+    if (!mapped && !pathGuard.isAllowed(v)) { row[col] = null; stripped++; }
+  }
+  return stripped;
+}
+
 function guardRowPaths(table, row, fileMap) {
   const cols = pathGuard.PATH_COLUMNS[table];
   if (!cols) return 0;
@@ -598,13 +708,16 @@ function guardRowPaths(table, row, fileMap) {
  * 由调用方决定整体回滚（见三个导入入口）。
  */
 function writeTable(table, rows, fileMap) {
-  if (!rows || rows.length === 0) return { count: 0, failed: 0, dropped: 0 };
+  if (!rows || rows.length === 0) return { count: 0, failed: 0, dropped: 0, stripped: 0 };
   let count = 0;
   let droppedRows = 0;
+  let strippedThumbs = 0;
   let failed = 0;
   for (const row of rows) {
     const sanitized = sanitizeColumns(table, row);
     if (!sanitized || Object.keys(sanitized).length === 0) continue;
+    // 派生缩略图越界 → 置 null（恢复后重建），不牵连整行；主路径越界照旧丢行
+    strippedThumbs += stripDerivedPaths(table, sanitized, fileMap);
     if (guardRowPaths(table, sanitized, fileMap) > 0) { droppedRows++; continue; }
     const keys = Object.keys(sanitized);
     const placeholders = keys.map(() => '?').join(',');
@@ -618,7 +731,8 @@ function writeTable(table, rows, fileMap) {
     }
   }
   if (droppedRows) log.warn('安全', `导入路径锚定：${table} 丢弃 ${droppedRows} 行越界路径记录`);
-  return { count, failed, dropped: droppedRows };
+  if (strippedThumbs) log.api('恢复', `${table}: ${strippedThumbs} 个越界缩略图路径已清空，将由 media-backfill 重建`);
+  return { count, failed, dropped: droppedRows, stripped: strippedThumbs };
 }
 
 function copyFile(src, destDir) {
@@ -1332,73 +1446,102 @@ router.get('/export/backups', verifyAuth, async (req, res) => {
 const _destructiveBusy = { name: null, since: 0 };
 const DESTRUCTIVE_STALE_MS = 60 * 60 * 1000;
 
-function _withDestructiveGate(res, name) {
+/**
+ * 拿闸（2026-12-23 拆出）：返回当前占着闸的任务名（= busy），拿到则返回 null。
+ * 拆出原因：「定时备份」没有 HTTP res 可供挂 finish/close 释放，需要在 service 侧
+ * try/finally 里自己释放；手动与定时**必须共用同一把闸**（见 runScheduledBackupOnce）。
+ */
+function _acquireDestructiveGate(name) {
   if (_destructiveBusy.name && Date.now() - _destructiveBusy.since < DESTRUCTIVE_STALE_MS) {
     return _destructiveBusy.name;
   }
   _destructiveBusy.name = name;
   _destructiveBusy.since = Date.now();
-  const release = () => {
-    if (_destructiveBusy.name === name) {
-      _destructiveBusy.name = null;
-      _destructiveBusy.since = 0;
-    }
-  };
+  return null;
+}
+
+function _releaseDestructiveGate(name) {
+  if (_destructiveBusy.name === name) {
+    _destructiveBusy.name = null;
+    _destructiveBusy.since = 0;
+  }
+}
+
+function _withDestructiveGate(res, name) {
+  const busy = _acquireDestructiveGate(name);
+  if (busy) return busy;
+  const release = () => _releaseDestructiveGate(name);
   res.on('finish', release);
   res.on('close', release);
   return null;
 }
 
-router.post('/backup', verifyAuth, async (req, res) => {
-  try {
-    const busy = _withDestructiveGate(res, '备份');
-    if (busy) {
-      return res.json({ code: 1001, data: null, message: `已经有一个「${busy}」任务在进行中，请等它结束后再操作（不要重复点击）` });
-    }
-    const { dir } = req.body || {};
-    log.info('export/备份', `POST /backup 开始, userDir=${dir||'(auto)'}`);
+/**
+ * 备份主体的业务错误（带 code）：路由层把它原样翻成 { code, data, message }。
+ * 1001 通用 / 1002 建目录失败 / 1003 越权或当前账号无写权限。
+ * 入参用 { code, message, data? } 对象形态：让 message 保持 `message: '…'` 字面量，
+ * probe_user_msg_paths 的静态扫描（R1 绝对路径 / R2 路径插值）才看得见这些文案。
+ */
+function _backupError(detail) {
+  const e = new Error(detail.message);
+  e.isBackupError = true;
+  e.code = detail.code || 1001;
+  e.data = detail.data === undefined ? null : detail.data;
+  return e;
+}
 
-    // 确定备份目录：用户指定 > SHARE_DIR/backups > BACKUPS_DIR > DATA_DIR/backups > PHOTOS_DIR/../backups
-    var backupBase;
-    if (dir && typeof dir === 'string' && dir.trim()) {
-      backupBase = path.resolve(dir);
+/**
+ * 全量备份主体（2026-12-23 抽出）：POST /backup（手动）与「定时备份」共用这一份实现。
+ * 同一套落点校验 / 磁盘水位预检 / 建目录失败文案 / 逐表读库 / 文件写入器 / 清单统计 / data.json 落盘；
+ * 两条路只差两处：目录名前缀（手动 backup_ / 定时 backup_sched_）与日志标签。
+ * 失败一律 throw（见 _backupError）；返回 { data, message } 与 POST /backup 的响应体同形。
+ */
+async function runFullBackup(rawDir, opts = {}) {
+  const dir = typeof rawDir === 'string' ? rawDir : '';
+  const prefix = opts.prefix || 'backup_';
+  const logTag = opts.logTag || '备份';
+  const uid = opts.uid;
+  log.info('export/备份', `全量备份开始, userDir=${dir || '(auto)'}, prefix=${prefix}`);
+
+  // 确定备份目录：用户指定 > SHARE_DIR/backups > BACKUPS_DIR > DATA_DIR/backups > PHOTOS_DIR/../backups
+  let backupBase;
+  if (dir.trim()) {
+    backupBase = path.resolve(dir);
       // 路径安全校验：只允许写到「备份落点 / 用户授权目录 / 共享目录」之内。
-      // 老版本这里只做 path.resolve() 不做校验，等于把任意路径写入的入口暴露给了接口调用方。
-      if (!_isUnderAnyRoot(backupBase, _exportAllowedRoots())) {
-        log.warn('备份', `拒绝导出到未授权目录: ${backupBase}`);
-        return res.json({
+    // 老版本这里只做 path.resolve() 不做校验，等于把任意路径写入的入口暴露给了接口调用方。
+    if (!_isUnderAnyRoot(backupBase, _exportAllowedRoots())) {
+      log.warn('备份', `拒绝导出到未授权目录: ${backupBase}`);
+      throw _backupError({
+        code: 1003,
+        // ⚠️ 文案里不能带绝对路径：带 /vol1 的 message 会被 server.js 出口脱敏整句换成
+        //    「操作失败，请稍后重试」，这段「去哪里授权」的引导就白写了（LESSONS L-057）。
+        message: '不允许导出到这个文件夹：它不在应用的授权范围内。请先在「飞牛应用中心 → 孕程记 → 设置 → 授权目录」里添加该文件夹，再回到本页面选择。',
+      });
+    }
+    log.info('export/备份', `使用用户指定目录: ${backupBase}`);
+    // 第二道闸（官方 FAQ：不能只凭「路径在 /vol* 之下」就认定授权）：
+    // 落点若只靠整卷兜底进来（不在授权目录/共享目录/备份落点/手动确认目录之内），
+    // 再问一次开放 API「当前登录的飞牛账号对这个目录有没有写权限」。
+    // 降级口径与 /permission-status 一致：查不到（null）就放行，由系统 ACL 兜底；
+    // 只有明确回「不可写」才拒，绝不因为「查不到」把正常导出挡死。
+    // 定时备份（uid 为空）没有「当前登录账号」可问 ⇒ 跳过这一道，落盘由系统 ACL 兜底。
+    if (uid && !_isUnderAnyRoot(backupBase, _backupSearchRoots())) {
+      const probeRoot = writeGate.nearestExisting(backupBase);
+      const acl = await openApi.checkUserACL(uid, [probeRoot]).catch(() => null);
+      const gate = writeGate.decideWriteGate({
+        explicit: false,
+        aclRow: Array.isArray(acl) ? acl[0] : null,
+      });
+      if (!gate.allow) {
+        log.warn('备份', `当前账号对 ${backupBase} 无写权限（ACL），拒绝导出`);
+        // 同样不带绝对路径（见上一条注释）：会被出口脱敏整句替换掉。
+        throw _backupError({
           code: 1003,
-          data: null,
-          // ⚠️ 文案里不能带绝对路径：带 /vol1 的 message 会被 server.js 出口脱敏整句换成
-          //    「操作失败，请稍后重试」，这段「去哪里授权」的引导就白写了（LESSONS L-057）。
-          message: '不允许导出到这个文件夹：它不在应用的授权范围内。请先在「飞牛应用中心 → 孕程记 → 设置 → 授权目录」里添加该文件夹，再回到本页面选择。',
+          message: '当前登录的飞牛账号在这个文件夹里没有写权限。请换一个文件夹，或先在飞牛文件管理器里给自己开权限；也可以直接用应用默认的备份位置。',
         });
       }
-      log.info('export/备份', `使用用户指定目录: ${backupBase}`);
-      // 第二道闸（官方 FAQ：不能只凭「路径在 /vol* 之下」就认定授权）：
-      // 落点若只靠整卷兜底进来（不在授权目录/共享目录/备份落点/手动确认目录之内），
-      // 再问一次开放 API「当前登录的飞牛账号对这个目录有没有写权限」。
-      // 降级口径与 /permission-status 一致：查不到（null）就放行，由系统 ACL 兜底；
-      // 只有明确回「不可写」才拒，绝不因为「查不到」把正常导出挡死。
-      if (!_isUnderAnyRoot(backupBase, _backupSearchRoots())) {
-        const uid = req.state && req.state.user_id;
-        const probeRoot = writeGate.nearestExisting(backupBase);
-        const acl = await openApi.checkUserACL(uid, [probeRoot]).catch(() => null);
-        const gate = writeGate.decideWriteGate({
-          explicit: false,
-          aclRow: Array.isArray(acl) ? acl[0] : null,
-        });
-        if (!gate.allow) {
-          log.warn('备份', `当前账号对 ${backupBase} 无写权限（ACL），拒绝导出`);
-          return res.json({
-            code: 1003,
-            data: null,
-            // 同样不带绝对路径（见上一条注释）：会被出口脱敏整句替换掉。
-            message: '当前登录的飞牛账号在这个文件夹里没有写权限。请换一个文件夹，或先在飞牛文件管理器里给自己开权限；也可以直接用应用默认的备份位置。',
-          });
-        }
-      }
-    } else {
+    }
+  } else {
       // 按优先级尝试可写目录：
       // ① 应用共享目录（用户可在文件管理器看到并取走备份）
       // ② 持久化备份目录 ③ 业务数据目录 ④ 照片目录旁
@@ -1414,7 +1557,7 @@ router.post('/backup', verifyAuth, async (req, res) => {
         catch { /* 继续尝试下一个 */ }
       }
       if (!backupBase) {
-        return res.json({ code: 1001, data: null, message: '无法创建备份目录，请检查存储权限' });
+        throw _backupError({ code: 1001, message: '无法创建备份目录，请检查存储权限' });
       }
     }
     // 🔴 前置水位检查（2026-12-08 真机撞到数据盘 99% 满之后补上）。
@@ -1427,7 +1570,7 @@ router.post('/backup', verifyAuth, async (req, res) => {
       const freeMb = Math.floor(diskBefore.free_bytes / 1048576);
       const needMb = Math.floor(MIN_FREE_BYTES_FOR_BACKUP / 1048576);
       log.warn('export/备份', `磁盘空间不足，拒绝备份: ${backupBase} 剩余 ${freeMb}MB`);
-      return res.json({
+      throw _backupError({
         code: 1001,
         data: { free_bytes: diskBefore.free_bytes, need_bytes: MIN_FREE_BYTES_FOR_BACKUP },
         // ⚠️ 文案里**不能带绝对路径**：server.js 的出口脱敏会把含 /vol1 的 message
@@ -1438,7 +1581,8 @@ router.post('/backup', verifyAuth, async (req, res) => {
     }
 
     const ts = config.localFileTimestamp();
-    let backupDir = path.join(backupBase, `backup_${ts}`);
+    // 目录名前缀：手动 backup_ / 定时 backup_sched_（保留策略只认后者，绝不碰手动备份与用户原始备份）
+    let backupDir = path.join(backupBase, `${prefix}${ts}`);
     // 🔴 P3-5：时间戳只到秒。同一秒里点两下「立即备份」，两次会写进**同一个目录**，
     //    文件互相覆盖、data.json 只剩最后一份 ⇒ 两个「成功」的备份混成半新半旧的一坨。
     //    目录已存在就加后缀，宁可多一份也不要合并。
@@ -1456,14 +1600,13 @@ router.post('/backup', verifyAuth, async (req, res) => {
       fs.mkdirSync(backupDir, { recursive: true });
     } catch (mkErr) {
       log.error('备份', `创建备份目录失败: ${backupBase}`, { error: mkErr.message });
-      return res.json({
+      throw _backupError({
         code: 1002,
-        data: null,
         message: '无法在这个文件夹里创建备份目录：应用对该位置没有写权限。请在「飞牛应用中心 → 孕程记 → 设置 → 授权目录」里把该文件夹加入授权，或换一个位置（例如默认的共享备份目录）。',
       });
     }
 
-    log.api('备份', '全量备份开始', { dir: backupDir });
+    log.api(logTag, '全量备份开始', { dir: backupDir });
 
     const exportData = {
       version: '2.1.0',
@@ -1480,32 +1623,13 @@ router.post('/backup', verifyAuth, async (req, res) => {
       exportData.tables[table] = readTable(table);
     }
 
-    // ====== 工具函数：复制文件到备份目录，只用文件名 ======
+    // ====== 文件写入器（唯一化：同源只复制一次、同名不同源加后缀）======
+    // 2026-12-17 第 87 轮：原来这里每次复制就 count++，于是「库里有重复记录」「两行指向
+    // 同一个文件」会把清单数吹大（实测清单 26 / 落盘 23）；同名不同源还会静默互相覆盖，
+    // 恢复后两条记录显示同一张图。计数与命名规则统一收进 services/backup-files.js。
     // async 的理由（审计 P1-1）：相册几百个文件逐个同步复制时事件循环被独占，
-    // 心跳定时器插不进来 ⇒ 网关 300s 照样断。这里每 20 个文件让出一次。
-    let copiedSoFar = 0;
-    async function copyToBackup(srcPath, subDir) {
-      if (!srcPath || !fs.existsSync(srcPath)) return null;
-      const fileName = path.basename(srcPath);
-      const dest = path.join(backupDir, 'files', subDir, fileName);
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      try {
-        if (srcPath !== dest) fs.copyFileSync(srcPath, dest);
-        // 🔴 copyFileSync 会**沿用源文件的 mode**（libuv 的行为），包里 assets/\*.json
-        //    是 775 ⇒ 备份里的 files/config/\*.json 也是 775（真机实测，代码里从没有 775）。
-        //    备份含着孕期健康数据与推送密钥，权限只能由我们定、不能跟着源文件漂。
-        try { fs.chmodSync(dest, 0o600); } catch (e) { /* Windows 上静默 */ }
-        if (++copiedSoFar % 20 === 0) await tick();
-        return fileName;
-      } catch (e) { log.warn('文件', `复制文件失败 ${srcPath} → ${dest}`, { error: e.message }); return null; }
-    }
-    function trackCount(type, n) {
-      exportData.file_manifest.total += n;
-      if (!exportData.file_manifest.by_type[type]) exportData.file_manifest.by_type[type] = 0;
-      exportData.file_manifest.by_type[type] += n;
-    }
-
-    let count = 0;
+    // 心跳定时器插不进来 ⇒ 网关 300s 照样断。写入器每 20 个文件让出一次（tick）。
+    const backupFiles = createBackupFileWriter({ dir: backupDir, log, tick });
 
     // ====== 1. 相册媒体 → files/album（图片）/ files/media（视频） ======
     // ⚠️ 视频必须与图片**分流到不同子目录**：恢复时 files/album/ → PHOTOS_DIR、
@@ -1516,9 +1640,9 @@ router.post('/backup', verifyAuth, async (req, res) => {
     let mediaCount = 0;
     const allPhotos = readTable('pregnancy_photo');
     for (const p of allPhotos) {
-      if (p.file_path && fs.existsSync(p.file_path)) {
+      if (p.file_path) {
         const isVideo = p.media_type === 'video';
-        const fn = await copyToBackup(p.file_path, isVideo ? 'media' : 'album');
+        const fn = await backupFiles.add(p.file_path, isVideo ? 'media' : 'album');
         if (fn) {
           if (isVideo) { exportData._file_map.media[p.file_path] = fn; mediaCount++; }
           else { exportData._file_map.album[p.file_path] = fn; albumCount++; }
@@ -1531,14 +1655,14 @@ router.post('/backup', verifyAuth, async (req, res) => {
       //    （thumb_xxx.jpg，不以 `_thumb.jpg` 结尾，逃过了上面的派生过滤）恢复后指向
       //    `thumb_thumb_xxx.jpg` 这个从不存在的名字，缩略图 404 直到下次重启被自愈。
       const isDerivedThumb = /_thumb\.jpg$/i.test(p.thumbnail_path || '');
-      if (p.thumbnail_path && p.thumbnail_path !== p.file_path && !isDerivedThumb && fs.existsSync(p.thumbnail_path)) {
+      if (p.thumbnail_path && p.thumbnail_path !== p.file_path && !isDerivedThumb) {
         // 🔴 视频封面（poster_<uuid>.jpg）必须跟着视频进 files/media（2026-12-08 数据层排查抓到）：
         //    原来无条件塞 files/album，恢复时 files/album → PHOTOS_DIR、thumbnail_path 也被
         //    改写到 PHOTOS_DIR —— 视频本体在 media/、封面却在 photos/，正是上一轮
         //    healThumbPaths 要治的那种漂移，被「备份→恢复」这条链路每次重新造出来。
         //    图片仍走 album（它的缩略图本来就与照片同目录）。
         const bucket = thumbBucketFor(p);
-        const fn = await copyToBackup(p.thumbnail_path, bucket);
+        const fn = await backupFiles.add(p.thumbnail_path, bucket);
         if (fn) {
           exportData._file_map[bucket][p.thumbnail_path] = fn;
           // isVideo 的作用域在上面那个 if 里，这里只能按 bucket 记账
@@ -1546,53 +1670,47 @@ router.post('/backup', verifyAuth, async (req, res) => {
         }
       }
     }
-    trackCount('album', albumCount);
-    trackCount('media', mediaCount);
-    count = 0;
+    // manifest 由写入器给出（= 真实落盘文件数），albumCount / mediaCount 只用于日志
+    log.api(logTag, '相册与封面已复制', { album: albumCount, media: mediaCount });
 
     // ====== 2. 产检照片 → files/checkup_photos/<filename> ======
     const checkupPhotos = readTable('checkup_photo');
     for (const cp of checkupPhotos) {
-      if (cp.file_path && fs.existsSync(cp.file_path)) {
-        const fn = await copyToBackup(cp.file_path, 'checkup_photos');
-        if (fn) { exportData._file_map.checkup_photos[cp.file_path] = fn; count++; }
+      if (cp.file_path) {
+        const fn = await backupFiles.add(cp.file_path, 'checkup_photos');
+        if (fn) exportData._file_map.checkup_photos[cp.file_path] = fn;
       }
-      if (cp.thumbnail_path && cp.thumbnail_path !== cp.file_path && fs.existsSync(cp.thumbnail_path)) {
-        const fn = await copyToBackup(cp.thumbnail_path, 'checkup_photos');
+      if (cp.thumbnail_path && cp.thumbnail_path !== cp.file_path) {
+        const fn = await backupFiles.add(cp.thumbnail_path, 'checkup_photos');
         // 同上：映射值 = 实际文件名，不能加前缀（否则恢复后指向不存在的路径）
-        if (fn) { exportData._file_map.checkup_photos[cp.thumbnail_path] = fn; count++; }
+        if (fn) exportData._file_map.checkup_photos[cp.thumbnail_path] = fn;
       }
     }
-    trackCount('checkup_photos', count); count = 0;
 
     // ====== 3. 检查报告文件 → files/checkup_reports/<filename> ======
     const checkupReports = readTable('checkup_report');
     for (const cr of checkupReports) {
-      if (cr.file_path && fs.existsSync(cr.file_path)) {
-        const fn = await copyToBackup(cr.file_path, 'checkup_reports');
-        if (fn) { exportData._file_map.checkup_reports[cr.file_path] = fn; count++; }
+      if (cr.file_path) {
+        const fn = await backupFiles.add(cr.file_path, 'checkup_reports');
+        if (fn) exportData._file_map.checkup_reports[cr.file_path] = fn;
       }
     }
-    trackCount('checkup_reports', count);
 
     // ====== 3b. 日记插图 → files/diary/<filename> ======
     // 日记插图是以 **URL（文件名）** 存在正文 HTML 里的，所以只要保住**同名文件**即可，
     // 不需要改写任何数据库内容。此前完全没纳入备份 ⇒ 恢复后日记里的图会全丢。
     exportData._file_map.diary = {};
-    let diaryCount = 0;
     try {
       const diaryDir = path.join(config.PHOTOS_DIR, 'diary');
       const diaryFiles = fs.existsSync(diaryDir) ? fs.readdirSync(diaryDir) : [];
       for (const name of diaryFiles) {
         const src = path.join(diaryDir, name);
-        try { if (!fs.statSync(src).isFile()) continue; } catch (e) { continue; }
-        const fn = await copyToBackup(src, 'diary');
-        if (fn) { exportData._file_map.diary[name] = fn; diaryCount += 1; }
+        const fn = await backupFiles.add(src, 'diary');
+        if (fn) exportData._file_map.diary[name] = fn;
       }
     } catch (e) {
       log.warn('文件', `备份日记插图失败: ${e.message}`);
     }
-    trackCount('diary', diaryCount);
 
     // ====== 4. 配置文件 → files/config/ （确保跨机器迁移完整） ======
     // 注意分流：wecom.json 是「可写状态文件」（在 DATA_DIR），
@@ -1609,6 +1727,10 @@ router.post('/backup', verifyAuth, async (req, res) => {
       { name: 'daily_push_state.json', srcPath: path.join(config.DATA_DIR, 'daily_push_state.json') },
       { name: 'schedule_dates.json', srcPath: path.join(config.DATA_DIR, 'schedule_dates.json') },
       { name: 'trusted_dirs.json', srcPath: path.join(config.DATA_DIR, 'trusted_dirs.json') },
+      // 自定义推送出口（多个接口 / 多个 Bark）：不打包 ⇒ 恢复后用户配的出口、请求头、密钥全没了。
+      { name: 'push-custom.json', srcPath: path.join(config.DATA_DIR, 'push-custom.json') },
+      // 定时全量备份的配置与运行状态（与 WRITABLE_CONFIG_FILES 必须成对登记）
+      { name: 'backup_schedule.json', srcPath: path.join(config.DATA_DIR, 'backup_schedule.json') },
       { name: 'checkup_schedule.json', srcPath: path.join(config.ASSETS_DIR, 'checkup_schedule.json') },
       { name: 'recipes.json', srcPath: path.join(config.ASSETS_DIR, 'recipes.json') },
       { name: 'food_safety_v3.json', srcPath: path.join(config.ASSETS_DIR, 'food_safety_v3.json') },
@@ -1616,11 +1738,26 @@ router.post('/backup', verifyAuth, async (req, res) => {
     let configCount = 0;
     for (const cf of configSources) {
       if (fs.existsSync(cf.srcPath)) {
-        const fn = await copyToBackup(cf.srcPath, 'config');
+        const fn = await backupFiles.add(cf.srcPath, 'config');
         if (fn) { exportData._file_map.config[cf.name] = fn; configCount++; }
       }
     }
-    trackCount('config', configCount);
+
+    // 🔴 清单必须以**写入器的真实落盘数**为准：原来是每次复制 `count++`，库里两行指向
+    //    同一个文件就数两遍（2026-12-17 实测清单 26 / 落盘 23，且 59 轮曾把它误解释成
+    //    「指向已删文件的旧行」—— 实际是重复引用）。清单数一旦吹大，用户按清单核对备份
+    //    永远对不上，也就无法判断这份备份是不是完整的。
+    exportData.file_manifest = backupFiles.stats();
+    const missingRefs = backupFiles.missing();
+    const failedRefs = backupFiles.failed();
+    if (missingRefs.total > 0) {
+      log.warn('备份', '有记录引用的文件已不在磁盘上，未进备份', missingRefs.by_type);
+    }
+    if (failedRefs.total > 0) {
+      log.warn('备份', '有文件读取/复制失败，未进备份', failedRefs.by_type);
+    }
+    // 清单里缺文件只是警告（原文件本来就可能被用户手动删掉），备份仍算成功；
+    // 结果句里把缺了多少写明，别让用户以为备份完整（tail 在返回体外拼好）。
 
     fs.writeFileSync(path.join(backupDir, 'data.json'), JSON.stringify(exportData, null, 2));
     // 备份包整体权限收敛（目录 0700 / 文件 0600）：data.json 里是最全的一份健康数据，
@@ -1635,21 +1772,138 @@ router.post('/backup', verifyAuth, async (req, res) => {
       totalRows += v.length;
     }
 
-    log.api('备份', '全量备份完成', { dir: backupDir, rows: totalRows, files: exportData.file_manifest.total });
-    res.json({
-      code: 0,
+    log.api(logTag, '全量备份完成', {
+      dir: backupDir,
+      rows: totalRows,
+      files: exportData.file_manifest.total,
+      missing: missingRefs.total,
+      failed: failedRefs.total,
+    });
+    // 清单里有「少掉的」必须在结果句里说出来：清单数=落盘数之后，少掉的那部分不会再
+    // 藏在「26 vs 23」这种差额里，而是明写原因（原文件已不在 / 读取失败），
+    // 否则用户以为备份完整、直到恢复那天才发现照片缺几张。
+    let tail = '';
+    if (missingRefs.total > 0) {
+      tail += `；另有 ${missingRefs.total} 条记录的原文件已不在 NAS 上（可能被手动删除），未进备份`;
+    }
+    if (failedRefs.total > 0) {
+      tail += `；${failedRefs.total} 个文件读取/复制失败，未进备份（详见应用日志）`;
+    }
+    return {
       data: {
         dir: backupDir,
         total_rows: totalRows,
         files: exportData.file_manifest,
+        file_missing: missingRefs,
+        file_failed: failedRefs,
         stats,
-        created_at: new Date().toISOString()
+        created_at: new Date().toISOString(),
       },
-      message: `备份完成: ${totalRows} 条记录, ${exportData.file_manifest.total} 个文件`
-    });
+      message: `备份完成: ${totalRows} 条记录, ${exportData.file_manifest.total} 个文件${tail}`,
+    };
+}
+
+// 手动备份入口：与抽出前逐字段同形（code / data / message 与业务码 1001 / 1002 / 1003 都不变）
+router.post('/backup', verifyAuth, async (req, res) => {
+  const busy = _withDestructiveGate(res, '备份');
+  if (busy) {
+    return res.json({ code: 1001, data: null, message: `已经有一个「${busy}」任务在进行中，请等它结束后再操作（不要重复点击）` });
+  }
+  try {
+    const { dir } = req.body || {};
+    const out = await runFullBackup(dir, { uid: req.state && req.state.user_id });
+    res.json({ code: 0, data: out.data, message: out.message });
   } catch (error) {
+    if (error && error.isBackupError) {
+      return res.json({ code: error.code || 1001, data: error.data || null, message: error.message });
+    }
     log.error('备份', '全量备份失败', { error: error.message });
     res.json({ code: 1001, data: null, message: error.message });
+  }
+});
+
+/**
+ * 「定时备份」专用入口（供 services/backup-schedule.js 调用）。
+ * 与 POST /backup 共用同一把互斥闸与同一份备份主体（runFullBackup），只换前缀与日志标签。
+ * 闸被占用（手动备份/恢复正在跑）时抛 retryLater：调度器据此**不记当天已尝试**，
+ * 下一分钟再试 —— 手动任务总会结束，不该因为撞车就白白跳过一整天的备份。
+ */
+async function runScheduledBackupOnce(rawDir) {
+  const gateName = '定时备份';
+  const busy = _acquireDestructiveGate(gateName);
+  if (busy) {
+    const err = _backupError({ code: 1001, message: `已经有一个「${busy}」任务在进行中，稍后会自动重试` });
+    err.retryLater = true;
+    throw err;
+  }
+  try {
+    return await runFullBackup(rawDir, { prefix: 'backup_sched_', logTag: '定时备份' });
+  } finally {
+    _releaseDestructiveGate(gateName);
+  }
+}
+
+// ============================================================================
+// 定时全量备份（2026-12-23）：
+//   GET  /backup/schedule           读配置 + 运行状态 + 下次时间 + 落点体检（含「是否与数据同盘」）
+//   PUT  /backup/schedule           保存配置（开关 / 频率 / 时间 / 目标目录 / 保留份数）
+//   POST /backup/schedule/run-now   立即按当前配置跑一次（不看时间与开关）
+//
+// 权限与 POST /backup 同档（verifyAuth，不锁管理员）：手动备份被拍板为「全家日常功能」，
+// 这组接口只是同一件事按时间自动做，不另立身份闸门；安全边界同样靠落点授权范围 + 系统 ACL。
+// message 一律不带绝对路径（路径只放 data 里）—— 带 /vol* 的 message 会被出口脱敏整句替换。
+// ============================================================================
+const backupSchedule = require('../services/backup-schedule');
+
+router.get('/backup/schedule', verifyAuth, (req, res) => {
+  try {
+    const st = backupSchedule.getStatus();
+    // ?preview=1&dir=<路径> 只做「预览体检」（设置页改了目录还没保存时看是否同盘/授权），
+    // 不落盘、不改配置；preview=1 且 dir 为空 = 预览「改回默认位置」的落点。
+    let target;
+    if (req.query.preview === '1') {
+      target = inspectBackupTarget(typeof req.query.dir === 'string' ? req.query.dir.trim() : '');
+    } else {
+      target = inspectBackupTarget(st.config.dir);
+    }
+    res.json({ code: 0, data: { ...st, ...target }, message: 'success' });
+  } catch (e) {
+    log.warn('定时备份', `读取定时备份设置失败: ${e.message}`);
+    res.json({ code: 1001, data: null, message: '读取定时备份设置失败，请稍后重试' });
+  }
+});
+
+router.put('/backup/schedule', verifyAuth, (req, res) => {
+  try {
+    // 先做字段校验（频率/时间/保留份数），再校验目录落点（与 POST /backup 的第一道闸同口径）
+    const cfg = backupSchedule.validateConfigInput(req.body || {});
+    if (cfg.dir && !_isUnderAnyRoot(cfg.dir, _exportAllowedRoots())) {
+      return res.json({
+        code: 1003,
+        data: null,
+        message: '这个文件夹不在应用的授权范围内，不能存定时备份。请先在「飞牛应用中心 → 孕程记 → 设置 → 授权目录」里添加该文件夹，或改用默认备份位置。',
+      });
+    }
+    const st = backupSchedule.saveConfig(cfg);
+    const target = inspectBackupTarget(st.config.dir);
+    res.json({
+      code: 0,
+      data: { ...st, ...target },
+      message: st.config.enabled ? '定时备份已保存' : '定时备份已保存（当前为关闭状态）',
+    });
+  } catch (e) {
+    res.json({ code: e.code || 1001, data: null, message: e.message || '保存定时备份设置失败' });
+  }
+});
+
+router.post('/backup/schedule/run-now', verifyAuth, async (req, res) => {
+  try {
+    const out = await backupSchedule.runNow();
+    if (out.ok) return res.json({ code: 0, data: out.data, message: out.message || '定时备份已完成' });
+    return res.json({ code: out.code || 1001, data: out.data || null, message: out.message || '定时备份失败' });
+  } catch (e) {
+    log.error('定时备份', '手动触发定时备份失败', { error: e.message });
+    res.json({ code: 1001, data: null, message: '定时备份失败，请稍后重试或查看应用日志' });
   }
 });
 
@@ -1832,6 +2086,7 @@ router.post('/restore', async (req, res) => {
     const fileMap = importData._file_map || { album: {}, media: {}, checkup_photos: {}, checkup_reports: {}, config: {}, diary: {} };
     let totalRows = 0;
     let droppedRows = 0;
+    let strippedThumbs = 0;
     const results = {};
     try {
       // 恢复是「整表清空再灌」：那一刻的删除不是用户删的，不能变成发给手机的删除通知
@@ -1864,6 +2119,7 @@ router.post('/restore', async (req, res) => {
         // 被路径锚定丢掉的行不算「失败」（路径在本机本来就读不到，写了也是坏行），
         // 但**绝不能静默**：恢复会先清空该表，用户必须知道少了几行。
         droppedRows += r.dropped;
+        strippedThumbs += r.stripped || 0;
         // 🔴 这里是「先 DELETE 再写入」：writeTable 静默跳过的行必须让整个事务回滚，
         // 否则就是「表被清空、只写回一部分」——比不恢复更糟。
         if (r.failed > 0) throw new Error(`${table}: ${r.failed} 行写入失败（该表已清空，必须回滚）`);
@@ -1948,6 +2204,9 @@ router.post('/restore', async (req, res) => {
     //    平铺会让 `photos/album/YYYY/MM/` 里的原文件变成无人引用的副本，恢复一次多一份。
     //    库内路径（上面第 3 步）与本步落点必须同一判据，否则又是「记录指向一个不存在的文件」。
     let fileCount = 0;
+    // 内置知识库（recipes / food_safety_v3 / checkup_schedule）按当前版本保留、不覆盖旧备份里的：
+    // 它们随应用升级，用三个月前的备份盖回去等于把食谱/安全库退回旧版。数字要能解释差额。
+    let keptBuiltinCount = 0;
     // P2-2：文件复制失败要能被用户看见（只进日志等于没发生）
     const fileFailures = [];
     const onFail = (src, dest, msg) => fileFailures.push({ file: path.basename(src), error: msg });
@@ -1969,7 +2228,9 @@ router.post('/restore', async (req, res) => {
 
     // 4d. 配置文件 files/config/ → 按类型分流（可写状态 → DATA_DIR；内置资源 → ASSETS_DIR）
     const srcConfigDir = path.join(restoreDir, 'files', 'config');
-    fileCount += restoreConfigDir(srcConfigDir);
+    const configRestore = restoreConfigDir(srcConfigDir);
+    fileCount += configRestore.copied;
+    if (configRestore.kept.length) keptBuiltinCount = configRestore.kept.length;
 
     // 4d-2. 日记插图 files/diary/ → PHOTOS_DIR/diary/
     // 文件名必须保持原样：日记正文里的 <img src> 存的就是这个文件名，改名会让插图全部失效。
@@ -2004,7 +2265,7 @@ router.post('/restore', async (req, res) => {
     // 否则它会一直拿着"恢复前才有、恢复后已不存在"的记录。
     db.clearSyncTombstones();
     db.bumpSyncEpoch();
-    log.api('恢复', '全量恢复完成', { rows: totalRows, files: fileCount, dropped: droppedRows, failed: fileFailures.length });
+    log.api('恢复', '全量恢复完成', { rows: totalRows, files: fileCount, dropped: droppedRows, strippedThumbs, failed: fileFailures.length });
     // 🔴 与 /restore-latest 同一口径：必须说清「恢复的是哪一份、什么时候的快照」。
     //    2026-12-08 巡检记下的缺口 —— 这里原来只回「恢复完成: 155 条记录」，
     //    用户恢复完根本不知道是三个月前的还是昨晚的，手滑选错也看不出来。
@@ -2018,6 +2279,7 @@ router.post('/restore', async (req, res) => {
       code: 0,
       data: {
         total_rows: totalRows, files: fileCount, dropped_rows: droppedRows, results,
+        thumbs_rebuilt: strippedThumbs,
         files_failed: fileFailures.length, files_failed_samples: fileFailures.slice(0, 5),
         backup_dir: restoreDir, backup_name: path.basename(restoreDir),
         snapshot_at: snapshotAt, snapshot_age_days: snapshotAgeDays,
@@ -2026,6 +2288,8 @@ router.post('/restore', async (req, res) => {
         + (snapshotAt ? `（来自 ${path.basename(restoreDir)}，快照时间 ${String(snapshotAt).slice(0, 16).replace('T', ' ')}${snapshotAgeDays && snapshotAgeDays >= 1 ? `，距今 ${snapshotAgeDays} 天` : ''}）` : `（来自 ${path.basename(restoreDir)}）`)
         + (snapshotAgeDays && snapshotAgeDays >= 7 ? `。⚠️ 这是一份 ${snapshotAgeDays} 天前的旧快照：恢复后这段时间的新记录不在里面，旧数据已由本次覆盖。` : '')
         + (droppedRows ? `（另有 ${droppedRows} 条记录因文件路径不在本机允许目录内被跳过，未写入）` : '')
+        + (strippedThumbs ? `（${strippedThumbs} 张旧缩略图路径已作废，恢复后自动重建）` : '')
+        + (keptBuiltinCount ? `（${keptBuiltinCount} 个内置知识库按当前版本保留，未被旧备份覆盖）` : '')
         + (fileFailures.length ? `。⚠️ 有 ${fileFailures.length} 个文件复制失败（记录已恢复但对应文件缺失），可重试恢复或检查磁盘权限` : ''),
     });
   } catch (error) {
@@ -3450,6 +3714,7 @@ router.post('/restore-latest', async (req, res) => {
     // ====== 1. 清空表并重新插入 + 2. 路径重写（全量事务保护） ======
     let totalRows = 0;
     let droppedRows = 0;
+    let strippedThumbs = 0;
     const results = {};
     let restoreOk = false;
     // 路径映射表要提前取：写入时要用它放行「会被重写到允许目录」的旧路径（路径锚定），
@@ -3486,7 +3751,13 @@ router.post('/restore-latest', async (req, res) => {
           let inserted = 0;
           if (rows.length > 0) {
             // 使用白名单过滤列名，防止备份数据包含恶意/多余列
-            const sanitizedRows = rows.map(r => sanitizeColumns(table, r)).filter(Boolean)
+            // 与 POST /restore 同口径（2026-12-17 第 87 轮）：派生缩略图越界先置 null 再判越界，
+            // 否则「缩略图在旧机器目录」会把整条照片记录丢掉（文件在盘上、记录没了）。
+            const sanitizedRows = rows.map((r) => {
+              const sr = sanitizeColumns(table, r);
+              if (sr) strippedThumbs += stripDerivedPaths(table, sr, fileMap);
+              return sr;
+            }).filter(Boolean)
               .filter((sr) => guardRowPaths(table, sr, fileMap) === 0);
             const dropped = rows.length - sanitizedRows.length;
             if (dropped > 0) log.warn('安全', `restore-latest 路径锚定：${table} 丢弃 ${dropped} 行越界路径记录`);
@@ -3579,6 +3850,7 @@ router.post('/restore-latest', async (req, res) => {
     // ⚠️ 与 /restore 同步（2026-12-09）：一律 restoreBucketFiles 按 _file_map 回原位，
     //    不再 copyDirFiles 平铺到根 —— 否则「上传落分层目录 / 恢复落根」每次恢复多留一份孤儿副本。
     let fileCount = 0;
+    let keptBuiltinCount = 0;
 
     // P2-2：与 /restore 同口径 —— 复制失败必须进响应体，不能只进日志
     const fileFailures = [];
@@ -3595,7 +3867,9 @@ router.post('/restore-latest', async (req, res) => {
       path.join(config.PHOTOS_DIR, 'checkup_reports'), onFail);
     // 配置文件 → 按类型分流（可写状态 → DATA_DIR；内置资源 → ASSETS_DIR）
     const srcConfig = path.join(latestBackup, 'files', 'config');
-    fileCount += restoreConfigDir(srcConfig);
+    const configRestore2 = restoreConfigDir(srcConfig);
+    fileCount += configRestore2.copied;
+    keptBuiltinCount = configRestore2.kept.length;
 
     // 日记插图 → PHOTOS_DIR/diary/
     // 文件名必须保持原样：日记正文的 <img src> 存的就是这个文件名，改名会让插图全部失效。
@@ -3618,11 +3892,12 @@ router.post('/restore-latest', async (req, res) => {
     // 与 /restore 同口径：清掉本次恢复自己造的删除留痕，并把数据代次 +1
     db.clearSyncTombstones();
     db.bumpSyncEpoch();
-    log.api('恢复', '一键恢复完成', { dir: latestBackup, rows: totalRows, files: fileCount, dropped: droppedRows, failed: fileFailures.length });
+    log.api('恢复', '一键恢复完成', { dir: latestBackup, rows: totalRows, files: fileCount, dropped: droppedRows, strippedThumbs, failed: fileFailures.length });
     res.json({
       code: 0,
       data: {
         restored_rows: totalRows, files: fileCount, dropped_rows: droppedRows,
+        thumbs_rebuilt: strippedThumbs,
         files_failed: fileFailures.length, files_failed_samples: fileFailures.slice(0, 5),
         backup_dir: latestBackup, backup_name: path.basename(latestBackup),
         snapshot_at: snapshotAt, snapshot_age_days: snapshotAgeDays,
@@ -3632,6 +3907,8 @@ router.post('/restore-latest', async (req, res) => {
         + (snapshotAt ? `（来自 ${path.basename(latestBackup)}，快照时间 ${String(snapshotAt).slice(0, 16).replace('T', ' ')}${snapshotAgeDays && snapshotAgeDays >= 1 ? `，距今 ${snapshotAgeDays} 天` : ''}）` : `（来自 ${path.basename(latestBackup)}）`)
         + (snapshotAgeDays && snapshotAgeDays >= 7 ? `。⚠️ 这是一份 ${snapshotAgeDays} 天前的旧快照：恢复后这段时间的新记录不在里面，旧数据已由本次覆盖。` : '')
         + (droppedRows ? `；另有 ${droppedRows} 条记录因文件路径不在本机允许目录内被跳过` : '')
+        + (strippedThumbs ? `；${strippedThumbs} 张旧缩略图路径已作废，恢复后自动重建` : '')
+        + (keptBuiltinCount ? `；${keptBuiltinCount} 个内置知识库按当前版本保留，未被旧备份覆盖` : '')
         + (fileFailures.length ? `。⚠️ 有 ${fileFailures.length} 个文件复制失败（记录已恢复但对应文件缺失），可重试恢复或检查磁盘权限` : ''),
     });
   } catch (error) {
@@ -4754,6 +5031,12 @@ function thumbBucketFor(photo) {
 }
 // 供套件断言这条分流规则（不改变路由行为）
 router._thumbBucketFor = thumbBucketFor;
+// 供「定时备份」服务（services/backup-schedule.js）调用：与 POST /backup 共用实现与互斥闸
+router.runFullBackup = runFullBackup;
+router.runScheduledBackupOnce = runScheduledBackupOnce;
+// 供套件直接断言同盘判定 / 落点体检（不改变路由行为）
+router._sameStorageSpace = _sameStorageSpace;
+router._inspectBackupTarget = inspectBackupTarget;
 
 
 

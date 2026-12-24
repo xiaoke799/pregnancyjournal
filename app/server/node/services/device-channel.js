@@ -27,6 +27,7 @@ const config = require('../config');
 const db = require('../db');
 const log = require('../logger');
 const net = require('net');
+const fs = require('fs');
 // 局域网自动发现（UDP）与「本机现在有哪些地址」：两者都比端口更"顺手好用"，
 // 失败不影响主通道（见各自文件头）。require 放在这里不会形成循环 ——
 // lan-discovery 内部是惰性 require 回本模块的。
@@ -45,6 +46,8 @@ const CONSENT_VERSION = '2026-12-13-v1';
 
 let _srv = null;
 let _app = null;
+// 设备通道 TLS 选项（预留）：启动时 _loadDeviceTls() 读一次；null = 纯 HTTP。
+let _tlsOptions = null;
 // 正在 bind 的 Promise（startListener 返回的那个）：同一时刻连点两次「开启」时第二次等同一个结果，
 // 不能因为 _srv 已建就回 already:true —— 那会在第一次其实 EADDRINUSE 时也报成功（P3-44）。
 let _starting = null;
@@ -201,6 +204,31 @@ function writeSetting(obj) {
   }
 }
 
+/**
+ * 读取设备通道 TLS 凭据（预留）。证书/私钥 PEM 路径来自环境变量
+ * （config.DEVICE_TLS_CERT / DEVICE_TLS_KEY），不写进仓库。
+ * 两者都配且读成功 ⇒ 返回 https.createServer 选项；任一为空/读取失败 ⇒ 返回 null（纯 HTTP）。
+ * 读取失败只记一条 warn（错误信息不含证书/私钥内容），回落 HTTP，不拖垮主通道。
+ * 证书在进程启动时读一次，更换证书需重启进程。
+ */
+function _loadDeviceTls() {
+  const certPath = (config.DEVICE_TLS_CERT || '').trim();
+  const keyPath = (config.DEVICE_TLS_KEY || '').trim();
+  if (!certPath || !keyPath) return null;
+  try {
+    const cert = fs.readFileSync(certPath);
+    const key = fs.readFileSync(keyPath);
+    if (!cert.length || !key.length) {
+      log.warn('设备通道', 'TLS 证书/私钥为空，回落 HTTP');
+      return null;
+    }
+    return { cert, key };
+  } catch (e) {
+    log.warn('设备通道', `TLS 凭据读取失败，回落 HTTP：${_cleanText(e && e.message, 200)}`);
+    return null;
+  }
+}
+
 // ============ 监听 ============
 /** 只服务 /api：静态页与 SPA 兜底在这个端口上不存在，缩小暴露面。 */
 function _handler(req, res) {
@@ -312,9 +340,17 @@ function startListener() {
   _starting = p;
   _startCancel = () => finish({ ok: false, reason: 'stopped' });
   let srv = null;
+  const tlsOptions = _loadDeviceTls();
+  _tlsOptions = tlsOptions;
   try {
-    const http = require('http');
-    srv = http.createServer(_handler);
+    if (tlsOptions) {
+      const https = require('https');
+      // 固化最低 TLS1.2：拒绝已弃用的 TLS1.0/1.1；不锁 cipher 白名单，避免老设备握手失败。
+      srv = https.createServer({ ...tlsOptions, minVersion: 'TLSv1.2' }, _handler);
+    } else {
+      const http = require('http');
+      srv = http.createServer(_handler);
+    }
     _srv = srv;
     // 上传/导出这类长请求不被默认 2 分钟超时切断
     srv.setTimeout(120000);
@@ -334,7 +370,7 @@ function startListener() {
       if (_srv !== srv) return finish({ ok: false, reason: 'stopped' });
       _state.lastError = null;
       const st = readSetting();
-      log.startup('手机客户端通道已开启', { port, allow_public: st.allow_public });
+      log.startup('手机客户端通道已开启', { port, allow_public: st.allow_public, scheme: tlsOptions ? 'https' : 'http' });
       // 端口起来之后再开发现：反过来的话，手机上可能先发现一个还没在听的端口。
       // 等发现的 bind 结果回来再 finish（P3-52）：发现起不来（UDP 端口被占等）不影响设备端口 ——
       // 手输地址仍可配对，这里照常 ok:true —— 但开启响应 / status() 里的 discover.listening 与
@@ -353,6 +389,8 @@ function startListener() {
     const msg = _cleanText(e && e.message, 200) || '启动异常';
     _state.lastError = msg;
     if (_srv === srv) _srv = null;
+    // TLS server 构造失败（非法证书/私钥等）：清掉 TLS 标记，别让 secureScheme/secure 误报 https
+    if (!srv) _tlsOptions = null;
     log.error('设备通道', `启动失败: ${msg}`);
     finish({ ok: false, reason: 'exception' });
   }
@@ -391,6 +429,9 @@ function attach(app) {
   startListener();
 }
 
+/** 当前设备通道走 TLS 还是明文：供地址清单 / 发现 / 配对 / 同步状态拼同一协议。 */
+function secureScheme() { return _tlsOptions ? 'https' : 'http'; }
+
 function status() {
   const st = readSetting();
   let deviceCount = 0;
@@ -398,11 +439,12 @@ function status() {
     const row = db.queryOne('SELECT COUNT(*) AS n FROM device WHERE revoked_at IS NULL');
     deviceCount = row ? Number(row.n) || 0 : 0;
   } catch (e) { /* 表还没建好时按 0 显示 */ }
-  const urls = lanInfo.urls(config.DEVICE_PORT);
+  const urls = lanInfo.urls(config.DEVICE_PORT, undefined, secureScheme());
   return {
     enabled: st.enabled,
     listening: !!_srv,
     port: config.DEVICE_PORT,
+    secure: !!_tlsOptions,
     // 本机现在可直连的地址：手机在同一 Wi-Fi 时用 lan 那一组，在外面用 tailnet。
     // 网页端「手机客户端」页把这几行显示出来，用户就知道配对页该填哪个。
     addresses: urls,
@@ -490,6 +532,6 @@ function setAllowPublic(allow, opts = {}) {
 
 module.exports = {
   attach, status, enable, disable, setAllowPublic,
-  checkSource, CONSENT_VERSION, KEY,
+  checkSource, secureScheme, CONSENT_VERSION, KEY,
   _normIp, _cleanText, _writeSetting: writeSetting,
 };

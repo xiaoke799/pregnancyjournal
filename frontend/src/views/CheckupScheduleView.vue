@@ -2112,14 +2112,14 @@ async function saveCheckupResult() {
     /* ====== 记录单 OCR（2026-12-23）====== */
     .report-ocr-panel { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--ck-surface-2); }
     .report-ocr-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-    .report-ocr-title { font-size: 13px; font-weight: 600; color: var(--ck-ink-1); }
+    .report-ocr-title { font-size: 13px; font-weight: 600; color: var(--ck-ink); }
     .report-ocr-hint { font-size: 12px; color: var(--ck-ink-3); margin-right: auto; }
     .report-ocr-status { font-size: 12px; color: var(--ck-accent); margin-right: auto; }
-    .report-ocr-error { font-size: 12px; color: #d03050; margin-right: auto; }
+    .report-ocr-error { font-size: 12px; color: var(--error-ink, #b32d2d); margin-right: auto; }
     .report-ocr-text {
       display: block; width: 100%; margin-top: 8px; padding: 8px 10px;
-      font-size: 13px; line-height: 1.6; color: var(--ck-ink-1); background: var(--ck-surface);
-      border: 1px solid var(--ck-line-1); border-radius: 6px; resize: vertical; white-space: pre-wrap;
+      font-size: 13px; line-height: 1.6; color: var(--ck-ink); background: var(--ck-surface);
+      border: 1px solid var(--ck-line); border-radius: 6px; resize: vertical; white-space: pre-wrap;
     }
 .thumb-cat-tag {
   position: absolute; top: 0; left: 0; right: 0;

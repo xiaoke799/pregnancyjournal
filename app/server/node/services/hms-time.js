@@ -53,4 +53,38 @@ function hmsDiffSeconds(from, to) {
   return Math.round(sec);
 }
 
-module.exports = { toHmsLocal, hmsDiffSeconds };
+/** 'HH:MM:SS' → 当天秒数；无法识别返回 null */
+function hmsToSeconds(v) {
+  const hms = toHmsLocal(v);
+  if (hms === null) return null;
+  const p = hms.split(':').map(Number);
+  return p[0] * 3600 + p[1] * 60 + p[2];
+}
+
+/**
+ * 同一个会话内的「先后序号」：以 `anchor`（会话开始时间）为 0 点，跨午夜自动 +86400。
+ *
+ * 【为什么不能用字符串排序】`'HH:MM:SS'.localeCompare` 的字典序与真实先后无关：
+ *   '00:00:30' < '23:57:00' ⇒ 一个从 23:56 开始、跨过零点的会话，**次日凌晨的宫缩会被排到最前面**。
+ *   第 145 轮真跑（会话 23:56 开始，明细 23:57 / 00:00 / 00:04）暴露的三处后果：
+ *     ① `/sessions/:id/contractions` 明细顺序变成 00:00 → 00:04 → 23:57（记录页弹窗乱序）；
+ *     ② `interval_from_prev` 取「最后一条已结束宫缩」时取到 23:57 那条 ⇒ 第三条的间隔算成 380s
+ *        （真值 175s = 00:01:05 → 00:04:00）；
+ *     ③ `refreshSessionAggregate` 把排在最前的 00:00 那条当成「第一条」跳过 ⇒ 会话平均间隔
+ *        只剩一条参与平均，落到 380s（真值 173s），当天日报的「宫缩间隔」跟着错。
+ *
+ * `anchor` 传会话 `start_time`；取不到时退化成当天秒数（同一天内仍然单调）。
+ * 早于会话开始超过 12 小时的补记会被当成「次日」——与会话分析接口 `analysis` 的
+ * 跨午夜判定（`ts < sessionStartTs ⇒ +24h`）同口径，不另造一套规则。
+ */
+function hmsOrderKey(value, anchor) {
+  const sec = hmsToSeconds(value);
+  if (sec === null) return null;
+  const base = hmsToSeconds(anchor);
+  if (base === null) return sec;
+  let d = sec - base;
+  if (d < 0) d += 86400;
+  return d;
+}
+
+module.exports = { toHmsLocal, hmsDiffSeconds, hmsToSeconds, hmsOrderKey };

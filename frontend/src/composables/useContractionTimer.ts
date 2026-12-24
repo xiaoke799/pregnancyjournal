@@ -153,7 +153,7 @@ export function useContractionTimer() {
   async function endSession(notes?: string): Promise<boolean> {
     if (!sessionId.value) return false
     try {
-      await contractionApi.endSession(sessionId.value, notes)
+      await contractionApi.endSession(sessionId.value, undefined, notes)
       sessionId.value = null
       isRunning.value = false
       return true

@@ -67,7 +67,24 @@ function staticGuard(buildText) {
   const seg6 = s6 >= 0 ? buildText.slice(s6) : '';
   const idx = seg6.indexOf('$modeLine -notmatch');
   const modeGuardOK = idx >= 0 && /if \(\$FixModes\)/.test(seg6.slice(Math.max(0, idx - 240), idx));
-  return { paramOK, guardOK, modeGuardOK, all: paramOK && guardOK && modeGuardOK };
+  const s4 = buildText.indexOf('# ---------- Step 4');
+  const s5 = buildText.indexOf('# ---------- Step 5');
+  // 先剥掉 PowerShell 行注释：否则只改注释里的关键字就能让检查假绿（反例自检已抓到过）
+  const stripPs = (s) => s.replace(/#[^\r\n]*/g, '');
+  const seg4 = s4 >= 0 && s5 > s4 ? stripPs(buildText.slice(s4, s5)) : '';
+  const seg6Code = stripPs(seg6);
+  // Step 4 组装阶段必须清掉 .verify 测试库目录与分片上传暂存目录
+  const stageCleanOK = seg4.indexOf('.verify') >= 0 && seg4.indexOf('Remove-Item') >= 0 &&
+    seg4.indexOf('.upload-sessions') >= 0 && seg4.indexOf('.upload-staging') >= 0;
+  // Step 6 解包清单必须全范围禁 .db/.sqlite 类文件（不能只匹配 data 目录下的 .db）
+  const fullDbGuardOK = seg6Code.indexOf('.(db|sqlite|sqlite3)') >= 0 && seg6Code.indexOf('server/node/data/*.db') < 0;
+  const runtimeResidueGuardOK = seg6Code.indexOf('.verify') >= 0 &&
+    seg6Code.indexOf('.upload-sessions') >= 0 && seg6Code.indexOf('.upload-staging') >= 0 &&
+    seg6Code.indexOf('.storage_migrated_v1') >= 0;
+  return {
+    paramOK, guardOK, modeGuardOK, stageCleanOK, fullDbGuardOK, runtimeResidueGuardOK,
+    all: paramOK && guardOK && modeGuardOK && stageCleanOK && fullDbGuardOK && runtimeResidueGuardOK,
+  };
 }
 
 function manifestMismatch(files, parsed) {
@@ -85,12 +102,22 @@ const guard = staticGuard(buildText);
 check(guard.paramOK, 'build.ps1 声明 -FixModes 开关');
 check(guard.guardOK, 'Step 5.5 权限修正受 -FixModes 守卫（签名包默认不改）');
 check(guard.modeGuardOK, 'Step 6 执行位检查受 -FixModes 守卫');
+check(guard.stageCleanOK, 'Step 4 清理 .verify 测试库目录与分片上传暂存目录');
+check(guard.fullDbGuardOK, 'Step 6 全 app.tgz 禁 .db/.sqlite*（不局限于 data/*.db）');
+check(guard.runtimeResidueGuardOK, 'Step 6 禁 .verify / .upload-* / 迁移标记混入');
 
 console.log('=== B. 反例自检（守卫去掉后必须变红）===');
 const broken = buildText
   .replace(/-not\s+\$FixModes/g, '$true')
   .replace(/if \(\$FixModes\)/g, 'if ($true)');
-check(!staticGuard(broken).all, '反例：去掉守卫后静态判定确实变红');
+check(!staticGuard(broken).all, '反例：去掉 -FixModes 守卫后静态判定确实变红');
+const noStageVerify = staticGuard(buildText.replace(/app\\server\\node\\\.verify/g, 'app\\server\\node\\data'));
+check(!noStageVerify.stageCleanOK && !noStageVerify.all, '反例：Step 4 不清 .verify 时静态判定变红');
+const narrowDb = staticGuard(buildText.replace(/\.\(db\|sqlite\|sqlite3\)/g, '\\.never-match'));
+check(!narrowDb.fullDbGuardOK && !narrowDb.all, '反例：Step 6 去掉全范围库文件匹配时静态判定变红');
+const noUploadRule = staticGuard(buildText.replace(/\.upload-sessions/g, 'upload-sessions'));
+check(!noUploadRule.stageCleanOK && !noUploadRule.runtimeResidueGuardOK && !noUploadRule.all,
+  '反例：去掉 .upload-sessions 清理/断言时静态判定变红');
 
 console.log('=== C. 当前 fpk 包内校验清单 ===');
 const version = readVersion();

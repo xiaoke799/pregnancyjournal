@@ -221,7 +221,9 @@ router.post('/devices/pair', pairRateLimit, (req, res) => {
     // 出门走 tailnet，不用让用户去路由器后台找地址。
     // 清单按"和这次请求同网段优先"排序 —— 手机此刻就在这个网里，第一条就是它能连通的。
     const lanInfo = require('../services/lan-info');
-    const baseUrls = lanInfo.urls(config.DEVICE_PORT, req.ip);
+    let deviceScheme = 'http';
+    try { deviceScheme = require('../services/device-channel').secureScheme(); } catch (e) { /* 回落 http */ }
+    const baseUrls = lanInfo.urls(config.DEVICE_PORT, req.ip, deviceScheme);
     res.json({
       code: 0,
       // token 与 sign_key 都只在这里出现一次：服务端只存 token 的 sha256，

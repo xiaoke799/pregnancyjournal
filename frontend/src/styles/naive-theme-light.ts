@@ -29,6 +29,7 @@ import modalLight from 'naive-ui/es/modal/styles/light'
 import popconfirmLight from 'naive-ui/es/popconfirm/styles/light'
 import popoverLight from 'naive-ui/es/popover/styles/light'
 import progressLight from 'naive-ui/es/progress/styles/light'
+import radioLight from 'naive-ui/es/radio/styles/light'
 import scrollbarLight from 'naive-ui/es/_internal/scrollbar/styles/light'
 import selectLight from 'naive-ui/es/select/styles/light'
 import spaceLight from 'naive-ui/es/space/styles/light'
@@ -57,6 +58,7 @@ export const lightTheme = {
   Popconfirm: popconfirmLight,
   Popover: popoverLight,
   Progress: progressLight,
+  Radio: radioLight,
   Scrollbar: scrollbarLight,
   Select: selectLight,
   Space: spaceLight,

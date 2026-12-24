@@ -1126,6 +1126,106 @@ function applySchemaAndMigrate() {
       log.error('数据库', `写入结构版本失败: ${e.message}`);
     }
   }
+
+  // 拉取索引（第 250 轮）：必须放 migrateDb 之后 —— 老库的 checklist_item / checkup_report
+  // 的 updated_at 是迁移时补出来的，先建索引会因缺列失败。
+  _ensurePullIndexes();
+
+  // daily_record 业务键唯一（第 251 轮）：必须在 _ensurePullIndexes 之后 —— 先去重再建 UNIQUE，
+  // 顺序反了会在老库上直接 CREATE 失败（见函数注释）。
+  _ensureDailyUnique();
+}
+
+/**
+ * `daily_record (pregnancy_id, record_date)` 唯一索引（第 251 轮）。
+ *
+ * 【为什么现在才敢建】R247 起服务端 push 已按业务键归并（`BUSINESS_KEYS` / `_businessOwner`），
+ * 客户端 pull 也是按业务键对齐；但库层一直只有普通索引（idx_daily_record_preg_date），
+ * 「同一天两条」仍可由历史数据 / 并行写路径产生 —— by-date 查询只回一条，另一条就成了
+ * 谁也看不见、却会一直同步/参与统计的幽灵行。
+ *
+ * 【为什么不能直接 CREATE UNIQUE】老库可能已有同一天两条，CREATE UNIQUE INDEX 会整体失败
+ * （连索引都建不出来，缺陷继续）。所以：先按 (pregnancy_id, record_date) 分组找重，
+ * 每组留 `updated_at` 最新的一条（空值排最后、同值按 id 稳定挑一条），删掉其余，
+ * 再建 UNIQUE。删除走 db.run，会自动经 `trg_sync_del_daily_record` 写 `sync_tombstone`，
+ * 客户端下次 pull 就能把本地那份一起收敛（不会出现「服务端删了、客户端还留着」）。
+ *
+ * 【幂等】已有 uq_daily_record_preg_date 就直接返回，不重复扫表、不重复删行；
+ * 任何一步失败只 warn，不让启动流程停下来（下次启动会重试）。
+ */
+function _ensureDailyUnique() {
+  const NAME = 'uq_daily_record_preg_date';
+  try {
+    const idx = db.exec('PRAGMA index_list(daily_record)');
+    const names = (idx && idx[0] && idx[0].values) ? idx[0].values.map((r) => String(r[1])) : [];
+    if (names.includes(NAME)) return; // 已经建过
+
+    const groups = queryAll(
+      'SELECT pregnancy_id, record_date, COUNT(*) AS n FROM daily_record GROUP BY pregnancy_id, record_date HAVING n > 1',
+    );
+    const removed = [];
+    for (const g of groups) {
+      const rows = queryAll(
+        "SELECT id FROM daily_record WHERE pregnancy_id = ? AND record_date = ? ORDER BY COALESCE(updated_at, '') DESC, id ASC",
+        [g.pregnancy_id, g.record_date],
+      );
+      // 第一行是留下的那份
+      for (const r of rows.slice(1)) {
+        run('DELETE FROM daily_record WHERE id = ?', [r.id]);
+        removed.push({ id: String(r.id), pregnancy_id: String(g.pregnancy_id), record_date: String(g.record_date) });
+      }
+    }
+    db.run(`CREATE UNIQUE INDEX IF NOT EXISTS ${NAME} ON daily_record (pregnancy_id, record_date)`);
+
+    if (removed.length) {
+      log.warn(
+        '数据库',
+        `daily_record 业务键去重：${groups.length} 组同一天多条，删除 ${removed.length} 行（已写 tombstone，客户端 pull 会收敛）: ` +
+          removed.slice(0, 20).map((r) => `${r.record_date}/${r.id}`).join(', ') +
+          (removed.length > 20 ? ` …共 ${removed.length} 行` : ''),
+      );
+    } else {
+      log.db('daily_record 业务键唯一索引就绪（无重复行）');
+    }
+  } catch (e) {
+    log.warn('数据库', `daily_record 唯一索引未建成（下次启动重试）: ${e.message}`);
+  }
+}
+
+/**
+ * 增量拉取索引（第 250 轮）：`/sync/pull` 对每张 upsert 表都是
+ * `WHERE updated_at >= ? ORDER BY updated_at ASC, id ASC LIMIT ?` 翻页。
+ * 这 14 张表历史上只有业务键索引，没有 `updated_at` 索引 —— 于是每页都要全表扫 + 排序。
+ * 万级行时客户端看到的就是「每 2 秒才一页」，9 万行级别扩容后会更慢。
+ *
+ * 【为什么逐表 try/catch 而不是写进 SCHEMA】老库的 `checklist_item` / `checkup_report`
+ * 是后来才补的 `updated_at`（见 migrateDb），所以必须放在 migrateDb **之后**；
+ * 单表建索引失败也不能让整个启动流程停下来。
+ *
+ * 【业务键侧】`daily_record (pregnancy_id, record_date)` 已有普通索引（idx_daily_record_preg_date）。
+ * **没有**改成 UNIQUE：历史库里可能已有同一天两条，CREATE UNIQUE 会直接失败；
+ * 同一天归并仍由 R247 的业务键逻辑负责（`BUSINESS_KEYS` / `_businessOwner` + 客户端 dropDailyDuplicates）。
+ */
+function _ensurePullIndexes() {
+  let ok = 0;
+  const failed = [];
+  const upserts = Object.keys(SYNC_TABLES).filter((t) => SYNC_TABLES[t].mode === 'upsert');
+  for (const table of upserts) {
+    try {
+      const info = db.exec(`PRAGMA table_info(${table})`);
+      const cols = (info && info[0] && info[0].values) ? info[0].values.map((r) => String(r[1])) : [];
+      if (!cols.includes('updated_at')) continue; // append 表 / 老库缺列 → 跳过
+      db.run(`CREATE INDEX IF NOT EXISTS idx_${table}_updated ON ${table} (updated_at)`);
+      ok++;
+    } catch (e) {
+      failed.push({ table, error: e.message });
+    }
+  }
+  if (failed.length) {
+    log.warn('数据库', `拉取索引 ${failed.length} 张表未建成: ${failed.map((f) => `${f.table}(${f.error})`).join('; ')}`);
+  } else {
+    log.db(`拉取索引就绪: ${ok} 张 upsert 表按 updated_at`);
+  }
 }
 
 /**

@@ -29,6 +29,7 @@ import modalDark from 'naive-ui/es/modal/styles/dark'
 import popconfirmDark from 'naive-ui/es/popconfirm/styles/dark'
 import popoverDark from 'naive-ui/es/popover/styles/dark'
 import progressDark from 'naive-ui/es/progress/styles/dark'
+import radioDark from 'naive-ui/es/radio/styles/dark'
 import scrollbarDark from 'naive-ui/es/_internal/scrollbar/styles/dark'
 import selectDark from 'naive-ui/es/select/styles/dark'
 import spaceDark from 'naive-ui/es/space/styles/dark'
@@ -57,6 +58,7 @@ export const darkTheme = {
   Popconfirm: popconfirmDark,
   Popover: popoverDark,
   Progress: progressDark,
+  Radio: radioDark,
   Scrollbar: scrollbarDark,
   Select: selectDark,
   Space: spaceDark,

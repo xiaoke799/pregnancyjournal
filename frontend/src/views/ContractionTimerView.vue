@@ -5,6 +5,12 @@
       <h2>宫缩计时</h2>
     </div>
 
+    <!-- 跨零点接回的那次：说清它属于前一天，免得用户以为明细会记到今天 -->
+    <div v-if="carriedFrom" class="carry-note">
+      这次计时是 {{ carriedFrom }} {{ sessionStartHm.slice(0, 5) }} 开始的（跨过零点），
+      结束时记到 {{ carriedFrom }} 那天
+    </div>
+
     <!-- 模式切换 -->
     <div class="mode-tabs">
       <button :class="['mode-tab', { active: mode === 'auto' }]" @click="mode = 'auto'">
@@ -143,6 +149,10 @@ const message = useMessage()
 const mode = ref<'auto' | 'manual'>('auto')
 const manualStartTime = ref<number | null>(null)
 const manualEndTime = ref<number | null>(null)
+/** 跨零点接回来时记下它属于哪一天（null = 今天开始的，不显示说明条） */
+const carriedFrom = ref<string | null>(null)
+/** 说明条里要写「几点开始」：取**会话的** start_time（不能用 currentStartTime——那是正在进行的那条宫缩） */
+const sessionStartHm = ref('')
 
 const {
   sessionId, isRunning, contractions, lastDuration, lastInterval,
@@ -252,7 +262,6 @@ async function ensureSession(): Promise<boolean> {
 
 async function handleSaveManual() {
   if (!canSaveManual.value) return
-  if (!(await ensureSession())) return
   // ⚠️ 发**本地墙钟** 'HH:mm:ss'，不是 UTC ISO：后端 `contraction.start_time` 全库统一存
   //    本地 'HH:MM:SS'（自动计时也是这么写的）。以前这里发 `toISOString()`，
   //    后端按 'HH:MM:SS' 解析 ⇒ 时长算成 NaN ⇒ 存 NULL，还会把**整个会话**的平均时长
@@ -260,6 +269,26 @@ async function handleSaveManual() {
   //    但契约本来就该是墙钟时间，前端不再依赖那层兜底。
   const start = dayjs(manualStartTime.value).format('HH:mm:ss')
   const end = dayjs(manualEndTime.value).format('HH:mm:ss')
+  // 🔴 第 193 轮：日期选择器以前是个摆设 —— 两个 `n-date-picker` 都能选日期，
+  //    但这里只把 `HH:mm:ss` 发出去，会话又是 `ensureSession()` 建的**今天**那条，
+  //    于是「选了昨天 23:59」照样记进今天，用户毫无察觉（App 端更彻底，只有三段时刻）。
+  //    现在日期作数：不是今天就用 `session_date` 新建一条那天的会话，rollup 写回那一天。
+  const startDay = dayjs(manualStartTime.value).format('YYYY-MM-DD')
+  const today = dayjs().format('YYYY-MM-DD')
+  if (startDay > today) { message.error('还不能补记未来的日期'); return }
+  if (startDay !== today) {
+    if (!(await ensurePregnancy())) return
+    const pid = pregnancyStore.currentPregnancy!.id
+    const created = await contractionApi.createSession(pid, { session_date: startDay, start_time: start })
+    if (created.code !== 0 || !created.data?.id) { message.error('保存失败，请重试'); return }
+    const ok = await contractionApi.recordContraction(created.data.id, 'manual', start, end)
+    if (ok.code !== 0) { message.error('保存失败，请重试'); return }
+    message.success(`已补记到 ${startDay}`)
+    manualStartTime.value = null
+    manualEndTime.value = null
+    return
+  }
+  if (!(await ensureSession())) return
   // ⚠️ 以前不看返回值，sessionId 为空时 recordManual 直接 return，
   //    这里却照样弹「已保存」—— 用户以为记下了，其实什么都没写。
   const ok = await recordManual(start, end)
@@ -301,26 +330,47 @@ async function ensurePregnancy(): Promise<boolean> {
 }
 
 /**
- * 进页面前先看今天有没有**还没结束**的会话：有就接着用它。
+ * 进页面前先看有没有**还没结束**的会话：有就接着用它。
  *
  * 🔴 修的是「计到一半退出 = 会话永远挂着」：本页 onMounted 会建会话、onUnmounted 只做本地
  *    reset（不结束服务端会话），而以前进来**无条件新建** ⇒ 每退一次就多一条 end_time=NULL 的
  *    会话，首页一直显示「计时中…」，回来又新建一条，之前那几条宫缩在页面上再也接不上。
  * 今天遗留多条时：留**最晚**的那条继续用，更早的顺手收尾（它们的明细早已汇总进当天记录，
  * 收尾只是把 end_time 补上，不会再凭空产生数据）。
+ *
+ * 【跨零点（第 178 轮）】`include_open=1` 会把昨天还没结束的那条也带回来：最后一次宫缩
+ * 距今 ≤ 2 小时 ⇒ 接着计；更久 ⇒ 那次其实早就停了，按服务端给的 `close_at_hms`
+ * （最后一次宫缩的时刻）收尾并记回**昨天**的日报，不把挂一夜的空转算成会话时长。
  */
 async function resumeTodayIfAny(pregnancyId: string): Promise<boolean> {
-  const today = dayjs().format('YYYY-MM-DD')
   try {
-    const res: any = await contractionApi.listSessions(pregnancyId, today)
-    const { keep, stale } = pickResumableSession(res && res.code === 0 ? res.data : [], today)
+    // 只取「还没结束」的会话（含昨天跨零点的），参考「今天」由服务端按 NAS 本机日期算
+    const res: any = await contractionApi.listOpenSessions(pregnancyId)
+    // ⚠️ 名字不能用 `carriedFrom`（会遮蔽模板那个同名 ref，赋值变成给字符串设属性 ⇒ 抛错、说明条不出现）
+    const { keep, stale, expired, carriedFrom: carried } = pickResumableSession(res && res.code === 0 ? res.data : [])
+    for (const s of expired) {
+      try { await contractionApi.endSession(s.id as string, s.close_at_hms || undefined) } catch (e) { /* 收尾失败不影响恢复 */ }
+    }
+    if (expired.length) {
+      const first = expired[0]
+      const idle = first.idle_minutes
+      // 同胎动页（第 179 轮）：只有跨零点的会话才「记在前一天」，当天过期的仍记在今天
+      const which = first.carry_over ? '记在前一天' : '记在今天'
+      message.info(
+        `${first.session_date} ${String(first.start_time || '').slice(0, 5)} 那次计时停了${idle ? `约 ${Math.round(idle / 60)} 小时` : ''}，` +
+        `已按最后一次宫缩的时刻（${String(first.close_at_hms || '').slice(0, 5)}）收尾，${which}`
+      )
+    }
     if (!keep) return false
     for (const s of stale) {
-      try { await contractionApi.endSession(s.id as string) } catch (e) { /* 收尾失败不影响恢复 */ }
+      try { await contractionApi.endSession(s.id as string, s.close_at_hms || undefined) } catch (e) { /* 收尾失败不影响恢复 */ }
     }
     const ok = await resumeSession(keep)
     if (ok) {
-      message.info(`已恢复今天 ${String(keep.start_time || '').slice(0, 5)} 开始的会话，可以接着计时`)
+      carriedFrom.value = carried
+      sessionStartHm.value = String(keep.start_time || '')
+      const at = `${carried || '今天'} ${String(keep.start_time || '').slice(0, 5)}`
+      message.info(`已恢复${at}开始的会话，可以接着计时`)
     }
     return ok
   } catch (e) {
@@ -354,6 +404,12 @@ onUnmounted(() => {
 .contraction-timer.alert { background: var(--bg-tint-danger, #fff2f0); }
 .timer-header { width: 100%; display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
 .close-btn { background: none; border: none; font-size: 16px; cursor: pointer; color: var(--text-secondary); }
+/* 跨零点说明条：与页面同宽，琥珀边框点明「它属于前一天」 */
+.carry-note {
+  width: 100%; box-sizing: border-box; margin: -6px 0 12px; padding: 8px 10px; border-radius: 10px;
+  font-size: 12px; line-height: 1.55; color: var(--text-secondary, #64748b);
+  background: var(--bg-color-2, #f8fafc); border: 1px solid var(--warning-color, #f59e0b);
+}
 
 /* 模式切换 */
 .mode-tabs {

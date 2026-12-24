@@ -20,6 +20,8 @@ const crypto = require('crypto');
 const path = require('path');
 const db = require('../db');
 const logger = require('../logger');
+const config = require('../config');
+const pathGuard = require('./path-guard');
 
 const TABLE = 'media_blob';
 let _tableReady = false;
@@ -47,8 +49,29 @@ async function _ensureTable() {
 }
 
 /**
+ * 复用前的路径锚定（2026-12-17 第 88 轮）。
+ *
+ * `media_blob` 是**索引**，里面的绝对路径会随着「数据目录整体搬迁 / 拷库 / 换盘」变成
+ * 指向**别的目录**的陈旧路径。旧逻辑只判 `existsSync`：只要那个文件还在（哪怕在旧的
+ * STORAGE_DIR 里），就把新记录指过去 —— 结果相册里出现一条「记录在、文件在、但
+ * `GET /photos/:id/file` 因为越界被拒」的裂图，删它还会被当成越界路径「只删记录不动文件」。
+ *
+ * 真跑取证：把 nas-r46 整目录拷成 r88-nas 起新实例，上传同内容图片/视频，
+ * 日志明写「复用 …\nas-stats\…png」「复用 …\nas-r36\…mp4」—— 两条新记录都指到别的目录。
+ */
+function _allowedBlobPath(p) {
+  return pathGuard.isAllowedUnder(p, [config.PHOTOS_DIR, config.MEDIA_DIR]);
+}
+
+function _allowedThumbPath(p) {
+  return pathGuard.isAllowedUnder(p, [config.THUMBNAILS_DIR, config.PHOTOS_DIR, config.MEDIA_DIR]);
+}
+
+/**
  * 若已有同内容文件，返回其路径（并顺手清掉索引里已失效的行）；否则 null。
  * 索引行存在但文件没了 ⇒ 删行 + 返回 null（让调用方按新文件入库），不能拿一条死路径去复用。
+ * 索引行指向允许目录之外（搬迁/拷库留下的陈旧索引）⇒ 同样删行 + null。
+ * 清掉是安全的：`media_blob` 不是数据真源，下一次上传会重新登记一行。
  */
 async function findExistingBlob(sha256, size) {
   await _ensureTable();
@@ -57,6 +80,11 @@ async function findExistingBlob(sha256, size) {
   if (!fs.existsSync(row.file_path)) {
     await db.run(`DELETE FROM ${TABLE} WHERE sha256 = ? AND size = ?`, [sha256, size]);
     logger.warn('photo', `去重索引失效（文件已不在）：${row.file_path} —— 索引行已清，按新文件入库`);
+    return null;
+  }
+  if (!_allowedBlobPath(row.file_path)) {
+    await db.run(`DELETE FROM ${TABLE} WHERE sha256 = ? AND size = ?`, [sha256, size]);
+    logger.warn('photo', `去重索引指向相册/媒体目录之外（数据目录搬迁后的陈旧索引）：${row.file_path} —— 索引行已清，按新文件入库`);
     return null;
   }
   return row.file_path;
@@ -68,7 +96,9 @@ async function findThumbOf(filePath) {
     `SELECT thumbnail_path FROM pregnancy_photo WHERE file_path = ? AND thumbnail_path IS NOT NULL AND thumbnail_path <> '' LIMIT 1`,
     [filePath]
   );
-  if (row && row.thumbnail_path && fs.existsSync(row.thumbnail_path)) return row.thumbnail_path;
+  if (row && row.thumbnail_path && fs.existsSync(row.thumbnail_path) && _allowedThumbPath(row.thumbnail_path)) {
+    return row.thumbnail_path;
+  }
   return null;
 }
 
@@ -135,4 +165,49 @@ async function adoptUploadedFile(newPath) {
   return { path: existing, reused: true, thumb, sha256, size };
 }
 
-module.exports = { hashFile, adoptUploadedFile, findExistingBlob, findThumbOf, registerBlob, forgetBlobByPath, hasOtherRefs, otherRefCount, _ensureTable };
+/**
+ * 启动时整表巡检（2026-12-17 第 89 轮）。
+ *
+ * `findExistingBlob` 的路径锚定是**用到才清**：只有在「又有人上传了同一份内容」时，
+ * 那条陈旧索引才会被顺手删掉。如果一个内容再也不上传，它的行就会一直指向旧目录 ——
+ * 数据目录搬迁过的库里，整张表可能全是这种行（`media_blob` 只有 sha256/size/file_path，
+ * 没有「这条索引属于哪次搬迁」的标记）。所以启动时巡一遍，判据与 findExistingBlob 完全一致：
+ * 文件不在 → 删行；文件在但指向允许目录之外 → 删行。
+ *
+ * 清掉是安全的：`media_blob` 只是内容索引，不是数据真源；真源是 `pregnancy_photo.file_path`。
+ * 下次同内容上传会重新登记一行，最坏代价是「本该复用的那次没有复用」。
+ */
+async function sweepStaleIndex() {
+  await _ensureTable();
+  let rows = [];
+  try {
+    rows = await db.queryAll(`SELECT sha256, size, file_path FROM ${TABLE}`);
+  } catch (e) {
+    return { scanned: 0, removed: 0, gone: 0, outside: 0, error: e.message };
+  }
+  let gone = 0;
+  let outside = 0;
+  for (const row of rows) {
+    const p = row && row.file_path;
+    let reason = null;
+    if (!p) reason = 'gone';
+    else if (!fs.existsSync(p)) reason = 'gone';
+    else if (!_allowedBlobPath(p)) reason = 'outside';
+    if (!reason) continue;
+    try {
+      await db.run(`DELETE FROM ${TABLE} WHERE sha256 = ? AND size = ?`, [row.sha256, row.size]);
+    } catch (e) {
+      logger.warn('photo', `去重索引巡检删行失败（保留）：${row.sha256} ${e.message}`);
+      continue;
+    }
+    if (reason === 'gone') gone++;
+    else outside++;
+  }
+  const removed = gone + outside;
+  if (removed) {
+    logger.warn('photo', `去重索引巡检：扫描 ${rows.length} 行，清掉 ${removed} 行（文件已不在 ${gone} / 指向允许目录之外 ${outside}），下次同内容上传会重新登记`);
+  }
+  return { scanned: rows.length, removed, gone, outside };
+}
+
+module.exports = { hashFile, adoptUploadedFile, findExistingBlob, findThumbOf, registerBlob, forgetBlobByPath, hasOtherRefs, otherRefCount, sweepStaleIndex, _ensureTable };

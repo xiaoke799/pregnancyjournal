@@ -56,10 +56,28 @@ const assert = (c, n, e) => { c ? ok(n, e) : ng(n, e); };
   }
 
   console.log('B. 会话结束时间只写一次（重复结束不得延长）');
-  for (const [f, table] of [['routes/contraction.js', 'contraction_session'], ['routes/fetal_movement.js', 'fetal_movement_session']]) {
-    const src = fs.readFileSync(path.join(SERVER_DIR, f), 'utf8');
-    assert(/end_time = COALESCE\(end_time, \?\)/.test(src), `${f} 的 end_time 用 COALESCE 只写一次`);
-    assert(!new RegExp(`UPDATE ${table} SET end_time = \\?`).test(src), `${f} 不再无条件覆盖 end_time`);
+  // 宫缩的结束汇总 SQL 已随重构迁到 services/contraction-session.js（refreshSessionAggregate），
+  // 路由只负责调它；把两处都钉住，防止路由绕开共享函数另写一条 UPDATE。
+  // 先剥注释再判：注释里提到 `COALESCE(end_time, ?)` 不能让检查假绿
+  const stripJsComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/[^\n]*/g, '$1');
+  const endOnceOK = (rawSrc, table) => {
+    const src = stripJsComments(rawSrc);
+    return /end_time = COALESCE\(end_time, \?\)/.test(src) &&
+      !new RegExp(`UPDATE ${table} SET end_time = \\?`).test(src);
+  };
+  {
+    const ctRoute = fs.readFileSync(path.join(SERVER_DIR, 'routes/contraction.js'), 'utf8');
+    const ctSvc = fs.readFileSync(path.join(SERVER_DIR, 'services/contraction-session.js'), 'utf8');
+    assert(endOnceOK(ctSvc, 'contraction_session'), 'services/contraction-session.js 的 end_time 用 COALESCE 只写一次');
+    assert(/refreshSessionAggregate\(/.test(stripJsComments(ctRoute)) && !/UPDATE contraction_session SET end_time/.test(stripJsComments(ctRoute)),
+      'routes/contraction.js 结束会话走 refreshSessionAggregate（不另写 end_time UPDATE）');
+    const fmSrc = fs.readFileSync(path.join(SERVER_DIR, 'routes/fetal_movement.js'), 'utf8');
+    assert(endOnceOK(fmSrc, 'fetal_movement_session'), 'routes/fetal_movement.js 的 end_time 用 COALESCE 只写一次');
+    assert(!endOnceOK(ctSvc.replace(/COALESCE\(end_time, \?\)/g, '?'), 'contraction_session') &&
+      !endOnceOK(fmSrc.replace(/COALESCE\(end_time, \?\)/g, '?'), 'fetal_movement_session'),
+      '反例：把 COALESCE 改回无条件 ? 时断言确实变红');
+    assert(!endOnceOK('// end_time = COALESCE(end_time, ?)\nUPDATE contraction_session SET end_time = ? WHERE id = ?', 'contraction_session'),
+      '反例：只把 COALESCE 写在注释里不能蒙混过关');
   }
 
   console.log('C. 孕周计算边界（NaN / DST / 闰年）');

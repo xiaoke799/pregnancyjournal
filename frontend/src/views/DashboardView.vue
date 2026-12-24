@@ -176,7 +176,7 @@
           <span class="tool-card-icon">🦶</span>
           <router-link to="/fetal-movement-counter" class="tool-card-title" aria-label="进入胎动计数器">胎动计数器</router-link>
         </div>
-        <div class="tool-card-stat" :class="{ 'is-empty': fetalMovementStatEmpty }">
+        <div class="tool-card-stat" :class="{ 'is-live': fetalActive, 'is-empty': fetalMovementStatEmpty }">
           {{ fetalMovementStatText }}
         </div>
         <div v-if="fmJudge.level !== 'unknown'" class="tool-card-level" :style="{ color: LEVEL_TOKEN[fmJudge.level] }">
@@ -865,30 +865,79 @@ const ctExisting = computed(() => {
 
 /** 宫缩正在进行（计时器还没点结束）——后端 dashboard 已算好这个标志，此前前端 0 处引用 */
 const contractionActive = computed(() => !!dashboardData.value?.contraction_active)
+/**
+ * 「挂着但早已停下」的计时会话（第 179 轮）：今天开过计时、最后一次宫缩距今 > 2 小时。
+ * 服务端用与计时页同一个出处（`services/session-carry.js`）算出 `close_at_hms` / `idle_minutes`；
+ * 进计时页会自动按那一刻收尾，所以首页不能再写「计时中…」—— 那是在替一个早已停下的计时器作证。
+ */
+const contractionStale = computed(() => {
+  const s: any = dashboardData.value?.contraction_stale
+  if (!s || s.close_at_hms == null) return null
+  return { hm: String(s.close_at_hms).slice(0, 5), idle: Number(s.idle_minutes || 0) }
+})
+/**
+ * 胎动「还在数」/「挂着但早已停下」（第 181 轮）：与宫缩卡同一份出处 `services/session-carry.js`。
+ * 此前胎动卡只有「今日 N 次」—— 08:00 开过一次计数、之后再没进页面，首页看不出它还没结束，
+ * 而进计数器页就会被按「最后一次胎动的时刻」收尾。两卡不该一个说状态、一个只说数字。
+ */
+const fetalActive = computed(() => !!dashboardData.value?.fetal_active)
+const fetalStale = computed(() => {
+  const s: any = dashboardData.value?.fetal_stale
+  if (!s || s.close_at_hms == null) return null
+  return { hm: String(s.close_at_hms).slice(0, 5), idle: Number(s.idle_minutes || 0) }
+})
+/** 空转多久（人话：< 60 分钟说分钟，否则说小时） */
+function idleText(minutes: number): string {
+  if (!Number.isFinite(minutes) || minutes < 1) return '不到 1 分钟'
+  if (minutes < 60) return `${Math.round(minutes)} 分钟`
+  const h = Math.floor(minutes / 60)
+  const m = Math.round(minutes % 60)
+  return m ? `${h} 小时 ${m} 分` : `${h} 小时`
+}
 
 const fetalMovementStatText = computed(() => {
   const r: any = todayRecord.value
   const c = r?.fetal_movement_count
   const d = r?.fetal_movement_duration
+  const live = fetalActive.value
+  const stale = fetalStale.value
+  // 第 181 轮：状态放最前，「今天已经记了什么」照常拼在后面（同宫缩卡的写法）
+  const staleHead = stale ? `上次计数停在 ${stale.hm}（已停 ${idleText(stale.idle)}）` : ''
   // 空态判据与记录页 hasDataForType 对齐：只填了用时、没填次数的日子不是「还没记」
   // ⚠️ 别写「点右侧」：卡片的进入方式是标题链接的 ::after 铺满整卡（点卡片任意位置都能进），
   //    右侧并没有一个专门入口。写错位置等于把人指到一个不存在的按钮上。
-  if ((c == null || c === '') && !d) return '今天还没记 · 点「记一笔」或点卡片进计数器'
+  if ((c == null || c === '') && !d) {
+    if (live) return '计数中…（点卡片继续）'
+    return stale ? `${staleHead} · 点卡片收尾` : '今天还没记 · 点「记一笔」或点卡片进计数器'
+  }
   const n = Number(dashboardData.value?.fetal_movement_sessions || 0)
+  // 第 182 轮：同一天的次数有两个出处 —— 会话合计（明细弹窗、统计曲线）与
+  // daily_record 汇总列（本卡、记录页行、CSV）。用户在记录页「记一笔 · 追加」补的
+  // 几次只进汇总列，卡片若只说「共 4 次」，点进明细只有 1 条就像丢了 3 次。
+  // 差额由服务端 `daily-rollup.manualDiff()` 算好（与明细弹窗同一个函数），这里只拼字。
+  const manual = Number(dashboardData.value?.fetal_manual_count || 0)
   // 会话数写出来：统计曲线一天只取次数最高的那一次，首页写清「几次会话 · 共几次」，
   // 用户拿去跟曲线比时不会以为有一边算错了
   let head: string
   if (c == null || c === '') {
     head = '今日次数未记'
+  } else if (n > 1) {
+    head = `今日 ${n} 次会话 · 共 ${c} 次` + (manual ? `（含手填 ${manual} 次）` : '')
+  } else if (n === 1) {
+    head = `今日 ${c} 次` + (manual ? `（含手填 ${manual} 次）` : '')
   } else {
-    head = n > 1 ? `今日 ${n} 次会话 · 共 ${c} 次` : `今日 ${c} 次`
+    head = `今日 ${c} 次（手填，无计时明细）`
   }
-  return head + (d ? ` · 用时 ${d} 分钟` : '')
+  const prefix = live ? '计数中… ' : stale ? `${staleHead} · ` : ''
+  return prefix + head + (d ? ` · 用时 ${d} 分钟` : '')
 })
 // 🔴 空态判据走 utils/format 的唯一真源（首页卡片 / 记录页条目 / 宫格三处共用）。
 //    此前三处各写一份，判据一改就漏 —— 例如「只选了疼痛程度」的日子，
 //    旧判据只看持续/间隔 ⇒ 库里有数据、页面却写「今天还没记」。
-const fetalMovementStatEmpty = computed(() => !hasFetalMovementData(todayRecord.value))
+const fetalMovementStatEmpty = computed(() => {
+  if (fetalActive.value || fetalStale.value) return false
+  return !hasFetalMovementData(todayRecord.value)
+})
 
 /**
  * 临床参考判读（**不是诊断**）：拿今天的次数 / 用时按指南口径折算。
@@ -915,18 +964,29 @@ const contractionStatText = computed(() => {
   //    与「今天已经记了什么」并不互斥 —— 状态放最前，统计照常拼在后面。
   const r: any = todayRecord.value
   const live = contractionActive.value
+  const stale = contractionStale.value
   const c = r?.contraction_count
   const d = r?.contraction_duration
   const itv = r?.contraction_interval
+  // 第 179 轮：还挂着但已停下（空转 > 2 小时）—— 不写「计时中」，如实写它停在哪一刻
+  const staleHead = stale ? `上次计时停在 ${stale.hm}（已停 ${idleText(stale.idle)}）` : ''
   if (live && (c == null || c === '') && !d && !itv) return '计时中…（点卡片继续）'
-  if (!live && (c == null || c === '') && !d && !itv) return '今天还没记 · 点「记一笔」或点卡片进计时器'
+  if (!live && (c == null || c === '') && !d && !itv) {
+    return stale ? `${staleHead} · 点卡片收尾` : '今天还没记 · 点「记一笔」或点卡片进计时器'
+  }
   const n = Number(dashboardData.value?.contraction_sessions || 0)
-  let t = live ? '计时中… ' : ''
+  // 第 182 轮：与胎动卡同一条 —— 「4 条」里有几条不在会话明细里（手填/改过），说清楚
+  const manual = Number(dashboardData.value?.contraction_manual_count || 0)
+  let t = live ? '计时中… ' : stale ? `${staleHead} · ` : ''
   // 只手填了持续/间隔、没记次数的日子：不写「今日 0 次」、也不谎称「还没记」
   if (c == null || c === '') {
     t += '今日次数未记'
+  } else if (n > 1) {
+    t += `今日 ${n} 次会话 · 共 ${c} 次` + (manual ? `（含手填 ${manual} 次）` : '')
+  } else if (n === 1) {
+    t += `今日 ${c} 次` + (manual ? `（含手填 ${manual} 次）` : '')
   } else {
-    t += n > 1 ? `今日 ${n} 次会话 · 共 ${c} 次` : `今日 ${c} 次`
+    t += `今日 ${c} 次（手填，无计时明细）`
   }
   if (d) t += ` · 持续 ${d} 秒`
   if (itv) t += ` · 间隔 ${itv} 分`
@@ -934,7 +994,7 @@ const contractionStatText = computed(() => {
 })
 // 同胎动：走唯一真源（计时中不算空态 —— 正在进行与「今天已记了什么」不互斥）
 const contractionStatEmpty = computed(() =>
-  contractionActive.value ? false : !hasContractionData(todayRecord.value)
+  contractionActive.value || contractionStale.value ? false : !hasContractionData(todayRecord.value)
 )
 
 // 快捷记一笔保存后，本页的「今日」数字要立刻跟着变
@@ -981,6 +1041,7 @@ const healthCards = computed<Array<{ key: string; icon?: string; value: any; uni
   const r: any = todayRecord.value
   if (!r) return []
   const cards: Array<{ key: string; icon?: string; value: any; unit?: string; label: string }> = []
+  // 隐藏的记录项连首页今日宫格也不显示（与记录页 / 统计页同一份可见性偏好）
   if (isRecordTypeVisible('weight') && r.weight != null) {
     cards.push({ key: 'weight', value: weightDisplay(r.weight), unit: weightUnitLabel.value, label: '体重' })
   }

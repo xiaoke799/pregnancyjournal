@@ -270,8 +270,8 @@ function eatingTips(level: string): string[] {
 .badge-caution { background: var(--bg-tint-cream, #FFFBE6); color: #FAAD14; }
 .badge-unsafe { background: var(--bg-tint-danger, #FFF2F0); color: #FF4D4F; }
 .badge-limit { background: var(--bg-tint-cream, #FFF7E6); color: #FF9800; }
-.badge-avoid { background: var(--bg-tint-danger, #FFF2F0); color: #CF1322; }
-.badge-unknown { background: var(--bg-color-2, #f8fafc); color: #64748b; }
+.badge-avoid { background: var(--bg-tint-danger, #FFF2F0); color: var(--error-ink, #b32d2d); }
+.badge-unknown { background: var(--bg-color-2, #f8fafc); color: var(--text-secondary, #5c5275); }
 
 /* 右侧小标签 */
 .stage-mini-list { display: flex; gap: 3px; flex-wrap: wrap; justify-content: flex-end; }
@@ -283,8 +283,8 @@ function eatingTips(level: string): string[] {
 .mini-caution { background: var(--bg-tint-cream, #FFFBE6); color: #D48806; }
 .mini-unsafe { background: var(--bg-tint-danger, #FFF2F0); color: #FF4D4F; }
 .mini-limit { background: var(--bg-tint-cream, #FFF7E6); color: #FF9800; }
-.mini-avoid { background: var(--bg-tint-danger, #FFF2F0); color: #CF1322; }
-.mini-unknown { background: var(--bg-color-2, #f8fafc); color: #64748b; }
+.mini-avoid { background: var(--bg-tint-danger, #FFF2F0); color: var(--error-ink, #b32d2d); }
+.mini-unknown { background: var(--bg-color-2, #f8fafc); color: var(--text-secondary, #5c5275); }
 
 .expand-icon { font-size: 10px; color: #94a3b8; margin-left: 4px; flex-shrink: 0; }
 
@@ -300,7 +300,7 @@ function eatingTips(level: string): string[] {
 .bg-unsafe { background: linear-gradient(135deg, var(--bg-tint-danger, #FFF2F0), #FFCCC7); }
 .bg-limit { background: linear-gradient(135deg, var(--bg-tint-cream, #FFF7E6), var(--bg-tint-cream, #FFE7BA)); }
 .bg-avoid { background: linear-gradient(135deg, var(--bg-tint-danger, #FFF2F0), #FFCCC7); }
-.bg-unknown { background: linear-gradient(135deg, var(--bg-color-2, #f8fafc), #E2E8F0); }
+.bg-unknown { background: linear-gradient(135deg, var(--bg-color-2, #f8fafc), var(--border-color, #efe7ef)); }
 
 .detail-current-header { display: flex; align-items: center; gap: 12px; }
 .detail-current-icon { font-size: 32px; flex-shrink: 0; }
@@ -329,8 +329,8 @@ function eatingTips(level: string): string[] {
 .status-caution { background: var(--bg-tint-cream, #FFFBE6); color: #D48806; }
 .status-unsafe { background: var(--bg-tint-danger, #FFF2F0); color: #FF4D4F; }
 .status-limit { background: var(--bg-tint-cream, #FFF7E6); color: #FF9800; }
-.status-avoid { background: var(--bg-tint-danger, #FFF2F0); color: #CF1322; }
-.status-unknown { background: var(--bg-color-2, #f8fafc); color: #64748b; }
+.status-avoid { background: var(--bg-tint-danger, #FFF2F0); color: var(--error-ink, #b32d2d); }
+.status-unknown { background: var(--bg-color-2, #f8fafc); color: var(--text-secondary, #5c5275); }
 .cell-advice { font-size: 11.5px; color: var(--text-secondary, #64748b); line-height: 1.6; margin: 0; }
 
 /* 备注 */

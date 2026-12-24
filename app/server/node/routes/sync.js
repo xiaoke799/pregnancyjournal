@@ -32,6 +32,8 @@ router.post('/sync/push', (req, res) => {
     code: 0,
     data: {
       applied: r.applied,
+      // 第 167 轮：applied 每条的落库后版本（老客户端不认识就忽略，形状不动 applied 本身）
+      applied_rows: r.appliedRows || [],
       duplicates: r.duplicates,
       conflicts: r.conflicts,
       rejected: r.rejected,
@@ -98,7 +100,16 @@ router.post('/sync/conflicts/:id/resolve', (req, res) => {
   if (!r.ok) {
     return res.status(r.code || 400).json({ code: r.code || 400, data: null, message: r.error });
   }
-  res.json({ code: 0, data: { id: r.id, resolution: r.resolution }, message: 'success' });
+  res.json({
+    code: 0,
+    data: {
+      id: r.id,
+      resolution: r.resolution,
+      updated_at: r.updated_at || null,
+      deleted: !!r.deleted,
+    },
+    message: 'success',
+  });
 });
 
 module.exports = router;

@@ -164,6 +164,13 @@ const config = {
   // 本机回一句"我在这儿、端口多少"，省掉"输 IP、IP 变了还要重输"。
   // 默认 7802；0 = 不响应。只在「手机客户端」通道开启后才监听（与 DEVICE_PORT 同生共死）。
   DISCOVER_PORT: parsePort(process.env.PJ_DISCOVER_PORT, 7802, true),
+  // 设备通道 HTTPS 预留（2026-12-24）：证书/私钥 PEM 文件路径，由部署环境变量注入。
+  // 两者都配且可读 ⇒ 设备端口起 TLS（https）；缺任一或读取失败 ⇒ 回落纯 HTTP（现状不变）。
+  // ⚠️ 证书/私钥属敏感凭据：路径走环境变量，文件不进仓库（CS-18/CS-28），代码里不写死任何绝对路径。
+  // 注意：自签证书不被手机系统信任（客户端默认走系统 CA 校验）；要走真 TLS 需受信证书
+  // （CA 签发，或 NAS 已导入受信根的证书）。
+  DEVICE_TLS_CERT: process.env.PJ_DEVICE_TLS_CERT || '',
+  DEVICE_TLS_KEY: process.env.PJ_DEVICE_TLS_KEY || '',
   APP_VERSION: '0.0.39',
   // FnOS 统一网关模式：优先用 FNOS_SOCKET_PATH（由 cmd/main 导出）
   FNOS_SOCKET_PATH: process.env.FNOS_SOCKET_PATH || '',

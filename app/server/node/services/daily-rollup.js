@@ -44,6 +44,28 @@ function toSeconds(hms) {
   return Number.isFinite(s) ? s : null;
 }
 
+/**
+ * 一次胎动会话的「用时」秒数。
+ *
+ * 【为什么要跨零点加一天】数胎动常在晚上：23:58 开始、00:03 结束是**真实场景**。
+ * 原来三处都写 `b >= a`，跨午夜就判成「算不出来」⇒ 当天 `fetal_movement_duration` 直接缺失、
+ * 记录页明细显示「未计时」，而这恰恰是**孕晚期最常数的时段**（第 145 轮宫缩跨零点暴露同一类问题）。
+ * 与 `services/hms-time.js` 的 `hmsDiffSeconds` 同口径：`b < a` ⇒ `b + 86400`。
+ *
+ * 【12 小时上限】会话没点「结束计数」就退出、第二天才回来收尾时，墙钟差会变成十几小时。
+ * 这种会话的「用时」没有意义（用户并不是连续数了 15 小时），宁可返回 null 记「未计时」，
+ * 也不能把当天汇总写成 900 分钟。真人一次计数不会超过 12 小时（标准是每天三次各 1 小时）。
+ */
+const MAX_SESSION_SECONDS = 12 * 3600;
+function sessionSpanSeconds(startHms, endHms) {
+  const a = toSeconds(startHms);
+  const b = toSeconds(endHms);
+  if (a === null || b === null) return null;
+  const span = b >= a ? b - a : b + 86400 - a;
+  if (span > MAX_SESSION_SECONDS) return null;
+  return span;
+}
+
 /** 当天胎动会话汇总。count = 总次数；duration_minutes = 各次会话时长合计（分钟） */
 function summarizeFetalMovement(pregnancyId, date) {
   const sessions = db.queryAll(
@@ -56,9 +78,8 @@ function summarizeFetalMovement(pregnancyId, date) {
   let timed = 0;
   for (const s of sessions) {
     count += Number(s.total_count) || 0;
-    const a = toSeconds(s.start_time);
-    const b = toSeconds(s.end_time);
-    if (a !== null && b !== null && b >= a) { seconds += (b - a); timed++; }
+    const span = sessionSpanSeconds(s.start_time, s.end_time);
+    if (span !== null) { seconds += span; timed++; }
   }
   return {
     session_count: sessions.length,
@@ -221,9 +242,8 @@ function getDailyRepresentative(pregnancyId, startDate, endDate) {
     //    于是这个日期整体不进结果，前端会沿用 daily_record 里手填的值，
     //    而不是被这个 0 覆盖掉（否则用户手填的「胎动 20 次」在图里会变成 0）。
     if (c <= 0) continue;
-    const a = toSeconds(r.start_time);
-    const b = toSeconds(r.end_time);
-    const dur = (a !== null && b !== null && b >= a) ? Math.max(1, Math.round((b - a) / 60)) : null;
+    const span = sessionSpanSeconds(r.start_time, r.end_time);
+    const dur = span === null ? null : Math.max(1, Math.round(span / 60));
     out[d] = out[d] || {};
     out[d].fetal_movement = { count: c, duration_minutes: dur, start_time: r.start_time || null };
   }
@@ -264,12 +284,10 @@ function getSessionDetail(pregnancyId, date) {
     start_time: s.start_time,
     end_time: s.end_time,
     count: Number(s.total_count) || 0,
-    // 未结束的会话不编造时长
+    // 未结束的会话不编造时长；跨零点按次日算（23:58→00:03 = 5 分钟）
     duration_minutes: (() => {
-      const a = toSeconds(s.start_time);
-      const b = toSeconds(s.end_time);
-      if (a === null || b === null || b < a) return null;
-      return Math.max(1, Math.round((b - a) / 60));
+      const span = sessionSpanSeconds(s.start_time, s.end_time);
+      return span === null ? null : Math.max(1, Math.round(span / 60));
     })(),
   }));
   const ct = db.queryAll(
@@ -284,7 +302,68 @@ function getSessionDetail(pregnancyId, date) {
     avg_duration: s.avg_duration == null ? null : Number(s.avg_duration),
     avg_interval_minutes: s.avg_interval == null ? null : Math.round(Number(s.avg_interval) / 6) / 10,
   }));
-  return { date: dateStr, fetal_movement: fm, contraction: ct };
+  return { date: dateStr, fetal_movement: fm, contraction: ct, summary: summarizeAgainstRecord(pregnancyId, dateStr, fm, ct) };
+}
+
+/**
+ * 明细弹窗顶部那句「哪儿跟哪儿对不上」的原料（第 182 轮）。
+ *
+ * 【为什么必须由服务端算】同一天会有两份数字并存：
+ *   ① `daily_record` 的汇总列 —— 首页卡片、记录页行、记录列表、CSV 都读它；
+ *   ② `*_session` 的会话明细 —— 明细弹窗、统计代表值读它。
+ * 用户在记录页「记一笔 · 追加」里手动补的几次**只进 ①**（没有会话行、没有计时），
+ * 于是「首页写 共 4 次、弹窗里只有 1 条」看起来像丢了 3 次数据。
+ * 两份数字各自都对，差的只是口径；把差值算清、交给两端同一句话说明，
+ * 而不是让前端各算一遍（那就会出现「网页说 3 次、App 说 2 次」）。
+ *
+ * `manual_count` 取 `max(0, 当天记录 - 会话合计)`：只解释「记录比会话多」这一种
+ * （少的那一侧是用户自己改小了数值，如实展示两边数字即可，不臆造原因）。
+ */
+function summarizeAgainstRecord(pregnancyId, date, fm, ct) {
+  const row = db.queryOne(
+    `SELECT fetal_movement_count, fetal_movement_duration, contraction_count,
+            contraction_duration, contraction_interval
+       FROM daily_record WHERE pregnancy_id = ? AND record_date = ?`,
+    [pregnancyId, date]
+  ) || {};
+  const num = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
+  const sessionTotal = (list) => list.reduce((a, s) => a + (Number(s.count) || 0), 0);
+  const fmSession = sessionTotal(fm);
+  const ctSession = sessionTotal(ct);
+  const fmRecord = num(row.fetal_movement_count);
+  const ctRecord = num(row.contraction_count);
+  return {
+    fetal_movement: {
+      record_count: fmRecord,
+      record_duration_minutes: num(row.fetal_movement_duration),
+      session_count: fm.length,
+      session_total: fmSession,
+      manual_count: manualDiff(fmRecord, fmSession),
+    },
+    contraction: {
+      record_count: ctRecord,
+      record_duration_seconds: num(row.contraction_duration),
+      record_interval_minutes: num(row.contraction_interval),
+      session_count: ct.length,
+      session_total: ctSession,
+      manual_count: manualDiff(ctRecord, ctSession),
+    },
+  };
+}
+
+/**
+ * 「当天记录里有多少次不在会话明细里」—— **唯一算法**（明细弹窗与首页卡片共用）。
+ *
+ * 只解释「记录比会话多」这一种方向（用户在「记一笔 · 追加」里补的、或直接改大的次数，
+ * 只进 daily_record 汇总列，不产生会话行）。少的那一侧是用户自己改小了数值，
+ * 如实展示两边数字即可，不臆造原因。
+ */
+function manualDiff(recordCount, sessionTotal) {
+  if (recordCount === null || recordCount === undefined || recordCount === '') return 0;
+  const r = Number(recordCount);
+  if (!Number.isFinite(r)) return 0;
+  const s = Number(sessionTotal) || 0;
+  return Math.max(0, Math.round(r) - Math.round(s));
 }
 
 module.exports = {
@@ -295,4 +374,5 @@ module.exports = {
   syncContraction,
   getSessionDetail,
   getDailyRepresentative,
+  manualDiff,
 };

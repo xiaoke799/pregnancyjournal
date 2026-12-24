@@ -416,6 +416,132 @@
               </div>
             </div>
           </div>
+
+          <!-- 定时全量备份（2026-12-23 用户反馈：硬盘坏了，数据和同盘备份一起没） -->
+          <div class="backup-card schedule-card">
+            <div class="backup-card-icon">⏰</div>
+            <div class="backup-card-body">
+              <div class="backup-card-title">定时备份</div>
+              <div class="backup-card-desc">
+                按设定频率自动做一次<b>完整备份</b>（记录 + 相册/视频 + 检查单原件 + 配置），放到你指定的文件夹。
+                想真正防硬盘损坏，请把目标目录选到<b>另一块硬盘 / 存储空间</b>上；这里只按「保留份数」清理<b>定时备份自己生成</b>的旧份，不会碰手动备份和你的原始备份。
+              </div>
+
+              <div class="schedule-row">
+                <span class="schedule-label">开关</span>
+                <n-switch v-model:value="schedForm.enabled" size="small" />
+                <span class="schedule-tip">{{ schedForm.enabled ? '到点自动备份' : '关闭中：不会自动备份' }}</span>
+              </div>
+
+              <div class="schedule-row">
+                <span class="schedule-label">频率</span>
+                <select v-model="schedForm.frequency" class="export-input schedule-select">
+                  <option value="daily">每天</option>
+                  <option value="weekly">每周</option>
+                  <option value="every_n_days">每 N 天</option>
+                </select>
+                <select
+                  v-if="schedForm.frequency === 'weekly'"
+                  v-model.number="schedForm.weekday"
+                  class="export-input schedule-select"
+                >
+                  <option v-for="w in weekdayOptions" :key="w.value" :value="w.value">{{ w.label }}</option>
+                </select>
+                <template v-if="schedForm.frequency === 'every_n_days'">
+                  <input
+                    v-model.number="schedForm.every_days"
+                    type="number" min="2" max="30"
+                    class="export-input schedule-num"
+                  />
+                  <span class="schedule-tip">天一次（2–30）</span>
+                </template>
+                <span class="schedule-label schedule-gap">时间</span>
+                <n-time-picker v-model:formatted-value="schedForm.time" format="HH:mm" size="small" style="width: 108px" />
+              </div>
+
+              <div class="schedule-row">
+                <span class="schedule-label">保留</span>
+                <input
+                  v-model.number="schedForm.keep"
+                  type="number" min="1" max="10"
+                  class="export-input schedule-num"
+                />
+                <span class="schedule-tip">份（1–10；只清理定时备份自己生成的旧份）</span>
+              </div>
+
+              <div class="schedule-row schedule-dir-row">
+                <span class="schedule-label">目标目录</span>
+                <span class="export-target-path" :class="{ empty: !schedForm.dir }" :title="schedForm.dir || ''">
+                  {{ schedDirText }}
+                </span>
+                <button v-if="schedForm.dir" class="db-nav-btn" @click="setSchedDir('')">改回默认</button>
+              </div>
+              <div v-if="authorizedDirs.length" class="schedule-quick">
+                <span class="schedule-tip">已授权目录：</span>
+                <button
+                  v-for="d in authorizedDirs"
+                  :key="d.path"
+                  class="db-nav-btn"
+                  :class="{ active: schedForm.dir === d.path }"
+                  :disabled="!d.canRW"
+                  :title="d.semantic || d.path"
+                  @click="setSchedDir(d.path)"
+                >
+                  {{ d.semantic || d.name || d.path }}
+                </button>
+              </div>
+              <div class="export-manual">
+                <span class="export-target-label">或填路径：</span>
+                <input
+                  v-model="schedManualDir"
+                  class="export-input"
+                  placeholder="/vol1/1000/备份"
+                  @keyup.enter="applySchedManualDir"
+                />
+                <button class="db-nav-btn" :disabled="!schedManualDir.trim() || schedCheckingDir" @click="applySchedManualDir">
+                  {{ schedCheckingDir ? '检查中…' : '检查并使用' }}
+                </button>
+              </div>
+
+              <!-- 同盘提醒：只在后端明确判为「同一存储空间」时亮红；null=判断不了就不吓人 -->
+              <div v-if="schedTarget.same_disk === true" class="schedule-disk-warn">
+                ⚠️ 目标目录和当前数据在<b>同一个存储空间</b>上：硬盘坏了照样一起没。要真正防硬盘损坏，请换到<b>另一块硬盘 / 另一个存储卷</b>上的文件夹。
+              </div>
+              <div v-else-if="schedTarget.same_disk === false" class="schedule-disk-ok">
+                ✅ 目标目录和当前数据不在同一个存储空间，能防硬盘损坏。
+              </div>
+              <div v-if="schedTarget.target_allowed === false" class="schedule-disk-warn">
+                ⚠️ 当前填写的目录不在应用授权范围内，保存会被拒绝。请先在「飞牛应用中心 → 孕程记 → 设置 → 授权目录」里添加它，或改用已授权目录 / 默认位置。
+              </div>
+
+              <div class="schedule-status">
+                <template v-if="schedForm.enabled && schedStatus?.next_run_at">
+                  🕒 下次自动备份：{{ fmtScheduleTime(schedStatus.next_run_at) }}<br />
+                </template>
+                <template v-if="schedStatus?.state?.last_result">
+                  📋 上次：{{ schedStatus.state.last_result.ok ? '成功' : '失败' }}
+                  （{{ fmtScheduleTime(schedStatus.state.last_result.at) }}{{ schedStatus.state.last_result.trigger === 'manual' ? ' · 手动触发' : '' }}）
+                  {{ schedStatus.state.last_result.message }}
+                </template>
+                <template v-else>📋 还没有运行记录</template>
+              </div>
+
+              <div class="export-actions">
+                <n-button type="primary" size="small" :loading="schedSaving" @click="saveSchedule">保存设置</n-button>
+                <n-button size="small" :loading="schedRunning" style="margin-left: 8px;" @click="runScheduleNow">
+                  {{ schedRunning ? '备份中…' : '立即执行一次' }}
+                </n-button>
+              </div>
+              <div
+                v-if="schedResult"
+                class="backup-result"
+                :class="{ success: schedResult.success, error: !schedResult.success }"
+                style="margin-top: 8px;"
+              >
+                {{ schedResult.message }}
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -457,6 +583,16 @@
           只在飞牛桌面里用网页版的话完全不需要它；配对码 5 分钟有效、只能用一次。<br />
           手机和 NAS 改了同一条记录时不会自动覆盖任何一方，会进「同步冲突」等你选。
         </div>
+      </div>
+
+      <!-- 数据对账（第 171 轮；第 172 轮收口命名与口径）：NAS 自身干不干净 —— 孤儿行 / 没版本号 / 同日重复 / 过期留痕 / 缺文件 -->
+      <div class="section">
+        <h3>数据对账 · NAS 侧</h3>
+        <div class="setting-hint" style="padding-left: 0; margin: -8px 0 12px">
+          这里查的是 <b>NAS 自己那份数据</b>（孤儿行 / 没有版本号 / 同一天多行 / 过期留痕 / 缺文件的索引）。
+          手机本地「改了还没传上来」那部分只有手机看得到，请到 App 的「设置 → 数据对账」里查。
+        </div>
+        <AuditCard @open-conflicts="openConflictDialog" />
       </div>
 
       <ConflictResolveDialog v-model:show="showConflicts" @resolved="refreshConflictCount" />
@@ -523,6 +659,12 @@
         <div class="setting-hint" style="padding-left:0; line-height:1.7;">{{ ch.hint }}</div>
       </div>
 
+      <!-- 自定义推送出口（2026-12-22）：可增删多条，每条一个独立渠道 custom:<id> -->
+      <div class="section">
+        <h3>自定义推送</h3>
+        <CustomPushCard @configured="customConfigured = $event" @list="onCustomList" />
+      </div>
+
       <!-- 推送记录（两个渠道合并展示，可按渠道筛选） -->
       <div v-if="anyChannelConfigured" class="section">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
@@ -544,13 +686,15 @@
           <n-radio-group v-model:value="pushLogChannel" size="small" @update:value="loadPushLogs">
             <n-radio-button value="">全部渠道</n-radio-button>
             <n-radio-button v-for="ch in pushChannelMeta" :key="ch.key" :value="ch.key">{{ ch.name }}</n-radio-button>
+            <!-- 多条自定义出口：按出口名单独筛，否则只能一起看「自定义推送」 -->
+            <n-radio-button v-for="ep in customEndpoints" :key="ep.id" :value="'custom:' + ep.id">{{ ep.name }}</n-radio-button>
           </n-radio-group>
         </div>
         <div v-if="pushLogs.length === 0" style="text-align:center; color:#999; font-size:13px; padding:20px 0;">暂无推送记录</div>
         <div v-else class="push-log-list">
           <div v-for="log in pushLogs" :key="log.id" class="push-log-item">
             <div class="push-log-left">
-              <n-tag :bordered="false" size="small" style="background:var(--bg-elev,#f1f5f9); color:var(--text-secondary,#64748b);">{{ channelLabel(log.channel) }}</n-tag>
+              <n-tag :bordered="false" size="small" style="background:var(--bg-elev,#f1f5f9); color:var(--text-secondary,#64748b);">{{ channelLabel(log.channel, log.channel_name) }}</n-tag>
               <n-tag :type="log.status === 'success' ? 'success' : log.status === 'failed' ? 'error' : 'default'" size="small">
                 {{ log.status === 'success' ? '成功' : log.status === 'failed' ? '失败' : '等待中' }}
               </n-tag>
@@ -651,6 +795,8 @@ import { usePregnancyStore } from '@/stores/pregnancy'
 import { useAppStore } from '@/stores/app'
 import AppIcon from '@/components/common/AppIcon.vue'
 import ConflictResolveDialog from '@/components/sync/ConflictResolveDialog.vue'
+import AuditCard from '@/components/settings/AuditCard.vue'
+import CustomPushCard from '@/components/settings/CustomPushCard.vue'
 import { syncApi } from '@/api/sync'
 import { pregnancyApi } from '@/api/pregnancy'
 import { exportApi } from '@/api/export'
@@ -903,7 +1049,23 @@ const channelState = reactive<Record<string, ChannelState>>({
   bark: { url: '', secret: '', placeholder: '', secretSet: false, configured: false, enabled: true, types: ['push_daily', 'push_checkup', 'push_reminder'], dose: true, time: '08:00', status: null, saving: false, testing: false },
 })
 
-const anyChannelConfigured = computed(() => pushChannelMeta.some(ch => channelState[ch.key].configured))
+// 自定义推送出口至少有一条时，也要让下面的「推送记录」区块出现
+const customConfigured = ref(false)
+// 出口列表（由卡片 emit 上来）：记录页的渠道筛选与名字都要用它
+const customEndpoints = ref<any[]>([])
+
+/** 出口列表变了（新增/删除）：当前筛的那条没了就退回「全部渠道」，否则会卡在一个空列表上 */
+function onCustomList(list: any[]) {
+  customEndpoints.value = list || []
+  const cur = pushLogChannel.value
+  if (cur.startsWith('custom:') && !customEndpoints.value.some(ep => 'custom:' + ep.id === cur)) {
+    pushLogChannel.value = ''
+    loadPushLogs()
+  }
+}
+
+const anyChannelConfigured = computed(() =>
+  customConfigured.value || pushChannelMeta.some(ch => channelState[ch.key].configured))
 
 // 推送记录
 const pushLogs = ref<any[]>([])
@@ -957,6 +1119,7 @@ onMounted(() => {
   loadStorageInfo()
   loadRestoreCodeStatus()
   loadBackups()
+  loadSchedule()
   refreshConflictCount()
 })
 
@@ -1304,6 +1467,181 @@ async function handleExportBackup() {
     message.error('导出失败')
   }
   exportingBackup.value = false
+}
+
+// ========== 定时全量备份（2026-12-23） ==========
+// 用户反馈：硬盘坏了 → 数据与同盘备份一起没。这里把「完整备份」按频率自动写到用户指定目录。
+// 配置与状态都在后端（services/backup-schedule.js），本页只读配置 + 保存 + 触发一次。
+type SchedFrequency = 'daily' | 'weekly' | 'every_n_days'
+type SchedForm = {
+  enabled: boolean
+  frequency: SchedFrequency
+  weekday: number
+  every_days: number
+  time: string
+  dir: string
+  keep: number
+}
+const weekdayOptions = [
+  { value: 1, label: '周一' }, { value: 2, label: '周二' }, { value: 3, label: '周三' },
+  { value: 4, label: '周四' }, { value: 5, label: '周五' }, { value: 6, label: '周六' },
+  { value: 7, label: '周日' },
+]
+const schedStatus = ref<any>(null)
+const schedForm = reactive<SchedForm>({
+  enabled: false, frequency: 'daily', weekday: 1, every_days: 3, time: '03:30', dir: '', keep: 3,
+})
+/** 落点体检（后端 inspectBackupTarget）：same_disk 三态 true/false/null（null=判断不了，不提示） */
+const schedTarget = reactive<{ same_disk: boolean | null; target_base: string; target_is_default: boolean; target_allowed: boolean }>({
+  same_disk: null, target_base: '', target_is_default: true, target_allowed: true,
+})
+const schedManualDir = ref('')
+const schedCheckingDir = ref(false)
+const schedSaving = ref(false)
+const schedRunning = ref(false)
+const schedResult = ref<{ success: boolean; message: string } | null>(null)
+
+const schedDirText = computed(() => {
+  const d = schedForm.dir
+  if (d) return dirSemantic.value[d] || d
+  return defaultBackupDir.value ? `默认位置（${defaultBackupDir.value}）` : '默认位置'
+})
+
+function applySchedTarget(data: any) {
+  if (!data) return
+  schedTarget.same_disk = data.same_disk === true ? true : (data.same_disk === false ? false : null)
+  schedTarget.target_base = data.target_base || ''
+  schedTarget.target_is_default = data.target_is_default !== false
+  schedTarget.target_allowed = data.target_allowed !== false
+}
+
+/** applyConfig=true：连同表单一起回填（首次加载 / 保存后）；false：只刷新状态（立即执行后） */
+function applySchedData(data: any, applyConfig = true) {
+  if (!data) return
+  schedStatus.value = data
+  applySchedTarget(data)
+  if (!applyConfig || !data.config) return
+  const c = data.config
+  schedForm.enabled = !!c.enabled
+  schedForm.frequency = (c.frequency || 'daily') as SchedFrequency
+  schedForm.weekday = Number(c.weekday) || 1
+  schedForm.every_days = Number(c.every_days) || 3
+  schedForm.time = c.time || '03:30'
+  schedForm.dir = c.dir || ''
+  schedForm.keep = Number(c.keep) || 3
+}
+
+async function loadSchedule(applyConfig = true) {
+  try {
+    const res: any = await exportApi.getBackupSchedule()
+    if (res.code === 0 && res.data) applySchedData(res.data, applyConfig)
+  } catch (e) {
+    console.error('loadSchedule:', e)
+  }
+}
+
+/** 表单里换了目录（还没保存）：只向后端预览「是否同盘 / 在不在授权范围」，不落盘 */
+async function previewSchedDir(dirVal: string) {
+  try {
+    const res: any = await exportApi.getBackupSchedule(dirVal, true)
+    if (res.code === 0 && res.data) applySchedTarget(res.data)
+  } catch (e) { /* 预览失败不挡保存：真保存时后端还会再校验一次 */ }
+}
+
+function setSchedDir(dirVal: string) {
+  schedForm.dir = dirVal
+  previewSchedDir(dirVal)
+}
+
+/** 手动填路径：先走 /trust-dir 做真实写入测试（写得进去才认），再选为定时备份目录 */
+async function applySchedManualDir() {
+  const p = schedManualDir.value.trim()
+  if (!p) return
+  schedCheckingDir.value = true
+  try {
+    const res: any = await exportApi.trustDir(p)
+    if (res.code === 0) {
+      schedManualDir.value = ''
+      setSchedDir(res.data?.dir || p)
+      message.success('目录可写，已选为定时备份位置')
+      loadStorageInfo()
+    } else {
+      message.error(res.message || '该目录不可用')
+    }
+  } catch (e: any) {
+    message.error('检查失败：' + (e?.message || ''))
+  }
+  schedCheckingDir.value = false
+}
+
+async function saveSchedule() {
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(schedForm.time || '')) {
+    message.warning('时间格式应为 HH:MM（例如 03:30）')
+    return
+  }
+  if (schedForm.frequency === 'every_n_days' && !(Number(schedForm.every_days) >= 2 && Number(schedForm.every_days) <= 30)) {
+    message.warning('每隔天数需为 2–30 的整数')
+    return
+  }
+  if (!(Number(schedForm.keep) >= 1 && Number(schedForm.keep) <= 10)) {
+    message.warning('保留份数需为 1–10 的整数')
+    return
+  }
+  schedSaving.value = true
+  schedResult.value = null
+  try {
+    const res: any = await exportApi.saveBackupSchedule({
+      enabled: !!schedForm.enabled,
+      frequency: schedForm.frequency,
+      weekday: Number(schedForm.weekday) || 1,
+      every_days: Number(schedForm.every_days) || 3,
+      time: schedForm.time,
+      dir: schedForm.dir || '',
+      keep: Number(schedForm.keep) || 3,
+    })
+    if (res.code === 0 && res.data) {
+      applySchedData(res.data, true)
+      message.success(res.message || '定时备份已保存')
+    } else {
+      schedResult.value = { success: false, message: res.message || '保存失败' }
+      message.error(res.message || '保存失败')
+    }
+  } catch (e: any) {
+    schedResult.value = { success: false, message: '保存失败：' + (e?.message || '') }
+    message.error('保存失败')
+  }
+  schedSaving.value = false
+}
+
+async function runScheduleNow() {
+  schedRunning.value = true
+  schedResult.value = null
+  try {
+    const res: any = await exportApi.runBackupScheduleNow()
+    if (res.code === 0) {
+      const where = res.data?.dir || schedTarget.target_base || ''
+      schedResult.value = {
+        success: true,
+        message: `定时备份完成！共 ${res.data?.total_rows || 0} 条记录、${res.data?.files?.total || 0} 个文件。位置：${where}`,
+      }
+      message.success('定时备份已完成')
+      loadBackups()          // 新生成的 backup_sched_* 也会进备份列表（一键恢复认得它）
+      loadStorageInfo()      // 备份会吃掉盘，水位顺手刷新
+      loadSchedule(false)    // 只刷新状态（上次结果 / 下次时间），不动表单
+    } else {
+      schedResult.value = { success: false, message: res.message || '定时备份失败' }
+      message.error(res.message || '定时备份失败')
+    }
+  } catch (e: any) {
+    schedResult.value = { success: false, message: '定时备份失败：' + (e?.message || '') }
+    message.error('定时备份失败')
+  }
+  schedRunning.value = false
+}
+
+function fmtScheduleTime(iso?: string | null) {
+  if (!iso || !dayjs(iso).isValid()) return '—'
+  return dayjs(iso).format('YYYY-MM-DD HH:mm')
 }
 
 // ========== 数据管理 ==========
@@ -1677,7 +2015,12 @@ async function retryPush(logId: string) {
   finally { retryingId.value = null }
 }
 
-function channelLabel(ch?: string): string {
+function channelLabel(ch?: string, name?: string): string {
+  // 显示名由后端给（channel_name）：自定义出口要显示用户自己填的名字。
+  // 以前这里只能拿 key、统一写成「自定义推送」—— 一条出口时无感，多条时
+  // 「哪条失败了」在记录页里根本分不清（这恰恰是多出口才暴露的问题）。
+  if (name) return name
+  if (ch && ch.startsWith('custom:')) return '自定义推送'
   const map: Record<string, string> = { wecom: '企业微信', feishu: '飞书', dingtalk: '钉钉', bark: 'Bark' }
   return map[ch || 'wecom'] || (ch || '企业微信')
 }
@@ -2023,4 +2366,27 @@ function formatLogTime(log: { pushed_at?: string; created_at?: string }): string
 .db-quick-btn .db-quick-desc { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .db-bar-tip { font-size: 11px; color: #94a3b8; }
 .export-actions { margin-top: 12px; }
+
+/* ===== 定时备份（2026-12-23） ===== */
+.schedule-card { align-items: flex-start; }
+.schedule-card .backup-card-body { flex: 1 1 100%; }
+.schedule-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.schedule-label { font-size: 12.5px; color: var(--text-secondary, #64748b); }
+.schedule-gap { margin-left: 6px; }
+.schedule-tip { font-size: 12px; color: var(--text-hint, #94a3b8); }
+.schedule-select { flex: 0 1 auto; width: auto; min-width: 88px; }
+.schedule-num { flex: 0 0 76px; width: 76px; }
+.schedule-dir-row .export-target-path { max-width: 100%; }
+.schedule-quick { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.db-nav-btn.active { background: var(--bg-tint-blue, #eff6ff); border-color: #bfdbfe; color: var(--info-ink, #1e40af); }
+/* 同盘提醒：黄底醒目，和「导出引导」同一套「这条要当心」的语气；不同盘用绿条给正反馈 */
+.schedule-disk-warn {
+  margin-top: 10px; padding: 9px 12px; border-radius: 8px; font-size: 12.5px; line-height: 1.6;
+  background: var(--bg-tint-cream, #fffbeb); border: 1px solid #fde68a; color: var(--warning-ink, #92400e);
+}
+.schedule-disk-ok {
+  margin-top: 10px; padding: 9px 12px; border-radius: 8px; font-size: 12.5px; line-height: 1.6;
+  background: var(--bg-tint-mint, #f0fdf4); border: 1px solid var(--bg-tint-mint, #bbf7d0); color: var(--success-ink, #166534);
+}
+.schedule-status { margin-top: 10px; font-size: 12.5px; color: var(--text-secondary, #475569); line-height: 1.7; word-break: break-all; }
 </style>

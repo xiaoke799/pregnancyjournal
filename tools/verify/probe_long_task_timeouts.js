@@ -6,7 +6,8 @@
  *   后端还在跑，用户却看到「备份失败 / 下载失败」并把按钮再点一次 ——
  *   `/restore-latest` 是整库覆盖，重复触发就是并发恢复。
  *   修法不是把全局 timeout 调大（断网时普通请求会干等 10 分钟），
- *   而是**只给三个长任务接口放宽**，并让拦截器明说「请勿重复操作」。
+ *   而是**只给长任务接口放宽**（现有四条：/backup、/restore、/restore-latest、
+ *   /backup/schedule/run-now —— 2026-12-23 定时备份立即执行接进来），并让拦截器明说「请勿重复操作」。
  *
  * 【2026-12-11 变更】CGI 链路（`app/ui/index.cgi` 的 `PJ_CGI_MAX_TIME`）随官方
  *   2026-12-02「移除 index.cgi 方案」一起下线：本应用只有统一网关一条入口，
@@ -51,6 +52,9 @@ const NEEDLES = [
   ['no-backup-timeout', EXPORT, "client.post('/backup', { dir }, { timeout: LONG_TASK_TIMEOUT })", '/backup 放宽'],
   ['no-restore-timeout', EXPORT, /client\.post\('\/restore',[^)]*\{\s*timeout:\s*LONG_TASK_TIMEOUT\s*\}\s*\)/, '/restore 放宽'],
   ['no-restore-latest-timeout', EXPORT, /client\.post\('\/restore-latest',[^)]*\{\s*timeout:\s*LONG_TASK_TIMEOUT\s*\}\s*\)/, '/restore-latest 放宽'],
+  // 2026-12-23：定时备份的「立即执行一次」跑的是同一套全量备份（库 + 相册/视频 + 检查单原件），
+  // 同样可能几分钟 ⇒ 必须走同一条长任务超时 + 网关心跳，不能退回 30s。
+  ['no-schedule-now-timeout', EXPORT, /client\.post\('\/backup\/schedule\/run-now',[^)]*\{\s*timeout:\s*LONG_TASK_TIMEOUT\s*\}\s*\)/, '/backup/schedule/run-now 放宽'],
 ];
 
 function audit(sources) {
@@ -226,7 +230,7 @@ async function keepaliveSection() {
   const serverSrc = fs.readFileSync(path.join(REPO, 'app/server/node/server.js'), 'utf8');
   ok('server.js 真的挂上了心跳', /app\.use\(createLongTaskKeepalive\(\)\)/.test(serverSrc));
   ok('[反例] server.js 里没有第二份内联心跳', !/rawWrite\('\\n'\)/.test(serverSrc));
-  const inList = ['/api/v1/backup', '/api/v1/restore', '/api/v1/restore-latest',
+  const inList = ['/api/v1/backup', '/api/v1/backup/schedule/run-now', '/api/v1/restore', '/api/v1/restore-latest',
     '/api/v1/export/with-photos', '/api/v1/export/import-json', '/api/v1/export/import-dir',
     '/api/v1/export/restore-db', '/api/v1/export/backup-db'];
   const miss = inList.filter((p) => !mod.DEFAULT_PATTERN.test(p));
@@ -279,8 +283,8 @@ async function run() {
   ok('普通请求仍是 30s（没有把全局一起放宽）', n.defaultMs === 30000, n.defaultMs);
   ok(`长任务 ≥ 实测基准 ${MIN_LONG_TASK_MS / 1000}s（网关 300s 由心跳保活）`, n.longMs >= MIN_LONG_TASK_MS, n.longMs);
   ok('长任务显著长于默认超时（≥10×）', n.longMs >= n.defaultMs * 10, n);
-  ok('三条长任务接口都显式带 timeout（不是靠全局）',
-    (exportSrc.match(/timeout: LONG_TASK_TIMEOUT/g) || []).length === 3,
+  ok('四条长任务接口都显式带 timeout（不是靠全局；第 4 条是 2026-12-23 定时备份立即执行）',
+    (exportSrc.match(/timeout: LONG_TASK_TIMEOUT/g) || []).length === 4,
     (exportSrc.match(/timeout: LONG_TASK_TIMEOUT/g) || []).length);
 
   // ③ 网关 300s 读超时会**先掐连接**：此时 axios 拿到的是 ERR_NETWORK/ECONNRESET，
@@ -298,9 +302,17 @@ async function run() {
   const rbAwait = (routeSrc.match(/await restoreBucketFiles\(/g) || []).length;
   ok('恢复拷贝每个调用点都 await（漏一个，那段就整段占着事件循环）',
     rbTotal >= 11 && rbAwait === rbTotal - 1, { rbTotal, rbAwait });
-  const cbTotal = (routeSrc.match(/copyToBackup\(/g) || []).length;
-  const cbAwait = (routeSrc.match(/await copyToBackup\(/g) || []).length;
-  ok('备份拷贝每个调用点都 await', cbTotal >= 8 && cbAwait === cbTotal - 1, { cbTotal, cbAwait });
+  // 2026-12-23（护栏跟随重构）：内联的 copyToBackup() 已抽成 services/backup-files.js 的
+  // createBackupFileWriter（第 87 轮去重），路由里改叫 backupFiles.add(...)。
+  // 语义不变：每个调用点都必须 await（漏一个，那段就独占事件循环）；让出事件循环由
+  // backup-files.js 内部「每 20 个文件 await yieldTick()」负责，这里一并盯住。
+  const cbTotal = (routeSrc.match(/backupFiles\.add\(/g) || []).length;
+  const cbAwait = (routeSrc.match(/await backupFiles\.add\(/g) || []).length;
+  ok('备份拷贝每个调用点都 await（backupFiles.add，≡ 旧 copyToBackup）',
+    cbTotal >= 7 && cbAwait === cbTotal, { cbTotal, cbAwait });
+  const bfSrc = fs.readFileSync(path.join(REPO, 'app/server/node/services/backup-files.js'), 'utf8');
+  ok('备份文件写入器每 N 个文件 await tick() 让出事件循环',
+    /await yieldTick\(\)/.test(bfSrc) && /% 20 === 0\) await yieldTick\(\)/.test(bfSrc));
   const cdTotal = (routeSrc.match(/copyDirContentsRecursive\(/g) || []).length;
   const cdAwait = (routeSrc.match(/await copyDirContentsRecursive\(/g) || []).length;
   ok('目录递归复制每个调用点都 await', cdTotal >= 3 && cdAwait === cdTotal - 1, { cdTotal, cdAwait });

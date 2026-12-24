@@ -203,15 +203,33 @@ function readSrc(rel) { return fs.readFileSync(path.join(REPO, rel), 'utf8'); }
   console.log('\n########## D. 静态断言：读侧都走归一入口，前端不再按 ISO 假设写 ##########');
   // ======================================================================
   const ctSrc = stripComments(readSrc('app/server/node/routes/contraction.js'));
-  check('contraction.js 引入 hms-time 归一模块', /require\(\s*['"][^'"]*hms-time['"]\s*\)/.test(ctSrc));
-  check('refreshSessionAggregate 用归一入口算每条时长（不再裸拼 2000-01-01）',
-    /hmsDiffSeconds\(\s*c\.start_time\s*,\s*c\.end_time\s*\)/.test(ctSrc));
+  // 第 180 轮重构：会话汇总与明细排序抽到 services/contraction-session.js（单一口径，
+  // 供「结束计时」、记一条宫缩、过期会话清扫三处共用）。静态断言跟随到真源文件，
+  // 同时钉住路由确实调共享函数、且 hmsOrderKey 底层仍走 toHmsLocal 归一。
+  const csSrc = stripComments(readSrc('app/server/node/services/contraction-session.js'));
+  const htSrc = stripComments(readSrc('app/server/node/services/hms-time.js'));
+  const csTimeOK = (src) =>
+    /function refreshSessionAggregate\([\s\S]*?hmsDiffSeconds\(\s*c\.start_time\s*,\s*c\.end_time\s*\)/.test(src) &&
+    !/2000-01-01 \$\{/.test(src) &&
+    /function sortBySessionClock\([\s\S]*?hmsOrderKey\(a\.start_time,\s*anchorHms\)/.test(src) &&
+    !/\.localeCompare\(/.test(src);
+  check('contraction.js 引入 hms-time 归一模块与 contraction-session 共享模块',
+    /require\(\s*['"][^'"]*hms-time['"]\s*\)/.test(ctSrc) &&
+    /require\(\s*['"][^'"]*contraction-session['"]\s*\)/.test(ctSrc));
+  check('contraction-session.js 汇总与排序全走归一入口（hmsDiffSeconds + hmsOrderKey）', csTimeOK(csSrc));
+  check('hmsOrderKey → hmsToSeconds → toHmsLocal 归一链路未断',
+    /function hmsOrderKey\([^)]*\)\s*\{\s*const sec = hmsToSeconds\(value\)/.test(htSrc) &&
+    /function hmsToSeconds\([^)]*\)\s*\{\s*const hms = toHmsLocal\(v\)/.test(htSrc));
+  check('contraction.js 汇总调用 refreshSessionAggregate（不另写一套）', /refreshSessionAggregate\(/.test(ctSrc));
   check('manual 分支用 hmsDiffSeconds 算时长', /hmsDiffSeconds\(/.test(ctSrc));
   check('manual 分支不再把原始入参直接拼到 2000-01-01 上',
     !/2000-01-01 \$\{/.test(ctSrc));
   check('analysis 的 tsOf 用归一入口', /toHmsLocal\(\s*c\.start_time\s*\)/.test(ctSrc));
-  check('明细 GET 排序用归一入口（兼容历史 ISO 行）',
-    /toHmsLocal\([\s\S]{0,200}localeCompare/.test(ctSrc));
+  check('明细 GET 排序用 sortBySessionClock（跨零点排后面，兼容历史 ISO 行）',
+    /sortBySessionClock\(\s*rows\s*,\s*session && session\.start_time\s*\)/.test(ctSrc));
+  check('[反例] 会话模块退回 2000-01-01 拼接 / localeCompare 直排时静态检查变红',
+    !csTimeOK(csSrc.replace('hmsDiffSeconds(c.start_time, c.end_time)', "Math.round((new Date('2000-01-01 ' + c.end_time) - new Date('2000-01-01 ' + c.start_time)) / 1000)")) &&
+    !csTimeOK(csSrc.replace('ka - kb', 'a.start_time.localeCompare(b.start_time)')));
   check('POST 路由对落库值统一归一（start/end/manual 均可）',
     (ctSrc.match(/toHmsLocal\(/g) || []).length >= 4, `实际 ${(ctSrc.match(/toHmsLocal\(/g) || []).length} 处`);
 

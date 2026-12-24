@@ -1,12 +1,9 @@
 const express = require('express');
 const router = express.Router();
-const fs = require('fs');
 const db = require('../db');
 const logger = require('../logger');
 const { paging } = require('../services/paging');
 const gestational = require('../services/gestational-calculator');
-const pathGuard = require('../services/path-guard');
-const heic = require('../services/heic');
 const diaryImages = require('../services/diary-images');
 
 // 标题上限：卡片上是单行、PDF 里是一行字，真放开写能塞进整篇正文把布局顶坏。
@@ -48,34 +45,13 @@ function _gestationalWeekAt(pregnancyId, entryDate) {
  *
  * 但同一条正文可能被复制/导入到另一篇日记里（同一张图被两篇引用），
  * 所以先问一句「还有别人指着它吗」，有就只删记录不删文件（参照 photo.js 的做法）。
+ *
+ * ⚠️ 第 148 轮起实现搬到 `services/diary-images.js` 的 `cleanupUnused()`：
+ *    `POST /sync/push` 的 delete 分支也要清同样的文件，两边各写一份必然再次走岔
+ *    （现状就是业务接口清、同步不清，手机端删日记会在 NAS 上留一张能打开的图）。
  */
 function _cleanupDiaryImages(names, exceptId) {
-  const dir = diaryImages.dirOf();
-  for (const name of new Set(names || [])) {
-    if (!name) continue;
-    // LIKE 里 % _ 是通配符：文件名（含导入的历史名字）可能带下划线，必须转义而不是跳过，
-    // 否则「名字带 _ 的图」永远清不掉（隐私文件留在盘上）。
-    const esc = name.replace(/[\\%_]/g, (c) => '\\' + c);
-    const stillUsed = db.queryOne(
-      `SELECT COUNT(*) AS c FROM diary_entry WHERE id != ?
-         AND (content LIKE ? ESCAPE '\\' OR image_urls LIKE ? ESCAPE '\\')`,
-      [exceptId || '', `%${esc}%`, `%${esc}%`]
-    );
-    if (stillUsed && stillUsed.c > 0) continue;
-    const full = diaryImages.filePathOf(name);
-    if (!full || !pathGuard.isAllowedUnder(full, [dir])) continue;
-    try {
-      if (fs.existsSync(full)) fs.unlinkSync(full);
-    } catch (e) {
-      logger.warn('diary', `清理插图失败（忽略）: ${name} - ${e.message}`);
-      continue;
-    }
-    // HEIC 上传会留下同名原图（显示用的是转出来的 .jpg），同一条日记删了就该一起走
-    for (const p of heic.siblingOriginals(full)) {
-      if (!pathGuard.isAllowedUnder(p, [dir])) continue;
-      try { fs.unlinkSync(p); } catch (e) { /* 单个失败不影响删记录 */ }
-    }
-  }
+  return diaryImages.cleanupUnused(db, names, exceptId);
 }
 
 function _truncatePreview(rows) {
@@ -295,10 +271,8 @@ router.put('/diaries/:id', (req, res) => {
     db.run(`UPDATE diary_entry SET ${updates.join(', ')} WHERE id = ?`, params);
 
     const updated = db.queryOne('SELECT * FROM diary_entry WHERE id = ?', [req.params.id]);
-    // 只清「这次编辑删掉的那几张」：before 里有、after 里没有的
-    const afterImages = new Set(diaryImages.namesOfRow(updated));
-    const removed = beforeImages.filter((n) => !afterImages.has(n));
-    if (removed.length) _cleanupDiaryImages(removed, req.params.id);
+    // 只清「这次编辑删掉的那几张」：before 里有、after 里没有的（与同步 upsert 共用一份实现）
+    diaryImages.pruneRemoved(db, beforeImages, updated, req.params.id);
     res.json({ code: 0, data: updated, message: 'success' });
   } catch (e) {
     res.json({ code: 1001, data: null, message: e.message });

@@ -28,6 +28,11 @@ const config = require('../config');
 const log = require('../logger');
 // 用药 / 营养补充「医嘱计划」的唯一判定口径（与前端今日列表共用，避免两处规则漂移）
 const dosePlan = require('./dose-plan-service');
+// 自定义推送出口（多条用户自填 API）：本引擎把它们当「与内置渠道同权的渠道」对待，
+// 因此调度、重试、日志、用药提醒都不需要为它写第二套分支。
+const customPush = require('./push-custom');
+// 出站地址判据（回环 / 私网 / 链路本地 / 云元数据）：Bark 与自定义出口共用一份
+const urlGuard = require('./url-guard');
 
 // ========== 时间工具 ==========
 // 统一使用「本地时间」字符串（YYYY-MM-DD HH:mm:ss）。
@@ -161,23 +166,21 @@ const CHANNELS = {
     urlPlaceholder: 'https://api.day.app/你的Key（自建服务器填自建地址）',
     // APNs 载荷上限 4KB，留余量
     textLimitBytes: 3500,
-    urlError(url) {
+    urlError(url, opts) {
       let u;
       try { u = new URL(url); } catch { return 'Bark 推送地址格式不正确'; }
       if (u.protocol !== 'https:' && u.protocol !== 'http:') return 'Bark 推送地址必须以 http(s):// 开头';
       // SSRF 加固（上线前检查 #8）：推送地址由用户填、服务端发起请求，
       // 必须拒绝本机/内网地址，防止把 NAS 当跳板探测或打内网服务。
-      const host = u.hostname.toLowerCase();
-      const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-      const isLoopback = host === 'localhost' || host === '::1' || host === '0.0.0.0'
-        || (v4 && (Number(v4[1]) === 127 || Number(v4[1]) === 0));
-      const isPrivate = (v4 && (
-        Number(v4[1]) === 10
-        || (Number(v4[1]) === 172 && Number(v4[2]) >= 16 && Number(v4[2]) <= 31)
-        || (Number(v4[1]) === 192 && Number(v4[2]) === 168)
-        || (Number(v4[1]) === 169 && Number(v4[2]) === 254)
-      )) || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80:');
-      if (isLoopback || isPrivate) return 'Bark 推送地址不能是本机或内网地址，请用公网地址（自建服务器请填公网可达域名）';
+      // ⚠️ 判据统一在 services/url-guard.js（与自定义出口共用一份）：
+      //    原来这里手写网段，漏了 100.64/10(CGNAT)、云元数据地址等；
+      //    两处各写一份的后果是「一条放行、另一条拦」且没人发现。
+      // opts.allowPrivate：自建 Bark 常跑在局域网（`http://192.168.1.20:8080/KEY`），
+      // 自定义出口选了「允许内网」时要能通过；内置 Bark 不传这个参数 ⇒ 行为不变。
+      const verdict = urlGuard.isAllowedHost(u.hostname, { allowPrivate: !!(opts && opts.allowPrivate) });
+      if (!verdict.allowed) {
+        return `Bark 推送地址${urlGuard.hostReason(verdict.kind)}，请用公网地址（自建服务器请填公网可达域名）`;
+      }
       // 地址末段就是设备的推送 Key（自建服务器域名任意，但必须有 key 段）
       const keySeg = u.pathname.split('/').filter(Boolean)[0];
       if (!keySeg) return 'Bark 推送地址缺少 Key，请在 Bark App 里复制完整推送 URL（https://api.day.app/你的Key）';
@@ -202,11 +205,34 @@ const CHANNELS = {
   },
 };
 
+/**
+ * 把内置通道表交给自定义出口模块：一条出口可以声明 `preset`（bark / wecom / feishu / dingtalk）
+ * 直接复用这里的协议实现，于是「多个 Bark」= 多条 `preset=bark` 的出口，
+ * 而不是把 Bark 的请求体/成功判据再复制一份到别处（复制的那份迟早和这里不一致）。
+ */
+customPush.attachPresets(CHANNELS);
+
+/**
+ * 自定义出口（可能多条）→ 渠道对象。
+ *
+ * 配置文件坏了（半截 JSON、权限没了）**不能**让整个推送停摆：
+ * 这里降级成「没有任何自定义出口」并 warn 一行，内置四个渠道照常跑；
+ * 具体哪一条坏了，设置页的自定义卡片会直接把读取错误显示出来。
+ */
+function customChannels() {
+  try {
+    return customPush.listEndpoints().map((ep) => customPush.toChannel(ep));
+  } catch (e) {
+    log.warn('推送', `自定义推送配置读取失败，本轮按「没有自定义出口」处理: ${e.message}`);
+    return [];
+  }
+}
+
 function channelList() {
-  return Object.values(CHANNELS);
+  return [...Object.values(CHANNELS), ...customChannels()];
 }
 function getChannel(key) {
-  return CHANNELS[key] || null;
+  return CHANNELS[key] || customPush.channelFor(key);
 }
 
 // ========== 错误翻译（让用户看得懂该去改什么）==========
@@ -308,6 +334,10 @@ function ensureDir(filePath) {
 }
 
 function readChannelConfig(channelKey) {
+  // 自定义出口的「配置」不是一份独立文件，而是从它自己的出口对象映射出来的；
+  // 走这条分支后，hasAnyContent / activeChannels / 调度器都不用为它改判断。
+  const custom = customPush.configFromChannelKey(channelKey);
+  if (custom) return custom;
   const channel = getChannel(channelKey);
   if (!channel) return { ...DEFAULT_CONFIG };
   const file = channelConfigPath(channel);
@@ -324,6 +354,11 @@ function readChannelConfig(channelKey) {
 }
 
 function writeChannelConfig(channelKey, cfg) {
+  // 自定义出口的偏好写回它自己的条目（地址/模板等不在这里改，见 routes/push-custom.js）
+  if (customPush.isCustomKey(channelKey)) {
+    customPush.updatePrefs(customPush.idOfKey(channelKey), cfg);
+    return;
+  }
   const channel = getChannel(channelKey);
   if (!channel) return;
   const file = channelConfigPath(channel);
@@ -388,11 +423,38 @@ function sendChannelOnce(channel, cfg, textContent) {
 
     const transport = url.protocol === 'https:' ? https : http;
     // 飞书有密钥时需要带 timestamp/sign
-    const data = (channel.signBody && (cfg.secret || '').trim())
+    let data = (channel.signBody && (cfg.secret || '').trim())
       ? channel.signBody(textContent, cfg)
       : channel.buildBody(textContent, cfg);
     // 钉钉加签：timestamp/sign 拼在 URL 上（官方要求，与飞书放 body 不同）
     if (channel.signUrl) channel.signUrl(url, cfg);
+
+    // 自定义出口可以是 GET（不少 IoT / 自动化接口只收 GET）：
+    // 这时模板就是**查询串模板**（用 {{text_url}} 这类已编码占位符），不能塞进 body。
+    const method = String(channel.method || 'POST').toUpperCase();
+    if (method === 'GET') {
+      const qs = String(data == null ? '' : data).trim().replace(/^\?/, '');
+      if (qs) url.search = url.search ? `${url.search}&${qs}` : `?${qs}`;
+      data = '';
+    }
+
+    const headers = {
+      'User-Agent': `pregnancy-journal/${config.APP_VERSION || '0'}`,
+    };
+    if (data) {
+      headers['Content-Type'] = 'application/json; charset=utf-8';
+      headers['Content-Length'] = Buffer.byteLength(data);
+    }
+    // 用户自定义的请求头（鉴权 token 等）。帧相关字段一律忽略：
+    // 保存时已拦，这里再兜一次 —— 让 Content-Length 跟着用户的值走，请求就会错帧。
+    if (typeof channel.buildHeaders === 'function') {
+      const extra = channel.buildHeaders(cfg, data) || {};
+      for (const [k, v] of Object.entries(extra)) {
+        const lower = String(k).toLowerCase();
+        if (lower === 'content-length' || lower === 'connection' || lower === 'transfer-encoding' || lower === 'host') continue;
+        headers[k] = v;
+      }
+    }
 
     let settled = false;
     const fail = (err) => { if (!settled) { settled = true; reject(err); } };
@@ -401,12 +463,8 @@ function sendChannelOnce(channel, cfg, textContent) {
     let req;
     try {
       req = transport.request(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json; charset=utf-8',
-          'Content-Length': Buffer.byteLength(data),
-          'User-Agent': `pregnancy-journal/${config.APP_VERSION || '0'}`,
-        },
+        method,
+        headers,
       }, (res) => {
         let body = '';
         let bodyBytes = 0;
@@ -430,11 +488,23 @@ function sendChannelOnce(channel, cfg, textContent) {
           // 1) HTTP 状态码必须 2xx（此前完全不看，错误页会被当成成功）
           // ⚠️ 不回显对端响应体（上线前检查 #8）：对端内容不可信，可能是 HTML 错误页
           //    也可能含内网信息，只把状态码告诉调用方。
+          // 1.1) 3xx 单独处理：地址被重定向（换了域名 / http→https / 少了尾斜杠）时，
+          //      旧代码按「HTTP 301」报错并重试 4 次（1s+3s+8s ≈ 12 秒空转），
+          //      4 次打的是同一个会重定向的地址，永远成功不了；用户也看不懂 301 该改什么。
+          //      不自动跟随：跟过去等于绕过保存时的出站地址守卫（SSRF 跳板）。
+          if (res.statusCode >= 300 && res.statusCode < 400) {
+            const e = new Error(`${channel.name}接口返回重定向（HTTP ${res.statusCode}），请把地址改成重定向后的最终地址`);
+            e.permanent = true;
+            return fail(e);
+          }
           if (res.statusCode < 200 || res.statusCode >= 300) {
             const e = new Error(`${channel.name}接口返回 HTTP ${res.statusCode}`);
             if (res.statusCode === 400 || res.statusCode === 401 || res.statusCode === 404) e.permanent = true;
             return fail(e);
           }
+          // 1.5) 自定义出口选了「只看 HTTP 状态」：很多自建 webhook 成功时回「ok」纯文本
+          //      或空 body，强求 JSON 会把正常推送判成失败（用户完全看不出哪里错）。
+          if (channel.bodyOptional) return ok({ attempts: 1 });
           // 2) 必须能解析出 JSON（网关会返回 HTML 错误页）
           let json = null;
           try { json = JSON.parse(body); } catch { /* 交给下面 */ }
@@ -836,7 +906,7 @@ function activeChannels() {
 async function pushToAllChannels(pregnancyId, sourceType = 'manual') {
   const targets = activeChannels();
   if (targets.length === 0) {
-    const err = new Error('还没有可用的推送渠道，请先在设置页配置企业微信或飞书推送');
+    const err = new Error('还没有可用的推送渠道，请先在设置页配置企业微信 / 飞书 / 钉钉 / Bark，或添加一条自定义推送');
     err.noChannel = true;
     throw err;
   }
@@ -897,8 +967,14 @@ function channelConfigSummary(channelKey) {
   const cfg = readChannelConfig(channelKey);
   let maskedUrl = '';
   if (cfg.webhook_url) {
-    const url = cfg.webhook_url;
-    maskedUrl = url.length > 40 ? url.substring(0, 20) + '****' + url.substring(url.length - 10) : url.substring(0, 10) + '****';
+    if (customPush.isCustomKey(channelKey)) {
+      // 自定义出口（含 Bark 的 Key）统一走 push-custom 的脱敏：只留协议 + 主机名。
+      // 内置渠道的「首 20 + 尾 10」对自定义出口不安全 —— 路径里就是 token。
+      maskedUrl = customPush.maskUrl(cfg.webhook_url);
+    } else {
+      const url = cfg.webhook_url;
+      maskedUrl = url.length > 40 ? url.substring(0, 20) + '****' + url.substring(url.length - 10) : url.substring(0, 10) + '****';
+    }
   }
   const out = {
     channel: channelKey,
@@ -927,6 +1003,18 @@ async function saveChannelConfig(channelKey, body) {
   const existing = readChannelConfig(channelKey);
   const hasPrefs = enabled !== undefined || push_checkup !== undefined || push_daily !== undefined
     || push_reminder !== undefined || push_dose !== undefined || push_time !== undefined || secret !== undefined;
+
+  // 自定义出口：地址 / 模板 / 请求头只能在 /push/custom/:id 改（那里有完整字段校验）。
+  // 通用「保存配置」只接开关类偏好 —— 否则两条写路径会把对方的字段互相冲掉。
+  if (customPush.isCustomKey(channelKey)) {
+    if (webhook_url !== undefined) {
+      throw httpError('自定义推送的接口地址请在「自定义推送」卡片里修改或删除');
+    }
+    customPush.updatePrefs(customPush.idOfKey(channelKey), {
+      enabled, push_checkup, push_daily, push_reminder, push_dose, push_time,
+    });
+    return { test_failed: false, message: '推送偏好已更新' };
+  }
 
   // 显式传空字符串 = 清除配置（前端「清除」按钮）。
   // 之前传空串会走「地址不能为空」的报错分支 → 界面看着清了、实际配置还在，刷新就复活。
@@ -1035,7 +1123,11 @@ async function retryLog(logId) {
 
   const channelKey = row.channel || 'wecom';
   const channel = getChannel(channelKey);
-  if (!channel) throw httpError('该记录来自已下线的推送渠道，无法重试');
+  if (!channel) {
+    // 自定义出口被删了 ≠ 渠道下线：给用户一句能对上的话（记录页里出口名这时显示「已删除」）
+    if (customPush.isCustomKey(channelKey)) throw httpError('这条记录所属的自定义推送已删除，无法重试');
+    throw httpError('该记录来自已下线的推送渠道，无法重试');
+  }
   const cfg = readChannelConfig(channelKey);
   if (!cfg.webhook_url) throw httpError(`请先配置${channel.name} Webhook 地址`);
 
@@ -1074,6 +1166,28 @@ async function retryLog(logId) {
  * 一次性查出来并返回 —— 前端再全部渲染成 DOM，设置页会越来越卡、越滚越长。
  * 默认最多返回最近 300 条（按时间倒序）。`limit <= 0` 表示不限量，仅供内部使用。
  */
+/**
+ * 推送记录里的渠道显示名。
+ *
+ * 为什么不在前端拼：自定义出口的 channel 是 `custom:cp_1a2b3c4d`，
+ * 前端只拿得到 key、拿不到名字 ⇒ 多条出口的记录在页面上**全叫「自定义推送」**，
+ * 用户看到「失败」也分不清是哪条出口挂了（这恰恰是多出口才有的问题）。
+ * 出口被删掉之后名字也没了，所以给一个明确文案，而不是显示一串 id。
+ */
+function channelNameMap() {
+  const map = {};
+  // channelList() 自带降级：配置文件坏了就只有内置四个，不会让记录页跟着挂掉
+  try { for (const ch of channelList()) map[ch.key] = ch.name; } catch { /* ignore */ }
+  return map;
+}
+
+function displayNameOf(key, map) {
+  const k = key || 'wecom';
+  if (map[k]) return map[k];
+  if (customPush.isCustomKey(k)) return '自定义推送（已删除）';
+  return k;
+}
+
 function queryPushLogs(filter = 'all', channelKey = '', limit = 300) {
   let sql = 'SELECT * FROM push_log';
   const where = [];
@@ -1087,7 +1201,9 @@ function queryPushLogs(filter = 'all', channelKey = '', limit = 300) {
     where.push('created_at >= ?');
     params.push(localDateStr(from) + ' 00:00:00');
   }
-  if (channelKey && getChannel(channelKey)) {
+  // 自定义出口被删后 getChannel 返回 null —— 但「本出口的记录」仍应按 key 过滤；
+  // 以前这里条件不成立就跳过过滤，导致已删除出口的 /logs 接口返回的是**全部渠道**的记录。
+  if (channelKey && (getChannel(channelKey) || customPush.isCustomKey(channelKey))) {
     // 老记录没有 channel 列 → 归为企业微信
     where.push("(channel = ? OR (channel IS NULL AND ? = 'wecom'))");
     params.push(channelKey, channelKey);
@@ -1099,7 +1215,11 @@ function queryPushLogs(filter = 'all', channelKey = '', limit = 300) {
     sql += ' LIMIT ?';
     params.push(n);
   }
-  return db.queryAll(sql, params);
+  const rows = db.queryAll(sql, params);
+  // 附上显示名（自定义出口取用户填的名字）：前端不再需要自己去查一份名字表，
+  // 出口删掉之后也能显示成「自定义推送（已删除）」而不是一串 cp_xxxxxxxx。
+  const names = channelNameMap();
+  return rows.map((r) => ({ ...r, channel_name: displayNameOf(r.channel, names) }));
 }
 
 // ========== 定时调度（一个调度器管理所有渠道）==========

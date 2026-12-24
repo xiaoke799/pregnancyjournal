@@ -99,3 +99,89 @@ export const pushApi = {
     payload: PushCheckupReminder
   ) => client.post(`/${channel}/send-checkup-reminder`, undefined, { params: payload }),
 }
+
+// ============ 自定义推送出口（多条用户自填 API，2026-12-22）============
+
+/** 成功判据：只看 HTTP 2xx，或再核一个 JSON 字段（预设类型由协议自己判，前端不传） */
+export type CustomSuccessRule =
+  | { type: 'http' }
+  | { type: 'json'; path: string; equals: string | number | boolean }
+
+/** 后端回的出口摘要（地址已脱敏，拿不到明文） */
+export interface CustomEndpoint {
+  id: string
+  /** 虚拟渠道 key，形如 `custom:cp_1a2b3c4d`（推送记录里的 channel 就是它） */
+  channel: string
+  /** 预设类型：'' = 通用模板；bark / wecom / feishu / dingtalk = 复用内置协议（可多实例） */
+  preset: string
+  preset_name: string
+  name: string
+  url_masked: string
+  method: 'POST' | 'PUT' | 'PATCH' | 'GET'
+  headers_count: number
+  body_template: string
+  /** 飞书/钉钉的加签密钥是否已设置（明文不回传） */
+  secret_set: boolean
+  text_limit_bytes: number
+  success_rule: CustomSuccessRule
+  allow_private: boolean
+  enabled: boolean
+  push_checkup: boolean
+  push_daily: boolean
+  push_reminder: boolean
+  push_dose: boolean
+  push_time: string
+}
+
+/** 可选「类型」（后端给，避免前端和协议实现各写一份文案） */
+export interface CustomPreset {
+  key: string
+  name: string
+  needs_secret: boolean
+  url_placeholder: string
+  text_limit_bytes?: number
+}
+
+/** 新建 / 修改时可提交的字段（都不传 = 不改） */
+export interface CustomEndpointInput {
+  name?: string
+  url?: string
+  preset?: string
+  secret?: string
+  method?: CustomEndpoint['method']
+  headers?: Record<string, string>
+  body_template?: string
+  text_limit_bytes?: number
+  success_rule?: CustomSuccessRule
+  allow_private?: boolean
+  enabled?: boolean
+  push_checkup?: boolean
+  push_daily?: boolean
+  push_reminder?: boolean
+  push_dose?: boolean
+  push_time?: string
+}
+
+export const customPushApi = {
+  /** 所有自定义出口（地址脱敏） */
+  list: () => client.get<{ endpoints: CustomEndpoint[]; max: number }>('/push/custom'),
+
+  /** 模板可用占位符（文案由后端提供，避免前后端两套说明） */
+  placeholders: () => client.get<{ placeholders: Record<string, string>; default_body_template: string; max_endpoints: number; presets: CustomPreset[] }>('/push/custom/placeholders'),
+
+  create: (payload: CustomEndpointInput) => client.post<CustomEndpoint>('/push/custom', payload),
+
+  /** 改配置；只传 enabled/push_* 就是改偏好 */
+  update: (id: string, payload: CustomEndpointInput) => client.put<CustomEndpoint>(`/push/custom/${id}`, payload),
+
+  remove: (id: string) => client.delete(`/push/custom/${id}`),
+
+  /** 发一条测试消息（走引擎的完整链路：写 push_log + 重试） */
+  test: (id: string) => client.post(`/push/custom/${id}/test`),
+
+  dailyPush: (id: string, pregnancyId: string) =>
+    client.post(`/push/custom/${id}/daily-push`, { pregnancy_id: pregnancyId }),
+
+  logs: (id: string, limit = 20) =>
+    client.get(`/push/custom/${id}/logs`, { params: { filter: 'all', limit } }),
+}

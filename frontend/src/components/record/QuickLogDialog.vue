@@ -27,6 +27,12 @@
       <div v-else class="qf-group">
         <label>日期</label>
         <n-date-picker v-model:formatted-value="form.date" type="date" value-format="yyyy-MM-dd" style="width:100%" />
+        <!-- 第 194 轮：日期能改，就必须说清「这条写进哪一天、当前这天不动」。
+             以前改完日期没有任何提示，用户以为在补今天，其实写进了另一天。 -->
+        <div v-if="!sameAsDefault" class="qf-date-hint">
+          补记到 {{ form.date }}：汇总写在那一天，当前这天不动
+        </div>
+        <div v-else-if="dayExistLoading" class="qf-date-hint">正在读取 {{ form.date }} 已记的数字…</div>
       </div>
 
       <!-- 这一天已经记了什么 —— 不先说清楚，用户填「5 次」时不知道会盖掉上午数的 20 次 -->
@@ -174,26 +180,93 @@ const form = ref(blank())
 /** 追加（默认）/ 改为。每次打开都回到「追加」——覆盖是有风险的操作，不能顺手留着。 */
 const mode = ref<QuickLogMode>('append')
 
+/**
+ * 上一次**自动**填进备注框的值。
+ *
+ * `daily_record.note` 是按天共享的一列：弹窗里把日期改到另一天，备注也必须换成那天原有的备注，
+ * 否则会把 A 天的备注写进 B 天、**覆盖掉** B 天原本写的东西（静默丢数据）。
+ * 但用户自己敲过的字不能替他抹掉 —— 只有「备注框还是我上次填的那句」时才跟着日期换。
+ */
+const noteSeed = ref('')
+
+function fillNote(v: string) {
+  if (form.value.note === noteSeed.value) {
+    form.value.note = v
+    noteSeed.value = v
+  }
+}
+
 // 每次打开都重置：沿用之前那次的残留值会让用户以为「已经填过了」
 watch(() => props.show, (v) => {
   if (!v) return
   form.value = blank()
   form.value.date = props.date || dayjs().format('YYYY-MM-DD')
   form.value.note = props.note || ''
+  noteSeed.value = props.note || ''
+  dayRecord.value = null
   mode.value = 'append'
 })
 
 /**
- * 「这一天已记…」是否还作数 —— 只有**没改日期**时才作数。
+ * 「这一天已记…」必须是**弹窗里当前那一天**的数字。
  *
  * ⚠️ existing 是调用方按自己当前那天取的记录（首页取今天、记录页取选中日期）。
  *    用户把弹窗里的日期改到别的日子后，那串数字就属于**另一天**了；
  *    还拿它来累加 / 显示，等于把 9 月 30 日的次数加到 10 月 1 日上。
+ *
+ * 🔴 第 194 轮修掉的坑：旧实现在「改了日期」时直接返回 null，于是
+ *    `buildQuickLogFields` 按 `ex = {}` 起算 —— 追加模式下宫缩次数 = **0 + 1 = 1**，
+ *    把目标那一天原有的 11 次**覆盖成 1 次**（记录页选 12-19 记一笔实测：11 → 1）。
+ *    现在改成：日期一变就去取那一天的记录，数字与备注都跟着换。
  */
 const defaultDate = computed(() => props.date || dayjs().format('YYYY-MM-DD'))
-const activeExisting = computed<QuickLogExisting | null>(() =>
-  form.value.date && form.value.date !== defaultDate.value ? null : (props.existing || null)
-)
+/** 弹窗里的日期是否仍是调用方那一天（不是 ⇒ 正在补记另一天，要给出提示） */
+const sameAsDefault = computed(() => form.value.date === defaultDate.value)
+/** 换了日期后取回来的那一天记录（回到默认日期时置空、直接用调用方给的 existing） */
+const dayRecord = ref<any>(null)
+const dayExistLoading = ref(false)
+
+function existingOf(row: any): QuickLogExisting | null {
+  if (!row) return null
+  return props.type === 'fetal_movement'
+    ? { count: row.fetal_movement_count, duration: row.fetal_movement_duration }
+    : {
+        count: row.contraction_count,
+        duration: row.contraction_duration,
+        interval: row.contraction_interval,
+        pain: row.contraction_pain || '',
+      }
+}
+
+const activeExisting = computed<QuickLogExisting | null>(() => {
+  if (!form.value.date) return null
+  if (form.value.date === defaultDate.value) return props.existing || null
+  return existingOf(dayRecord.value)
+})
+
+// 日期一改：去取那一天已有的数字与备注（首页锁日期的场景不会触发，日期本来就改不了）
+watch(() => form.value.date, async (d) => {
+  if (!props.show || !d || !isValidDateStr(String(d))) return
+  if (String(d) === defaultDate.value) {
+    dayRecord.value = null
+    fillNote(props.note || '')
+    return
+  }
+  if (!props.pregnancyId) return
+  dayExistLoading.value = true
+  try {
+    const res: any = await dailyRecordApi.getByDate(props.pregnancyId, String(d))
+    const row = res.code === 0 ? res.data : null
+    dayRecord.value = row
+    fillNote(row?.note || '')
+  } catch {
+    // 取不到就是「这一天还没记过」——不影响保存，只是不显示「已记」行
+    dayRecord.value = null
+    fillNote('')
+  } finally {
+    dayExistLoading.value = false
+  }
+})
 
 const existingText = computed(() => describeExisting(props.type, activeExisting.value))
 /** 没有可累加的对象时，「追加 / 改为」是个没有意义的开关，不显示 */
@@ -281,6 +354,17 @@ async function save() {
 .qf-static-date strong {
   color: var(--text-color, #1e293b);
   font-variant-numeric: tabular-nums;
+}
+
+/* 改了日期后的说明行（第 194 轮）：写进哪一天、当前这天不动 */
+.qf-date-hint {
+  margin-top: 4px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: var(--bg-tint-cream, #fff7e6);
+  color: var(--warning-ink, #8a5a00);
+  font-size: 12px;
+  line-height: 1.4;
 }
 
 /* 「这一天已记…」：填之前先看清楚已经记了什么，是防覆盖的第一道提示 */

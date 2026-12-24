@@ -4,7 +4,7 @@
 > 范围：`app/server/node/config.js`、`app/server/node/routes/checkup-schedule.js`、
 > `app/server/node/routes/checkup.js`
 > 新增套件：`tools/verify/verify_checkup_schedule_config_hardening.js`（69 项）
-> 基线：HEAD `bb7324c`；改动前 3 个目标文件均为 clean（工作区其余约 149 条为并行会话在途改动，未触碰）
+> 基线：HEAD `3046224`；改动前 3 个目标文件均为 clean（工作区其余约 149 条为并行会话在途改动，未触碰）
 
 ## 改动前取证
 

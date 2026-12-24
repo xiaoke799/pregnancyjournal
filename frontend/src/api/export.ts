@@ -11,8 +11,30 @@ import client from './client'
  */
 const LONG_TASK_TIMEOUT = 10 * 60 * 1000;   // 600s；网关 300s 读超时由服务端心跳保活顶住
 
+/** 定时全量备份的配置（与后端 services/backup-schedule.js 的 DEFAULT_CONFIG 对齐） */
+export type BackupScheduleConfig = {
+  enabled: boolean
+  frequency: 'daily' | 'weekly' | 'every_n_days'
+  weekday: number      // 1=周一 … 7=周日（仅 frequency==='weekly' 有意义）
+  every_days: number   // 2–30（仅 frequency==='every_n_days' 有意义）
+  time: string         // HH:MM（本地时间）
+  dir: string          // '' = 默认备份落点
+  keep: number         // 只保留最近 N 份「定时备份」（1–10）
+}
+
 export const exportApi = {
   backup: (dir?: string) => client.post('/backup', { dir }, { timeout: LONG_TASK_TIMEOUT }),
+
+  /** 定时全量备份：读配置 + 运行状态 + 下次时间 + 落点体检（target_base / same_disk …）
+   *  preview=true 时只体检 dir 指定的目录（dir 为空 = 默认位置），不落盘、不改配置 ——
+   *  设置页换了目录还没保存时看「是不是和数据同盘 / 在不在授权范围」用。 */
+  getBackupSchedule: (dir?: string, preview = false) =>
+    client.get('/backup/schedule', { params: preview ? { preview: 1, dir: dir || '' } : {} }),
+  /** 保存定时备份配置（开关 / 频率 / 时间 / 目标目录 / 保留份数） */
+  saveBackupSchedule: (payload: BackupScheduleConfig) => client.put('/backup/schedule', payload),
+  /** 立即按当前定时配置跑一次（不看时间与开关；完整备份可能几分钟 ⇒ 同 /backup 放宽超时） */
+  runBackupScheduleNow: () =>
+    client.post('/backup/schedule/run-now', {}, { timeout: LONG_TASK_TIMEOUT }),
   /** ⚠️ 从指定目录恢复：前端目前只接了 restoreLatest，这一条是**预留能力**（不是死代码）。
    *  会覆盖整库 ⇒ 必须带 `restoreCode`（后端校验，没设码/码错一律 403）。 */
   restore: (dir: string, restoreCode: string) =>

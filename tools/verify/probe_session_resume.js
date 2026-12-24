@@ -105,55 +105,102 @@ const readCode = (p) => stripComments(readIf(p));
   const today = dstr(0);
   const yesterday = dstr(-1);
 
-  console.log('===== 场景 A：pickResumableSession（纯函数）=====');
+  console.log('===== 场景 A：pickResumableSession（纯函数，执行服务端 carryMeta 结论）=====');
+  const carry = require(path.join(NODE_DIR, 'services', 'session-carry.js'));
   {
-    const openToday = { id: 'a', session_date: today, start_time: '09:00:00', end_time: null };
-    const a = sr.pickResumableSession([openToday], today);
-    check('A1 今天还没结束的会话 ⇒ 该接回来', a.keep && a.keep.id === 'a' && a.stale.length === 0, JSON.stringify(a));
+    const openToday = { id: 'a', session_date: today, start_time: '09:00:00', end_time: null, carry_over: false, resumable: true };
+    const a = sr.pickResumableSession([openToday]);
+    check('A1 今天还没结束且可接回的会话 ⇒ 接回来（carriedFrom 为空）',
+      a.keep && a.keep.id === 'a' && a.stale.length === 0 && a.carriedFrom === null, JSON.stringify(a));
 
-    const b = sr.pickResumableSession([{ id: 'b', session_date: yesterday, start_time: '21:00:00', end_time: null }], today);
-    check('A2 昨天遗留的未结束会话 ⇒ **不**接（跨天继续写会把昨天的数据算到今天）', b.keep === null, JSON.stringify(b));
+    // A2a：跨零点（昨晚 23:55 开始、10 分钟前还在记）⇒ 服务端 carryMeta 判 resumable:true ⇒ 前端接回
+    // ⚠️ carryMeta 的 lastActivity 是「绝对时刻」（ISO 或 UTC 'YYYY-MM-DD HH:MM:SS'），不吃裸 HH:MM:SS。
+    const nowMs = Date.now();
+    const lastRecent = new Date(nowMs - 10 * 60000).toISOString();
+    const metaLiveY = carry.carryMeta(yesterday, today, lastRecent, nowMs);
+    const bLive = sr.pickResumableSession([{ id: 'b', session_date: yesterday, start_time: '23:55:00', end_time: null, ...metaLiveY }]);
+    check('A2a 跨零点未超 2 小时（服务端 resumable=true）⇒ 接回昨天那条并标 carriedFrom',
+      bLive.keep && bLive.keep.id === 'b' && bLive.carriedFrom === yesterday && bLive.expired.length === 0, JSON.stringify(bLive));
 
-    const c = sr.pickResumableSession([{ id: 'c', session_date: today, start_time: '09:00:00', end_time: '09:20:00' }], today);
+    // A2b：挂了一夜（5 小时没动静，服务端 resumable:false）⇒ 不接、进 expired 用 close_at_hms 收尾
+    const idleSince = new Date(nowMs - 5 * 3600 * 1000).toISOString();
+    const metaIdleY = carry.carryMeta(yesterday, today, idleSince, nowMs);
+    const bIdleRow = { id: 'b2', session_date: yesterday, start_time: '21:00:00', end_time: null, ...metaIdleY };
+    const bIdle = sr.pickResumableSession([bIdleRow]);
+    check('A2b 跨天挂超 2 小时（服务端 resumable=false）⇒ 不接回，进 expired 且带 close_at_hms',
+      bIdle.keep === null && bIdle.expired.length === 1 && bIdle.expired[0].id === 'b2' &&
+      /^\d{2}:\d{2}:\d{2}$/.test(String(bIdle.expired[0].close_at_hms || '')) &&
+      bIdle.carriedFrom === null, JSON.stringify(bIdle));
+
+    // carryMeta 对 UTC 'YYYY-MM-DD HH:MM:SS'（datetime('now') 落库格式）必须补 Z 解析，不能当本地时间
+    const utcSqlNowMinus30 = new Date(nowMs - 30 * 60000).toISOString().slice(0, 19).replace('T', ' ');
+    const metaUtc = carry.carryMeta(yesterday, today, utcSqlNowMinus30, nowMs);
+    check('A2c carryMeta 解析 UTC datetime 不错位 8 小时（30 分钟前 ⇒ 仍可接回）',
+      metaUtc.resumable === true && metaUtc.carry_over === true, JSON.stringify(metaUtc));
+
+    const c = sr.pickResumableSession([{ id: 'c', session_date: today, start_time: '09:00:00', end_time: '09:20:00', resumable: true }]);
     check('A3 今天已结束的会话 ⇒ 不接', c.keep === null, JSON.stringify(c));
 
     const d = sr.pickResumableSession([
-      { id: 'd1', session_date: today, start_time: '09:00:00', end_time: null },
-      { id: 'd2', session_date: today, start_time: '14:30:00', end_time: null },
-      { id: 'd3', session_date: today, start_time: '11:00:00', end_time: null },
-    ], today);
+      { id: 'd1', session_date: today, start_time: '09:00:00', end_time: null, resumable: true },
+      { id: 'd2', session_date: today, start_time: '14:30:00', end_time: null, resumable: true },
+      { id: 'd3', session_date: today, start_time: '11:00:00', end_time: null, resumable: true },
+    ]);
     check('A4 今天挂多条 ⇒ 接最晚那条，更早的进 stale 待收尾',
       d.keep && d.keep.id === 'd2' && d.stale.map((s) => s.id).join(',') === 'd1,d3',
       JSON.stringify({ keep: d.keep && d.keep.id, stale: d.stale.map((s) => s.id) }));
 
-    check('A5 空列表 / 非数组 ⇒ 不接', sr.pickResumableSession(null, today).keep === null && sr.pickResumableSession([], today).keep === null);
-    check('A6 拿不到今天 ⇒ 一律不接（宁可不恢复也不跨天）',
-      sr.pickResumableSession([openToday], '').keep === null && sr.pickResumableSession([openToday], null).keep === null);
+    check('A5 空列表 / 非数组 ⇒ 不接', sr.pickResumableSession(null).keep === null && sr.pickResumableSession([]).keep === null);
+    // 第 179 轮：空转 2 小时阈值与是否跨天无关，**当天**挂超 2 小时同样判过期（防「每小时 0.3 次」假警报）
+    const sameDayStale = sr.pickResumableSession([{ ...openToday, start_time: '16:30:00', resumable: false, close_at_hms: '16:45:00' }]);
+    check('A6 当天会话但 resumable=false ⇒ 同样不接回（进 expired）',
+      sameDayStale.keep === null && sameDayStale.expired.length === 1, JSON.stringify(sameDayStale));
     check('A7 缺 id 的脏行跳过',
-      sr.pickResumableSession([{ session_date: today, start_time: '09:00:00', end_time: null }], today).keep === null);
-    // 排序靠 'HH:MM:SS' 定长字符串比较：字典序 === 时间序（不依赖 Date 解析）
+      sr.pickResumableSession([{ session_date: today, start_time: '09:00:00', end_time: null, resumable: true }]).keep === null);
+    // 排序靠 'YYYY-MM-DD HH:MM:SS' 定长字符串比较：字典序 === 时间序（不依赖 Date 解析）
     const e = sr.pickResumableSession([
-      { id: 'e1', session_date: today, start_time: '08:00:00', end_time: null },
-      { id: 'e2', session_date: today, start_time: '10:00:00', end_time: null },
-    ], today);
+      { id: 'e1', session_date: today, start_time: '08:00:00', end_time: null, resumable: true },
+      { id: 'e2', session_date: today, start_time: '10:00:00', end_time: null, resumable: true },
+    ]);
     check('A8 按开始时间取最晚（08:00 < 10:00，字典序即时间序）', e.keep && e.keep.id === 'e2', JSON.stringify(e.keep));
+
+    const mix = sr.pickResumableSession([
+      { id: 'm1', session_date: yesterday, start_time: '23:55:00', end_time: null, carry_over: true, resumable: true },
+      { id: 'm2', session_date: today, start_time: '00:20:00', end_time: null, carry_over: false, resumable: true },
+    ]);
+    check('A9 昨天 23:55 与今天 00:20 同时挂着 ⇒ 按完整日期+时间取今天 00:20（昨天那条进 stale）',
+      mix.keep && mix.keep.id === 'm2' && mix.stale.map((s) => s.id).join(',') === 'm1' && mix.carriedFrom === null,
+      JSON.stringify({ keep: mix.keep && mix.keep.id, stale: mix.stale.map((s) => s.id), carriedFrom: mix.carriedFrom }));
   }
 
   console.log('\n===== 场景 D：反例自检（证明上面的断言有区分度）=====');
   {
-    // 错误实现：漏掉 session_date 判断 —— 昨天那条会被接回来
-    const wrong = (sessions, t) => Array.isArray(sessions) ? sessions.filter((s) => s && s.id && !s.end_time) : [];
-    const y = [{ id: 'b', session_date: yesterday, start_time: '21:00:00', end_time: null }];
-    check('D1 漏掉日期判断的写法会把昨天的会话接回来 ⇒ A2 有区分度',
-      wrong(y, today).length === 1 && sr.pickResumableSession(y, today).keep === null);
+    // 错误实现：不看服务端 resumable 字段，把所有未结束会话都当活的接回来
+    const wrongIgnoreResumable = (sessions) => {
+      const open = (Array.isArray(sessions) ? sessions : []).filter((s) => s && s.id && !s.end_time);
+      open.sort((a, b) => `${a.session_date} ${a.start_time}`.localeCompare(`${b.session_date} ${b.start_time}`));
+      return open[open.length - 1] || null;
+    };
+    const yIdle = [{ id: 'b2', session_date: yesterday, start_time: '21:00:00', end_time: null, carry_over: true, resumable: false, close_at_hms: '21:10:00' }];
+    check('D1 忽略 resumable=false 的错误实现会把过期会话接回来 ⇒ A2b/A6 有区分度',
+      wrongIgnoreResumable(yIdle).id === 'b2' && sr.pickResumableSession(yIdle).keep === null);
 
     // 错误实现：取最早而不是最晚
     const rows = [
-      { id: 'd1', session_date: today, start_time: '09:00:00', end_time: null },
-      { id: 'd2', session_date: today, start_time: '14:30:00', end_time: null },
+      { id: 'd1', session_date: today, start_time: '09:00:00', end_time: null, resumable: true },
+      { id: 'd2', session_date: today, start_time: '14:30:00', end_time: null, resumable: true },
     ];
     const asc = rows.slice().sort((a, b) => String(a.start_time).localeCompare(String(b.start_time)))[0];
-    check('D2 取最早一条的实现会选错 ⇒ A4 有区分度', asc.id === 'd1' && sr.pickResumableSession(rows, today).keep.id === 'd2');
+    check('D2 取最早一条的实现会选错 ⇒ A4 有区分度', asc.id === 'd1' && sr.pickResumableSession(rows).keep.id === 'd2');
+
+    // 错误实现：只比 HH:MM:SS 不比日期 ⇒ 23:55 会压过次日的 00:20
+    const byHmsOnly = (list) => list.slice().sort((a, b) => String(a.start_time).localeCompare(String(b.start_time))).pop();
+    const mixRows = [
+      { id: 'm1', session_date: yesterday, start_time: '23:55:00', end_time: null, carry_over: true, resumable: true },
+      { id: 'm2', session_date: today, start_time: '00:20:00', end_time: null, carry_over: false, resumable: true },
+    ];
+    check('D3 只比时分秒不比日期的实现会把 23:55 排在 00:20 后 ⇒ A9 有区分度',
+      byHmsOnly(mixRows).id === 'm1' && sr.pickResumableSession(mixRows).keep.id === 'm2');
   }
 
   console.log('\n===== 场景 C：静态断言（页面确实接上了）=====');
@@ -186,6 +233,19 @@ const readCode = (p) => stripComments(readIf(p));
     check('C6 计时器页 onMounted 只恢复、不得新建会话（打开页面不落记录）',
       iResume >= 0 && iStart < 0,
       `resume@${iResume} start@${iStart}`);
+
+    // 第 178/179 轮接线契约：页面必须调 listOpenSessions（不带 date，服务端按 NAS 今天算），
+    // 并用服务端给的 close_at_hms 收尾 expired —— 若漏传 close_at_hms，挂一夜的会话会被收在「现在」。
+    const ca = readCode('frontend/src/api/contraction.ts');
+    const fma = readCode('frontend/src/api/fetal-movement.ts');
+    check('C7 两个 api 的 listOpenSessions 都传 include_open=1&open_only=1（不带 date）',
+      /listOpenSessions[\s\S]{0,160}include_open:\s*1[\s\S]{0,40}open_only:\s*1/.test(ca) &&
+      !/listOpenSessions[\s\S]{0,160}\bdate:/.test(ca) &&
+      /listOpenSessions[\s\S]{0,160}include_open:\s*1[\s\S]{0,40}open_only:\s*1/.test(fma) &&
+      !/listOpenSessions[\s\S]{0,160}\bdate:/.test(fma));
+    check('C8 两个页面的 expired 收尾都显式传 close_at_hms',
+      /for \(const s of expired\)[\s\S]{0,200}endSession\(s\.id as string, s\.close_at_hms \|\| undefined\)/.test(ct) &&
+      /for \(const s of expired\)[\s\S]{0,200}endSession\(s\.id as string, s\.close_at_hms \|\| undefined\)/.test(fm));
   }
 
   console.log('\n===== 场景 B：真后端契约（列表接口给不给得出判断依据）=====');
@@ -245,6 +305,26 @@ const readCode = (p) => stripComments(readIf(p));
     check('B6 胎动侧：逐次明细可读回（恢复时要还原「已数几次」）',
       Array.isArray(kicked.json && kicked.json.data) && kicked.json.data.length === 1,
       JSON.stringify(kicked.json && kicked.json.data && kicked.json.data.length));
+
+    // 第 178 轮列表契约：include_open=1&open_only=1（不传 date）⇒ 返回所有未结束会话（含昨天），
+    // 每条带 carry_over / resumable / close_at_hms / idle_minutes；昨天的会话 carry_over=true。
+    const openAllRes = await req('GET', `${API}/contractions/sessions?pregnancy_id=${pid}&include_open=1&open_only=1`);
+    const openAll = (openAllRes.json && openAllRes.json.data) || [];
+    const yRow = openAll.find((s) => s.session_date === yesterday);
+    check('B7 include_open=1&open_only=1 不带 date ⇒ 返回跨天未结束行，已结束的不混入',
+      openAll.length === 1 && !!yRow && openAll.every((s) => !s.end_time), JSON.stringify(openAll.map((s) => [s.session_date, s.end_time])));
+    check('B8 跨天行带齐 carry_over/resumable/close_at_hms/idle_minutes（刚建的会话 resumable=true）',
+      !!yRow && yRow.carry_over === true && yRow.resumable === true &&
+      /^\d{2}:\d{2}:\d{2}$/.test(String(yRow.close_at_hms || '')) && typeof yRow.idle_minutes === 'number',
+      JSON.stringify(yRow && { carry_over: yRow.carry_over, resumable: yRow.resumable, close_at_hms: yRow.close_at_hms, idle_minutes: yRow.idle_minutes }));
+
+    // 显式回传 end_time 收尾过期会话：必须把 end_time 收成指定时刻（不是服务端「现在」）
+    const yId = yRow && yRow.id;
+    await req('PUT', `${API}/contractions/sessions/${yId}`, { end_time: '21:30:00' });
+    const yAfter = await req('GET', `${API}/contractions/sessions/${yId}`);
+    check('B9 收尾时显式传 end_time=21:30:00 ⇒ 落库就是这个时刻（不取当前墙钟）',
+      !!(yAfter.json && yAfter.json.data && yAfter.json.data.end_time === '21:30:00'),
+      JSON.stringify(yAfter.json && yAfter.json.data && yAfter.json.data.end_time));
 
     cleanup();
   }

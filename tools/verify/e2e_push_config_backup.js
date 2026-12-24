@@ -6,8 +6,10 @@
  *   （wecom.json / feishu.json），**不是数据库表**。备份要把这些文件打包进去、
  *   恢复时还要送回 DATA_DIR（而不是 ASSETS_DIR 安装目录，那里随升级被覆盖）。
  *   飞书渠道两处都漏了登记 ⇒ 用户「备份过、升级后恢复，飞书配置没了」。
+ *   2026-12-22：自定义推送出口（push-custom.json，多条 API / 多个 Bark）同样漏在两处
+ *   清单之外 —— 本套件现在把它也纳入往返：写配置 → 备份 → 删源文件 → 恢复 → 读回。
  *
- * 做法：写飞书/企微配置 → 备份 → 删掉源文件 → 恢复 → 核对内容原样回到 DATA_DIR。
+ * 做法：写飞书/企微/自定义出口配置 → 备份 → 删掉源文件 → 恢复 → 核对内容原样回到 DATA_DIR。
  * 用法：node e2e_push_config_backup.js
  */
 const http = require('http');
@@ -74,6 +76,8 @@ function check(name, cond, extra) {
 
 const FEISHU_URL = 'https://open.feishu.cn/open-apis/bot/v2/hook/e2e-1234-5678';
 const WECOM_URL = 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=e2e-abcdef';
+const CUSTOM_URL = 'https://hooks.example.com/e2e/secret-token-abc';
+const CUSTOM_NAME = 'e2e 自定义出口';
 
 (async () => {
   const srvLog = [];
@@ -94,8 +98,8 @@ const WECOM_URL = 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=e2e-abcd
   }
 
   try {
-    // 前置：确保「安装目录」里本来没有这两个文件，后面的「没落到 ASSETS_DIR」断言才可信
-    const assetsBefore = ['feishu.json', 'wecom.json'].filter((f) => fs.existsSync(path.join(ASSETS_DIR, f)));
+    // 前置：确保「安装目录」里本来没有这三个文件，后面的「没落到 ASSETS_DIR」断言才可信
+    const assetsBefore = ['feishu.json', 'wecom.json', 'push-custom.json'].filter((f) => fs.existsSync(path.join(ASSETS_DIR, f)));
     check('前置：安装目录（ASSETS_DIR）内原本没有渠道配置文件',
       assetsBefore.length === 0, assetsBefore.join(', '));
 
@@ -130,6 +134,28 @@ const WECOM_URL = 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=e2e-abcd
       wecomCfg.webhook_url === WECOM_URL && wecomCfg.push_time === '08:15' && wecomCfg.push_checkup === false,
       JSON.stringify(wecomCfg));
 
+    // 自定义推送出口（2026-12-22 新增）：多条接口 / 多个 Bark 都存在这一份 json 里。
+    // 它也必须进备份、回 DATA_DIR —— 否则换机恢复后用户配的出口、请求头、密钥全没了。
+    const cp = await req('POST', '/api/v1/push/custom', {
+      name: CUSTOM_NAME, url: CUSTOM_URL, headers: { 'X-Token': 'hdr-e2e-9999' }, allow_private: false,
+    });
+    check('自定义推送出口创建成功（code=0）', cp.json && cp.json.code === 0,
+      JSON.stringify(cp.json && cp.json.message));
+    const cpSummary = (cp.json && cp.json.data) || {};
+    check('自定义出口返回脱敏摘要（不含完整地址/token）',
+      /^custom:cp_[0-9a-f]{8}$/.test(String(cpSummary.channel || ''))
+      && cpSummary.url_masked === 'https://hooks.example.com/****'
+      && !JSON.stringify(cpSummary).includes('secret-token-abc'),
+      JSON.stringify(cpSummary).slice(0, 200));
+    const customPath = path.join(T, 'push-custom.json');
+    check('自定义推送配置已写入 DATA_DIR', fs.existsSync(customPath), customPath);
+    const customCfg = fs.existsSync(customPath) ? JSON.parse(fs.readFileSync(customPath, 'utf-8')) : {};
+    const customEp = ((customCfg.endpoints || [])[0]) || {};
+    check('自定义出口文件内容正确（名称/地址/请求头）',
+      customEp.name === CUSTOM_NAME && customEp.url === CUSTOM_URL
+      && customEp.headers && customEp.headers['X-Token'] === 'hdr-e2e-9999' && customEp.allow_private === false,
+      JSON.stringify({ name: customEp.name, url: customEp.url, headers: customEp.headers }));
+
     console.log('\n########## 2. 备份 ##########');
     const bk = await req('POST', '/api/v1/backup', { dir: AUTH_DIR });
     check('备份成功', bk.json && bk.json.code === 0, JSON.stringify(bk.json && bk.json.message));
@@ -138,18 +164,29 @@ const WECOM_URL = 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=e2e-abcd
     const packed = fs.existsSync(cfgDir) ? fs.readdirSync(cfgDir) : [];
     check('备份里打包了 feishu.json  ← 本次修复点', packed.includes('feishu.json'), packed.join(', '));
     check('备份里打包了 wecom.json（对照组，本来就有的）', packed.includes('wecom.json'), packed.join(', '));
+    check('备份里打包了 push-custom.json（自定义出口，2026-12-22 补登记）',
+      packed.includes('push-custom.json'), packed.join(', '));
 
     const packedFeishu = path.join(cfgDir, 'feishu.json');
     if (fs.existsSync(packedFeishu)) {
       const pc = JSON.parse(fs.readFileSync(packedFeishu, 'utf-8'));
       check('备份里的飞书内容与源一致', pc.webhook_url === FEISHU_URL && pc.secret === 'sec-e2e-8888');
     }
+    const packedCustom = path.join(cfgDir, 'push-custom.json');
+    if (fs.existsSync(packedCustom)) {
+      const pc = JSON.parse(fs.readFileSync(packedCustom, 'utf-8'));
+      const pe = ((pc.endpoints || [])[0]) || {};
+      check('备份里的自定义出口内容与源一致（不截断地址/请求头）',
+        pe.name === CUSTOM_NAME && pe.url === CUSTOM_URL
+        && pe.headers && pe.headers['X-Token'] === 'hdr-e2e-9999');
+    }
 
     console.log('\n########## 3. 删掉源配置（模拟「升级/换机后配置没了」）##########');
     fs.rmSync(feishuPath, { force: true });
     fs.rmSync(wecomPath, { force: true });
+    fs.rmSync(customPath, { force: true });
     check('源配置已删除（恢复前确实是空的）',
-      !fs.existsSync(feishuPath) && !fs.existsSync(wecomPath));
+      !fs.existsSync(feishuPath) && !fs.existsSync(wecomPath) && !fs.existsSync(customPath));
 
     console.log('\n########## 4. 恢复备份 ##########');
     const rl = await req('POST', '/api/v1/restore-latest', { restore_code: RESTORE_CODE });
@@ -162,6 +199,18 @@ const WECOM_URL = 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=e2e-abcd
       !fs.existsSync(path.join(ASSETS_DIR, 'feishu.json')), path.join(ASSETS_DIR, 'feishu.json'));
     check('企业微信配置**没有**被错写到安装目录（ASSETS_DIR）',
       !fs.existsSync(path.join(ASSETS_DIR, 'wecom.json')));
+    check('自定义推送配置回到了 DATA_DIR（2026-12-22 补登记）', fs.existsSync(customPath), customPath);
+    check('自定义推送配置**没有**被错写到安装目录（ASSETS_DIR）',
+      !fs.existsSync(path.join(ASSETS_DIR, 'push-custom.json')), path.join(ASSETS_DIR, 'push-custom.json'));
+    if (fs.existsSync(customPath)) {
+      const backC = JSON.parse(fs.readFileSync(customPath, 'utf-8'));
+      const be = ((backC.endpoints || [])[0]) || {};
+      check('恢复后自定义出口名称/地址/请求头/开关一致（逐字段）',
+        be.name === CUSTOM_NAME && be.url === CUSTOM_URL
+        && be.headers && be.headers['X-Token'] === 'hdr-e2e-9999'
+        && be.allow_private === false && be.enabled !== false,
+        JSON.stringify({ name: be.name, headers: be.headers, allow_private: be.allow_private }));
+    }
 
     if (fs.existsSync(feishuPath)) {
       const back = JSON.parse(fs.readFileSync(feishuPath, 'utf-8'));
@@ -187,6 +236,24 @@ const WECOM_URL = 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=e2e-abcd
     check('应用读回企业微信配置：configured=true',
       ((st2.json && st2.json.data) || {}).configured === true,
       JSON.stringify(st2.json && st2.json.data).slice(0, 160));
+
+    // 自定义出口：应用从恢复后的数据目录里真能列出来（而不只是文件在那儿）
+    const cpList = await req('GET', '/api/v1/push/custom');
+    const eps = ((cpList.json && cpList.json.data) || {}).endpoints || [];
+    const restoredEp = eps.find((e) => e.name === CUSTOM_NAME) || {};
+    check('应用读回自定义出口列表：恢复的出口在列（且地址脱敏）',
+      cpList.json && cpList.json.code === 0 && eps.length === 1
+      && restoredEp.url_masked === 'https://hooks.example.com/****'
+      && restoredEp.headers_count === 1 && /^custom:cp_[0-9a-f]{8}$/.test(String(restoredEp.channel || '')),
+      JSON.stringify(eps).slice(0, 200));
+    const chList = await req('GET', '/api/v1/push/channels');
+    const chRows = (chList.json && Array.isArray(chList.json.data)) ? chList.json.data : [];
+    const customRow = chRows.find((c) => c.channel === restoredEp.channel) || {};
+    check('应用读回推送渠道列表：含恢复的 custom:<id> 出口（configured=true、地址脱敏）',
+      chRows.length === 5 && customRow.configured === true
+      && customRow.webhook_url_masked === 'https://hooks.example.com/****'
+      && !JSON.stringify(chRows).includes('secret-token-abc'),
+      chRows.map((c) => c.channel).join(', '));
 
     console.log('\n########## 6. 静态护栏：两份清单必须口径一致 ##########');
     // 不变式：**凡是从 DATA_DIR（用户数据区）打包进备份的配置，恢复侧必须都认得**，
@@ -217,6 +284,7 @@ const WECOM_URL = 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=e2e-abcd
     check('ASSETS_DIR 来的内置知识库没有混进可写清单',
       misplaced.length === 0, misplaced.join(', '));
     check('恢复侧分流清单含 feishu.json（静态复核）', writable.has("'feishu.json'"));
+    check('恢复侧分流清单含 push-custom.json（静态复核，2026-12-22）', writable.has("'push-custom.json'"));
     check('内置知识库清单含三份只读资源（未被误删）',
       builtin.has("'recipes.json'") && builtin.has("'checkup_schedule.json'") && builtin.has("'food_safety_v3.json'"));
   } catch (e) {

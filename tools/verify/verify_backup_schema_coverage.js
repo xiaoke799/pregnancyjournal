@@ -110,15 +110,22 @@ const wcBlock = expSrc.match(/const WRITABLE_CONFIG_FILES = new Set\(\[([\s\S]*?
 check('能解析出 WRITABLE_CONFIG_FILES', !!wcBlock);
 const WRITABLE = [...(wcBlock ? wcBlock[1] : '').matchAll(/'([^']+\.json)'/g)].map((m) => m[1]);
 // 从后端源码里找出所有被写入 DATA_DIR 的 json 配置文件
+// 2026-12-22：补上自定义推送（services|routes/push-custom.js）—— 它是第五份「用户填写的配置」，
+// 之前不在扫描清单里，于是漏进备份/恢复白名单时这套护栏也没吱声。
+// 2026-12-23：补上定时全量备份（services/backup-schedule.js，写 DATA_DIR/backup_schedule.json）。
+// 它也是「用户填写的配置」（目标目录/频率/保留份数），漏登记同样是恢复后丢设置。
 const serverSrc = [];
-for (const f of ['routes/push-channel-router.js', 'routes/push.js', 'routes/export.js',
-  'routes/settings.js', 'services/push-engine.js', 'config.js', 'routes/reminder.js']) {
+for (const f of ['routes/push-channel-router.js', 'routes/push.js', 'routes/push-custom.js',
+  'routes/export.js', 'routes/settings.js', 'services/push-engine.js',
+  'services/push-custom.js', 'services/backup-schedule.js', 'config.js', 'routes/reminder.js']) {
   const p = path.join(ROOT, 'app/server/node', f);
   if (fs.existsSync(p)) serverSrc.push({ f, s: fs.readFileSync(p, 'utf-8') });
 }
 const written = new Set();
 for (const { s } of serverSrc) {
-  for (const m of s.matchAll(/['"]([a-z_]+\.json)['"]/g)) written.add(m[1]);
+  // 文件名允许数字与连字符：`push-custom.json`、`food_safety_v3.json` 这类名字用旧的
+  // `[a-z_]+` 根本匹配不到（引号后紧跟的名字被截断），等于从扫描里消失。
+  for (const m of s.matchAll(/['"]([a-z0-9_-]+\.json)['"]/g)) written.add(m[1]);
 }
 // 不需登记的两类：
 //  ① 内置只读知识库（随包发布、随升级更新，不是用户数据）；

@@ -12,6 +12,8 @@
 const path = require('path');
 const fs = require('fs');
 const config = require('../config');
+const pathGuard = require('./path-guard');
+const heic = require('./heic');
 
 // 日记上传入口放行的格式（见 daily-record.js 的 fileFilter）：JPEG/PNG/WebP/HEIC
 const IMAGE_EXT_RE = /\.(jpe?g|png|webp|heic|heif)$/i;
@@ -77,6 +79,66 @@ function namesOfRow(row) {
 }
 
 /**
+ * 删掉「不再被任何一篇日记引用」的插图文件（删日记 / 删插图时调）。
+ *
+ * 🔴 为什么必须做：`GET /daily-records/diary/:filename` 只按文件名取盘上的文件，
+ *    不查这篇日记还在不在。只删 DB 行的话，照片和 HEIC 原图全留在盘上 ——
+ *    用户以为「删了就没了」，实际上任何拿到 URL 的人（或翻备份的人）还能打开，
+ *    「删除不可恢复」变成假话，NAS 磁盘也只涨不落。
+ *
+ * 但同一条正文可能被复制/导入到另一篇日记里（同一张图被两篇引用），
+ * 所以先问一句「还有别人指着它吗」，有就只删记录不删文件（参照 photo.js 的做法）。
+ *
+ * ⚠️ 这份逻辑原来只写在 `routes/diary.js` 的私有函数里，第 148 轮发现
+ *    `POST /sync/push` 的 delete 分支根本不走业务路由 ⇒ 手机端删日记时插图留在 NAS 上。
+ *    两边各写一份迟早再次走岔，所以收进服务层，业务接口和同步引擎共用同一份口径。
+ */
+function cleanupUnused(db, names, exceptId) {
+  const dir = dirOf();
+  const removed = [];
+  for (const name of new Set(names || [])) {
+    if (!name) continue;
+    // LIKE 里 % _ 是通配符：文件名（含导入的历史名字）可能带下划线，必须转义而不是跳过，
+    // 否则「名字带 _ 的图」永远清不掉（隐私文件留在盘上）。
+    const esc = name.replace(/[\\%_]/g, (c) => '\\' + c);
+    const stillUsed = db.queryOne(
+      `SELECT COUNT(*) AS c FROM diary_entry WHERE id != ?
+         AND (content LIKE ? ESCAPE '\\' OR image_urls LIKE ? ESCAPE '\\')`,
+      [exceptId || '', `%${esc}%`, `%${esc}%`]
+    );
+    if (stillUsed && stillUsed.c > 0) continue;
+    const full = filePathOf(name);
+    if (!full || !pathGuard.isAllowedUnder(full, [dir])) continue;
+    try {
+      if (fs.existsSync(full)) fs.unlinkSync(full);
+    } catch (e) {
+      continue;
+    }
+    // HEIC 上传会留下同名原图（显示用的是转出来的 .jpg），同一条日记删了就该一起走
+    for (const p of heic.siblingOriginals(full)) {
+      if (!pathGuard.isAllowedUnder(p, [dir])) continue;
+      try { fs.unlinkSync(p); } catch (e) { /* 单个失败不影响删记录 */ }
+    }
+    removed.push(name);
+  }
+  return removed;
+}
+
+/**
+ * 一次「改稿」之后清盘：`before` 里有、`after` 里没有的图才是这次删掉的。
+ *
+ * 改稿入口有两条 —— 网页 `PUT /diaries/:id` 和同步 `POST /sync/push` 的 upsert。
+ * 第 174 轮前只有前者清盘：手机端在编辑器里点 ✕ 删掉一张插图再保存，push 只改
+ * `content` / `image_urls` 两列，NAS 上那张文件还在、URL 仍能直接打开。
+ * 两条入口共用这一份实现，别再各写一份。
+ */
+function pruneRemoved(db, beforeNames, afterRow, exceptId) {
+  const after = new Set(namesOfRow(afterRow));
+  const removed = (beforeNames || []).filter((n) => !after.has(n));
+  return removed.length ? cleanupUnused(db, removed, exceptId) : [];
+}
+
+/**
  * 清理「没有任何日记引用」的日记插图（启动时跑一次）。
  *
  * 来源只有一种：图传上去了、正文没保存（用户写了半篇又关掉，或上传完直接放弃）。
@@ -108,4 +170,4 @@ function pruneOrphans(db, { maxAgeMs = 24 * 60 * 60 * 1000, now = Date.now() } =
   return { scanned, removed };
 }
 
-module.exports = { srcsFromContent, fileNameOf, filePathOf, dirOf, namesOfRow, pruneOrphans };
+module.exports = { srcsFromContent, fileNameOf, filePathOf, dirOf, namesOfRow, cleanupUnused, pruneRemoved, pruneOrphans };

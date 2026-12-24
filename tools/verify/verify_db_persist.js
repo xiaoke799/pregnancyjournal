@@ -6,8 +6,10 @@
  *      （两者曾共用一个 _savingDb 标志：定时器在 await 写盘期间会让出事件循环，
  *        那段时间业务 saveDb() 直接 return —— 备份就会复制到最多 30 秒前的旧库）
  *   B. saveDb() 在批量操作锁定期间必须跳过（这是**正确**行为，防止回归成"照写不误"）
- *   C. export.js 恢复收尾必须先 unlockDb() 再 saveDb()，
- *      否则 saveDb() 被 _dbLocked 挡掉，恢复只落在内存里
+ *   C. 备份复制的 catch 里不能引用不存在的变量
+ *      （原 copyToBackup 的 catch 写过 ${src} / ${destDir}，任何一次复制失败都会
+ *        ReferenceError 炸掉整次备份。函数 2026-12-17 搬到 services/backup-files.js，
+ *        本护栏按「谁在 copyFileSync」定位实现，不按函数名，并带反例自检）
  *
  * 用法：node tools/verify/verify_db_persist.js
  */
@@ -54,11 +56,87 @@ function assert(c, n, e) { c ? ok(n, e) : ng(n, e); }
 
   console.log('\nC. 备份复制的异常信息变量存在');
   // 曾经 copyToBackup 的 catch 里引用了不存在的 src / destDir，
-  // 导致任何一次复制失败都会抛 ReferenceError 炸掉整次备份
-  const copyBody = (exportSrc.match(/function copyToBackup\(([^)]*)\)\s*\{([\s\S]*?)\n {4}\}/) || [])[2] || '';
-  assert(copyBody.length > 0, '能解析出 copyToBackup 函数体');
-  const badRefs = copyBody.match(/\$\{(src|destDir)\}/g) || [];
-  assert(badRefs.length === 0, 'copyToBackup 的日志里不引用不存在的 src/destDir', badRefs.length ? `(${badRefs})` : '');
+  // 导致任何一次复制失败都会抛 ReferenceError 炸掉整次备份。
+  //
+  // 2026-12-18：该函数已抽成 services/backup-files.js 的 createBackupFileWriter（第 87 轮去重重构），
+  // 旧写法「按函数名 + 4 空格闭合缩进」去 export.js 里抓函数体，于是函数一搬家就假红。
+  // 现在改为与函数名解耦的三步：
+  //   ① 按「谁真的在 copyFileSync」定位实现文件（顺序试 candidates，谁在算谁）；
+  //   ② 该文件所有 catch 块里 ${...} 插值的标识符，必须在文件里真实声明过
+  //      （这正是当年 src / destDir 事故的成因，且与函数怎么重构无关）；
+  //   ③ 拿一段「内含 ${src} 的历史写法」当反例喂给同一个检查器，必须判红 ——
+  //      防止检查器写成永远为真的空壳。
+  const BACKUP_IMPL_CANDIDATES = ['services/backup-files.js', 'routes/export.js'];
+  const backupImpl = (() => {
+    for (const rel of BACKUP_IMPL_CANDIDATES) {
+      const p = path.join(NODE_DIR, rel);
+      if (!fs.existsSync(p)) continue;
+      const src = fs.readFileSync(p, 'utf8');
+      if (/copyFileSync|copyFile\(/.test(src) && /backup/i.test(src)) return { rel, src };
+    }
+    return null;
+  })();
+  assert(!!backupImpl, '能定位到备份文件复制实现（services/backup-files.js 或 routes/export.js）',
+    backupImpl ? `(${backupImpl.rel})` : '(两处候选都没有 copyFileSync)');
+
+  // 声明名单：const/let/var（含解构）+ 函数/箭头参数 + catch 参数 + JS 内建。
+  const declaredNames = (s) => {
+    const names = new Set(['fs', 'path', 'JSON', 'Math', 'Date', 'Number', 'String', 'Boolean',
+      'Object', 'Array', 'Error', 'Buffer', 'process', 'console', 'require', 'undefined',
+      'null', 'true', 'false', 'this', 'log', 'module', 'exports', 'Promise', 'Set', 'Map',
+      'RegExp', 'parseInt', 'parseFloat', 'isNaN', 'encodeURIComponent', 'decodeURIComponent']);
+    const addAll = (txt) => { for (const w of (txt.match(/[A-Za-z_$][\w$]*/g) || [])) names.add(w); };
+    for (const m of s.matchAll(/(?:const|let|var)\s+([^;=\n]+)/g)) addAll(m[1]);
+    for (const m of s.matchAll(/function\s*[A-Za-z_$\w]*\s*\(([^)]*)\)/g)) addAll(m[1]);
+    for (const m of s.matchAll(/\(([^)]*)\)\s*=>/g)) addAll(m[1]);
+    for (const m of s.matchAll(/catch\s*\(([^)]*)\)/g)) addAll(m[1]);
+    return names;
+  };
+  // 按花括号配平切出每个 catch 块（含 catch 关键字本身，便于定位）。
+  const catchBlocks = (s) => {
+    const out = [];
+    const re = /catch\s*(?:\([^)]*\))?\s*\{/g;
+    let m;
+    while ((m = re.exec(s))) {
+      let i = re.lastIndex - 1;
+      let depth = 0;
+      for (; i < s.length; i++) {
+        if (s[i] === '{') depth++;
+        else if (s[i] === '}') { depth--; if (depth === 0) break; }
+      }
+      out.push(s.slice(m.index, i + 1));
+      re.lastIndex = i + 1;
+    }
+    return out;
+  };
+  const undeclaredInCatch = (source) => {
+    const declared = declaredNames(source);
+    const bad = new Set();
+    for (const block of catchBlocks(source)) {
+      for (const m of block.matchAll(/\$\{\s*([A-Za-z_$][\w$]*)\s*\}/g)) {
+        if (!declared.has(m[1])) bad.add(m[1]);
+      }
+    }
+    return [...bad];
+  };
+
+  if (backupImpl) {
+    const bad = undeclaredInCatch(backupImpl.src);
+    assert(bad.length === 0,
+      '备份复制的 catch 块不引用未声明的变量（当年 src / destDir 事故）',
+      bad.length ? `(${bad.join(', ')})` : `(${catchBlocks(backupImpl.src).length} 个 catch 块)`);
+  }
+  const badSample = [
+    'function f(srcPath, destPath) {',
+    '  try { fs.copyFileSync(srcPath, destPath); }',
+    '  catch (e) {',
+    '    log.warn("文件", `复制文件失败 ${src} → ${destDir}`);',
+    '  }',
+    '}',
+  ].join('\n');
+  const sampleHits = undeclaredInCatch(badSample);
+  assert(sampleHits.includes('src') && sampleHits.includes('destDir'),
+    '反例：历史写法的 ${src}/${destDir} 会被判红（检查器不是空壳）', `(${sampleHits.join(',') || '未命中'})`);
 
   // ---------- D/E：运行时验证 ----------
   const tmp = path.join(os.tmpdir(), 'pj_persist_' + Date.now());

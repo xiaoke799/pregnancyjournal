@@ -74,7 +74,7 @@ export function useFetalMovementCounter() {
   async function endSession(notes?: string): Promise<boolean> {
     if (!sessionId.value) return false
     try {
-      await fetalMovementApi.endSession(sessionId.value, notes)
+      await fetalMovementApi.endSession(sessionId.value, undefined, notes)
       isRunning.value = false
       sessionId.value = null
       return true

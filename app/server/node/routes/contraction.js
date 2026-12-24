@@ -3,71 +3,17 @@ const router = express.Router();
 const db = require('../db');
 const config = require('../config');
 const rollup = require('../services/daily-rollup');
-// 时间归一入口：`contraction.start_time/end_time` 历史上混着 'HH:MM:SS'（自动计时）
-// 与 ISO（早期手动补记原样落库）两种写法，所有解析都必须过这里（详见该文件注释）。
+// 宫缩会话的两件共用工具（第 180 轮从本文件抽到 services/contraction-session.js）：
+//   · sortBySessionClock      —— 按会话自己的时间轴排序（跨午夜的那几条排后面）
+//   · refreshSessionAggregate —— 按明细重算 total_count / avg_duration / avg_interval
+// 抽出的理由：第 180 轮的「过期日会话清扫」也要按最后一次宫缩的时刻收尾，
+// 收尾必须写同一份汇总 —— 复制一套算法迟早会和「点结束计时」的结果对不上。
+// 时间归一入口仍在 hms-time：`contraction.start_time/end_time` 历史上混着
+// 'HH:MM:SS'（自动计时）与 ISO（早期手动补记原样落库）两种写法，解析都必须过它。
+const { sortBySessionClock, refreshSessionAggregate } = require('../services/contraction-session');
 const { toHmsLocal, hmsDiffSeconds } = require('../services/hms-time');
+const { prevLocalDate, carryMeta } = require('../services/session-carry');
 const { serialize } = require('../services/write-queue');
-
-/**
- * 按明细重算会话汇总（`avg_duration` / `avg_interval` 都是**秒**）。
- *
- * 抽出来的理由有二：
- *  ① 「结束计时」和「每记一条宫缩」都要算同一份东西 —— 原来这段只写在 PUT 里，
- *     于是**用户不点结束就直接关掉应用，会话的时长/间隔永远是空**，
- *     写回当天记录时就没有这两项（记录页只看得到次数）。
- *  ② 汇总只有一个算法，避免两处各写一遍、慢慢算得不一样。
- *
- * `end_time` 传了就连同结束时间一起落库（= 结束会话），不传只刷新汇总。
- */
-function refreshSessionAggregate(sessionId, endTime) {
-  // ⚠️ 排序放在 **JS 里按归一后的时间**做，不能交给 SQL：这一列历史上混着
-  //    'HH:MM:SS'（自动计时）与 ISO（早期手动补记）两种写法，字符串比较会把
-  //    '1' 开头的 'HH:MM:SS' 永远排在 '2' 开头的 ISO 前面 ⇒ 顺序与真实时间无关
-  //    （进而让「第一条没有间隔」的判断也落错位置）。
-  const contractions = db.queryAll(
-    `SELECT * FROM contraction WHERE session_id = ?`,
-    [sessionId]
-  ).sort((a, b) =>
-    String(toHmsLocal(a.start_time) || '').localeCompare(String(toHmsLocal(b.start_time) || ''))
-  );
-  const total_count = contractions.length;
-  let total_duration = 0;
-  let total_interval = 0;
-  let interval_count = 0;
-  for (let i = 0; i < contractions.length; i++) {
-    const c = contractions[i];
-    // 时长一律走归一入口：老库里手动补记的行是 ISO，直接拼 '2000-01-01 ' 会得到
-    // Invalid Date ⇒ NaN ⇒ 污染**整个会话**的平均时长（落库变 NULL），
-    // 连带当天记录的「宫缩持续时长」一起丢。算不出（缺 end_time）时返回 null，跳过。
-    const sec = hmsDiffSeconds(c.start_time, c.end_time);
-    if (sec !== null) total_duration += sec;
-    // 第一条宫缩没有「距上一次的间隔」
-    if (i > 0 && c.interval_from_prev != null) {
-      total_interval += c.interval_from_prev;
-      interval_count++;
-    }
-  }
-  // ⚠️ 分母是 total_count（不是「有 end_time 的条数」）—— 保留原口径，
-  // 否则进行中还未结束的那一条会让平均值虚高。
-  const avg_duration = total_count > 0 ? Math.round(total_duration / total_count) : null;
-  const avg_interval = interval_count > 0 ? Math.round(total_interval / interval_count) : null;
-  if (endTime) {
-    // 🔴 `COALESCE(end_time, ?)`：**结束时间只写一次**。
-    // 原来是无条件覆盖：前端重试 / 用户再点一次「结束」/ 请求重放，都会把 end_time
-    // 改成当下的时刻 —— 一个 20:00 结束的会话在 22:00 再结束一次就凭空长了两小时，
-    // 连带当天的「宫缩持续时长」一起错。
-    db.run(
-      `UPDATE contraction_session SET end_time = COALESCE(end_time, ?), total_count = ?, avg_duration = ?, avg_interval = ? WHERE id = ?`,
-      [endTime, total_count, avg_duration, avg_interval, sessionId]
-    );
-  } else {
-    db.run(
-      `UPDATE contraction_session SET total_count = ?, avg_duration = ?, avg_interval = ? WHERE id = ?`,
-      [total_count, avg_duration, avg_interval, sessionId]
-    );
-  }
-  return { total_count, avg_duration, avg_interval };
-}
 
 router.post('/contractions/sessions', async (req, res) => {
   try {
@@ -92,13 +38,46 @@ router.post('/contractions/sessions', async (req, res) => {
 
 router.get('/contractions/sessions', async (req, res) => {
   try {
-    const { pregnancy_id, date } = req.query;
+    const { pregnancy_id, date, include_open, open_only } = req.query;
+    // 跨零点接回（第 178 轮）：计时页用 `include_open=1&open_only=1` —— 只要「还没结束」的会话，
+    // 不传 `date`，参考日就用 **NAS 的本机今天**（`config.localToday`）。
+    // 为什么不让客户端传日期：`session_date` 本来就是 NAS 墙钟，手机时区/时钟不准时
+    // （模拟器默认 UTC）传上去会整差一天，跨零点的判断就全错了。
+    // 每条跨零点的行会多出 `carry_over / resumable / close_at_hms / idle_minutes`
+    // （规则见 `services/session-carry.js`：接得回来 / 该用什么时间收尾都在服务端算好）。
+    const wantOpen = include_open === '1' || include_open === 'true';
+    const openOnly = open_only === '1' || open_only === 'true';
     let where = 'WHERE 1=1';
     const params = [];
     if (pregnancy_id) { where += ' AND pregnancy_id = ?'; params.push(pregnancy_id); }
+    if (openOnly) { where += ' AND end_time IS NULL'; }
     // 记录页按「某一天」取会话明细，用它展示当天记了几次、各多少条
-    if (date) { where += ' AND session_date = ?'; params.push(date); }
+    if (date) {
+      const prev = wantOpen ? prevLocalDate(date) : null;
+      if (prev) {
+        where += ' AND (session_date = ? OR (session_date = ? AND end_time IS NULL))';
+        params.push(date, prev);
+      } else {
+        where += ' AND session_date = ?';
+        params.push(date);
+      }
+    }
     const rows = await db.queryAll(`SELECT * FROM contraction_session ${where} ORDER BY session_date DESC, start_time DESC`, params);
+    const refDate = date || (wantOpen ? config.localToday() : null);
+    if (refDate) {
+      const nowMs = Date.now();
+      for (const row of rows) {
+        // 只给**还没结束**的行算（第 179 轮）：记录页按某天取明细时会把已结束的行一起带出来，
+        // 那些行不该带 `resumable` / `close_at_hms`（已结束就没有「接不接得回来」这回事）。
+        if (row.end_time) continue;
+        // 「最后一次记录」= 最后一条宫缩的落库时刻（UTC）；一条都没记就用会话创建时刻
+        const last = await db.queryOne(
+          `SELECT MAX(created_at) AS t FROM contraction WHERE session_id = ?`,
+          [row.id]
+        );
+        Object.assign(row, carryMeta(row.session_date, refDate, (last && last.t) || row.created_at, nowMs));
+      }
+    }
     res.json({ code: 0, data: rows, message: 'success' });
   } catch (e) {
     res.json({ code: 1001, data: null, message: e.message });
@@ -122,7 +101,11 @@ router.put('/contractions/sessions/:id', (req, res) => serialize(async () => {
     const existing = await db.queryOne('SELECT * FROM contraction_session WHERE id = ?', [req.params.id]);
     if (!existing) return res.json({ code: 1001, data: null, message: '会话不存在' });
     const now = new Date().toTimeString().slice(0, 8);
-    refreshSessionAggregate(req.params.id, now);
+    // 跨零点的会话第二天才收尾时，必须能把 end_time 显式给出来：默认 `now` 会把
+    // 「昨晚 23:50 开始、00:12 最后一次记录」的空转会话算成「到今天早上」，时长直接失真。
+    // （`refreshSessionAggregate` 里的 COALESCE 保证这条只会写一次，重试不会把结束时间改晚。）
+    const endHms = toHmsLocal(req.body && req.body.end_time) || now;
+    refreshSessionAggregate(req.params.id, endHms);
     // 「结束计时」= 这次宫缩记录生效的时刻：把当天所有会话汇总写回 daily_record
     // （记录列表 / 统计 / CSV 都只读 daily_record，不写回就等于计时白记）。
     // 注意 avg_interval 是**秒**，rollup 里负责换算成记录页要的分钟。
@@ -166,9 +149,7 @@ router.post('/contractions/sessions/:id/contractions', (req, res) => serialize(a
         `SELECT * FROM contraction WHERE session_id = ? AND end_time IS NOT NULL`,
         [req.params.id]
       );
-      doneRows.sort((a, b) =>
-        String(toHmsLocal(a.start_time) || '').localeCompare(String(toHmsLocal(b.start_time) || ''))
-      );
+      sortBySessionClock(doneRows, session.start_time);
       const lastContraction = doneRows[doneRows.length - 1];
       let interval_from_prev = null;
       if (lastContraction && lastContraction.end_time) {
@@ -220,9 +201,7 @@ router.post('/contractions/sessions/:id/contractions', (req, res) => serialize(a
       // 取时间上最晚的那一条做「距上一次间隔」的基准；同样先归一（老行可能是 ISO），
       // 否则排序会落在错误的位置上。
       const allRows = await db.queryAll(`SELECT * FROM contraction WHERE session_id = ?`, [req.params.id]);
-      allRows.sort((a, b) =>
-        String(toHmsLocal(a.start_time) || '').localeCompare(String(toHmsLocal(b.start_time) || ''))
-      );
+      sortBySessionClock(allRows, session.start_time);
       const lastContraction = allRows[allRows.length - 1];
       let interval_from_prev = null;
       if (lastContraction && lastContraction.end_time) {
@@ -255,10 +234,10 @@ router.get('/contractions/sessions/:id/contractions', async (req, res) => {
       [req.params.id]
     );
     // 老库里同一列混着 'HH:MM:SS'（自动计时）与 ISO（早期手动补记）⇒ SQL 字符串排序
-    // 会把 ISO 行整批甩到 'HH:MM:SS' 行前后、与真实先后无关；在 JS 里按归一后的时间排。
-    rows.sort((a, b) =>
-      String(toHmsLocal(a.start_time) || '').localeCompare(String(toHmsLocal(b.start_time) || ''))
-    );
+    // 会把 ISO 行整批甩到 'HH:MM:SS' 行前后、与真实先后无关；跨零点的会话里
+    // '00:0x' 也会排到 '23:5x' 前面。统一按会话时间轴排（锚点 = 会话开始时间）。
+    const session = await db.queryOne('SELECT start_time FROM contraction_session WHERE id = ?', [req.params.id]);
+    sortBySessionClock(rows, session && session.start_time);
     res.json({ code: 0, data: rows, message: 'success' });
   } catch (e) {
     res.json({ code: 1001, data: null, message: e.message });

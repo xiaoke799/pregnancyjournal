@@ -509,10 +509,26 @@ router.post('/checklists/ensure-defaults', (req, res) => {
     if (!pregnancy_id) {
       return res.json({ code: 1001, data: null, message: 'pregnancy_id 为必填项' });
     }
+    // 第 100 轮：先确认这个档案真的存在。
+    // 手机端可能带着一条「服务端已经不存在的 pregnancy id」（换过服务器 / 整库恢复过备份 /
+    // 网页端删了档案），而 checklist.pregnancy_id 有外键约束 —— 不判存在就 INSERT，
+    // 抛出来的是 SQLite 原话 `FOREIGN KEY constraint failed`，安卓清单页把 e.message
+    // 原样糊在红条上，用户完全看不懂，还以为是 App 坏了。这里给一句人能读的。
+    const preg = db.queryOne('SELECT id FROM pregnancy WHERE id = ?', [pregnancy_id]);
+    if (!preg) {
+      logger.warn('checklist', `ensure-defaults: pregnancy 不存在 ${pregnancy_id}`);
+      return res.json({
+        code: 1004,
+        data: null,
+        message: '这台手机记着的孕期档案在 NAS 上不存在（可能已在网页端删除或恢复过备份），请回设置页重新选择档案'
+      });
+    }
     _ensureDefaultChecklists(pregnancy_id);
     res.json({ code: 0, data: null, message: 'success' });
   } catch (e) {
-    res.json({ code: 1001, data: null, message: e.message });
+    // 别把 SQLite 原话透给手机：留日志，对外一句能读的
+    logger.error('checklist', `POST /checklists/ensure-defaults error: ${e.message}`);
+    res.json({ code: 1001, data: null, message: '清单初始化失败，请稍后重试' });
   }
 });
 

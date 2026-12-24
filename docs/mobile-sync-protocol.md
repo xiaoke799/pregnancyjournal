@@ -237,6 +237,8 @@ Content-Type: application/json
   "data": {
     "applied": ["op1"],
     "duplicates": ["op2"],
+    "applied_rows": [{ "op_id": "op1", "table": "daily_record", "id": "dr-9",
+                       "updated_at": "2026-12-13 09:33:10" }],
     "conflicts": [{ "op_id": "op3", "table": "daily_record", "id": "dr-9",
                     "conflict_id": "c-...", "base_updated_at": "2026-12-13 09:00:00",
                     "server_updated_at": "2026-12-13 09:31:02" }],
@@ -251,6 +253,7 @@ Content-Type: application/json
 | 字段 | 客户端动作 |
 |---|---|
 | `applied` | 本地标记已同步，清掉本地变更标记 |
+| `applied_rows` | `applied` 里每行**服务端落库后的 `updated_at`**。客户端要把它写回本地行的「基准版本」，并把同表同行、`base_updated_at` 仍等于旧 base 的 pending op 抬到新 base —— 否则 push 成功而 pull 失败时，本地基准停在上一版，用户再改同一行会被服务端判成「别人改过」（假冲突）。不返回该字段的老服务端按旧行为处理 |
 | `duplicates` | 同上（说明是重试，服务端早就收过了） |
 | `conflicts` | **不要覆盖任何一方**。把 `conflict_id` 存下来，等用户选择；此时服务器仍是旧版本 |
 | `rejected` | 属于客户端 bug 或越权数据：记录日志、不要无限重试 |
@@ -273,12 +276,29 @@ Content-Type: application/json
 GET /api/v1/sync/pull?since=2026-12-13%2009:00:00&limit=200&tables=daily_record,diary_entry
 ```
 
-- `since` 用服务端给的 `server_time`（或上一批最后一条的 `updated_at`）。
+- `since` 用服务端给的 `server_time`（或响应里的 `next_since`）。
 - 服务端用 `updated_at >= since`（**含等号**）：同一秒的边界记录不会漏；重叠由客户端按 `id` 去重。
-- 每张表最多 `limit` 行；响应里的 `truncated` 列出"还有更多"的表，客户端应把 `since`
-  推进到该表本批最后一条的 `updated_at` 再拉。
+- 每张表最多 `limit` 行，**截断点对齐到整秒**：一页末尾那一秒里的行会一起发完（上限 2000 行/秒），
+  不会把同一秒的行拆到两页 —— 因为 `updated_at` 只到秒，拆开的话下一页用「最后一条的时间戳」当
+  `since` 会原样重取同一页，同一秒里的其余行永远拉不下来（第 90 轮用 450 条同秒日记真撞到）。
+- 还有下一页时响应带 **`next_since`**（= 截断那一秒 +1 秒，各表与删除留痕取最早的一个）；
+  客户端直接用它当下一轮的 `since`，不要再自己按「最后一行的时间戳」推算。没有下一页时为 `null`。
+- `truncated` 仍然保留（列出"还有更多"的表），只作诊断用。
 - `skipped` 列出没有 `updated_at` 的表（如 `dose_checkin`），请走业务接口按日期查。
 - 首次全量：`since=1970-01-01 00:00:00`（幂等，重复拉不会产生重复行）。
+
+### 两个钟：`server_time` 与 `local_time`（第 143 轮加）
+
+`/sync/state`、`/sync/pull`、`POST /sync/push` 响应都带 `server_time`，它是 SQLite `datetime('now')`
+—— **UTC**，只该用来当游标（`since`）。而 `contraction_session.start_time`、`fetal_movement_session.start_time`
+这类字段是 Node `new Date().toTimeString()` 写进去的 **NAS 本机墙钟**。同一份数据里两个时区。
+
+`/sync/state` 与 `/sync/pull` 因此各多一个 **`local_time`**（`yyyy-MM-dd HH:mm:ss`，NAS 本机墙钟）：
+
+- 只给**手机端离线自己记会话时间**用：断网时拿不到服务端时间，就用「设备钟 + (local_time − 设备钟)」的偏移
+  写 `start_time` / `session_date`，这样补传上去与在线建的会话是同一个钟（设备 GMT / NAS UTC+8 也不会差 8 小时）。
+- **`since` 游标仍然只能用 `server_time` / `next_since`**，不要拿 `local_time` 当游标（差一个时区，会重复拉或漏拉）。
+- 老客户端忽略该字段即可；网页端不读。
 
 ### 删除与代次（响应里多出来的两个字段）
 
@@ -292,7 +312,8 @@ GET /api/v1/sync/pull?since=2026-12-13%2009:00:00&limit=200&tables=daily_record,
 
 - **`deletions`**：这段时间里在服务器上被删掉的行（谁删的都算 —— 网页删除、级联删除、
   手机删除都一样留痕）。客户端照单在本地删掉，**不要再把它当成"服务器漏了"而重传**。
-  上限 500 条/次，超了 `deletions_truncated=true`，把 `since` 推进到本批最后一条的时间再拉。
+  上限 500 条/次（同样对齐整秒，同一秒里删掉的超过 500 条一次全给，最多 2000），
+  超了 `deletions_truncated=true`，用响应里的 `next_since` 拉下一批。
 - **`epoch`（数据代次）**：每次**整库恢复备份**会 +1。客户端把上次的 epoch 存下来，
   发现变了就清空本地缓存、用 `since=1970-01-01 00:00:00` 全量重拉一次 ——
   恢复是"时间倒流"，旧游标跨过去之后永远补不齐（备份里没有的记录、以及恢复前才建的行）。
@@ -510,8 +531,12 @@ Content-Type: application/json
 **推送渠道状态 + 记录（手机端只读）**：
 - `GET /push/channels`：数组，每条摘要 `channel`/`name`/`configured`/`webhook_url_masked`/`enabled`/
   `push_daily`/`push_checkup`/`push_reminder`/`push_dose`/`push_time`，外加 `status{success,message}`。
+  **2026-12-22 起**：数组里可能多出 `custom:cp_xxxxxxxx` 的自定义出口（用户可加多条，如多个 Bark）；
+  手机端按 `name` 渲染即可，未知 `channel` 不要当错误跳过。
 - `GET /push/logs?filter=today|week7|all&channel=&limit=`：记录 `id`/`status`/`channel`/`push_type`/
   `push_content`/`pushed_at`；`channel` 空串 = 全部渠道；记录只保留最近 30 天，列表有 `limit` 上限兜底。
+  **2026-12-22 起**每条另带 `channel_name`（自定义出口=用户起的名字、已删除=「自定义推送（已删除）」、内置=渠道名）——
+  手机端显示标签优先用它，别直接显示 `custom:cp_xxxxxxxx`。
 - `POST /push/test/:channel`、`POST /push/retry/:id`：原样发/重试（渠道与正文由服务端从记录取），
   返回服务端文案；失败回 `1002`，客户端把整句文案原样带回。
 - **配置写不在手机端做**：`POST /{channel}/config` 挂 `requireAdmin`，而设备令牌 `is_admin` 恒为
@@ -534,8 +559,9 @@ Content-Type: application/json
 - **体积上限已从 `/sync/state` 读取（2026-12-17 巡检：安卓侧已落地）**。`Prefs.applyUploadLimits(state)` 解析
   `upload.photos.max_mb`（100）、`upload.diary_image.max_mb`（5）、`upload.checkup_report.max_mb`（50），字段缺失/非法时保留兜底默认、不覆盖成 0；
   相册上传对话框、日记插图校验、检查单报告校验均改读缓存上限，不再写死。
-- **分块上传 / 断点续传还没接（高价值，下一轮，需真机回归）**。服务端四步（`POST /uploads` → `PUT /uploads/:id?offset=N` →
+- **分块上传 / 断点续传：服务端已就绪，安卓客户端仍未接（台账 P3-14，阻塞待真机回归）**。服务端四步（`POST /uploads` → `PUT /uploads/:id?offset=N` →
   `GET /uploads/:id` → `POST /uploads/:id/complete`），收尾带 `X-PJ-Staged-Upload: <upload_id>`
-  调原上传接口；大于 ~2MB 的文件应优先走这条。现状：`ApiClient.uploadFile` 仍是整文件 multipart。
+  调原上传接口；大于 ~2MB 的文件应优先走这条。2026-12-19 核对：服务端四步路由、三原接口 `attachStaged` 接线、
+  `upload.chunked` 能力位下发均已就绪；客户端现状仍是 `ApiClient.uploadFile` 整文件 multipart，未读能力位、未接续传。
   落地时需同时覆盖三处调用点（相册 `uploadPhoto`、日记插图 `uploadDiaryImage`、检查单报告）与 PendingPhotos/PendingReports/PendingDiaryImages 补传队列；
   409 按 `data.offset` 续传，块字节摘要单独算。弱网续传与收尾入库必须真机回归，不能以编译通过代替证据。

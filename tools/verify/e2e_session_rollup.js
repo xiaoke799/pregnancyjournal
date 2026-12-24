@@ -129,22 +129,35 @@ const DATE3 = '2026-09-28';  // 手填时长 + 一个**未结束**的会话
     `实际 ${rec && rec.fetal_movement_count}`);
 
   // 第二个会话：结束它，两次会话应相加
-  // ⚠️ start_time 用 '00:00:00' 而不是随便一个时刻：会话的 end_time 由服务端取**当前墙钟**
-  //    （PUT 里 `new Date().toTimeString()`），若开始时间设在当前时刻之后，
-  //    服务端按 `b < a` 正确地把这一段判为非法、不计时长 —— 于是「时长写回了吗」这条
-  //    会变成一条**随时钟漂移**的假红。'00:00:00' 保证 end >= start 恒成立。
-  const s2 = await req('POST', API + '/fetal-movements/sessions', { pregnancy_id: pid, session_date: DATE, start_time: '00:00:00' });
+  // ⚠️ 显式给 start_time='08:00:00' 与 end_time='08:02:00'（PUT 支持 body.end_time，
+  //    跨零点收尾也走它）：时长恒为 120 秒 = 2 分钟，既不随运行墙钟漂移，
+  //    也不会撞上 daily-rollup 的 12 小时上限（MAX_SESSION_SECONDS）护栏。
+  const s2 = await req('POST', API + '/fetal-movements/sessions', { pregnancy_id: pid, session_date: DATE, start_time: '08:00:00' });
   const sid2 = s2.json && s2.json.data && s2.json.data.id;
   check('建胎动会话 2', !!sid2);
   for (let i = 0; i < 2; i++) await req('POST', `${API}/fetal-movements/sessions/${sid2}/kicks`);
-  await req('PUT', `${API}/fetal-movements/sessions/${sid2}`);
+  await req('PUT', `${API}/fetal-movements/sessions/${sid2}`, { end_time: '08:02:00' });
 
   rec = await dayRecord(DATE);
   check('两次会话相加：胎动次数 = 5', num(rec && rec.fetal_movement_count) === 5,
     `实际 ${rec && rec.fetal_movement_count}`);
-  // 会话 2 从 00:00 到当前时刻，至少 1 分钟 ⇒ 时长列必须有值（列是 INTEGER，不足 1 分钟记 1）
-  check('胎动时长列已写入（分钟，≥1）', (num(rec && rec.fetal_movement_duration) || 0) >= 1,
+  // 会话 2 计时 2 分钟 ⇒ 时长列精确等于 2 分钟（原来只断 ≥1，连「把秒当分钟写」都抓不住）
+  check('胎动时长列已写入（精确 = 2 分钟）', num(rec && rec.fetal_movement_duration) === 2,
     `实际 ${rec && rec.fetal_movement_duration}`);
+
+  // 12 小时上限护栏（单独日期，避免影响上面 5 次汇总）：挂超过 12 小时的会话时长无意义，
+  // 必须算 null 并跳过，不能把用户手填的「用时 45 分钟」覆盖成 900 或抹成空。
+  const DATE_GUARD = '2026-09-25';
+  await req('POST', API + '/daily-records', { pregnancy_id: pid, record_date: DATE_GUARD, fetal_movement_count: 10, fetal_movement_duration: 45 });
+  const sg = await req('POST', API + '/fetal-movements/sessions', { pregnancy_id: pid, session_date: DATE_GUARD, start_time: '00:00:00' });
+  const sgid = sg.json && sg.json.data && sg.json.data.id;
+  await req('POST', `${API}/fetal-movements/sessions/${sgid}/kicks`);
+  await req('PUT', `${API}/fetal-movements/sessions/${sgid}`, { end_time: '20:00:00' }); // 20 小时 > 12h
+  const recG = await dayRecord(DATE_GUARD);
+  check('超 12 小时会话：次数照常写回（=1）', num(recG && recG.fetal_movement_count) === 1,
+    `实际 ${recG && recG.fetal_movement_count}`);
+  check('超 12 小时会话：无效时长不写回（手填 45 分钟保留）', num(recG && recG.fetal_movement_duration) === 45,
+    `实际 ${recG && recG.fetal_movement_duration}`);
 
   // ========================================================================
   console.log('\n########## B. 宫缩：条数 / 持续时间(秒) / 间隔(分) —— 单位不能错 ##########');

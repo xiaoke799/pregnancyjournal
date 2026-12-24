@@ -7,6 +7,8 @@ const path = require('path');
 const gestationalCalculator = require('../services/gestational-calculator');
 const logger = require('../logger');
 const checkupIdentity = require('../services/checkup-identity');
+const carry = require('../services/session-carry');
+const rollup = require('../services/daily-rollup');
 
 function formatDate(date) {
   const y = date.getFullYear();
@@ -221,6 +223,20 @@ router.get('/dashboard', async function(req, res) {
       [pregnancy_id, todayStr]
     );
     var contractionSessions = ctSessionRow ? ctSessionRow.n : 0;
+    // 🔴 第 182 轮：同一天的次数有两个出处，首页卡片必须自己说清是哪一个。
+    //    会话合计 = Σ 会话 `total_count`（明细弹窗、统计代表值读这一侧）；
+    //    `daily_record` 汇总列 = 首页卡片 / 记录页行 / CSV 读那一侧。
+    //    用户在记录页「记一笔 · 追加」补的几次**只进汇总列**（没有会话行、没有计时），
+    //    于是卡片写「今日 1 次会话 · 共 4 次」、点进明细只有 1 条 —— 看起来像丢了 3 次。
+    //    差值统一由 `daily-rollup.manualDiff()` 算（明细弹窗也用同一函数），
+    //    前端只负责把「含手填 N 次」这几个字拼上去，不各算一遍。
+    var ctTotalRow = await db.queryOne(
+      'SELECT COALESCE(SUM(total_count), 0) AS t FROM contraction_session WHERE pregnancy_id = ? AND session_date = ?',
+      [pregnancy_id, todayStr]
+    );
+    var contractionSessionTotal = ctTotalRow ? Number(ctTotalRow.t) || 0 : 0;
+    var fetalManualCount = rollup.manualDiff(todayRecord.fetal_movement_count, fetalMovementCount);
+    var contractionManualCount = rollup.manualDiff(todayRecord.contraction_count, contractionSessionTotal);
     // ⚠️ 必须按「今天」过滤：进一次计时器页面（`onMounted` 立刻建会话）而没点「结束计时」，
     //    这条会话的 end_time 就永远是 NULL。此前这里只按 pregnancy_id 找未结束会话，
     //    于是**任何一天**遗留的空壳会话都会让首页宫缩卡永久显示「计时中…」——
@@ -231,10 +247,66 @@ router.get('/dashboard', async function(req, res) {
     //       没人会让一次宫缩计时跨夜挂着，隔天的会话不可能还在计时，
     //       不按天过滤就会让昨天的残留把今天的卡片永久标成「计时中」。
     var csResult = await db.queryOne(
-      'SELECT id FROM contraction_session WHERE pregnancy_id = ? AND session_date = ? AND end_time IS NULL LIMIT 1',
+      'SELECT id, session_date, start_time, created_at FROM contraction_session WHERE pregnancy_id = ? AND session_date = ? AND end_time IS NULL LIMIT 1',
       [pregnancy_id, todayStr]
     );
-    var contractionActive = !!csResult;
+    // ⚠️ 第 179 轮：「计时中」不能只看「有未结束的会话」。空转超过 2 小时的那条
+    //    （今天 16:30 记了最后一次、20:00 还挂着）进页面会被 `session-carry` 判成过期、
+    //    照「最后一次记录的时刻」收尾 —— 首页却一直写「计时中…」，等于替一个早已停下的
+    //    计时器宣称它还在走。这里用**同一个出处**（`services/session-carry.js`）判：
+    //    `resumable` 才是计时中；过期则回 `contraction_stale`，两端首页如实写「上次计时停在 HH:MM」。
+    var contractionActive = false;
+    var contractionStale = null;
+    if (csResult) {
+      var lastCt = await db.queryOne(
+        'SELECT MAX(created_at) AS t FROM contraction WHERE session_id = ?',
+        [csResult.id]
+      );
+      var ctMeta = carry.carryMeta(
+        csResult.session_date, todayStr, (lastCt && lastCt.t) || csResult.created_at, Date.now()
+      );
+      if (!ctMeta || ctMeta.resumable) {
+        contractionActive = true;
+      } else {
+        contractionStale = {
+          close_at_hms: ctMeta.close_at_hms,
+          idle_minutes: ctMeta.idle_minutes,
+          session_start_time: csResult.start_time || null
+        };
+      }
+    }
+    // 🔴 第 181 轮：胎动卡此前只有「今日 N 次」，没有「还在数 / 已停下」这层状态 ——
+    //    宫缩卡 179 轮已经改用 `carryMeta` 判 `contraction_active` / `contraction_stale`，
+    //    胎动卡却仍是一个纯数字：用户 08:00 开了一次计数、之后再没进过页面，
+    //    首页显示「今日 4 次」像是已经记完了，而这条会话其实还挂着（end_time 为空），
+    //    进计数器页才会被按「最后一次胎动的时刻」收尾。两卡同源、同一份判据：
+    //    `resumable === true` 才是「计数中」；过期回 `fetal_stale`，两端首页如实写「上次计数停在 HH:MM」。
+    //    ⚠️ 与宫缩一样按「今天」过滤：昨天的残留交给 `session-sweep`（第 180 轮），
+    //       不按天过滤会让它把今天的卡片永久标成「计数中」。
+    var fetalActive = false;
+    var fetalStale = null;
+    var fsResult = await db.queryOne(
+      'SELECT id, session_date, start_time, created_at FROM fetal_movement_session WHERE pregnancy_id = ? AND session_date = ? AND end_time IS NULL ORDER BY start_time DESC LIMIT 1',
+      [pregnancy_id, todayStr]
+    );
+    if (fsResult) {
+      var lastFm = await db.queryOne(
+        'SELECT MAX(timestamp) AS t FROM fetal_movement WHERE session_id = ?',
+        [fsResult.id]
+      );
+      var fmMeta = carry.carryMeta(
+        fsResult.session_date, todayStr, (lastFm && lastFm.t) || fsResult.created_at, Date.now()
+      );
+      if (!fmMeta || fmMeta.resumable) {
+        fetalActive = true;
+      } else {
+        fetalStale = {
+          close_at_hms: fmMeta.close_at_hms,
+          idle_minutes: fmMeta.idle_minutes,
+          session_start_time: fsResult.start_time || null
+        };
+      }
+    }
     var upcomingReminders = await db.queryAll(
       'SELECT * FROM reminder WHERE pregnancy_id = ? AND is_enabled = 1 AND trigger_date BETWEEN ? AND ? AND (is_completed IS NULL OR is_completed = 0) ORDER BY trigger_date ASC LIMIT 5',
       [pregnancy_id, todayStr, weekLaterStr]
@@ -534,8 +606,17 @@ router.get('/dashboard', async function(req, res) {
         has_today_record: hasTodayRecord,
         fetal_movement_count: fetalMovementCount,
         fetal_movement_sessions: fetalMovementSessions,
+        // 第 182 轮：当天汇总列里「不在会话明细里」的次数（手填/改过），首页卡片据此写「含手填 N 次」
+        fetal_movement_session_total: fetalMovementCount,
+        fetal_manual_count: fetalManualCount,
+        // 第 181 轮：与宫缩卡同一份判据（`session-carry`），让首页胎动卡也能说「计数中 / 上次计数停在 HH:MM」
+        fetal_active: fetalActive,
+        fetal_stale: fetalStale,
         contraction_sessions: contractionSessions,
+        contraction_session_total: contractionSessionTotal,
+        contraction_manual_count: contractionManualCount,
         contraction_active: contractionActive,
+        contraction_stale: contractionStale,
         pregnancy: {
           id: pregnancy.id,
           due_date: pregnancy.due_date,

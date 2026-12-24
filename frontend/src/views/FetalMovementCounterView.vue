@@ -18,6 +18,12 @@
         <span v-if="isRunning"> · 已计 {{ elapsedText }}</span>
       </div>
 
+      <!-- 跨零点接回的那次：说清它属于前一天，免得用户以为「结束」会记到今天 -->
+      <div v-if="carriedFrom" class="carry-note">
+        这次计数是 {{ carriedFrom }} {{ String(startTime || '').slice(0, 5) }} 开始的（跨过零点），
+        结束时会记到 {{ carriedFrom }} 那天
+      </div>
+
       <!-- 实时对照（**不是诊断**）：数到一半就能知道「折合每小时几次」，
            不用等结束再自己拿计算器算。不足 1 分钟不折算（那会得出荒谬的数字）。 -->
       <div v-if="isRunning && fmJudge.level !== 'unknown'" class="fm-live">
@@ -71,6 +77,8 @@ const {
 } = useFetalMovementCounter()
 
 const starting = ref(false)
+/** 跨零点接回来时记下它属于哪一天（null = 今天开始的，不显示说明条） */
+const carriedFrom = ref<string | null>(null)
 
 /**
  * 「已计多久」要能走字，必须有一个每秒变化的**响应式**值参与计算
@@ -171,25 +179,52 @@ async function endCounting() {
 }
 
 /**
- * 进页面时先接回今天**还没结束**的那次计数（中途退出留下的）。
+ * 进页面时先接回**还没结束**的那次计数（中途退出留下的）。
  *
  * 🔴 修的是「数到一半退出 = 那次计数永远挂着」：本页退出时不结束服务端会话，
  *    以前再进来点「开始计数」会新建一条 ⇒ 未结束的会话越积越多，
  *    首页「今日 N 次会话」把这些空壳算进去（已按 total_count>0 过滤，但会话本身还在），
  *    原来数的那次在页面上再也接不上。
  *    多条未结束时留最晚的那条，更早的顺手收尾。
+ *
+ * 【跨零点（第 178 轮）】`include_open=1` 会把**昨天**还没结束的那条也带回来：
+ *   · 最后一次胎动距今 ≤ 2 小时 ⇒ 接着数（页面显示「跨零点」说明）；
+ *   · 更久 ⇒ 那次其实早就停了，按服务端给的 `close_at_hms`（最后一次胎动的时刻）收尾，
+ *     再如实告诉用户「停在了几点」，不把挂一夜的空转算进会话时长。
  */
 async function resumeTodayIfAny(pregnancyId: string): Promise<boolean> {
-  const today = dayjs().format('YYYY-MM-DD')
   try {
-    const res: any = await fetalMovementApi.listSessions(pregnancyId, today)
-    const { keep, stale } = pickResumableSession(res && res.code === 0 ? res.data : [], today)
+    // 只取「还没结束」的会话（含昨天跨零点的），参考「今天」由服务端按 NAS 本机日期算
+    const res: any = await fetalMovementApi.listOpenSessions(pregnancyId)
+    // ⚠️ 解构出来的名字不能叫 `carriedFrom`：它会遮蔽模板里那个同名 ref，
+    //    于是 `carriedFrom.value = ...` 变成给**字符串**赋属性（严格模式直接抛 TypeError），
+    //    接回照旧、说明条却永远不出现 —— 实测踩到过一次。
+    const { keep, stale, expired, carriedFrom: carried } = pickResumableSession(res && res.code === 0 ? res.data : [])
+    // 先给「早就停了」的跨零点会话收尾，再谈接回
+    for (const s of expired) {
+      try { await fetalMovementApi.endSession(s.id as string, s.close_at_hms || undefined) } catch (e) { /* 收尾失败不影响恢复 */ }
+    }
+    if (expired.length) {
+      const first = expired[0]
+      const idle = first.idle_minutes
+      // 「记在前一天」只对跨零点的会话成立（第 179 轮）：当天空转 3 小时的会话
+      // 收尾后仍属今天，写「前一天」会把人指到错的日报（昨天根本没有这一笔）
+      const which = first.carry_over ? '记在前一天' : '记在今天'
+      message.info(
+        `${first.session_date} ${String(first.start_time || '').slice(0, 5)} 那次计数停了${idle ? `约 ${Math.round(idle / 60)} 小时` : ''}，` +
+        `已按最后一次胎动的时刻（${String(first.close_at_hms || '').slice(0, 5)}）收尾，${which}`
+      )
+    }
     if (!keep) return false
     for (const s of stale) {
-      try { await fetalMovementApi.endSession(s.id as string) } catch (e) { /* 收尾失败不影响恢复 */ }
+      try { await fetalMovementApi.endSession(s.id as string, s.close_at_hms || undefined) } catch (e) { /* 收尾失败不影响恢复 */ }
     }
     const ok = await resumeSession(keep)
-    if (ok) message.info(`已恢复今天 ${String(keep.start_time || '').slice(0, 5)} 开始的计数，可以接着数`)
+    if (ok) {
+      carriedFrom.value = carried
+      const at = `${carried || '今天'} ${String(keep.start_time || '').slice(0, 5)}`
+      message.info(`已恢复${at}开始的计数，可以接着数`)
+    }
     return ok
   } catch (e) {
     return false
@@ -234,6 +269,12 @@ onUnmounted(() => { stopTicker(); reset() })
   box-shadow: none;
 }
 .session-info { margin-top: 24px; color: var(--text-hint); font-size: 14px; }
+/* 跨零点说明条：与页面里其它提示同宽，用琥珀边框提示「它属于前一天」 */
+.carry-note {
+  margin: 10px auto 0; max-width: 320px; padding: 8px 10px; border-radius: 10px;
+  font-size: 12px; line-height: 1.55; color: var(--text-secondary, #64748b);
+  background: var(--bg-color-2, #f8fafc); border: 1px solid var(--warning-color, #f59e0b);
+}
 /* 实时折算（不是诊断） */
 .fm-live {
   margin: 12px auto 0; max-width: 320px; padding: 10px 12px; border-radius: 10px;

@@ -30,6 +30,11 @@
     </div>
     <template v-else>
       <div class="sdd-summary">共 {{ sessions.length }} 次会话</div>
+      <!-- 第 182 轮：同一天的次数有两份出处 —— 会话明细（本弹窗 / 统计曲线）与
+           daily_record 汇总列（首页卡片 / 记录页行 / CSV）。记录页「记一笔 · 追加」
+           补的几次只进汇总列，这里若不说明，用户会以为弹窗漏了几条。
+           两个数字的差值由服务端 `daily-rollup.manualDiff()` 算好（与首页卡片同一个函数）。 -->
+      <div v-if="recap" class="sdd-recap">{{ recap }}</div>
       <div v-for="s in sessions" :key="s.id" class="sdd-row">
         <span class="sdd-time">{{ fmtRange(s.start_time, s.end_time) }}</span>
         <template v-if="isFm">
@@ -102,6 +107,8 @@ const stdText = computed(() =>
 
 const fm = ref<any[]>([])
 const ct = ref<any[]>([])
+/** 服务端算好的「当天记录 vs 会话合计」口径说明原料（第 182 轮） */
+const summary = ref<any>(null)
 /** 正在读接口（空态/内容都不是真相时，先别下结论） */
 const loading = ref(false)
 /** 只认最后一次发出的请求，防止先发后到的响应盖回旧数据 */
@@ -114,6 +121,28 @@ const sessions = computed(() =>
   (isFm.value ? fm.value : ct.value).filter((s: any) => Number(s && s.count) > 0)
 )
 
+/**
+ * 顶部那句「当天的数字和这里为什么对不上」（第 182 轮）。
+ * 只在两份口径真的不同时才出：记录比会话多（记录页手填/追加补的几次没有计时明细），
+ * 或记录比会话少（用户在记录页把数字改小了）。两边一致时一个字都不写 ——
+ * 每天正常记完的日子不该多一行噪音。
+ */
+const recap = computed(() => {
+  const s = summary.value && (isFm.value ? summary.value.fetal_movement : summary.value.contraction)
+  if (!s || s.record_count == null) return null
+  const unit = isFm.value ? '次' : '条'
+  const rec = Number(s.record_count)
+  const ses = Number(s.session_total || 0)
+  const man = Number(s.manual_count || 0)
+  if (man > 0) {
+    return `当天记录共 ${rec} ${unit} · 会话明细 ${ses} ${unit} · 另 ${man} ${unit}是手填/追加补记的（没有计时明细）`
+  }
+  if (rec < ses) {
+    return `当天记录为 ${rec} ${unit} · 会话明细合计 ${ses} ${unit}（记录页把数值改小了）`
+  }
+  return null
+})
+
 /** 'HH:MM:SS' → 'HH:MM'；end 缺失（会话还在进行）时只显示开始时间 + 进行中 */
 function hhmm(t?: string | null) {
   return t ? String(t).slice(0, 5) : ''
@@ -125,7 +154,7 @@ function fmtRange(start?: string | null, end?: string | null) {
 }
 
 async function load() {
-  if (!props.pregnancyId) { fm.value = []; ct.value = []; loading.value = false; return }
+  if (!props.pregnancyId) { fm.value = []; ct.value = []; summary.value = null; loading.value = false; return }
   // 并发读的保护：切日期很快时会有两个请求在飞，先发后到的那个会把新日期的
   // 数据盖回旧的（用户看到的是「切过去了，但数字还是上一天的」）。
   // 只认最后一次发出的请求。
@@ -137,6 +166,8 @@ async function load() {
     if (res && res.code === 0 && res.data) {
       fm.value = Array.isArray(res.data.fetal_movement) ? res.data.fetal_movement : []
       ct.value = Array.isArray(res.data.contraction) ? res.data.contraction : []
+      // 老服务端没有 summary（第 182 轮才加）⇒ 不写那句说明，页面照旧
+      summary.value = res.data.summary || null
     }
   } catch (e) {
     // 明细取不到不该影响整页：静默留空（汇总数字仍在其它区域正常显示）
@@ -156,6 +187,7 @@ watch([() => props.pregnancyId, () => props.date], () => {
   if (!props.show) return
   fm.value = []
   ct.value = []
+  summary.value = null
   load()
 })
 
@@ -182,6 +214,18 @@ onUnmounted(() => window.removeEventListener('record-added', onRecordAdded))
   font-weight: 600;
   color: var(--text-secondary, #64748b);
   margin-bottom: 2px;
+}
+/* 口径说明：与计数器页「跨零点说明条」同一套琥珀边框 —— 它解释「为什么两边数字不同」，
+   不该抢数据行的视觉 */
+.sdd-recap {
+  margin: 4px 0 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--bg-color-2, #f8fafc);
+  border: 1px solid var(--warning-color, #f59e0b);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-secondary, #64748b);
 }
 .sdd-empty {
   padding: 18px 8px;

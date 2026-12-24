@@ -143,3 +143,14 @@
 - 落地：`tools/device/export_check.sh`、`tools/device/restore41.sh` 入库（真源在仓库，设备副本由它上传）；
   护栏 `verify_device_harness` F3 段 10 项（默认复用 / 可关 / 不自己删备份 / 打印份数总量 / 不写死 pid）
   + 3 条反例（关掉复用必红、去掉 `PJ_BACKUP` 必红），错题本 L-113。
+
+## 14. 定时全量备份：全家可用、只裁自己造的 `backup_sched_*`（2026-12-23，用户反馈）
+
+- 原话：「我前些天把硬盘搞崩了，修复回来之后，app 运行不起来了，能否出个定时备份功能？」→ 方案说明后用户答「可以」。
+- 口径：① 设置页「定时备份」开关默认关、频率每天、时间 03:30、保留 3 份（1–10 可调）、目标目录默认落点或已授权目录；
+  ② 接口 `GET/PUT /backup/schedule`、`POST /backup/schedule/run-now` 与「立即备份」同档（`verifyAuth`，**不锁管理员**）——
+  沿用 §2「备份/导出是全家日常功能」；安全边界靠 `_exportAllowedRoots()` 落点校验 + 系统 ACL；
+  ③ 保留清理**只删 `backup_sched_*`**，手动 `backup_*` / 用户原始备份 / `auto-*.db` 永不触碰；
+  ④ 同盘必须醒目提醒（`same_disk===true` 黄条「防不了硬盘损坏」、`false` 绿条、`null` 不提示）。
+- 落地：`app/server/node/services/backup-schedule.js`、`routes/export.js`（`runFullBackup` / `runScheduledBackupOnce` / `_backupError` / 三条路由）、
+  `docs/scheduled-backup.md`、`tools/verify/e2e_backup_schedule.js`（`rules.js` `backup-restore` + `run_all_suites.js` 注册）。

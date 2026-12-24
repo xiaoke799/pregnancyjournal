@@ -38,6 +38,8 @@ const SUITES = [
   [path.join(WECOM, 'test_feishu_push.js'), '飞书推送', ''],
   [path.join(WECOM, 'test_dingtalk_push.js'), '钉钉推送', ''],
   [path.join(WECOM, 'test_bark_push.js'), 'Bark推送', ''],
+  // 自定义推送出口（可多条 API，2026-12-22）：模板渲染 / 成功判据 / SSRF / 多出口并存
+  [path.join(WECOM, 'test_custom_push.js'), '自定义推送出口', ''],
   // e2e_push_real_server 不自包含（要外部先起 smoke 服务），单独在最后手跑
   // ---- 导出 / 兼容 / 媒体 ----
   [path.join(UP, 'e2e_export_dir.js'), '导出到指定目录', ''],
@@ -104,6 +106,9 @@ const SUITES = [
   [path.join(UP, 'verify_view_no_side_effect.js'), '视图挂载无副作用', ''],
   [path.join(UP, 'e2e_video_backup.js'), '相册视频备份', ''],
   [path.join(UP, 'e2e_push_config_backup.js'), '推送配置进备份', '约 40 秒'],
+  // 定时全量备份（2026-12-23）：用户「硬盘坏了，修回来 app 起不来」→ 定时把完整备份写到指定目录。
+  // 守配置落盘与非法拒绝 / 到点幂等 / 只裁 backup_sched_* 不碰手动 / 失败不阻断 / 同盘体检 / 进备份列表 + 带 backup_schedule.json。
+  [path.join(UP, 'e2e_backup_schedule.js'), '定时全量备份', '约 25 秒'],
   [path.join(UP, 'e2e_export_mobile.js'), '导出手机端', ''],
   [path.join(UP, 'e2e_heic.js'), 'HEIC 转换链路', ''],
   // 上传内容去重（2026-12-10）：同一条视频被传 5 次就是盘上 5 份 78 MB，备份单份 380 MB。

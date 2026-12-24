@@ -205,14 +205,20 @@ function _validPort(port) {
   return typeof port === 'number' && Number.isSafeInteger(port) && port >= 1 && port <= 65535;
 }
 
-/** 按设备端口拼出可直连的基地址（客户端拿去替换自己保存的 baseUrl） */
-function urls(port, sourceIp) {
+/**
+ * 按设备端口拼出可直连的基地址（客户端拿去替换自己保存的 baseUrl）。
+ * @param {number} port
+ * @param {string} [sourceIp]
+ * @param {string} [scheme] 'https' 才出 https；其余一律 http（防外部传入怪 scheme 拼进 URL）
+ */
+function urls(port, sourceIp, scheme) {
   if (!_validPort(port)) return { lan: [], tailnet: [] };
+  const proto = scheme === 'https' ? 'https' : 'http';
   const s = snapshot();
   const lan = orderForSource(s.lan, sourceIp);
   return {
-    lan: lan.map((ip) => `http://${ip}:${port}`),
-    tailnet: s.tailnet.map((ip) => `http://${ip}:${port}`),
+    lan: lan.map((ip) => `${proto}://${ip}:${port}`),
+    tailnet: s.tailnet.map((ip) => `${proto}://${ip}:${port}`),
   };
 }
 

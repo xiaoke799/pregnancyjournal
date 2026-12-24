@@ -35,7 +35,7 @@ const DEFAULT_KEEPALIVE_MS = 20000;
 
 /** 「先干完活再回一个 JSON」的接口（POST）。改这个名单要同步护栏里的断言。 */
 const DEFAULT_PATTERN = new RegExp(
-  '^/api/v1/(backup|restore|restore-latest'
+  '^/api/v1/(backup|restore|restore-latest|backup/schedule/run-now'
   + '|export/(with-photos|import-json|import-dir|restore-db|backup-db))$'
 );
 

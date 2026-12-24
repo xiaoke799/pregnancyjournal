@@ -529,6 +529,41 @@ async function start() {
     log.warn('权限', `数据权限归一失败（不影响启动）: ${e.message}`);
   }
 
+  // 去重索引（media_blob）的陈旧行：findExistingBlob 是「用到才清」，若那份内容再也没人上传，
+  // 陈旧行会一直指着搬迁前的旧目录。启动时整表巡一遍（判据与复用前校验完全一致），
+  // 文件不在 / 指向允许目录之外的行直接清掉 —— 索引不是数据真源，下次上传会重新登记。
+  try {
+    const r = await require('./services/media-dedup').sweepStaleIndex();
+    if (r.error) log.warn('启动', `去重索引巡检跳过: ${r.error}`);
+    else if (r.removed) log.startup(`去重索引巡检：扫描 ${r.scanned} 行，清掉 ${r.removed} 行（文件已不在 ${r.gone} / 指向允许目录之外 ${r.outside}）`);
+  } catch (e) {
+    log.warn('启动', `去重索引巡检失败（不影响启动）: ${e.message}`);
+  }
+
+  // 过期会话清扫（第 180 轮）：昨天及更早、空转超过 2 小时还挂着 `end_time IS NULL` 的
+  // 胎动/宫缩会话，收在**最后一次记录的时刻**，并把那天的汇总补回 `daily_record`。
+  // 为什么需要：这套收尾原来只在客户端做（用户得再进一次胎动/宫缩页面），
+  // 于是「开了计数就关掉 App、再也不进那个页面」的数据会静默缺时长（详见 services/session-sweep.js）。
+  // 判据与客户端共用 services/session-carry.js；**只管过去的日期**，今天的留给页面与首页卡片。
+  try {
+    // `PJ_SWEEP_ON_START=0` 可关掉启动那次（排障/对照用：想先看到「清扫前」的库长什么样）。
+    // 定时器仍可单独设 `PJ_SWEEP_INTERVAL_MS=0` 关掉，两者互不影响。
+    if (process.env.PJ_SWEEP_ON_START === '0') {
+      log.startup('过期会话清扫：跳过启动那次（PJ_SWEEP_ON_START=0）');
+    } else {
+      const r = await require('./services/session-sweep').runSweep('启动');
+      if (r && r.error) {
+        log.warn('启动', `过期会话清扫跳过: ${r.error}`);
+      } else if (r && r.closed && r.closed.length) {
+        log.startup(`过期会话清扫：收尾 ${r.closed.length} 条（${r.closed.map((c) => `${c.kind} ${c.date} ${c.start}~${c.end}`).join('、')}）`);
+      } else {
+        log.startup('过期会话清扫：没有需要收尾的会话');
+      }
+    }
+  } catch (e) {
+    log.warn('启动', `过期会话清扫失败（不影响启动）: ${e.message}`);
+  }
+
   // 路由加载必须在数据库初始化之后，否则调度器会在 DB 就绪前执行
   const routes = [
     './routes/pregnancy',
@@ -554,9 +589,13 @@ async function start() {
     './routes/dingtalk',
     './routes/bark',
     './routes/push',
+    // 自定义推送出口（多条用户自填 API，2026-12-22）：与内置渠道同权，走同一套调度/日志
+    './routes/push-custom',
     './routes/logs',
     './routes/devices',
     './routes/sync',
+    // NAS 侧数据对账（第 171 轮）：网页端「数据对账」卡的后端
+    './routes/audit',
     // 分块上传 / 断点续传（2026-12-13）：弱网下大图、报告、视频的重传成本
     './routes/uploads',
   ];
@@ -653,6 +692,25 @@ async function start() {
       pid: process.pid,
     });
   });
+
+  // 过期会话清扫的定时器（第 180 轮）：服务端跨午夜不重启也能把昨天残留收掉。
+  // 间隔 `PJ_SWEEP_INTERVAL_MS`（默认 10 分钟；0 = 只跑启动那一次）。unref 过，
+  // 不拖住进程退出；与业务写共用串行队列（见 services/session-sweep.js）。
+  // 放在 listen 之后：启动那次清扫已在 initDb 之后跑完，这里只负责后续。
+  try {
+    require('./services/session-sweep').startSweepTimer();
+  } catch (e) {
+    log.warn('启动', `过期会话清扫定时器启动失败（不影响服务）: ${e.message}`);
+  }
+
+  // 定时全量备份调度器（2026-12-23）：设置页开关打开后，按用户设定的频率/时间把完整备份
+  // （库 + 相册/视频 + 检查单原件 + 配置）写到指定目录 —— 默认关闭，盘坏时能留一份在别的盘上。
+  // 每分钟 tick 一次；`.unref()` 过，不拖住进程退出；失败只告警，不影响正常使用。
+  try {
+    require('./services/backup-schedule').startTimer();
+  } catch (e) {
+    log.warn('启动', `定时备份调度器启动失败（不影响服务）: ${e.message}`);
+  }
 
   // ============ 自建客户端通道（2026-12-13） ============
   // 端口监听、开关状态、同意记录全部收进 services/device-channel.js。

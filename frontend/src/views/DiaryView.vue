@@ -53,7 +53,14 @@
     </div>
 
     <div v-else class="diary-list" :class="{ 'is-refreshing': refreshing }">
-      <div v-for="diary in diaries" :key="diary.id" class="diary-card" @click="viewDiary(diary)">
+      <div
+        v-for="diary in diaries"
+        :key="diary.id"
+        class="diary-card"
+        :class="{ 'is-focus': focusId === diary.id }"
+        :data-id="diary.id"
+        @click="viewDiary(diary)"
+      >
         <!-- 2026-12-11：日期行只放「日期 + 心情 + 孕周」，标题单独一行。
              原来四块挤在一行 space-between 里，标题被推到最右、手机上直接切成「4热t」。 -->
         <div class="diary-date-header">
@@ -228,6 +235,7 @@ import AppIcon from '@/components/common/AppIcon.vue'
 import StarterKit from '@tiptap/starter-kit'
 import Image from '@tiptap/extension-image'
 import Placeholder from '@tiptap/extension-placeholder'
+import { useRoute, useRouter } from 'vue-router'
 import { usePregnancyStore } from '@/stores/pregnancy'
 import { diaryApi } from '@/api/diary'
 import client from '@/api/client'
@@ -240,6 +248,8 @@ import { prepareDiaryImage } from '@/utils/image-compress'
 
 const pregnancyStore = usePregnancyStore()
 const message = useMessage()
+const route = useRoute()
+const router = useRouter()
 // 删除确认走应用内对话框：手机 WebView 里原生 confirm 有时直接被吞掉 ⇒ 点了删除没反应也没提示
 const dialog = useDialog()
 
@@ -270,6 +280,8 @@ const deleting = ref(false)
 const showPreview = ref(false)
 const previewDiary = ref<any>(null)
 const previewLoading = ref(false)
+// 从对账卡跳过来时高亮的那一篇（`#/diary?focus=<id>`，第 175 轮）
+const focusId = ref('')
 
 // ====== 搜索 / 心情筛选（2026-12-11）======
 // 日记是「翻旧账」型内容：20 篇以后没有搜索，找「那次说胎动」只能一直往下滚。
@@ -677,14 +689,43 @@ async function saveDiary() {
   }
 }
 
+/**
+ * 这篇日记正文里带几张「已经在 NAS 上」的插图（第 173 轮）。
+ *
+ * 删除日记时服务端会把这些文件一起从 NAS 上删掉（`services/diary-images.js` 的
+ * `cleanupUnused`），但确认框原先只说「无法恢复」，用户不会想到相册里那几张也一起没了。
+ * 这里按「正文 <img src> + image_urls」两处一起认，取文件名去重（同一张图两处存的名字相同）。
+ */
+function diaryImageCount(diary: any): number {
+  const names = new Set<string>()
+  const addFrom = (src: any) => {
+    const s = String(src || '').split('?')[0].split('#')[0]
+    if (!s || s.startsWith('pj-pending://')) return
+    const base = s.split('/').pop() || ''
+    if (base) names.add(base)
+  }
+  let urls: any = diary?.image_urls
+  if (typeof urls === 'string') {
+    try { urls = JSON.parse(urls) } catch { urls = [] }
+  }
+  if (Array.isArray(urls)) urls.forEach(addFrom)
+  const re = /<img\b[^>]*\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)')/gi
+  const html = String(diary?.content || '')
+  let m: RegExpExecArray | null
+  while ((m = re.exec(html)) !== null) addFrom(m[1] || m[2] || '')
+  return names.size
+}
+
 /** 点「删除」只负责弹确认框；真正发 DELETE 的只有 doDeleteDiary（没有旁路） */
 function deleteDiary(diary: any) {
   if (!diary || deleting.value) return
   const when = formatFullDate(diary.entry_date || diary.record_date)
+  const imgs = diaryImageCount(diary)
+  const base = `${when}${diary.title ? `《${diary.title}》` : ''}的日记删除后无法恢复。`
   try {
     dialog.warning({
       title: '删除这篇日记？',
-      content: `${when}${diary.title ? `《${diary.title}》` : ''}的日记删除后无法恢复。`,
+      content: base + (imgs ? `正文里的 ${imgs} 张插图也会一起从 NAS 删除。` : ''),
       positiveText: '删除',
       negativeText: '取消',
       // 破坏性操作给红色主按钮，避免顺手点成默认高亮的那个
@@ -742,9 +783,50 @@ function viewDiary(diary: any) {
   })()
 }
 
+/**
+ * 对账卡「去那篇日记」跳过来（`#/diary?focus=<id>`，第 175 轮）。
+ *
+ * 背景：NAS 上少一张日记插图时，对账卡只报不修（自动删正文会连用户的字一起丢），
+ * 所以卡片必须能把人送到那一篇，否则「2026-12-13 r15 para」这种明细等于让人自己翻。
+ */
+async function openFocusFromQuery() {
+  const raw = route.query.focus
+  const id = String(Array.isArray(raw) ? raw[0] : raw || '').trim()
+  if (!id) return
+  focusId.value = id
+  // 清掉 query：之后刷新 / 从别的 tab 回来不该再弹一次
+  void router.replace({ path: '/diary' })
+
+  const hit = diaries.value.find((d) => d.id === id)
+  if (hit) {
+    scrollToFocus()
+    viewDiary(hit)
+    return
+  }
+  // 不在第一页（老日记）时按 id 单取；取不到就说清是「删了」还是「网不通」
+  try {
+    const res: any = await diaryApi.get(id)
+    if (res.code === 0 && res.data) {
+      viewDiary({ ...res.data })
+    } else {
+      message.warning('那篇日记在 NAS 上已经不在了（可能已经被删掉）')
+    }
+  } catch (e: any) {
+    const notFound = /40(3|4)|不存在|未找到/i.test(String(e?.message || ''))
+    message.warning(notFound ? '那篇日记在 NAS 上已经不在了（可能已经被删掉）' : '那篇日记没能打开：网络不通，回头再试一次')
+  }
+}
+
+/** 把高亮那篇滚到视野中间（预览弹窗关掉后一眼能看到是哪一篇） */
+function scrollToFocus() {
+  void nextTick(() => {
+    const el = document.querySelector('.diary-card.is-focus') as HTMLElement | null
+    el?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  })
+}
+
 /** 预览 → 编辑：先关预览再进编辑器，避免两个弹窗叠在一起 */
-function editFromPreview() {
-  const d = previewDiary.value
+function editFromPreview() {  const d = previewDiary.value
   previewSeq++ // 让还在路上的全文请求作废
   showPreview.value = false
   if (d) void editDiary(d)
@@ -874,7 +956,9 @@ onMounted(async () => {
   if (!pregnancyStore.currentPregnancy) {
     await pregnancyStore.fetchActivePregnancy()
   }
-  loadDiaries()
+  // 等列表落地再按 focus 定位，否则 diaries 还是空的（会把第一页命中的那篇误判成「不在列表里」）
+  await loadDiaries()
+  void openFocusFromQuery()
 })
 
 onBeforeUnmount(() => {
@@ -1072,6 +1156,11 @@ onBeforeUnmount(() => {
 .diary-card:hover {
   transform: translateY(-2px);
   box-shadow: 0 4px 12px rgba(0,0,0,.1);
+}
+
+/* 从对账卡「去那篇日记」跳过来的那一篇（第 175 轮）：关掉预览弹窗后要一眼认出是哪篇 */
+.diary-card.is-focus {
+  box-shadow: 0 0 0 2px var(--primary-color), 0 4px 12px rgba(0,0,0,.1);
 }
 
 .diary-date-header {

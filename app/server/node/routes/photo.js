@@ -73,6 +73,24 @@ const upload = multer({
   limits: { fileSize: staged.MAX_BYTES },
 });
 
+// 🔴 2026-12-17（第 84 轮）：NAS 这边「写不进去」的错误原来被原样回给客户端 ——
+//   `EPERM: operation not permitted, open 'D:\...\nas-r46\.upload-tmp\c90d421c…'`
+//   ① 用户看不懂；② 把服务端绝对路径与内部目录名漏给了浏览器；③ 客户端无法区分
+//   「这张图不合规，别重试」和「NAS 暂时写不进，等会儿还能成」。三者后果不同：
+//   前一种该让用户换格式，后一种该把字节先留在手机上等 NAS 恢复。
+//   所以：errno 归一成人话，并显式标 `retryable: true`（浏览器端忽略多出来的字段，行为不变）。
+const STORAGE_ERRNOS = new Set(['EPERM', 'EACCES', 'EROFS', 'ENOSPC', 'EDQUOT', 'EIO', 'EMFILE', 'ENFILE']);
+function storageFailureOf(err) {
+  const errno = String((err && err.code) || '');
+  if (!STORAGE_ERRNOS.has(errno)) return null;
+  const message = (errno === 'ENOSPC' || errno === 'EDQUOT')
+    ? 'NAS 磁盘空间不足，这张没有存进去'
+    : (errno === 'EROFS' || errno === 'EACCES' || errno === 'EPERM')
+      ? 'NAS 上的照片目录暂时不能写入（权限或只读），这张没有存进去'
+      : 'NAS 写入失败，这张没有存进去';
+  return { code: 1001, data: null, message, retryable: true };
+}
+
 // 把 multer 的错误（体积/异常）转成 JSON，避免前端只看到「服务器内部错误」
 function uploadSingle(field) {
   const mw = upload.single(field);
@@ -89,6 +107,11 @@ function uploadSingle(field) {
     })) return;
     mw(req, res, (err) => {
       if (err) {
+        const storage = storageFailureOf(err);
+        if (storage) {
+          logger.warn('photo', `上传失败（可重试）: ${storage.message} [${err.code}]`);
+          return res.json(storage);
+        }
         const msg = err.code === 'LIMIT_FILE_SIZE'
           ? `文件过大，最大支持 ${Math.floor(staged.MAX_BYTES / 1048576)}MB`
           : (err.message || '文件上传失败');
@@ -153,6 +176,26 @@ function _detectMediaType(filename, contentType) {
   return _isVideo(filename, contentType) ? 'video' : 'image';
 }
 
+// 🔴 2026-12-19（第 147 轮）：媒体类型以**文件自己**为准，客户端只说「我也觉得」。
+//
+// 原来这里只写 `const finalMediaType = reqMedia || detectedType` —— 客户端传什么就是什么。
+// App 的 `PendingFile.isVideo` 只认 `mime.startsWith("video/")`（AlbumScreen.kt:1210），
+// 系统 picker 从「下载」目录取 mp4 时经常报 `application/octet-stream`，
+// 于是视频被当成图片上传：`media_type=image` ⇒ 落进 `photos/album/`、库里 `media_type='image'`、
+// 走图片缩略图分支（对 mp4 解不出图，缩略图退回原文件）⇒ 网页端按 `<img>` 渲染是裂图、
+// App 点开按图片解码失败 —— 而文件本身是能播的视频，用户只会觉得「传上去坏了」。
+//
+// 现在：扩展名或 mime 任一能判 ⇒ 服务端说了算（视频不会被降级成图片，图片也不会被升成视频）；
+// 两者都判不出来（无扩展名 + `application/octet-stream`，分块上传收尾那种）才用客户端的值兜底。
+function _resolveMediaType(filename, contentType, clientValue) {
+  const ext = path.extname(filename || '').toLowerCase().slice(1);
+  const mime = (contentType || '').toLowerCase();
+  const known = VIDEO_EXTS.has(ext) || IMAGE_EXTS.has(ext) ||
+    mime.startsWith('video/') || mime.startsWith('image/');
+  if (known) return _detectMediaType(filename, contentType);
+  return clientValue === 'video' ? 'video' : 'image';
+}
+
 function _getThumbnailPath(originalPath, mediaType) {
   if (mediaType === 'video' && originalPath) {
     const dir = path.dirname(originalPath);
@@ -182,7 +225,7 @@ router.post('/photos', uploadSingle('file'), async (req, res) => {
       return res.json({ code: 1001, data: null, message: '缺少必填字段: pregnancy_id, photo_type' });
     }
     const detectedType = _detectMediaType(req.file.originalname, req.file.mimetype);
-    const finalMediaType = reqMedia || detectedType;
+    const finalMediaType = _resolveMediaType(req.file.originalname, req.file.mimetype, reqMedia);
     const ext = path.extname(req.file.originalname);
     const filename = uuidv4() + ext;
     // 使用前端传入的 photo_date（格式 YYYY-MM-DD）作为存储目录和记录日期，缺失则用今天
@@ -281,6 +324,9 @@ router.post('/photos', uploadSingle('file'), async (req, res) => {
     // 清理上传临时文件
     if (req?.file?.path && fs.existsSync(req.file.path)) { try { fs.unlinkSync(req.file.path); } catch {} }
     logger.error('photo', 'POST /photos error', e);
+    // 挪盘 / 转码 / 入库阶段的写盘错误同样是「等会儿还能成」，别当成用户传错
+    const storage = storageFailureOf(e);
+    if (storage) return res.json(storage);
     res.json({ code: 1001, data: null, message: e.message });
   }
 });

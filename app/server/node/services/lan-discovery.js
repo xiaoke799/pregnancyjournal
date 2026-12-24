@@ -102,7 +102,10 @@ function _payload(sourceIp) {
   // 地址按"和提问者同网段优先"排好：手机就在这个 Wi-Fi 里，同 /24 那条一定排第一，
   // 客户端不用挨个试、也不用白等一次超时。
   let urls;
-  try { urls = lanInfo.urls(config.DEVICE_PORT, sourceIp); } catch (e) { urls = { lan: [], tailnet: [] }; }
+  let scheme = 'http';
+  // 惰性 require：与 _allowedSource 同口径，避免与 device-channel 成环；读不到回落 http。
+  try { scheme = require('./device-channel').secureScheme(); } catch (e) { scheme = 'http'; }
+  try { urls = lanInfo.urls(config.DEVICE_PORT, sourceIp, scheme); } catch (e) { urls = { lan: [], tailnet: [] }; }
   const snapshot = (() => { try { return lanInfo.snapshot(); } catch (e) { return { hostname: '' }; } })();
   const preferred = (() => { try { return lanInfo.preferredForSource(sourceIp); } catch (e) { return null; } })();
   try {

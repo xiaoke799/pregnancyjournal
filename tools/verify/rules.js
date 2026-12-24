@@ -83,8 +83,8 @@ const RULES = [
     /* 2026-12-09（L-076）：export.js 里不只有「字段白名单」，还有**恢复时的文件落点与路径重写**。
        那天就是漏跑落点类套件：闸门只选了 schema/字段覆盖三套，恢复把检查报告写进
        上一层目录也没人拦。落点错的表现是「页面 404、重启后自愈」，与字段丢失完全是两类事故。 */
-    suites: ['verify_backup_schema_coverage', 'e2e_backup_field_coverage', 'e2e_backup_all_fields', 'e2e_video_backup', 'e2e_restore_dirs', 'e2e_restore_empty_vs_missing', 'e2e_restore_partial_fail', 'verify_export_write_gate', 'verify_silent_failures', 'probe_export_lazy_requires'],
-    why: '备份/恢复：①白名单漏登记 ⇒ 恢复后字段永久变 null；②文件落点与路径重写不一致 ⇒ 恢复完 404、靠重启自愈兜底（L-076）；③导出落点只凭「在 /vol 之下」就放行 ⇒ 官方 FAQ 要求的「当前用户有权访问」没人校验；④恢复时文件复制失败只进日志、data.json 无体积上限（2026-12-11 P2-2/P2-3）',
+    suites: ['verify_backup_schema_coverage', 'e2e_push_config_backup', 'e2e_backup_schedule', 'e2e_backup_field_coverage', 'e2e_backup_all_fields', 'e2e_video_backup', 'e2e_restore_dirs', 'e2e_restore_empty_vs_missing', 'e2e_restore_partial_fail', 'verify_export_write_gate', 'verify_silent_failures', 'probe_export_lazy_requires'],
+    why: '备份/恢复：①白名单漏登记 ⇒ 恢复后字段永久变 null / 用户填的推送配置不进备份（2026-12-22 自定义出口 push-custom.json 就漏了两处清单，补 e2e_push_config_backup 往返护栏）；②文件落点与路径重写不一致 ⇒ 恢复完 404、靠重启自愈兜底（L-076）；③导出落点只凭「在 /vol 之下」就放行 ⇒ 官方 FAQ 要求的「当前用户有权访问」没人校验；④恢复时文件复制失败只进日志、data.json 无体积上限（2026-12-11 P2-2/P2-3）；⑤定时全量备份（2026-12-23）：配置/非法拒绝、到点幂等、只裁 backup_sched_* 不碰手动、失败不阻断、同盘体检、产物进备份列表且带 backup_schedule.json（e2e_backup_schedule）',
   },
   {
     id: 'album-weekly',
@@ -199,9 +199,9 @@ const RULES = [
   },
   {
     id: 'push',
-    match: /(^app\/server\/node\/(services\/push|routes\/push)[^/]*\.js$)|wecom|feishu|dingtalk|bark/i,
-    suites: ['test_wecom_push', 'test_wecom_scheduler', 'test_feishu_push', 'test_dingtalk_push', 'test_bark_push'],
-    why: '四个渠道的加签/成功判据各不相同（钉钉加签 ≠ 飞书加签；Bark 要 2xx 且 code===200）',
+    match: /(^app\/server\/node\/(services\/push|routes\/push|services\/url-guard)[^/]*\.js$)|wecom|feishu|dingtalk|bark/i,
+    suites: ['test_wecom_push', 'test_wecom_scheduler', 'test_feishu_push', 'test_dingtalk_push', 'test_bark_push', 'test_custom_push', 'e2e_push_config_backup'],
+    why: '四个渠道的加签/成功判据各不相同（钉钉加签 ≠ 飞书加签；Bark 要 2xx 且 code===200）；自定义出口另有一套（模板/判据/SSRF）；渠道配置存在 DATA_DIR 的 json 里、要进备份并回落到 DATA_DIR（e2e_push_config_backup）',
   },
   {
     id: 'push-schedule-source',

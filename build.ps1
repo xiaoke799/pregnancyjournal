@@ -339,6 +339,20 @@ Remove-Item (Join-Path $Stage "app\server\node\data\uploads") -Recurse -Force -E
 Remove-Item (Join-Path $Stage "app\server\node\data\*.js") -Force -ErrorAction SilentlyContinue
 # 单实例锁是运行时文件（只含 pid），不该进只读资源区
 Remove-Item (Join-Path $Stage "app\server\node\data\*.lock") -Force -ErrorAction SilentlyContinue
+# 本机测试残留（.verify 里是 e2e 生成的 SQLite 测试库）与分片上传运行时暂存目录：
+# 0.0.39 曾把 server/node/.verify/*.db 整包带进 app.tgz —— 连目录本身一起清掉。
+foreach ($rtDir in @(
+    (Join-Path $Stage "app\server\node\.verify"),
+    (Join-Path $Stage "app\server\node\data\.upload-sessions"),
+    (Join-Path $Stage "app\server\node\data\.upload-staging")
+)) {
+    if (Test-Path $rtDir) { Remove-Item $rtDir -Recurse -Force -ErrorAction SilentlyContinue }
+}
+# 兜底清扫 node_modules 以外的数据库文件（含 -wal/-shm）与存储迁移标记，防止落在其它子目录漏清
+$stageNodeRoot = Join-Path $Stage "app\server\node"
+Get-ChildItem $stageNodeRoot -Recurse -Force -File -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -notlike "$stageNodeRoot\node_modules\*" -and ($_.Name -match '\.(db|sqlite|sqlite3)(-(wal|shm))?$' -or $_.Name -eq '.storage_migrated_v1') } |
+    ForEach-Object { Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue }
 # 依赖安装的开发锁文件（server/node/package-lock.json）是源码仓库物料，运行时不读，
 # 也没必要让审核看到 —— 2026-12-12 实测它一直随包发布。
 Remove-Item (Join-Path $Stage "app\server\node\package-lock.json") -Force -ErrorAction SilentlyContinue
@@ -506,9 +520,16 @@ if ($FixModes) {
     $modeLine = @(& tar -tvzf "$verify\pkg.tar.gz" cmd/main) | Select-Object -First 1
     if ($modeLine -notmatch '^-rwx') { $vErrors += "cmd/main 在包内没有执行位: $modeLine" }
 }
-# 包内不得含运行时数据库/日志
-foreach ($bad in @($inner | Where-Object { $_ -like "server/node/data/*.db" -or $_ -like "server/node/data/logs/*" })) {
-    $vErrors += "包内混入运行时数据: $bad"
+# 包内不得含运行时数据库/日志（全 app.tgz 范围禁库文件，不再只查 data/*.db ——
+# .verify/*.db 与 -wal/-shm 都在旧断言视野之外；node_modules 已实测无任何 .db/.sqlite 文件）
+foreach ($bad in @($inner | Where-Object {
+    ($_ -match '\.(db|sqlite|sqlite3)(-(wal|shm))?$') -or
+    ($_ -like "server/node/data/logs/*") -or
+    ($_ -like "server/node/.verify*" -or $_ -like "*/.verify/*") -or
+    ($_ -like "*/.upload-sessions*" -or $_ -like "*/.upload-staging*") -or
+    ($_ -like "*/.storage_migrated_v1")
+})) {
+    $vErrors += "包内混入运行时数据/测试残留: $bad"
 }
 # 包内不得含可写数据目录（photos/uploads 属于 ${TRIM_PKGVAR}，不是随包只读资源）
 foreach ($bad in @($inner | Where-Object { $_ -like "server/node/data/photos*" -or $_ -like "server/node/data/uploads*" })) {
