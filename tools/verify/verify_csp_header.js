@@ -6,6 +6,9 @@
  *   · server.js 在静态安全头中间件里设置 Content-Security-Policy，指令完整
  *     （default-src/script-src/style-src/img-src/media-src/connect-src/object-src/base-uri/frame-ancestors）
  *   · index.html 不再含内联 <script>（只有外链 module src="/src/main.ts"）
+ *   · frontend/public 下所有静态 HTML（含 pair.html）也不含内联 <script>，
+ *     否则 strict CSP（script-src 'self'）会整段拦掉页面脚本 —— 2026-12-25 真机事故：
+ *     pair.html 内联脚本被拦，组网配对码按钮不工作、配对码不显示
  *   · 启动 8 秒提示逻辑仍在 main.ts 里（没被顺手删掉）
  *   · 运行期：构造最小 Express 应用挂同一响应头，GET / 返回的 CSP 头逐字匹配（用源码提取的指令）
  *
@@ -58,6 +61,34 @@ const scriptTags = [...indexSrc.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/
 ok('index.html 只有外链 script 标签', scriptTags.length >= 1 && scriptTags.every((x) => /\bsrc\s*=\s*["'][^"']+["']/i.test(x[1]) && x[2].trim() === ''), scriptTags.length);
 ok('入口脚本仍是 /src/main.ts', /<script[^>]*type=["']module["'][^>]*src=["']\/src\/main\.ts["']/.test(indexSrc));
 ok('index.html 不再含 setTimeout/内联启动提示脚本', !/setTimeout\s*\(/.test(indexSrc) && !/加载较慢/.test(indexSrc));
+
+console.log('\n[2b. frontend/public 静态页无内联脚本（pair.html 事故回归）]');
+function listFiles(dir, ext, out = []) {
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, ent.name);
+    if (ent.isDirectory()) listFiles(p, ext, out);
+    else if (ent.name.toLowerCase().endsWith(ext)) out.push(p);
+  }
+  return out;
+}
+const publicDir = path.join(ROOT, 'frontend', 'public');
+const publicHtmls = fs.existsSync(publicDir) ? listFiles(publicDir, '.html') : [];
+ok('frontend/public 下存在静态 HTML（含 pair.html）', publicHtmls.some((p) => path.basename(p) === 'pair.html'), publicHtmls.map((p) => path.basename(p)));
+for (const fp of publicHtmls) {
+  const src = fs.readFileSync(fp, 'utf8');
+  const tags = [...src.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
+  ok(`${path.basename(fp)} 的 script 标签全部外链且无内联脚本体`,
+    tags.every((x) => /\bsrc\s*=\s*["'][^"']+["']/i.test(x[1]) && x[2].trim() === ''),
+    tags.filter((x) => !(/\bsrc\s*=\s*["'][^"']+["']/i.test(x[1]) && x[2].trim() === '')).length);
+  const handlerAttrs = [...src.matchAll(/\son[a-z]+\s*=\s*["']/gi)].length;
+  ok(`${path.basename(fp)} 无内联事件属性（onclick/onchange/…）`, handlerAttrs === 0, handlerAttrs);
+}
+const pairHtml = path.join(publicDir, 'pair.html');
+const pairJs = path.join(publicDir, 'pair.js');
+const pairHtmlSrc = fs.existsSync(pairHtml) ? fs.readFileSync(pairHtml, 'utf8') : '';
+const pairJsSrc = fs.existsSync(pairJs) ? fs.readFileSync(pairJs, 'utf8') : '';
+ok('pair.html 改为外链 pair.js', /<script\b[^>]*\bsrc\s*=\s*["']pair\.js["'][^>]*>\s*<\/script>/i.test(pairHtmlSrc));
+ok('pair.js 存在且保留配对码 / 通道开关逻辑', /pair-code/.test(pairJsSrc) && /\/channel/.test(pairJsSrc) && /loadDevices|revoke-all/.test(pairJsSrc));
 
 console.log('\n[3. main.ts 保留 8 秒启动提示]');
 ok('main.ts 含 8000ms setTimeout 提示', /setTimeout\s*\(/.test(mainSrc) && /8000/.test(mainSrc));

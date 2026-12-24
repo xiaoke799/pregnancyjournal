@@ -93,6 +93,8 @@ const SUITES = [
   [path.join(UP, 'verify_prune_node_modules.js'), '依赖裁剪(包体积)', '约 10 秒'],
   // 真机核查工具自身的护栏（不联网）：九页清单 / 判据 selftest / some→every 反例
   [path.join(UP, 'verify_device_audit.js'), '真机核查工具自身', '约 3 秒'],
+  // CSP 响应头 + 入口/静态 HTML 无内联脚本（2026-12-25 真机事故回归：strict CSP 拦掉 pair.html 内联脚本 → 配对码不显示）
+  [path.join(UP, 'verify_csp_header.js'), 'CSP 响应头与静态页无内联脚本', '约 1 秒'],
   // 首页「宝宝成长曲线」依赖的逐周发育数据：文件曾在 v0.0.10 删 Python 后端时一起丢掉，
   // 页面照样 200、接口全 code:0，只是整段静默不显示（2026-12-09 真机抓到）。
   [path.join(UP, 'verify_fetal_dev_data.js'), '胎儿逐周发育数据', '约 1 秒'],

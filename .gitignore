@@ -29,6 +29,7 @@ _verify_extract/
 app/ui/assets/
 app/ui/index.html
 app/ui/pair.html
+app/ui/pair.js
 app/ui/favicon.png
 app/ui/images/
 ui/assets/

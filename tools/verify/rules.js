@@ -42,6 +42,15 @@ const RULES = [
     why: '没有构建戳或戳没接上 ⇒ 「产物是不是当前源码构建的」只能靠 mtime 猜，一边假红挡打包、一边漏放旧产物',
   },
   {
+    id: 'csp',
+    // 2026-12-25 真机事故：CSP script-src 'self' 下 pair.html 仍留着内联 <script>，
+    // 浏览器整段拦截 → 生成配对码按钮不工作、配对码不显示。改 server.js 的安全头、
+    // 入口 index.html 或 frontend/public 下静态页（pair.html/pair.js）都必须跑这套。
+    match: /^(app\/server\/node\/server\.js|frontend\/index\.html|frontend\/public\/[^/]+\.(html|js)|tools\/verify\/verify_csp_header\.js)$/i,
+    suites: ['verify_csp_header'],
+    why: 'strict CSP 下任何内联脚本/内联事件属性都会被浏览器静默拦掉；静态页必须外链同源 JS 且套件守住',
+  },
+  {
     id: 'db-persist',
     match: /^app\/server\/node\/(db\.js|server\.js|config\.js|services\/(db|persist|storage|crash)[^/]*\.js)$/i,
     suites: ['verify_db_persist', 'verify_write_persist', 'probe_write_durability', 'probe_async_save_race', 't9_verify_db_fixes', 't15_crash_flush', 'probe_schema_version', 'probe_data_safety', 'verify_silent_failures'],
