@@ -294,7 +294,9 @@ const RULES = [
   },
   {
     id: 'record-domain',
-    match: /(record|quicklog|clinical-standards)/i,
+    // 2026-12-25：新增 services/gestational-sac.js 与 utils/gestational-sac.ts（孕囊大小三径），
+    // 归入记录领域，改它必跑记录入口/记录页/naive 绑定三套。
+    match: /(record|quicklog|clinical-standards|gestational-sac)/i,
     suites: ['verify_record_entrypoints', 'verify_record_page_functions', 'verify_naive_vmodel'],
     why: '记录类入口/取值域唯一真源/字段往返；naive-ui 绑定名（裸 v-model 会静默失效）',
   },

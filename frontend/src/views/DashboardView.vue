@@ -1104,7 +1104,7 @@ const OTHER_RECORD_CATEGORIES: Array<{ label: string; type?: string; has: (r: an
   { label: '雌二醇', type: 'estradiol', has: r => r.estradiol != null && r.estradiol !== '' },
   { label: '促黄体生成素', type: 'lh', has: r => r.lh != null && r.lh !== '' },
   // 产检 / B超测量 + 孕期常见化验（2026-12-22 补全遗漏的记录字段）：记录页每新增一个类别，这里必须报到
-  { label: '孕囊', type: 'gestational_sac', has: r => r.gestational_sac != null && r.gestational_sac !== '' },
+  { label: '孕囊', type: 'gestational_sac', has: r => (r.gestational_sac != null && r.gestational_sac !== '') || !!r.gestational_sac_size },
   { label: '宫高', type: 'fundal_height', has: r => r.fundal_height != null && r.fundal_height !== '' },
   { label: '腹围', type: 'abdominal_girth', has: r => r.abdominal_girth != null && r.abdominal_girth !== '' },
   { label: '胎位', type: 'fetal_position', has: r => r.fetal_position != null && r.fetal_position !== '' },

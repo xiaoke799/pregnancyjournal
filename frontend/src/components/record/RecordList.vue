@@ -64,6 +64,7 @@ import {
 import { REF_RANGES, judgeValue } from '@/utils/metric-ranges'
 import { formatWeightDisplay } from '@/utils/weight-unit'
 import { formatWaterDisplay, formatTempDisplay, loadUnitPrefs } from '@/utils/units'
+import { sacDisplay } from '@/utils/gestational-sac'
 
 // P3-74：记录列表按本机单位偏好展示（库内仍是规范单位）
 const unitPrefs = loadUnitPrefs()
@@ -245,7 +246,7 @@ function hasDataForType(type: string): boolean {
     case 'progesterone': return !!r.progesterone
     case 'estradiol': return !!r.estradiol
     case 'lh': return !!r.lh
-    case 'gestational_sac': return !!r.gestational_sac
+    case 'gestational_sac': return !!(r.gestational_sac || r.gestational_sac_size)
     case 'fundal_height': return !!r.fundal_height
     case 'abdominal_girth': return !!r.abdominal_girth
     case 'fetal_position': return !!(r.fetal_position && r.fetal_position !== '')
@@ -388,7 +389,7 @@ function getPreview(type: string): string {
     case 'lh':
       return r.lh ? `${r.lh} mIU/mL` : ''
     case 'gestational_sac':
-      return r.gestational_sac ? `${r.gestational_sac} mm` : ''
+      return sacDisplay(r.gestational_sac_size, r.gestational_sac)
     case 'fundal_height':
       return r.fundal_height ? `${r.fundal_height} cm` : ''
     case 'abdominal_girth':

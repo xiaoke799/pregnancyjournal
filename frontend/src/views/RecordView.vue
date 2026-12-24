@@ -665,8 +665,19 @@
     <n-modal v-model:show="showSacModal" preset="card" title="孕囊记录" style="max-width:440px;width:94vw;" :mask-closable="true" @after-leave="resetSacForm">
       <div class="quick-form">
         <div class="qf-group"><label>日期</label><n-date-picker v-model:formatted-value="sacForm.date" type="date" value-format="yyyy-MM-dd" style="width:100%" /></div>
-        <div class="qf-group"><label>孕囊平均直径 (mm)</label><n-input-number v-model:value="sacForm.value" :min="0" :max="120" :step="0.1" placeholder="如：18" style="width:100%" /></div>
-        <div class="form-hint-text">B 超孕囊（妊娠囊）平均直径（mm），孕早期用于核对孕周；不同医院测量口径不同，以 B 超报告单和医生解读为准</div>
+        <div class="qf-group">
+          <label>孕囊大小（长 × 宽 × 高，mm，可选）</label>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <n-input-number v-model:value="sacForm.length" :min="0" :max="120" :step="0.1" placeholder="长 如 14" style="flex:1" />
+            <span>×</span>
+            <n-input-number v-model:value="sacForm.width" :min="0" :max="120" :step="0.1" placeholder="宽 如 13" style="flex:1" />
+            <span>×</span>
+            <n-input-number v-model:value="sacForm.height" :min="0" :max="120" :step="0.1" placeholder="高 如 10" style="flex:1" />
+          </div>
+          <div v-if="sacDimsFilled === 1" class="form-hint-text">孕囊大小请填写 2～3 个数值（长、宽、高）；只有 1 个数值时直接填平均直径</div>
+        </div>
+        <div class="qf-group"><label>孕囊平均直径 (mm)</label><n-input-number v-model:value="sacForm.value" :min="0" :max="120" :step="0.1" :disabled="sacAutoMean != null" placeholder="如：18（或填上方大小自动计算）" style="width:100%" /></div>
+        <div class="form-hint-text">按 B 超报告单填写：写「孕囊大小 14×13×10mm」就填长、宽、高，平均直径自动按三径均值算（14、13、10 → 12.3mm）；孕早期用于核对孕周，不同医院测量口径不同，以 B 超报告单和医生解读为准</div>
         <div class="qf-group"><label>当天备注（可选）</label><n-input v-model:value="sacForm.note" placeholder="如：卵黄囊、胎芽、胎心等医生记录" /></div>
       </div>
       <template #action><n-button @click="showSacModal=false">取消</n-button><n-button type="primary" :loading="saving" @click="saveSac">保存</n-button></template>
@@ -1056,6 +1067,7 @@ import SessionDetailDialog from '@/components/record/SessionDetailDialog.vue'
 import { getMoodEmoji as moodEmojiOf, MOOD_OPTIONS as moodOptions, SLEEP_QUALITY_OPTIONS as sleepQualityOptions, EXERCISE_INTENSITY_OPTIONS as exerciseIntensityOptions, SYMPTOM_OPTIONS, type SleepQuality, type ExerciseIntensity, isValidDateStr } from '@/utils/format'
 import { scrollPageToTop } from '@/utils/scroll'
 import { gestationalAgeForPregnancyOn } from '@/utils/gestational'
+import { sacMeanFromDims, sacSizeFromDims, sacDisplay, sacDimsCount } from '@/utils/gestational-sac'
 import {
   weightUnit, weightUnitLabel, setWeightUnit, weightDisplay, weightToKg,
   formatWeightDisplay, weightInputBounds, weightInputStep, WEIGHT_UNIT_OPTIONS, type WeightUnit,
@@ -1340,7 +1352,24 @@ const progForm = ref({ date: '', value: null as number | null, note: '' })
 const estForm = ref({ date: '', value: null as number | null, note: '' })
 const lhForm = ref({ date: '', value: null as number | null, note: '' })
 // 产检 / B超测量 + 孕期常见化验（2026-12-22 补全遗漏的记录字段）
-const sacForm = ref({ date: '', value: null as number | null, note: '' })
+const sacForm = ref({
+  date: '',
+  length: null as number | null,
+  width: null as number | null,
+  height: null as number | null,
+  value: null as number | null,
+  note: '',
+})
+// 孕囊大小三径 → 平均直径自动计算（2026-12-25，v0.0.40）
+const sacAutoMean = computed<number | null>(() => sacMeanFromDims(
+  sacForm.value.length, sacForm.value.width, sacForm.value.height,
+))
+const sacDimsFilled = computed<number>(() => sacDimsCount(
+  sacForm.value.length, sacForm.value.width, sacForm.value.height,
+))
+watch(sacAutoMean, (v) => {
+  if (v != null) sacForm.value.value = v
+})
 const fundalForm = ref({ date: '', value: null as number | null, note: '' })
 const girthForm = ref({ date: '', value: null as number | null, note: '' })
 const positionForm = ref({ date: '', value: '头位' as string, note: '' })
@@ -1512,7 +1541,7 @@ const previewItems = computed<PreviewItem[]>(() => {
   if (r.estradiol) items.push({ type: 'estradiol', icon: '🌸', label: '雌二醇', value: r.estradiol + ' pg/mL', color: '#ec4899' })
   if (r.lh) items.push({ type: 'lh', icon: '🧫', label: '促黄体生成素', value: r.lh + ' mIU/mL', color: '#f97316' })
   // 产检 / B超测量 + 孕期常见化验（2026-12-22 补全遗漏字段）
-  if (r.gestational_sac) items.push({ type: 'gestational_sac', icon: '🫧', label: '孕囊', value: r.gestational_sac + ' mm', color: '#ec4899' })
+  if (r.gestational_sac || r.gestational_sac_size) items.push({ type: 'gestational_sac', icon: '🫧', label: '孕囊', value: sacDisplay(r.gestational_sac_size, r.gestational_sac), color: '#ec4899' })
   if (r.fundal_height) items.push({ type: 'fundal_height', icon: '📐', label: '宫高', value: r.fundal_height + ' cm', color: '#0ea5e9' })
   if (r.abdominal_girth) items.push({ type: 'abdominal_girth', icon: '🎯', label: '腹围', value: r.abdominal_girth + ' cm', color: '#14b8a6' })
   if (r.fetal_position) items.push({ type: 'fetal_position', icon: '👶', label: '胎位', value: r.fetal_position, color: '#6366f1' })
@@ -1997,7 +2026,7 @@ function resetHcgForm() { hcgForm.value = { date: '', value: null, weeks: null, 
 function resetProgForm() { progForm.value = { date: '', value: null, note: '' } }
 function resetEstForm() { estForm.value = { date: '', value: null, note: '' } }
 function resetLhForm() { lhForm.value = { date: '', value: null, note: '' } }
-function resetSacForm() { sacForm.value = { date: '', value: null, note: '' } }
+function resetSacForm() { sacForm.value = { date: '', length: null, width: null, height: null, value: null, note: '' } }
 function resetFundalForm() { fundalForm.value = { date: '', value: null, note: '' } }
 function resetGirthForm() { girthForm.value = { date: '', value: null, note: '' } }
 function resetPositionForm() { positionForm.value = { date: '', value: '头位', note: '' } }
@@ -2186,10 +2215,16 @@ async function saveLh() {
 
 // 产检 / B超测量 + 孕期常见化验（2026-12-22 补全遗漏字段）
 async function saveSac() {
-  if (!sacForm.value.value) { message.warning('请输入孕囊平均直径'); return }
+  const dimsCount = sacDimsCount(sacForm.value.length, sacForm.value.width, sacForm.value.height)
+  if (dimsCount === 1) { message.warning('孕囊大小请填写 2～3 个数值（长、宽、高）'); return }
+  const autoMean = sacMeanFromDims(sacForm.value.length, sacForm.value.width, sacForm.value.height)
+  if (autoMean != null) sacForm.value.value = autoMean
+  if (!sacForm.value.value) { message.warning('请输入孕囊大小或平均直径'); return }
+  const sacSize = sacSizeFromDims(sacForm.value.length, sacForm.value.width, sacForm.value.height)
   const ok = await doUpsert({
     record_date: sacForm.value.date,
     gestational_sac: sacForm.value.value,
+    gestational_sac_size: sacSize,
     note: sacForm.value.note,
   })
   if (ok) showSacModal.value = false

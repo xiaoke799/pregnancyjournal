@@ -382,7 +382,7 @@ function killTree(pid) {
   //    **加/删 daily_record 的列时必须同步改这里**（2026-09-30 加 exercise_intensity：50 → 51；
   //    2026-12-22 加 progesterone / estradiol / lh：51 → 54；
   //    同日第二弹补 产检/B超 7 项 + 孕检化验 6 项：54 → 67）。
-  const EXPECTED_COLS = 69;
+  const EXPECTED_COLS = 70;
   check(`解析出 ${cols.length} 个列（期望 ${EXPECTED_COLS}）`, cols.length === EXPECTED_COLS, `实得 ${cols.length}`);
   const numeric = quoted(mNumeric), insertCols = quoted(mInsert), updateCols = quoted(mFields);
 
@@ -706,6 +706,93 @@ function killTree(pid) {
       !!(sc2Empty.json && sc2Empty.json.code === 0 && ckTotalAfter === ckTotalBefore
         && d7.result_text === '' && Array.isArray(d7.labs) && d7.labs.length === 0),
       `total ${ckTotalBefore}→${ckTotalAfter} 读回=${JSON.stringify(d7).slice(0, 160)}`);
+
+    // ===== 孕囊大小（三径）与平均直径（2026-12-25，v0.0.40）=====
+    // 用户反馈：B超报告单写「孕囊大小 14×13×10mm」，原记录项只能填「平均直径」一个数。
+    // 新口径：gestational_sac_size 存原始大小，gestational_sac 由后端/前端按三径均值自动计算。
+    console.log(`\n===== 孕囊大小（三径）与平均直径 =====`);
+    {
+      const sacD1 = dstr(-1310);
+      const sacPost1 = await req('POST', `${API}/daily-records`, {
+        pregnancy_id: pid, record_date: sacD1, gestational_sac_size: '14×13×10',
+      });
+      const sacGot1 = (await getByDate(sacD1)).data || {};
+      check('孕囊大小：只填大小 14×13×10 时保存成功，平均直径自动算 12.3mm',
+        !!(sacPost1.json && sacPost1.json.code === 0
+          && sacGot1.gestational_sac_size === '14×13×10'
+          && sacGot1.gestational_sac === 12.3 && typeof sacGot1.gestational_sac === 'number'),
+        `code=${sacPost1.json && sacPost1.json.code} 读回 size=${JSON.stringify(sacGot1.gestational_sac_size)} mean=${JSON.stringify(sacGot1.gestational_sac)}`);
+
+      const sacPost2 = await req('POST', `${API}/daily-records`, {
+        pregnancy_id: pid, record_date: sacD1, gestational_sac: 99, gestational_sac_size: '15 x 12 * 9 mm',
+      });
+      const sacGot2 = (await getByDate(sacD1)).data || {};
+      check('孕囊大小：接受 x / * / mm 写法并规范化成 15×12×9，且均值覆盖客户端另传的矛盾值（12mm）',
+        !!(sacPost2.json && sacPost2.json.code === 0
+          && sacGot2.gestational_sac_size === '15×12×9' && sacGot2.gestational_sac === 12),
+        `code=${sacPost2.json && sacPost2.json.code} 读回 size=${JSON.stringify(sacGot2.gestational_sac_size)} mean=${JSON.stringify(sacGot2.gestational_sac)}`);
+
+      const sacD2 = dstr(-1311);
+      const sacPost3 = await req('POST', `${API}/daily-records`, {
+        pregnancy_id: pid, record_date: sacD2, gestational_sac_size: '20×19mm',
+      });
+      const sacGot3 = (await getByDate(sacD2)).data || {};
+      check('孕囊大小：只量两径（20×19mm）也算大小，均值 19.5mm',
+        !!(sacPost3.json && sacPost3.json.code === 0
+          && sacGot3.gestational_sac_size === '20×19' && sacGot3.gestational_sac === 19.5),
+        `code=${sacPost3.json && sacPost3.json.code} 读回 size=${JSON.stringify(sacGot3.gestational_sac_size)} mean=${JSON.stringify(sacGot3.gestational_sac)}`);
+
+      const sacD3 = dstr(-1312);
+      const sacOld = await req('POST', `${API}/daily-records`, {
+        pregnancy_id: pid, record_date: sacD3, gestational_sac: 18,
+      });
+      const sacGotOld = (await getByDate(sacD3)).data || {};
+      check('孕囊大小：旧客户端只传平均直径 18mm 仍兼容，大小列为空',
+        !!(sacOld.json && sacOld.json.code === 0
+          && sacGotOld.gestational_sac === 18 && !sacGotOld.gestational_sac_size),
+        `code=${sacOld.json && sacOld.json.code} 读回 size=${JSON.stringify(sacGotOld.gestational_sac_size)} mean=${JSON.stringify(sacGotOld.gestational_sac)}`);
+
+      // PUT 单改大小：平均直径跟着重算（不能出现「大小改了、均值还是旧的」）
+      const sacId = sacGotOld.id;
+      const sacPut1 = await req('PUT', `${API}/daily-records/${sacId}`, { gestational_sac_size: '14×13×10' });
+      const sacGotPut1 = (await getByDate(sacD3)).data || {};
+      check('孕囊大小：PUT 只改大小时平均直径跟着重算为 12.3mm',
+        !!(sacPut1.json && sacPut1.json.code === 0
+          && sacGotPut1.gestational_sac_size === '14×13×10' && sacGotPut1.gestational_sac === 12.3),
+        `code=${sacPut1.json && sacPut1.json.code} 读回 size=${JSON.stringify(sacGotPut1.gestational_sac_size)} mean=${JSON.stringify(sacGotPut1.gestational_sac)}`);
+
+      const sacPutClear = await req('PUT', `${API}/daily-records/${sacId}`, { gestational_sac_size: null });
+      const sacGotClear = (await getByDate(sacD3)).data || {};
+      check('孕囊大小：PUT 清空大小后大小列为空，平均直径保留（仍可单独看趋势）',
+        !!(sacPutClear.json && sacPutClear.json.code === 0
+          && !sacGotClear.gestational_sac_size && sacGotClear.gestational_sac === 12.3),
+        `code=${sacPutClear.json && sacPutClear.json.code} 读回 size=${JSON.stringify(sacGotClear.gestational_sac_size)} mean=${JSON.stringify(sacGotClear.gestational_sac)}`);
+
+      // 非法输入必须被拒，且不破坏已有值
+      const badCases = [
+        ['只有 1 个数值', '14'],
+        ['4 个数值', '14×13×10×9'],
+        ['非数字', '14×abc×10'],
+        ['0 值', '0×13×10'],
+        ['超过 120mm', '14×13×130'],
+        ['负数', '-14×13×10'],
+      ];
+      for (const [label, val] of badCases) {
+        const bad = await req('POST', `${API}/daily-records`, {
+          pregnancy_id: pid, record_date: sacD1, gestational_sac_size: val,
+        });
+        check(`孕囊大小：非法输入「${label}」被拒（code 1001，提示孕囊大小）`,
+          !!(bad.json && bad.json.code === 1001 && /孕囊大小/.test(String(bad.json.message || ''))),
+          `code=${bad.json && bad.json.code} msg=${bad.json && bad.json.message}`);
+      }
+      const sacAfterBad = (await getByDate(sacD1)).data || {};
+      check('孕囊大小：非法写入被拒后原有的 15×12×9 / 12mm 未被破坏',
+        !!(sacAfterBad.gestational_sac_size === '15×12×9' && sacAfterBad.gestational_sac === 12),
+        `读回 size=${JSON.stringify(sacAfterBad.gestational_sac_size)} mean=${JSON.stringify(sacAfterBad.gestational_sac)}`);
+      const sacPutBad = await req('PUT', `${API}/daily-records/${sacId}`, { gestational_sac_size: 'bad' });
+      check('孕囊大小：PUT 非法大小同样被拒（code 1001）',
+        !!(sacPutBad.json && sacPutBad.json.code === 1001), `code=${sacPutBad.json && sacPutBad.json.code}`);
+    }
 
     // 清理：把本轮建的另两项也删掉，避免临时库跨次运行越攒越多
     await req('DELETE', `${API}/custom-record-types/${numType.id}`);

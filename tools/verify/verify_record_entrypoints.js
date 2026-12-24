@@ -383,6 +383,62 @@ for (const t of EXTRA_TYPES) {
   if (!dashOk) errs2.push('首页 OTHER_RECORD_CATEGORIES 未报到');
   check(`${t.label}：后端列/迁移/白名单/CSV/统计卡/首页全链路接上`, errs2.length === 0, errs2.join('、'));
 }
+// ============ 孕囊大小（三径）与平均直径（2026-12-25，v0.0.40）============
+// 用户反馈：B超报告单上写「孕囊回声，大小 14×13×10mm」，原来记录项只有平均直径一个数，
+// 没法把报告单上的原始大小记下来。新增 gestational_sac_size（TEXT）存 14×13×10，
+// gestational_sac 由三径均值自动计算；同时把纯函数服务真跑一遍，防止「字段接了、均值算错」。
+out.push('');
+out.push('【孕囊大小（三径）与平均直径（2026-12-25，v0.0.40）】');
+const sacSvcPath = path.join(ROOT, 'app/server/node/services/gestational-sac.js');
+const sacUtilPath = path.join(ROOT, 'frontend/src/utils/gestational-sac.ts');
+const sacSvc = fs.existsSync(sacSvcPath) ? require(sacSvcPath) : null;
+const sacUtilSrc = fs.existsSync(sacUtilPath) ? fs.readFileSync(sacUtilPath, 'utf-8') : '';
+check('孕囊大小：服务端纯函数存在（gestational-sac.js）', !!sacSvc);
+if (sacSvc) {
+  const n1 = sacSvc.normalizeSacSize('14×13×10');
+  check('孕囊大小：14×13×10 规范化并算出平均直径 12.3mm',
+    !!(n1.ok && n1.value === '14×13×10' && n1.mean === 12.3 && n1.dims.join(',') === '14,13,10'),
+    JSON.stringify(n1));
+  const n2 = sacSvc.normalizeSacSize('15 x 12 * 9 mm');
+  check('孕囊大小：兼容 x / * / 空格 / mm 后缀，规范化成 15×12×9、均值 12mm',
+    !!(n2.ok && n2.value === '15×12×9' && n2.mean === 12), JSON.stringify(n2));
+  const n3 = sacSvc.normalizeSacSize('20×19mm');
+  check('孕囊大小：支持只量两径（20×19mm → 19.5mm）', !!(n3.ok && n3.value === '20×19' && n3.mean === 19.5), JSON.stringify(n3));
+  const bads = ['14', '14×13×10×9', '14×abc×10', '0×13×10', '14×13×130', '-14×13×10', {}];
+  const badPass = bads.every((b) => !sacSvc.normalizeSacSize(b).ok);
+  check('孕囊大小：非法输入（单值/4径/非数字/0/超 120mm/负数/对象）全部拒绝', badPass,
+    bads.map((b) => `${JSON.stringify(b)}=>${sacSvc.normalizeSacSize(b).ok}`).join(' '));
+  const merged = sacSvc.applySacFieldsToBody({ gestational_sac: 99, gestational_sac_size: '14×13×10' });
+  check('孕囊大小：同时传大小与矛盾的均值时，以三径均值 12.3 为准（两列不打架）',
+    !!(merged.ok && merged.body.gestational_sac === 12.3 && merged.body.gestational_sac_size === '14×13×10'),
+    JSON.stringify(merged.body));
+  const oldBody = { gestational_sac: 18 };
+  const oldMerged = sacSvc.applySacFieldsToBody(oldBody);
+  check('孕囊大小：旧客户端只传平均直径时原样放行（兼容）',
+    !!(oldMerged.ok && oldMerged.body === oldBody && oldMerged.body.gestational_sac === 18));
+}
+check('孕囊大小：db.js 建表有 gestational_sac_size TEXT 列', has('db', 'gestational_sac_size TEXT,'));
+check('孕囊大小：db.js migrateDb 有补列（老库升级拿得到）', has('db', 'gestational_sac_size: null,'));
+check('孕囊大小：前端 DailyRecord 类型有 gestational_sac_size', has('types', 'gestational_sac_size: string | null'));
+check('孕囊大小：daily-record.js 的 POST/PUT/INSERT 列都接上（≥4 处）',
+  count('api', /gestational_sac_size/g) >= 4, `实得 ${count('api', /gestational_sac_size/g)} 处`);
+check('孕囊大小：导出白名单与 CSV 字段都包含（含单位标签）',
+  expSrc.includes("'gestational_sac_size'") && expSrc.includes("{ key: 'gestational_sac_size', label: '孕囊大小(mm)' }"));
+check('孕囊大小：前端纯函数工具存在（parse/均值/大小/展示）',
+  /export function parseSacSize/.test(sacUtilSrc) && /export function sacMeanFromDims/.test(sacUtilSrc)
+  && /export function sacSizeFromDims/.test(sacUtilSrc) && /export function sacDisplay/.test(sacUtilSrc));
+check('孕囊大小：添加记录弹窗有三个径线输入 + 自动均值 + 保存大小',
+  has('dialog', 'formData.sacLength') && has('dialog', 'formData.sacWidth') && has('dialog', 'formData.sacHeight')
+  && has('dialog', 'sacAutoMean') && has('dialog', 'data.gestational_sac_size = sacSize')
+  && has('dialog', "parseSacSize(r.gestational_sac_size)"));
+check('孕囊大小：记录页快捷弹窗有三径输入 + 保存大小',
+  has('view', 'sacForm.length') && has('view', 'sacForm.width') && has('view', 'sacForm.height')
+  && has('view', 'gestational_sac_size: sacSize') && has('view', 'sacAutoMean'));
+check('孕囊大小：列表/当天预览/首页摘要都认 gestational_sac_size',
+  has('list', 'r.gestational_sac || r.gestational_sac_size') && has('list', 'sacDisplay(r.gestational_sac_size, r.gestational_sac)')
+  && has('view', 'sacDisplay(r.gestational_sac_size, r.gestational_sac)')
+  && has('dash', 'r.gestational_sac_size'));
+
 // 症状标签：补 3 项 + 收口唯一真源（此前 RecordView / AddRecordDialog 两处各抄一份，补标签要改两处）
 check('症状标签收口到 utils/format 的 SYMPTOM_OPTIONS（两处弹窗引用同一份）',
   has('fmt', 'export const SYMPTOM_OPTIONS') && has('fmt', "'腹痛'") && has('fmt', "'阴道出血'") && has('fmt', "'皮肤瘙痒'")

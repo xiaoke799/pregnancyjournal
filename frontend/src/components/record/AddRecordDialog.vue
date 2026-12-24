@@ -401,10 +401,21 @@
         <!-- B超孕囊 -->
         <template v-if="selectedType === 'gestational_sac'">
           <div class="form-group">
-            <label>孕囊平均直径 (mm)</label>
-            <n-input-number v-model:value="formData.gestational_sac" :min="0" :max="120" :step="0.1" placeholder="如：18" style="width: 100%" />
+            <label>孕囊大小（长 × 宽 × 高，mm，可选）</label>
+            <div style="display: flex; gap: 6px; align-items: center">
+              <n-input-number v-model:value="formData.sacLength" :min="0" :max="120" :step="0.1" placeholder="长 如 14" style="flex: 1" />
+              <span>×</span>
+              <n-input-number v-model:value="formData.sacWidth" :min="0" :max="120" :step="0.1" placeholder="宽 如 13" style="flex: 1" />
+              <span>×</span>
+              <n-input-number v-model:value="formData.sacHeight" :min="0" :max="120" :step="0.1" placeholder="高 如 10" style="flex: 1" />
+            </div>
+            <div v-if="sacDimsFilled === 1" class="form-hint">孕囊大小至少要填长、宽、高里的 2 项；只有 1 个数值时请直接填平均直径</div>
           </div>
-          <div class="form-hint">B超孕囊（妊娠囊）平均直径（mm）：取长、宽、高三径平均值，孕 5~6 周约 5~15mm；不同医院测量口径不同，以 B 超报告单和医生解读为准</div>
+          <div class="form-group">
+            <label>孕囊平均直径 (mm)</label>
+            <n-input-number v-model:value="formData.gestational_sac" :min="0" :max="120" :step="0.1" :disabled="sacAutoMean != null" placeholder="如：18（或填上方大小自动计算）" style="width: 100%" />
+          </div>
+          <div class="form-hint">按 B超报告单填写：报告写「孕囊大小 14×13×10mm」就把长、宽、高填到上方（至少填 2 项），平均直径自动按三径均值算（14、13、10 → 12.3mm）；只给一个平均直径的值时可直接填下方。孕 5~6 周约 5~15mm，不同医院测量口径不同，以 B超报告单和医生解读为准</div>
         </template>
 
         <!-- 宫高 -->
@@ -753,6 +764,7 @@ import {
   loadUnitPrefs, toDisplayWater, fromDisplayWater, toDisplayTemp, fromDisplayTemp,
   unitLabel as unitLabelOf, waterInputBounds, tempInputBounds, waterAdvice, tempAdvice,
 } from '@/utils/units'
+import { sacMeanFromDims, sacSizeFromDims, parseSacSize, sacDimsCount } from '@/utils/gestational-sac'
 
 const props = defineProps<{
   show: boolean
@@ -959,6 +971,9 @@ const formData = ref({
   lh: null as number | null,
   // 产检 / B超测量 + 孕期常见化验（2026-12-22 补全遗漏的记录字段）
   gestational_sac: null as number | null,
+  sacLength: null as number | null,
+  sacWidth: null as number | null,
+  sacHeight: null as number | null,
   fundal_height: null as number | null,
   abdominal_girth: null as number | null,
   fetal_position: '' as string,
@@ -1014,6 +1029,16 @@ const waterDisplayValue = computed<number | null>({
 const tempDisplayValue = computed<number | null>({
   get: () => toDisplayTemp(formData.value.bodyTemperature, unitPrefs.value.temp),
   set: (v) => { formData.value.bodyTemperature = fromDisplayTemp(v, unitPrefs.value.temp) },
+})
+// 孕囊大小三径 → 平均直径自动计算（2026-12-25，v0.0.40）；只填 1 个径线不触发
+const sacAutoMean = computed<number | null>(() => sacMeanFromDims(
+  formData.value.sacLength, formData.value.sacWidth, formData.value.sacHeight,
+))
+const sacDimsFilled = computed<number>(() => sacDimsCount(
+  formData.value.sacLength, formData.value.sacWidth, formData.value.sacHeight,
+))
+watch(sacAutoMean, (v) => {
+  if (v != null) formData.value.gestational_sac = v
 })
 
 /** Tiptap 编辑器实例 */
@@ -1229,9 +1254,14 @@ watch(() => props.show, (val) => {
         case 'lh':
           formData.value.lh = r.lh ?? null
           break
-        case 'gestational_sac':
+        case 'gestational_sac': {
           formData.value.gestational_sac = r.gestational_sac ?? null
+          const sacDims = parseSacSize(r.gestational_sac_size)
+          formData.value.sacLength = sacDims[0]
+          formData.value.sacWidth = sacDims[1]
+          formData.value.sacHeight = sacDims[2]
           break
+        }
         case 'fundal_height':
           formData.value.fundal_height = r.fundal_height ?? null
           break
@@ -1572,10 +1602,17 @@ async function saveRecord() {
         if (!formData.value.lh) { message.warning('请输入促黄体生成素值'); saving.value = false; return }
         data.lh = formData.value.lh
         break
-      case 'gestational_sac':
-        if (!formData.value.gestational_sac) { message.warning('请输入孕囊平均直径'); saving.value = false; return }
+      case 'gestational_sac': {
+        const dimsCount = sacDimsCount(formData.value.sacLength, formData.value.sacWidth, formData.value.sacHeight)
+        if (dimsCount === 1) { message.warning('孕囊大小请填写 2～3 个数值（长、宽、高）'); saving.value = false; return }
+        const autoMean = sacMeanFromDims(formData.value.sacLength, formData.value.sacWidth, formData.value.sacHeight)
+        if (autoMean != null) formData.value.gestational_sac = autoMean
+        if (!formData.value.gestational_sac) { message.warning('请输入孕囊大小或平均直径'); saving.value = false; return }
         data.gestational_sac = formData.value.gestational_sac
+        const sacSize = sacSizeFromDims(formData.value.sacLength, formData.value.sacWidth, formData.value.sacHeight)
+        data.gestational_sac_size = sacSize
         break
+      }
       case 'fundal_height':
         if (!formData.value.fundal_height) { message.warning('请输入宫高值'); saving.value = false; return }
         data.fundal_height = formData.value.fundal_height
@@ -1793,6 +1830,9 @@ function resetForm() {
     estradiol: null,
     lh: null,
     gestational_sac: null,
+    sacLength: null,
+    sacWidth: null,
+    sacHeight: null,
     fundal_height: null,
     abdominal_girth: null,
     fetal_position: '',

@@ -19,6 +19,8 @@ const staged = require('../services/chunked-upload');
 const rollup = require('../services/daily-rollup');
 // P3-120：记录写读口径纯函数（严格数字 / 日期归一 / custom_records / 写体预检）
 const dailyRules = require('../services/daily-record-rules');
+// 孕囊大小（三径）与平均直径归一（2026-12-25，v0.0.40）
+const gestationalSac = require('../services/gestational-sac');
 
 // ===== 版本标记：部署后可通过日志确认是否加载了最新代码 =====
 // ⚠️ 不要在这里写死版本号（曾因写死旧版本号导致「升级没生效」的误判）；
@@ -89,7 +91,13 @@ function acceptWriteBody(req, res) {
     res.json({ code: 1001, data: null, message: prepared.error });
     return false;
   }
-  req.body = prepared.body;
+  // 孕囊大小（三径）归一：校验格式/量程，并把平均直径同步为三径均值（v0.0.40）
+  const withSac = gestationalSac.applySacFieldsToBody(prepared.body);
+  if (!withSac.ok) {
+    res.json({ code: 1001, data: null, message: withSac.error });
+    return false;
+  }
+  req.body = withSac.body;
   return true;
 }
 
@@ -319,7 +327,7 @@ router.post('/daily-records', (req, res) => {
                       'sleep_hours', 'sleep_quality', 'symptoms', 'exercise_type',
                       'exercise_duration', 'exercise_intensity', 'diet_note', 'medication',
                       'edema_level', 'vaginal_discharge', 'skin_condition', 'urination_frequency',
-                      'hcg_value', 'hcg_weeks', 'progesterone', 'estradiol', 'lh', 'gestational_sac', 'fundal_height', 'abdominal_girth', 'fetal_position', 'cervical_length', 'amniotic_fluid_index', 'umbilical_sd', 'fetal_weight_est', 'hemoglobin', 'tsh', 'ferritin', 'vitamin_d', 'hba1c', 'bile_acid', 'uric_acid', 'uric_acid_period', 'supplement_record', 'intimacy_note', 'intimacy_record',
+                      'hcg_value', 'hcg_weeks', 'progesterone', 'estradiol', 'lh', 'gestational_sac', 'gestational_sac_size', 'fundal_height', 'abdominal_girth', 'fetal_position', 'cervical_length', 'amniotic_fluid_index', 'umbilical_sd', 'fetal_weight_est', 'hemoglobin', 'tsh', 'ferritin', 'vitamin_d', 'hba1c', 'bile_acid', 'uric_acid', 'uric_acid_period', 'supplement_record', 'intimacy_note', 'intimacy_record',
                       'plan_text', 'plan_date', 'is_plan_done', 'water_intake', 'habit_text',
                       'contraction_count', 'contraction_interval', 'contraction_duration', 'contraction_pain',
                       'fetal_movement_count', 'fetal_movement_duration', 'custom_records'];
@@ -366,7 +374,7 @@ router.post('/daily-records', (req, res) => {
       'urination_frequency',
       'hcg_value', 'hcg_weeks',
       'progesterone', 'estradiol', 'lh',
-      'gestational_sac', 'fundal_height', 'abdominal_girth', 'fetal_position', 'cervical_length', 'amniotic_fluid_index', 'umbilical_sd', 'fetal_weight_est', 'hemoglobin', 'tsh', 'ferritin', 'vitamin_d', 'hba1c', 'bile_acid',
+      'gestational_sac', 'gestational_sac_size', 'fundal_height', 'abdominal_girth', 'fetal_position', 'cervical_length', 'amniotic_fluid_index', 'umbilical_sd', 'fetal_weight_est', 'hemoglobin', 'tsh', 'ferritin', 'vitamin_d', 'hba1c', 'bile_acid',
       'uric_acid', 'uric_acid_period',
       'supplement_record',
       'intimacy_note',
@@ -392,7 +400,7 @@ router.post('/daily-records', (req, res) => {
       req.body.urination_frequency ?? null,
       req.body.hcg_value ?? null, req.body.hcg_weeks ?? null,
       req.body.progesterone ?? null, req.body.estradiol ?? null, req.body.lh ?? null,
-      req.body.gestational_sac ?? null, req.body.fundal_height ?? null, req.body.abdominal_girth ?? null, req.body.fetal_position || null, req.body.cervical_length ?? null, req.body.amniotic_fluid_index ?? null, req.body.umbilical_sd ?? null, req.body.fetal_weight_est ?? null, req.body.hemoglobin ?? null, req.body.tsh ?? null, req.body.ferritin ?? null, req.body.vitamin_d ?? null, req.body.hba1c ?? null, req.body.bile_acid ?? null,
+      req.body.gestational_sac ?? null, req.body.gestational_sac_size || null, req.body.fundal_height ?? null, req.body.abdominal_girth ?? null, req.body.fetal_position || null, req.body.cervical_length ?? null, req.body.amniotic_fluid_index ?? null, req.body.umbilical_sd ?? null, req.body.fetal_weight_est ?? null, req.body.hemoglobin ?? null, req.body.tsh ?? null, req.body.ferritin ?? null, req.body.vitamin_d ?? null, req.body.hba1c ?? null, req.body.bile_acid ?? null,
       req.body.uric_acid ?? null, req.body.uric_acid_period || null,
       req.body.supplement_record || null,
       req.body.intimacy_note || null,
@@ -629,7 +637,7 @@ router.put('/daily-records/:record_id', (req, res) => {
                     'sleep_hours', 'sleep_quality', 'symptoms', 'exercise_type',
                     'exercise_duration', 'exercise_intensity', 'diet_note', 'medication',
                     'edema_level', 'vaginal_discharge', 'skin_condition', 'urination_frequency',
-                    'hcg_value', 'hcg_weeks', 'progesterone', 'estradiol', 'lh', 'gestational_sac', 'fundal_height', 'abdominal_girth', 'fetal_position', 'cervical_length', 'amniotic_fluid_index', 'umbilical_sd', 'fetal_weight_est', 'hemoglobin', 'tsh', 'ferritin', 'vitamin_d', 'hba1c', 'bile_acid', 'uric_acid', 'uric_acid_period', 'supplement_record', 'intimacy_note', 'intimacy_record',
+                    'hcg_value', 'hcg_weeks', 'progesterone', 'estradiol', 'lh', 'gestational_sac', 'gestational_sac_size', 'fundal_height', 'abdominal_girth', 'fetal_position', 'cervical_length', 'amniotic_fluid_index', 'umbilical_sd', 'fetal_weight_est', 'hemoglobin', 'tsh', 'ferritin', 'vitamin_d', 'hba1c', 'bile_acid', 'uric_acid', 'uric_acid_period', 'supplement_record', 'intimacy_note', 'intimacy_record',
                     'plan_text', 'plan_date', 'is_plan_done', 'water_intake', 'habit_text',
                     'contraction_count', 'contraction_interval', 'contraction_duration', 'contraction_pain',
                     'fetal_movement_count', 'fetal_movement_duration', 'custom_records'];
