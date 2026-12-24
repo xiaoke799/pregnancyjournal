@@ -14,6 +14,7 @@
  *   O10 老库升级：旧 checkup_report（无 OCR 列）启动时自动补列，随后 OCR 全链路可用
  *   O11 源码静态：路由护栏（pathGuard / runOcr / inflight）、引擎不联网、前端入口在、备份白名单含 OCR 列
  *   O16 手机同步隔离：pull 不返回 ocr_*（检查报告只同步元数据）、push 夹带 ocr_* 被忽略不覆盖识别结果
+ *   O17 无参 POST 兼容：POST /ocr 带 JSON `null` / 空体也能命中缓存（旧前端 axios.post(url, null)），畸形 JSON 仍 400
  *   O12 子进程超时：PJ_MEDIA_OCR_TIMEOUT_MS 极小 → 「识别超时…」且队列不卡死
  *   O13 手机竖拍：EXIF Orientation=6 的 JPEG 自动转正；Orientation=8 且 XMP 排在 Exif 前也能转正
  *   O14 解码守卫：>30MB 拒收；损坏/改后缀假图统一中文口径；PNG/JPEG 头部声称超过 4000 万像素直接拒
@@ -736,6 +737,54 @@ function uploadReport(port, checkupId, fields, filename, contentType, buf) {
       '命中');
   } catch (e) {
     check('O16 同步隔离验证执行', false, '异常: ' + e.message);
+  }
+
+  // =================== O17 无参 POST 的 JSON body 兼容（2026-12-25 真机：点「识别文字」报请求体不是合法的 JSON）===================
+  try {
+    const ocrUrl = `/api/v1/checkups/reports/${rid1}/ocr`;
+    const nullBody = await rq('POST', ocrUrl, {
+      headers: { 'Content-Type': 'application/json', 'Content-Length': '4' },
+      body: 'null',
+    });
+    const nd = nullBody.json && nullBody.json.data;
+    check('O17 旧前端形态：POST /ocr 带 JSON `null` body（axios.post(url, null)）→ 200/code 0 命中缓存，不再 400',
+      nullBody.status === 200 && !!nullBody.json && nullBody.json.code === 0
+      && !!nd && nd.cached === true && nd.text === txt1,
+      `http=${nullBody.status} code=${nullBody.json && nullBody.json.code} cached=${nd && nd.cached} msg=${nullBody.json && nullBody.json.message}`);
+    const emptyBody = await rq('POST', ocrUrl, {
+      headers: { 'Content-Type': 'application/json', 'Content-Length': '0' },
+      body: '',
+    });
+    const ed = emptyBody.json && emptyBody.json.data;
+    check('O17b 空体 + Content-Type: application/json（网关补 Content-Length:0 的形态）同样放行命中缓存',
+      emptyBody.status === 200 && !!emptyBody.json && emptyBody.json.code === 0
+      && !!ed && ed.cached === true && ed.text === txt1,
+      `http=${emptyBody.status} code=${emptyBody.json && emptyBody.json.code} msg=${emptyBody.json && emptyBody.json.message}`);
+    const objBody = await rq('POST', ocrUrl, {
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    const od = objBody.json && objBody.json.data;
+    check('O17c 新前端形态：POST /ocr 传 `{}` 正常命中缓存',
+      objBody.status === 200 && !!objBody.json && objBody.json.code === 0 && !!od && od.cached === true,
+      `http=${objBody.status} code=${objBody.json && objBody.json.code} msg=${objBody.json && objBody.json.message}`);
+    const badBody = await rq('POST', ocrUrl, {
+      headers: { 'Content-Type': 'application/json' },
+      body: '{bad',
+    });
+    check('O17d 反例：同一路径畸形 JSON `{bad` 仍 400「请求体不是合法的 JSON」（只放行 null/空体）',
+      badBody.status === 400 && !!badBody.json && badBody.json.code === 400
+      && /请求体不是合法的 JSON/.test(String(badBody.json.message || '')),
+      `http=${badBody.status} msg=${badBody.json && badBody.json.message}`);
+    const tsSrc = rd('frontend/src/api/checkup.ts');
+    const at = tsSrc.indexOf('ocrReport:');
+    const call = at >= 0 ? tsSrc.slice(at, at + 600) : '';
+    check('O17e 源码：前端 ocrReport 传 `{}` 而非 `null`；server.js 仅对 OCR 路径放行 null/空体',
+      /\/ocr`, \{\}/.test(call) && !/\/ocr`, null/.test(call)
+      && /_OCR_REPORT_POST_RE/.test(rd('app/server/node/server.js')),
+      '命中');
+  } catch (e) {
+    check('O17 无参 POST JSON 兼容验证执行', false, '异常: ' + e.message);
   }
 
   // ---------- 收尾 ----------

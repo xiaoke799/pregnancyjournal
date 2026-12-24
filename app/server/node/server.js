@@ -48,6 +48,24 @@ app.use(express.urlencoded({ extended: true, limit: '50mb', verify: _keepRawBody
 // 上限 16MB（服务端单块硬上限 8MB，留一倍余量）；其它接口没有 octet-stream 请求体，不受影响。
 app.use(express.raw({ type: 'application/octet-stream', limit: '16mb', verify: _keepRawBody }));
 
+// 记录单 OCR 的无参 POST 兼容旧前端 / 第三方客户端：axios.post(url, null) 会把 body 序列化成
+// JSON 字面量 `null`（或经网关补成 Content-Length: 0 的空体），而 express.json 默认 strict 模式
+// 只认对象/数组，直接抛 400「请求体不是合法的 JSON」—— 路由根本进不去（2026-12-25 真机踩到）。
+// 这条路径本来就不读 body，只对 OCR 路径把顶层 `null` / 空体当空对象 `{}` 放行；
+// 其它路径、其它语法错误仍交给 errorHandler 按 400 回中文提示。
+const _OCR_REPORT_POST_RE = /(?:^|\/)api\/v1\/checkups\/reports\/[^/]+\/ocr\/?$/;
+app.use((err, req, res, next) => {
+  if (err && err.type === 'entity.parse.failed' && req.method === 'POST'
+    && _OCR_REPORT_POST_RE.test(req.path || '')) {
+    const raw = String(err.body == null ? '' : err.body).trim();
+    if (raw === 'null' || raw === '') {
+      req.body = {};
+      return next();
+    }
+  }
+  return next(err);
+});
+
 // 禁止 API 响应被浏览器/代理缓存（解决 304 导致数据不刷新问题）
 app.use('/api/', (req, res, next) => {
   res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');

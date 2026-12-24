@@ -76,7 +76,9 @@ export const checkupApi = {
    * 识别结果服务端缓存（checkup_report.ocr_text），force=true 才重跑。
    */
   ocrReport: (reportId: string, force = false) =>
-    client.post(`/checkups/reports/${encodeApiPathSegment(reportId)}/ocr`, null, {
+    // body 必须传空对象 {}：传 null 时 axios 会序列化成 JSON 字面量 `null`，
+    // express.json 默认严格模式只认对象/数组，会直接 400「请求体不是合法的 JSON」（2026-12-25 真机踩到）。
+    client.post(`/checkups/reports/${encodeApiPathSegment(reportId)}/ocr`, {}, {
       timeout: 200000,
       params: force ? { force: 1 } : undefined,
     }),
