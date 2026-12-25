@@ -197,7 +197,7 @@
 
         <!-- 症状 -->
         <template v-if="selectedType === 'symptoms'">
-          <SymptomPicker v-model="formData.symptoms" />
+          <SymptomPicker v-model="formData.symptoms" :active="show && selectedType === 'symptoms'" />
           <div class="form-hint">如出现剧烈腹痛、阴道出血、持续头痛或视物模糊、胎动明显减少等情况，请立即就医；记录可带给产检医生参考</div>
         </template>
 

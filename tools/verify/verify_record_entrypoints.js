@@ -472,8 +472,8 @@ check('症状标签收口：内置清单在 utils/format 的 SYMPTOM_OPTIONS（�
   && /import \{[^}]*SYMPTOM_OPTIONS[^}]*\} from '\.\/format'/.test(fs.readFileSync(`${ROOT}/frontend/src/utils/custom-symptom.ts`, 'utf-8'))
   && has('view', "import SymptomPicker from '@/components/record/SymptomPicker.vue'")
   && has('dialog', "import SymptomPicker from '@/components/record/SymptomPicker.vue'")
-  && has('view', '<SymptomPicker v-model="symptomForm.items" />')
-  && has('dialog', '<SymptomPicker v-model="formData.symptoms" />')
+  && has('view', '<SymptomPicker v-model="symptomForm.items" :active="showSymptomModal" />')
+  && has('dialog', "<SymptomPicker v-model=\"formData.symptoms\" :active=\"show && selectedType === 'symptoms'\" />")
   && !has('view', 'const symptomOptions = SYMPTOM_OPTIONS')
   && !has('dialog', 'const symptomOptions = SYMPTOM_OPTIONS'));
 
@@ -1511,20 +1511,38 @@ out.push('【自定义记录条目】');
       && /normalizeStoredSymptoms\(parsed\)/.test(symptomRoute)
       && (symptomRoute.match(/serialize\(/g) || []).length >= 3
       && /'custom_symptoms'/.test(symptomRoute) && /app_config/.test(symptomRoute));
-    check('自定义症状：共享 SymptomPicker 合并内置+自定义（allSymptomOptions），带添加表单 + 已选旧值补回展示',
+    check('自定义症状：共享 SymptomPicker 分「我的自定义症状 / 常见症状」两组（自定义置顶、已选旧值补回、组内计数）',
       /from '@\/utils\/custom-symptom'/.test(symptomPicker)
-      && symptomPicker.includes('allSymptomOptions')
-      && symptomPicker.includes('displayOptions')
+      && /import \{ SYMPTOM_OPTIONS \} from '@\/utils\/format'/.test(symptomPicker)
+      && symptomPicker.includes('customOptions')
+      && symptomPicker.includes('optionGroups')
+      && symptomPicker.includes("title: '我的自定义症状'")
+      && symptomPicker.includes("title: '常见症状'")
       && symptomPicker.includes('isLegacy(s)')
+      && symptomPicker.includes('isDeletableCustom(s)')
       && symptomPicker.includes('v-model="draft"')
       && symptomPicker.includes('@submit.prevent="onAdd"')
       && symptomPicker.includes('addCustomSymptom(raw)')
-      && symptomPicker.includes('removeCustomSymptom(pendingRemove.value)')
+      && symptomPicker.includes('removeCustomSymptom(target)')
       && symptomPicker.includes('loadCustomSymptoms(true)')
       && symptomPicker.includes('symptom-chip-x'));
+    check('自定义症状：输入栏 16 字计数（Unicode 码点）/ 超长禁用 / 30 个上限禁用，添加与删除都有状态反馈',
+      symptomPicker.includes('draftLen = computed')
+      && symptomPicker.includes('CUSTOM_SYMPTOM_LEN_MAX * 2')
+      && symptomPicker.includes('tooLong')
+      && symptomPicker.includes('atLimit')
+      && symptomPicker.includes('symptom-add-count')
+      && symptomPicker.includes('noticeText')
+      && symptomPicker.includes('已添加并自动选中')
+      && symptomPicker.includes('当前记录里已选中的它仍保留')
+      && symptomPicker.includes('watch(draft'));
+    check('自定义症状：每次弹窗重新打开都强制刷新清单（props.active 变化 + 关闭时清残留输入/确认框）',
+      symptomPicker.includes('active?: boolean')
+      && /watch\(\(\) => props\.active/.test(symptomPicker)
+      && symptomPicker.includes('if (props.active) loadCustomSymptoms(true)'));
     check('自定义症状：记录页快捷症状弹窗 & 添加/编辑记录大弹窗都用同一个 SymptomPicker，旧清单变量已清掉',
-      has('view', '<SymptomPicker v-model="symptomForm.items" />')
-      && has('dialog', '<SymptomPicker v-model="formData.symptoms" />')
+      has('view', '<SymptomPicker v-model="symptomForm.items" :active="showSymptomModal" />')
+      && has('dialog', "<SymptomPicker v-model=\"formData.symptoms\" :active=\"show && selectedType === 'symptoms'\" />")
       && !has('view', 'function toggleSymptomItem')
       && !has('dialog', 'function toggleSymptom(')
       && !has('dialog', 'const symptomOptions'));
@@ -1532,6 +1550,12 @@ out.push('【自定义记录条目】');
       has('view', "if (type === 'symptoms')")
       && has('view', 'symptomForm.value.items = prev')
       && has('view', 'currentRecords.value[0].symptoms'));
+    check('自定义症状：快捷弹窗有「清空本项」（仅当天已保存症状时显示，清空不动自定义清单/其它记录项）',
+      has('view', 'const symptomHasSaved = computed')
+      && has('view', '<n-button v-if="symptomHasSaved" quaternary size="small"')
+      && has('view', 'async function clearSymptom()')
+      && has('view', "symptoms: '[]'")
+      && has('view', "if (symptomForm.value.date !== selectedDate.value) return false"));
   }
 
   // ---- 第五轮（2026-12-23 用户反馈 1~4）：体重单位 / HCG 自动孕周 / 添加记录项入口 / 产检检查结果 ----

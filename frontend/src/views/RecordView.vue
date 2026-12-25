@@ -368,10 +368,11 @@
         </div>
         <div class="qf-group">
           <label>选择症状（可多选）</label>
-          <SymptomPicker v-model="symptomForm.items" />
+          <SymptomPicker v-model="symptomForm.items" :active="showSymptomModal" />
         </div>
       </div>
       <template #action>
+        <n-button v-if="symptomHasSaved" quaternary size="small" :disabled="saving" @click="clearSymptom">清空本项</n-button>
         <n-button @click="showSymptomModal = false">取消</n-button>
         <n-button type="primary" :loading="saving" @click="saveSymptom">保存</n-button>
       </template>
@@ -1222,6 +1223,16 @@ const stoolForm = ref({ date: '', count: null as number | null, consistency: 'no
 const moodForm = ref({ date: dayjs().format('YYYY-MM-DD'), value: 3, note: '' })
 // 症状
 const symptomForm = ref({ date: '', items: [] as string[] })
+// 当前选中日期是否已经有已保存的症状（决定快捷弹窗里要不要给「清空本项」）
+// 日期在弹窗里被改到别的日期时隐藏，避免按旧日期的状态去清空新日期。
+const symptomHasSaved = computed(() => {
+  if (symptomForm.value.date !== selectedDate.value) return false
+  const raw = currentRecords.value[0] && currentRecords.value[0].symptoms
+  try {
+    const arr = JSON.parse(raw || '[]')
+    return Array.isArray(arr) && arr.length > 0
+  } catch { return false }
+})
 // 补充剂
 const supplementOptions = ['叶酸', '铁剂', '钙片', 'DHA', '复合维生素', '维生素D', '维生素B6', '益生菌']
 const supplementForm = ref({ date: '', items: [] as string[] })
@@ -1819,6 +1830,19 @@ async function saveSymptom() {
     symptoms: JSON.stringify(symptomForm.value.items),
   })
   if (ok) showSymptomModal.value = false
+}
+
+/** 清空当天已保存的全部症状（含自定义症状；不清自定义症状清单本身，也不动当天其它记录项） */
+async function clearSymptom() {
+  if (!symptomHasSaved.value) return
+  const ok = await doUpsert({
+    record_date: symptomForm.value.date,
+    symptoms: '[]',
+  })
+  if (ok) {
+    symptomForm.value.items = []
+    showSymptomModal.value = false
+  }
 }
 
 async function saveSupplement() {
