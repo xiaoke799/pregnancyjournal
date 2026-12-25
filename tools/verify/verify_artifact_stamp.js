@@ -22,7 +22,7 @@ const path = require('path');
 const ROOT = path.resolve(__dirname, '..', '..');
 const UP = __dirname;
 const { hashSrc, readStamp, STAMP } = require(path.join(ROOT, 'tools', 'build', 'src_hash.js'));
-const { evaluate } = require(path.join(UP, 'check_artifact_freshness.js'));
+const { evaluate, extractProjectVersions } = require(path.join(UP, 'check_artifact_freshness.js'));
 
 let pass = 0, fail = 0;
 const ok = (name, cond, extra) => {
@@ -78,6 +78,14 @@ const read = (p) => fs.readFileSync(p, 'utf8');
   ok('没有构建戳时退回 mtime：产物比源码旧 → 判红（不许静默放行）', noStamp.ok === false);
   const noStampFresh = evaluate({ ...base, artifactMtime: 1300 });
   ok('没有构建戳时退回 mtime：产物更新 → 通过', noStampFresh.ok === true);
+}
+
+// ---------- ②b 版本提取不把 IP 当版本（0.0.41 Web 配置页 0.0.0.0 / 127.0.0.1 假红）----------
+{
+  const v = extractProjectVersions('host:"0.0.0.0",proxy:"127.0.0.1",title:"孕程记 v0.0.41 已加载",old:"v0.0.35"');
+  ok('产物版本提取忽略 IP 片段、保留项目版本号',
+    v.has('0.0.41') && v.has('0.0.35') && !v.has('0.0.0') && !v.has('0.0.1'),
+    [...v].join(','));
 }
 
 // ---------- ③ 两条入口都接上 ----------

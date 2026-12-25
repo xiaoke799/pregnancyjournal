@@ -113,6 +113,18 @@ function git(args) {
   return { code: r.status ?? -1, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() };
 }
 
+/**
+ * 从产物文本里提取项目版本号（0.0.N 形态）。
+ * 必须排除 IP 地址片段：Web 访问配置页文案含 0.0.0.0 / 127.0.0.1，
+ * 旧正则会把它们误判成旧版本 0.0.0 / 0.0.1 ⇒ 打包前假红。
+ * 规则：前面不能是数字或点，后面不能紧跟另一个 `.数字` 段；v0.0.41 仍能命中。
+ */
+function extractProjectVersions(txt) {
+  const out = new Set();
+  for (const m of String(txt || '').matchAll(/(?:^|[^0-9.])(0\.0\.\d+)\b(?!\.\d)/g)) out.add(m[1]);
+  return out;
+}
+
 function collect() {
   const uiDir = path.join(ROOT, 'app', 'ui');
   const indexHtml = path.join(uiDir, 'index.html');
@@ -136,8 +148,8 @@ function collect() {
       try { txt = fs.readFileSync(p, 'utf8'); } catch (e) { continue; }
       // ⚠️ 不能用 `\b0\.0\.\d+\b`：产物里实际是 "孕程记 v0.0.35 已加载"，
       //    `v` 和 `0` 都是单词字符，开头没有单词边界 ⇒ 会一个都扫不到（2026-11-12 实测）。
-      //    改用"前面不是数字"的捕获组，既能命中 v0.0.35，又不会把 10.0.35 当项目版本。
-      for (const m of txt.matchAll(/(?:^|[^0-9])(0\.0\.\d+)\b/g)) artifactVersions.add(m[1]);
+      //    同时必须排除 IP 片段（0.0.0.0 / 127.0.0.1），见 extractProjectVersions 注释。
+      for (const v of extractProjectVersions(txt)) artifactVersions.add(v);
     }
   }
 
@@ -211,5 +223,5 @@ function main() {
   process.exit(r.ok ? 0 : 1);
 }
 
-module.exports = { evaluate, collect };
+module.exports = { evaluate, collect, extractProjectVersions };
 if (require.main === module) main();
