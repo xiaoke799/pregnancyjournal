@@ -25,6 +25,8 @@ const photoTags = require('../services/photo-tags');
 const { moveFileSync } = require('../services/fs-move');
 // 分块上传收尾挂钩：请求头带 X-PJ-Staged-Upload 时，把攒好的文件塞进 req.file
 const staged = require('../services/chunked-upload');
+// 相册「从 NAS 导入」：目录浏览 + 路径白名单（与服务侧相册上传同一份扩展名口径）
+const nasMedia = require('../services/nas-media');
 
 const VIDEO_EXTS = new Set([
   'mp4', 'webm', 'mov', 'avi', 'ogg', 'mkv', 'flv', 'wmv', 'm4v',
@@ -224,14 +226,13 @@ router.post('/photos', uploadSingle('file'), async (req, res) => {
       try { fs.unlinkSync(req.file.path); } catch (e) {}
       return res.json({ code: 1001, data: null, message: '缺少必填字段: pregnancy_id, photo_type' });
     }
-    const detectedType = _detectMediaType(req.file.originalname, req.file.mimetype);
     const finalMediaType = _resolveMediaType(req.file.originalname, req.file.mimetype, reqMedia);
     const ext = path.extname(req.file.originalname);
     const filename = uuidv4() + ext;
     // 使用前端传入的 photo_date（格式 YYYY-MM-DD）作为存储目录和记录日期，缺失则用今天
     const effectiveDate = (photo_date && /^\d{4}-\d{2}-\d{2}$/.test(photo_date)) ? photo_date : config.localToday();
     const dateDir = `${effectiveDate.slice(0, 4)}/${effectiveDate.slice(5, 7)}`;
-    let destPath, thumbnail_path;
+    let destPath;
     if (finalMediaType === 'video') {
       destPath = path.join(MEDIA_BASE, dateDir, filename);
       _ensureDir(path.join(MEDIA_BASE, dateDir));
@@ -244,21 +245,48 @@ router.post('/photos', uploadSingle('file'), async (req, res) => {
     // 相册是孕期隐私：落盘后收紧权限（Linux 生效，Windows 静默无害）
     try { fs.chmodSync(destPath, 0o600); } catch (e) { /* ignore */ }
 
-    // 🔴 2026-12-10：内容去重（sha256 + size）。同一段 78 MB 视频被传 5 次，盘上就是 5 份，
-    //    备份单份 380 MB、20G 盘写 4 份就 99% —— 真机上就是这么爆的。命中则复用已有文件、
-    //    删掉刚落的副本，并连带复用它的封面/缩略图（否则每条记录都要再抽一次帧，白费 CPU）。
-    //
-    // ⚠️ **fail-open**：去重是优化，不是上传的前提。索引用的是懒建的 `media_blob` 表 ——
-    //    建表/查询一旦在这台机器上出问题（权限、老库缺表、磁盘满），绝不能把「传图」一起拖死。
-    //    出错就按「未去重」继续，最多多存一份，不影响用户把照片存进来。
-    let dedup;
-    try {
-      dedup = await mediaDedup.adoptUploadedFile(destPath);
-    } catch (e) {
-      logger.warn('photo', `内容去重失败（按未去重继续上传）：${e.message}`);
-      dedup = { path: destPath, reused: false, thumb: null, sha256: null, size: 0 };
-    }
-    let newThumb = null;
+    const result = await _persistPhotoFromDest({
+      destPath,
+      originalName: req.file.originalname,
+      mimeType: req.file.mimetype,
+      clientMedia: reqMedia,
+      fields: { pregnancy_id, photo_type, gestational_week, gestational_day, milestone_type, checkup_id, note },
+      tags,
+      effectiveDate,
+    });
+    if (result.error) return res.json({ code: 1001, data: null, message: result.error });
+    logger.info('photo', `POST /photos - uploaded id=${result.row.id}, media_type=${result.row.media_type}, path=${result.row.file_path}`);
+    res.json({ code: 0, data: result.row, message: 'success' });
+  } catch (e) {
+    // 清理上传临时文件
+    if (req?.file?.path && fs.existsSync(req.file.path)) { try { fs.unlinkSync(req.file.path); } catch {} }
+    logger.error('photo', 'POST /photos error', e);
+    // 挪盘 / 转码 / 入库阶段的写盘错误同样是「等会儿还能成」，别当成用户传错
+    const storage = storageFailureOf(e);
+    if (storage) return res.json(storage);
+    res.json({ code: 1001, data: null, message: e.message });
+  }
+});
+
+/**
+ * 落盘后的统一入库管线（本地上传与「从 NAS 导入」共用）：
+ * 内容去重 → HEIC 转 JPEG（保留原图）→ 图片缩略图 / 视频首帧封面 → pregnancy_photo 入库。
+ * 调用前 destPath 必须已经在相册/媒体最终目录内（上传是 move 进来，NAS 导入是 copy 进来）。
+ */
+async function _persistPhotoFromDest({ destPath, originalName, mimeType, clientMedia, fields, tags, effectiveDate }) {
+  const finalMediaType = _resolveMediaType(originalName, mimeType, clientMedia);
+  let dedup;
+  try {
+    dedup = await mediaDedup.adoptUploadedFile(destPath);
+  } catch (e) {
+    logger.warn('photo', `内容去重失败（按未去重继续上传）：${e.message}`);
+    dedup = { path: destPath, reused: false, thumb: null, sha256: null, size: 0 };
+  }
+  let newThumb = null;
+  let thumbnail_path;
+  const createdPaths = [];
+  let registered = false;
+  try {
     if (dedup.reused) {
       // 🔴 P2-6：去重「复用」的是一条**索引里的路径**，而文件可能刚被并发删除删掉
       //    （删除与上传之间没有锁）。这时候如果照旧插一条记录，库里就会出现一条
@@ -267,15 +295,15 @@ router.post('/photos', uploadSingle('file'), async (req, res) => {
       if (!fs.existsSync(dedup.path)) {
         logger.warn('photo', `去重命中的文件已不存在，放弃复用并拒绝入库: ${dedup.path}`);
         try { await mediaDedup.forgetBlobByPath(dedup.path); } catch (e) { /* 索引自愈 */ }
-        return res.json({ code: 1001, data: null, message: '这张照片的文件在保存过程中被删除了，请重新上传' });
+        return { error: '这张照片的文件在保存过程中被删除了，请重新上传' };
       }
       destPath = dedup.path;
       newThumb = dedup.thumb || destPath;
     } else {
+      createdPaths.push(destPath);
       // HEIC/HEIF：浏览器（Chrome/Edge/Firefox）解不开，转成同名 .jpg 供显示；原图保留不删。
       // 转码失败不阻断上传 —— 原样入库，前端会给出「该格式无法预览」提示。
-      // 2026-12-11：转码和缩略图交给**同一个子进程**（withThumb）。原来是转完再起第二个
-      // 子进程去解刚写出的 jpg —— 同一个进程里顺手做掉，少一次 spawn 与一次模块加载。
+      // 转码和缩略图交给**同一个子进程**（withThumb），少一次 spawn 与模块加载。
       let heicThumb = null;
       if (finalMediaType !== 'video' && heic.isHeicFile(destPath)) {
         const conv = await mediaExec.convertHeic(destPath, { withThumb: true });
@@ -283,17 +311,16 @@ router.post('/photos', uploadSingle('file'), async (req, res) => {
           logger.info('photo', `HEIC 已转 JPEG: ${path.basename(destPath)} → ${path.basename(conv.jpegPath)}`);
           destPath = conv.jpegPath;
           heicThumb = conv.thumbPath || null;
+          createdPaths.push(conv.jpegPath);
         } else {
           logger.warn('photo', `HEIC 转码失败（保留原图，浏览器可能无法预览）: ${conv.error}`);
         }
       }
       // 🔴 2026-12-08：视频的 thumbnail_path 必须先回退到**原文件**，抽帧成功才换成封面。
-      //    原来 _getThumbnailPath 给视频返回 `thumb_<base>.jpg`（尚无文件的占位名），
       //    抽帧失败时这行就留在库里 ⇒ 记录指向一个从不存在的文件，与下面「失败时仍是原文件」
       //    的注释相反，前端只能靠 <video> 兜底（真机无 ffmpeg 时必然踩）。
       newThumb = finalMediaType === 'video' ? destPath : _getThumbnailPath(destPath, finalMediaType);
-      // 相册网格用的缩略图（此前没有：网格直接加载全尺寸原图，手机流量吃不消）
-      // 仅 JPEG/PNG 能纯 JS 解码；其它格式或失败时保持 thumbnail_path = 原文件，行为与以前一致
+      // 相册网格用的缩略图：仅 JPEG/PNG 能纯 JS 解码；其它格式或失败时保持 thumbnail_path = 原文件
       if (finalMediaType === 'video') {
         // 视频：抽首帧当封面。失败时 thumbnail_path 仍是原文件（前端会退回 <video> 取首帧），
         // 绝不假装成功 —— 否则相册会出现一块只有播放图标、没有画面的空瓦片。
@@ -305,8 +332,12 @@ router.post('/photos', uploadSingle('file'), async (req, res) => {
         const thumb = heicThumb || await mediaExec.makeThumbnail(destPath);
         if (thumb) newThumb = thumb;
       }
+      if (newThumb && newThumb !== destPath) createdPaths.push(newThumb);
       // 内容索引登记在最后：HEIC 转码会改 destPath，登记太早会把原图路径写进索引
-      if (dedup.sha256) await mediaDedup.registerBlob(dedup.sha256, dedup.size, destPath);
+      if (dedup.sha256) {
+        await mediaDedup.registerBlob(dedup.sha256, dedup.size, destPath);
+        registered = true;
+      }
     }
     thumbnail_path = newThumb;
     const id = db.generateId();
@@ -315,21 +346,195 @@ router.post('/photos', uploadSingle('file'), async (req, res) => {
     await db.run(
       `INSERT INTO pregnancy_photo (id, pregnancy_id, photo_type, file_path, thumbnail_path, gestational_week, gestational_day, milestone_type, checkup_id, note, tags, media_type, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
-      [id, pregnancy_id, photo_type, destPath, thumbnail_path, gestational_week || null, gestational_day || null, milestone_type || null, checkup_id || null, note || null, tagText, finalMediaType, effectiveDate]
+      [id, fields.pregnancy_id, fields.photo_type, destPath, thumbnail_path, fields.gestational_week || null, fields.gestational_day || null, fields.milestone_type || null, fields.checkup_id || null, fields.note || null, tagText, finalMediaType, effectiveDate]
     );
     const row = await db.queryOne('SELECT * FROM pregnancy_photo WHERE id = ?', [id]);
-    logger.info('photo', `POST /photos - uploaded id=${id}, media_type=${finalMediaType}, path=${destPath}`);
-    res.json({ code: 0, data: row, message: 'success' });
+    return { row };
   } catch (e) {
-    // 清理上传临时文件
-    if (req?.file?.path && fs.existsSync(req.file.path)) { try { fs.unlinkSync(req.file.path); } catch {} }
-    logger.error('photo', 'POST /photos error', e);
-    // 挪盘 / 转码 / 入库阶段的写盘错误同样是「等会儿还能成」，别当成用户传错
-    const storage = storageFailureOf(e);
-    if (storage) return res.json(storage);
-    res.json({ code: 1001, data: null, message: e.message });
+    // 入库失败：只清理「本次新落盘且尚未被任何记录引用」的文件，绝不动去重复用来的共享文件
+    if (!dedup.reused) {
+      if (registered) { try { await mediaDedup.forgetBlobByPath(destPath); } catch (_) { /* 索引自愈 */ } }
+      const allowedDirs = [config.PHOTOS_DIR, config.MEDIA_DIR, config.THUMBNAILS_DIR];
+      for (const p of new Set(createdPaths)) {
+        try {
+          if (p && fs.existsSync(p) && pathGuard.isAllowedUnder(p, allowedDirs)) fs.unlinkSync(p);
+        } catch (_) { /* 清理失败不掩盖原错误 */ }
+      }
+    }
+    throw e;
+  }
+}
+
+// ========== 相册「从 NAS 导入」（2026-12-25 用户反馈：相册不能从 NAS 导入） ==========
+// 目录浏览：只列目录 + 图片/视频（相册支持的类型），路径白名单与 realpath 复判见 services/nas-media.js
+router.get('/photos/nas/browse', async (req, res) => {
+  try {
+    const out = nasMedia.browse(req.query.path);
+    if (out.code !== 0) return res.json({ code: 1001, data: null, message: out.message || '目录读取失败' });
+    res.json({ code: 0, data: out.data, message: 'success' });
+  } catch (e) {
+    logger.warn('photo', `GET /photos/nas/browse 读取失败: ${e && e.message}`);
+    res.json({ code: 1001, data: null, message: '目录读取失败' });
   }
 });
+
+function _nasText(v, max, required) {
+  if (v === undefined || v === null) return required ? '' : null;
+  if (typeof v !== 'string') return undefined;
+  const s = v.trim();
+  if (required && !s) return '';
+  if (s.length > max) return undefined;
+  return s || null;
+}
+
+router.post('/photos/from-nas', async (req, res) => {
+  let copiedPath = null;
+  try {
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+    const rawNasPath = body.nas_path;
+    if (typeof rawNasPath !== 'string' || !rawNasPath.trim()) {
+      return res.json({ code: 1001, data: null, message: '请提供 NAS 文件路径' });
+    }
+    if (rawNasPath.length > 4096 || rawNasPath.includes('\0')) {
+      return res.json({ code: 1001, data: null, message: 'NAS 路径格式不正确' });
+    }
+    const pregnancy_id = _nasText(body.pregnancy_id, 128, true);
+    const photo_type = _nasText(body.photo_type, 64, true);
+    if (pregnancy_id === undefined || photo_type === undefined) {
+      return res.json({ code: 1001, data: null, message: '字段类型不正确' });
+    }
+    if (!pregnancy_id || !photo_type) {
+      return res.json({ code: 1001, data: null, message: '缺少必填字段: pregnancy_id, photo_type' });
+    }
+    const note = _nasText(body.note, 2000, false);
+    const milestone_type = _nasText(body.milestone_type, 128, false);
+    const checkup_id = _nasText(body.checkup_id, 128, false);
+    if (note === undefined || milestone_type === undefined || checkup_id === undefined) {
+      return res.json({ code: 1001, data: null, message: '字段格式不正确或内容过长' });
+    }
+    const rawDate = body.photo_date;
+    if (rawDate !== undefined && rawDate !== null && typeof rawDate !== 'string') {
+      return res.json({ code: 1001, data: null, message: '日期格式无效（应为 YYYY-MM-DD）' });
+    }
+    const photoDateTrim = typeof rawDate === 'string' ? rawDate.trim() : '';
+    if (photoDateTrim && !/^\d{4}-\d{2}-\d{2}$/.test(photoDateTrim)) {
+      return res.json({ code: 1001, data: null, message: '日期格式无效（应为 YYYY-MM-DD）' });
+    }
+    const effectiveDate = photoDateTrim || config.localToday();
+    const gwOut = _optIntField(body.gestational_week, 0, 10000);
+    const gdOut = _optIntField(body.gestational_day, 0, 6);
+    if (!gwOut.ok || !gdOut.ok) {
+      return res.json({ code: 1001, data: null, message: '孕周或孕天格式不正确' });
+    }
+
+    const normalized = path.normalize(rawNasPath).replace(/\\/g, '/');
+    // 顺序（2026-12-25 审查修订）：先字面白名单，再 stat 区分「无权限 / 不存在」，最后 realpath 复判软链。
+    // 旧写法先 existsSync 再 isSafePath：白名单外的路径能靠「不存在/不在范围」两种回包探测存在性；
+    // 授权目录内的文件若临时丢权限，existsSync=false 会被误报成「已被移动」。
+    if (!nasMedia.isLexicallySafe(normalized)) {
+      return res.json({ code: 1001, data: null, message: 'NAS路径不在允许范围内' });
+    }
+    let st = null;
+    try { st = fs.statSync(normalized); } catch (e) {
+      if (e && (e.code === 'EACCES' || e.code === 'EPERM')) {
+        return res.json({ code: 1001, data: null, message: nasMedia.PERM_DENIED_MSG });
+      }
+      return res.json({ code: 1001, data: null, message: 'NAS源文件不存在或已被移动' });
+    }
+    if (!nasMedia.isSafePath(normalized)) {
+      return res.json({ code: 1001, data: null, message: 'NAS路径不在允许范围内' });
+    }
+    // 只收普通文件：目录 / FIFO / 设备伪装成 xxx.jpg 时 copyFile 会抛原始路径错误甚至阻塞事件循环
+    if (!st || !st.isFile()) return res.json({ code: 1001, data: null, message: 'NAS源路径不是普通文件' });
+    // stat 成功不代表进程读得到内容（真机实测：父目录 700 时 stat 仍可成功，copyFile 才 EACCES，
+    // 会被 storageFailureOf 误报成「照片目录暂时不能写入」；这里主动验源文件可读并按授权提示回）
+    try { fs.accessSync(normalized, fs.constants.R_OK); } catch (e) {
+      if (e && (e.code === 'EACCES' || e.code === 'EPERM')) {
+        return res.json({ code: 1001, data: null, message: nasMedia.PERM_DENIED_MSG });
+      }
+      return res.json({ code: 1001, data: null, message: 'NAS源文件不存在或已被移动' });
+    }
+    if (st.size <= 0) return res.json({ code: 1001, data: null, message: 'NAS 文件为空，无法导入' });
+    if (st.size > staged.MAX_BYTES) {
+      return res.json({ code: 1001, data: null, message: `文件过大，最大支持 ${Math.floor(staged.MAX_BYTES / 1048576)}MB` });
+    }
+    const originalName = path.basename(normalized);
+    const ext = path.extname(originalName).toLowerCase();
+    if (UNSUPPORTED_EXTS.has(ext.slice(1))) {
+      return res.json({ code: 1001, data: null, message: '暂不支持 TIFF 格式（浏览器无法预览），请先转成 JPEG 或 PNG 再导入' });
+    }
+    // from-nas 没经过 multer，不能只靠浏览列表过滤：客户端可直接 POST 任意路径，这里再判一次扩展名白名单
+    if (!_isAllowedMedia({ originalname: originalName, mimetype: '' })) {
+      return res.json({ code: 1001, data: null, message: '不支持的文件类型，仅支持图片和视频' });
+    }
+
+    const finalMediaType = _resolveMediaType(originalName, '', body.media_type);
+    const filename = uuidv4() + (ext || '');
+    const dateDir = `${effectiveDate.slice(0, 4)}/${effectiveDate.slice(5, 7)}`;
+    let destDir;
+    if (finalMediaType === 'video') {
+      destDir = path.join(MEDIA_BASE, dateDir);
+      fs.mkdirSync(destDir, { recursive: true });
+    } else {
+      destDir = path.join(ALBUM_BASE, dateDir);
+      fs.mkdirSync(destDir, { recursive: true });
+    }
+    const destPath = path.join(destDir, filename);
+    copiedPath = destPath;
+    try {
+      await fs.promises.copyFile(normalized, destPath);
+    } catch (e) {
+      // 源文件在 stat/access 之后被改权限（或 ACL 竞态）时，copyFile 的 path 指向源文件；
+      // 这种情况不是目标相册目录写不进，应回源文件授权引导，避免误导用户去查 NAS 空间。
+      if ((e && (e.code === 'EACCES' || e.code === 'EPERM')) && e.path === normalized) {
+        return res.json({ code: 1001, data: null, message: nasMedia.PERM_DENIED_MSG });
+      }
+      const storage = storageFailureOf(e);
+      if (storage) return res.json(storage);
+      logger.warn('photo', `from-nas 复制失败 [${e.code || 'ERR'}]: ${e.message}`);
+      return res.json({ code: 1001, data: null, message: 'NAS文件复制失败，请检查权限或磁盘空间后重试' });
+    }
+    try { fs.chmodSync(destPath, 0o600); } catch (e) { /* Linux 收紧权限，Windows 静默无害 */ }
+
+    const result = await _persistPhotoFromDest({
+      destPath,
+      originalName,
+      mimeType: '',
+      clientMedia: body.media_type,
+      fields: {
+        pregnancy_id, photo_type, note,
+        gestational_week: gwOut.value,
+        gestational_day: gdOut.value,
+        milestone_type,
+        checkup_id,
+      },
+      tags: body.tags,
+      effectiveDate,
+    });
+    if (result.error) {
+      // adoptUploadedFile 命中复用但删副本失败（极少数权限异常）时，copiedPath 可能还在，别留孤儿文件
+      if (copiedPath && fs.existsSync(copiedPath)) { try { fs.unlinkSync(copiedPath); } catch (_) {} }
+      return res.json({ code: 1001, data: null, message: result.error });
+    }
+    copiedPath = null; // 入库成功：文件归新记录所有，不再按失败副本清理
+    logger.info('photo', `POST /photos/from-nas - imported id=${result.row.id}, name=${originalName}, media_type=${result.row.media_type}`);
+    res.json({ code: 0, data: result.row, message: 'success' });
+  } catch (e) {
+    if (copiedPath && fs.existsSync(copiedPath)) { try { fs.unlinkSync(copiedPath); } catch (_) {} }
+    logger.error('photo', `POST /photos/from-nas error: ${e && e.message}`);
+    const storage = storageFailureOf(e);
+    if (storage) return res.json(storage);
+    res.json({ code: 1001, data: null, message: '从 NAS 导入失败，请稍后重试' });
+  }
+});
+
+function _optIntField(v, min, max) {
+  if (v === undefined || v === null || v === '') return { ok: true, value: null };
+  if (typeof v !== 'number' && typeof v !== 'string') return { ok: false };
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < min || n > max) return { ok: false };
+  return { ok: true, value: n };
+}
 
 router.get('/photos', async (req, res) => {
   try {

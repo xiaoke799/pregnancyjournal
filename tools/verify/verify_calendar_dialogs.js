@@ -439,16 +439,24 @@ async function main() {
   check('E15 保存与删除都用 try/finally 复位 savingCustom（异常不锁死界面）',
     /async function submitEdit[\s\S]{0,2600}?savingCustom\.value = true[\s\S]{0,1400}?finally\s*\{\s*savingCustom\.value = false\s*\}/.test(visScript)
     && /async function confirmRemove[\s\S]{0,600}?savingCustom\.value = true[\s\S]{0,500}?finally\s*\{\s*savingCustom\.value = false\s*\}/.test(visScript))
-  check('E16 编辑表单改为 form + @submit.prevent，保存按钮 type=submit，支持回车提交',
+  check('E16 编辑表单支持回车提交；保存/取消在弹窗底部常驻 footer（不随内容滚动，手机首屏可见）',
     /<form[\s\S]{0,120}?class="rv-cf"[\s\S]{0,120}?@submit\.prevent="submitEdit"/.test(visTpl)
-    && /<button type="submit" class="rv-cf-btn primary"/.test(visTpl))
-  check('E17 表单错误 role=alert + 输入 aria-invalid/aria-describedby，取消按钮 type=button',
+    && /<template v-if="formOpen">[\s\S]{0,220}?@click="cancelEdit"[\s\S]{0,220}?@click="submitEdit"/.test(visTpl)
+    && /savingCustom \? '保存中…' : \(editingId !== '' \? '保存修改' : '保存'\)/.test(visTpl))
+  check('E17 表单错误 role=alert + 输入 aria-invalid/aria-describedby，取消按钮 type=button，错误提示在图标区之前',
     /id="rv-form-error" class="rv-cf-error" role="alert"/.test(visTpl)
     && /:aria-invalid="formError \? 'true' : undefined"/.test(visTpl)
     && /:aria-describedby="formError \? 'rv-form-hint rv-form-error' : 'rv-form-hint'"/.test(visTpl)
-    && /type="button" class="rv-cf-btn" :disabled="savingCustom" @click="cancelEdit"/.test(visTpl))
-  check('E18 保存中禁用输入/类型/图标/行操作/开关，mask 不可误关',
-    /:mask-closable="!savingCustom"/.test(visTpl)
+    && /type="button" class="rv-cf-btn" :disabled="savingCustom" @click="cancelEdit"/.test(visTpl)
+    && visTpl.indexOf('id="rv-form-error"') < visTpl.indexOf('class="rv-cf-icons"'))
+  check('E18 保存中禁用输入/类型/图标/行操作/开关；编辑/删除确认期间不允许点遮罩、Esc、X 或「完成」静默关闭',
+    /:mask-closable="!savingCustom && !formOpen && !removing"/.test(visTpl)
+    && /:close-on-esc="!savingCustom && !formOpen && !removing"/.test(visTpl)
+    && /:closable="!formOpen && !removing"/.test(visTpl)
+    && /@update:show="onModalShow"/.test(visTpl)
+    && /function onModalShow\(v: boolean\): void \{\s*if \(!v && \(savingCustom\.value \|\| formOpen\.value \|\| removing\.value\)\) return/.test(visScript)
+    && /<button v-else type="button" class="rv-done" :disabled="savingCustom" @click="closeDialog">完成<\/button>/.test(visTpl)
+    && !/@click="emit\('update:show', false\)"/.test(visTpl)
     && /:disabled="savingCustom \|\| \(editingId !== '' && draft\.kind !== k\.value\)"/.test(visTpl)
     && /:disabled="savingCustom" @click="beginEdit\(t\)"/.test(visTpl)
     && /:disabled="savingCustom"\s*\n\s*:aria-label="`显示\$\{t\.name\}`"/.test(visTpl))

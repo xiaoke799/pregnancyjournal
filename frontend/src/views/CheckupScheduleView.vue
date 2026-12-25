@@ -376,7 +376,12 @@
           <n-button size="tiny" quaternary @click="nasGoUp" :disabled="!nasParent">上层</n-button>
           <span class="nas-current-path">{{ nasCurrentPath }}</span>
         </div>
+        <div class="nas-tip">只显示应用能访问的目录；找不到 NAS 里的文件夹时，请先到 飞牛应用中心 → 孕程记 → 授权目录 添加。</div>
         <div v-if="nasLoading" class="nas-loading">加载中...</div>
+        <div v-else-if="nasError" class="nas-error">
+          <span>{{ nasError }}</span>
+          <n-button size="small" secondary @click="navigateNas(nasCurrentPath)">重试</n-button>
+        </div>
         <div v-else class="nas-file-list">
           <div
             v-for="entry in nasEntries"
@@ -389,7 +394,7 @@
             <span class="nas-entry-name">{{ entry.name }}</span>
             <span v-if="entry.type === 'file'" class="nas-entry-size">{{ formatSize(entry.size) }}</span>
           </div>
-          <div v-if="nasEntries.length === 0 && !nasLoading" class="nas-empty">此目录为空</div>
+          <div v-if="nasEntries.length === 0 && !nasLoading" class="nas-empty">{{ nasCurrentPath === '/' ? '暂无可访问的文件夹。请到 飞牛应用中心 → 孕程记 → 授权目录 添加存放报告的文件夹，再回来点「重试」' : '此目录为空' }}</div>
         </div>
       </div>
       <template #action>
@@ -415,15 +420,15 @@
         />
         <img v-else :src="previewUrl" :alt="previewReport?.filename || ''" class="report-preview-image" />
       </div>
-      <!-- 记录单 OCR（2026-12-23）：NAS 本地识别，不上云。只给图片报告；PDF 后端会回明确中文提示。
-           点「识别文字」→ 等服务端（2 核 NAS 10–60 秒）→ 下方出可复制文本。
-           识别结果仅供参考：手写体认不出，数字/药品名请对照原图核对。 -->
-      <div v-if="previewReport && !isPdfReport(previewReport)" class="report-ocr-panel">
+      <!-- 记录单 OCR（2026-12-23，2026-12-25 支持 PDF）：NAS 本地识别，不上云。图片与 PDF 都可识别；
+           PDF 数字版直接读文字层（秒级），扫描件逐页 OCR（多页需 1–3 分钟）。
+           识别结果仅供参考：手写体认不出，数字/药品名请对照报告原件核对。 -->
+      <div v-if="previewReport" class="report-ocr-panel">
         <div class="report-ocr-head">
           <span class="report-ocr-title">识别文字</span>
-          <span v-if="ocrLoading" class="report-ocr-status">正在识别，约需 10–60 秒，请稍候…</span>
+          <span v-if="ocrLoading" class="report-ocr-status">{{ isPdfReport(previewReport) ? '正在识别 PDF，多页扫描件可能需要 1–3 分钟，请稍候…' : '正在识别，约需 10–60 秒，请稍候…' }}</span>
           <span v-else-if="ocrError" class="report-ocr-error">{{ ocrError }}</span>
-          <span v-else-if="ocrText" class="report-ocr-hint">识别结果仅供参考，请对照原图核对</span>
+          <span v-else-if="ocrText" class="report-ocr-hint">识别结果仅供参考，请对照报告原件核对</span>
           <span v-else class="report-ocr-hint">只在 NAS 本地识别，不会上传到云端</span>
           <n-button
             v-if="ocrText && !ocrLoading"
@@ -441,6 +446,19 @@
           :value="ocrText"
           aria-label="记录单识别文字结果"
         ></textarea>
+        <div v-if="ocrText && !ocrLoading && ocrFields.length" class="report-ocr-extract">
+          <div class="report-ocr-extract-head">
+            <span class="report-ocr-extract-title">识别到 {{ ocrFields.length }} 项可写入日常记录</span>
+            <n-button size="tiny" type="primary" @click="openOcrRecordDialog">确认添加到记录</n-button>
+          </div>
+          <div class="report-ocr-chips">
+            <span v-for="f in ocrFields.slice(0, 8)" :key="f.key" class="report-ocr-chip">{{ f.label }} {{ f.display }}</span>
+            <span v-if="ocrFields.length > 8" class="report-ocr-chip">…等 {{ ocrFields.length }} 项</span>
+          </div>
+          <div class="report-ocr-extract-tip">确认前可逐项核对、修改或取消勾选；确认后才写入日常记录。</div>
+        </div>
+        <div v-else-if="ocrText && !ocrLoading" class="report-ocr-extract-tip">没有识别到可写入日常记录的数值，可复制上方文字手动记录。</div>
+        <div v-else-if="!ocrLoading && !ocrError" class="report-ocr-extract-tip">{{ isPdfReport(previewReport) ? 'PDF 数字版通常几秒完成；扫描件会逐页识别（最多前 5 页），请耐心等待。' : '支持 JPG / PNG / WebP 检查单；手写体可能识别不出，可重拍后再试。' }}</div>
       </div>
       <template #action>
         <div class="report-preview-actions">
@@ -448,18 +466,63 @@
             {{ previewReport ? (isPdfReport(previewReport) ? 'PDF 文档 · ' : '图片 · ') + formatSize(previewReport.file_size || 0) : '' }}
           </span>
           <n-button
-            v-if="previewReport && !isPdfReport(previewReport) && !ocrText"
+            v-if="previewReport && !ocrText"
             size="small"
             type="primary"
             :loading="ocrLoading"
             :disabled="ocrLoading"
             @click="recognizePreviewReport"
           >{{ ocrLoading ? '识别中…' : '识别文字' }}</n-button>
+          <n-button v-if="ocrText && !ocrLoading && ocrFields.length" size="small" type="primary" @click="openOcrRecordDialog">添加到记录</n-button>
           <n-button v-if="ocrText && !ocrLoading" size="small" @click="copyOcrText">复制全部</n-button>
           <!-- 删除只在这里出现（缩略图上不再有），并且必须二次确认 —— 手机误触一次就丢一份产检原图 -->
           <n-button v-if="previewReport" size="small" type="error" ghost @click="confirmDeletePreviewReport">删除</n-button>
           <a v-if="previewReport" :href="previewDownloadUrl" class="report-preview-download" :download="previewReport.filename">下载原件</a>
           <n-button size="small" @click="showReportPreview = false">关闭</n-button>
+        </div>
+      </template>
+    </n-modal>
+
+    <!-- OCR 结果确认 → 写入日常记录（2026-12-25）：必须用户确认后才写库，可逐项勾选/改值/改日期 -->
+    <n-modal
+      v-model:show="showOcrRecordDialog"
+      preset="card"
+      title="确认添加到日常记录"
+      style="width: min(94vw, 620px);"
+      :mask-closable="!ocrRecordSaving"
+    >
+      <div class="ocr-add-dialog">
+        <div class="ocr-add-tip">请先对照报告原件核对下面每一项；只勾选确认要写入的项目，识别错的数字可直接修改。</div>
+        <div class="ocr-add-date-row">
+          <label class="ocr-add-date-label" for="ocr-record-date">记录日期</label>
+          <input id="ocr-record-date" v-model="ocrRecordDate" type="date" class="date-input-small" />
+        </div>
+        <div class="ocr-add-list">
+          <div v-for="item in ocrFieldDrafts" :key="item.key" class="ocr-add-item" :class="{ 'is-unchecked': !item.checked }">
+            <n-checkbox v-model:checked="item.checked" />
+            <div class="ocr-add-item-main">
+              <div class="ocr-add-item-label">
+                {{ item.label }}<span v-if="item.unit" class="ocr-add-unit">（{{ item.unit }}）</span>
+              </div>
+              <n-input
+                v-model:value="item.valueText"
+                size="small"
+                :placeholder="item.kind === 'sac' ? '如 14×13×10' : ''"
+                :disabled="!item.checked"
+              />
+              <div v-if="item.kind === 'sac'" class="ocr-add-item-hint">{{ ocrSacMeanHint(item.valueText) }}</div>
+              <div v-else-if="item.raw" class="ocr-add-item-raw" :title="item.raw">原文：{{ item.raw }}</div>
+            </div>
+          </div>
+        </div>
+        <div class="ocr-add-warn">识别结果与自动计算的平均直径仅供参考，数值和单位请以报告原件、医生解读为准。</div>
+      </div>
+      <template #action>
+        <div class="ocr-add-actions">
+          <n-button :disabled="ocrRecordSaving" @click="showOcrRecordDialog = false">取消</n-button>
+          <n-button type="primary" :loading="ocrRecordSaving" :disabled="ocrRecordSaving" @click="saveOcrFieldsToRecords">
+            确认添加到记录
+          </n-button>
         </div>
       </template>
     </n-modal>
@@ -540,15 +603,17 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
 import { useStableKeys } from '@/composables/useStableKeys'
-import { NTag, NButton, NModal, NForm, NFormItem, NInput, NInputNumber, useMessage, useDialog } from 'naive-ui'
+import { NTag, NButton, NModal, NForm, NFormItem, NInput, NInputNumber, NCheckbox, useMessage, useDialog } from 'naive-ui'
 import { usePregnancyStore } from '@/stores/pregnancy'
 import { markCheckupCompleted, unmarkCheckupCompleted, getCheckupSchedule } from '@/api/checkup-schedule'
 import AppIcon from '@/components/common/AppIcon.vue'
 import StateBlock from '@/components/common/StateBlock.vue'
 import { checkupApi } from '@/api/checkup'
+import { dailyRecordApi } from '@/api/daily-record'
 import { exportApi } from '@/api/export'
 import { getApiBase } from '@/utils/api-base'
 import { isValidDateStr } from '@/utils/format'
+import { parseSacSize, sacMeanFromDims, sacSizeFromDims } from '@/utils/gestational-sac'
 import dayjs from 'dayjs'
 
 const pregnancyStore = usePregnancyStore()
@@ -591,6 +656,17 @@ interface ReportItem {
   mime_type?: string; is_pdf?: boolean; is_image?: boolean; kind?: string
   /** 记录单 OCR（2026-12-23）：NAS 本地识别的文本 / 状态（done|failed）/ 时间 */
   ocr_text?: string | null; ocr_status?: string | null; ocr_at?: string | null
+  /** 服务端从 ocr_text 抽出的可写入日常记录字段（2026-12-25；未识别或无命中时缺省） */
+  ocr_fields?: OcrFieldItem[]; ocr_record_date?: string | null
+}
+
+/** OCR 文本里抽出的一个「可写入日常记录」候选字段 */
+interface OcrFieldItem {
+  key: string; label: string; value: string | number; unit: string
+  kind: 'number' | 'text' | 'sac'; display: string; mean?: number; raw?: string
+}
+interface OcrFieldDraft extends OcrFieldItem {
+  checked: boolean; valueText: string
 }
 
 interface NasEntry { name: string; path: string; type: 'dir' | 'file'; size: number; mtime: number }
@@ -722,6 +798,7 @@ const allCategories = [
 // NAS browser
 const showNasBrowser = ref(false)
 const nasLoading = ref(false)
+const nasError = ref('')
 const nasCurrentPath = ref('/')
 const nasParent = ref<string | null>(null)
 const nasEntries = ref<NasEntry[]>([])
@@ -893,12 +970,35 @@ const previewDownloadUrl = computed(() => previewReport.value ? checkupApi.getRe
 const ocrLoading = ref(false)
 const ocrText = ref('')
 const ocrError = ref('')
+// OCR 结构化结果 → 用户确认 → 写入日常记录（2026-12-25）
+const ocrFields = ref<OcrFieldItem[]>([])
+const ocrSuggestedDate = ref('')
+const showOcrRecordDialog = ref(false)
+const ocrFieldDrafts = ref<OcrFieldDraft[]>([])
+const ocrRecordDate = ref('')
+const ocrRecordSaving = ref(false)
+/** 与后端 services/ocr-fields.js 的量程一致：只做前端预检，最终仍以后端写入口校验为准 */
+const OCR_NUM_RANGES: Record<string, [number, number]> = {
+  gestational_sac: [1, 120], fetal_heart_rate: [60, 220], weight: [25, 250],
+  blood_pressure_systolic: [60, 250], blood_pressure_diastolic: [30, 160],
+  fundal_height: [5, 60], abdominal_girth: [40, 200], cervical_length: [5, 80],
+  amniotic_fluid_index: [1, 50], umbilical_sd: [0.5, 10], fetal_weight_est: [50, 6000],
+  hemoglobin: [30, 250], hba1c: [2, 20], blood_glucose_fasting: [2, 30],
+  blood_glucose_1h: [2, 30], blood_glucose_2h: [2, 30], tsh: [0.005, 100],
+  ferritin: [1, 2000], vitamin_d: [1, 150], bile_acid: [0, 200], uric_acid: [30, 1500],
+  hcg_value: [0.1, 1000000], progesterone: [0.1, 300], estradiol: [1, 20000], lh: [0.01, 200],
+}
 watch(showReportPreview, (open) => {
   if (!open) {
     previewReport.value = null
     ocrLoading.value = false
     ocrText.value = ''
     ocrError.value = ''
+    ocrFields.value = []
+    ocrSuggestedDate.value = ''
+    showOcrRecordDialog.value = false
+    ocrFieldDrafts.value = []
+    ocrRecordSaving.value = false
   }
 })
 
@@ -1308,6 +1408,8 @@ function handleExportWeekly() {
 function openReport(report: ReportItem) {
   previewReport.value = report
   ocrText.value = report.ocr_text || ''
+  ocrFields.value = Array.isArray(report.ocr_fields) ? report.ocr_fields : []
+  ocrSuggestedDate.value = report.ocr_record_date || ''
   // 上次在 NAS 上识别失败过（格式不支持/超时/坏图）：打开就把上回的结果说清楚，别让用户以为没点过
   ocrError.value = !report.ocr_text && report.ocr_status === 'failed' ? '上次识别没有成功，可点「识别文字」重试' : ''
   ocrLoading.value = false
@@ -1333,21 +1435,35 @@ async function recognizePreviewReport() {
     const res: any = await checkupApi.ocrReport(report.id, force)
     if (res && res.code === 0 && res.data) {
       const text = res.data.text || ''
-      // 同步回列表行：下次再点开这份报告不用再等
+      const fields: OcrFieldItem[] = Array.isArray(res.data.fields) ? res.data.fields : []
+      const suggestedDate = res.data.record_date || ''
+      // 同步回列表行：下次再点开这份报告不用再等；结构化字段也一并缓存到行对象
       report.ocr_text = text
-      report.ocr_status = text ? 'done' : report.ocr_status
+      report.ocr_status = 'done'
+      report.ocr_fields = fields
+      report.ocr_record_date = suggestedDate
       if (!isActive()) {
         if (text) message.success('识别完成')
         return
       }
       ocrText.value = text
-      ocrError.value = text ? '' : '没有识别到文字，请换一张更清晰的图片'
-      if (text) message.success('识别完成')
-      else message.info('没有识别到文字，请换一张更清晰的图片')
+      ocrFields.value = fields
+      ocrSuggestedDate.value = suggestedDate
+      const emptyMsg = isPdfReport(report)
+        ? '这份 PDF 没有可识别的文字，可截图放大后上传'
+        : '没有识别到文字，请换一张更清晰的图片'
+      ocrError.value = text ? '' : (res.data.engine === 'pdf-ocr' || res.data.engine === 'pdf-hybrid'
+        ? '这份 PDF 是扫描件，没有识别出文字，可截图放大后上传'
+        : emptyMsg)
+      if (text) message.success(fields.length ? `识别完成，已找到 ${fields.length} 项可写入记录` : '识别完成')
+      else message.info(ocrError.value)
     }
   } catch (e: any) {
     if (isActive()) {
-      ocrError.value = e?.message || '识别失败'
+      const timedOut = e?.code === 'ECONNABORTED' || /timeout/i.test(String(e?.message || ''))
+      ocrError.value = timedOut
+        ? '识别超时，请稍后重试；PDF 扫描件页数多时可拆页或截图后上传'
+        : (e?.message || '识别失败')
       message.error(ocrError.value)
     }
   } finally {
@@ -1391,6 +1507,80 @@ async function copyOcrText() {
  * 旧的缩略图右上角「×」在手机上既是隐形按钮、又没有二次确认 —— 用户反馈点开图片
  * 就被删掉过。现在改成：明确按钮 + 二次确认 + 删完刷新整页报告。
  */
+/**
+ * 打开「确认添加到日常记录」弹窗：默认全选，日期优先用报告单上的检查/检验日期，
+ * 没有日期就用今天，用户都可以改。确认前可逐项取消勾选或修正识别错的数字。
+ */
+function openOcrRecordDialog() {
+  if (!pregnancyStore.currentPregnancy) { message.warning('请先设置孕期信息'); return }
+  if (!ocrFields.value.length) { message.info('没有识别到可写入记录的项目'); return }
+  ocrRecordDate.value = ocrSuggestedDate.value && isValidDateStr(ocrSuggestedDate.value)
+    ? ocrSuggestedDate.value
+    : dayjs().format('YYYY-MM-DD')
+  ocrFieldDrafts.value = ocrFields.value.map((f) => ({
+    ...f,
+    checked: true,
+    valueText: String(f.value ?? ''),
+  }))
+  showOcrRecordDialog.value = true
+}
+
+function ocrSacMeanHint(valueText: string): string {
+  const dims = parseSacSize(valueText)
+  const mean = sacMeanFromDims(dims[0], dims[1], dims[2])
+  return mean == null ? '格式应为 2～3 个 0～120 的数值，如 14×13×10' : `平均直径 ${mean} mm（自动计算）`
+}
+
+async function saveOcrFieldsToRecords() {
+  const preg = pregnancyStore.currentPregnancy
+  if (!preg) { message.warning('请先设置孕期信息'); return }
+  if (ocrRecordSaving.value) return
+  const date = String(ocrRecordDate.value || '').trim()
+  if (!isValidDateStr(date)) { message.warning('请选择一个有效的记录日期'); return }
+  const selected = ocrFieldDrafts.value.filter((i) => i.checked)
+  if (!selected.length) { message.warning('请至少勾选一项要添加到记录的内容'); return }
+  const payload: Record<string, any> = { pregnancy_id: preg.id, record_date: date }
+  for (const item of selected) {
+    const rawText = String(item.valueText ?? '').trim()
+    if (item.kind === 'sac') {
+      const dims = parseSacSize(rawText)
+      const size = sacSizeFromDims(dims[0], dims[1], dims[2])
+      if (!size) {
+        message.warning(`${item.label}格式不正确，请填写 2～3 个 0～120 的数值，如 14×13×10`)
+        return
+      }
+      payload.gestational_sac_size = size // 平均直径由后端按三径自动计算，保证两列一致
+    } else if (item.kind === 'number') {
+      const n = Number(rawText)
+      if (!rawText || !Number.isFinite(n)) { message.warning(`${item.label}请输入数字`); return }
+      const range = OCR_NUM_RANGES[item.key]
+      if (range && (n < range[0] || n > range[1])) {
+        message.warning(`${item.label}数值超出合理范围（${range[0]}～${range[1]} ${item.unit}），请对照报告核对`)
+        return
+      }
+      payload[item.key] = n
+    } else {
+      if (!rawText) { message.warning(`${item.label}不能为空`); return }
+      payload[item.key] = rawText
+    }
+  }
+  ocrRecordSaving.value = true
+  try {
+    const res: any = await dailyRecordApi.upsert(payload)
+    if (res && res.code === 0) {
+      const count = selected.length
+      showOcrRecordDialog.value = false
+      message.success(`已添加到 ${date} 的日常记录（${count} 项）`)
+    } else {
+      message.error((res && res.message) || '添加失败，请稍后重试')
+    }
+  } catch (e: any) {
+    message.error(e?.message || '添加失败，请稍后重试')
+  } finally {
+    ocrRecordSaving.value = false
+  }
+}
+
 function confirmDeletePreviewReport() {
   const report = previewReport.value
   if (!report) return
@@ -1425,10 +1615,22 @@ async function openNasBrowser(item: MergedItem) { nasTargetItem.value = item; sh
 
 async function navigateNas(path: string) {
   nasLoading.value = true
+  nasError.value = ''
   try {
     const res: any = await checkupApi.browseNasFiles(path)
-    if (res.code === 0 && res.data) { nasCurrentPath.value = res.data.path; nasParent.value = res.data.parent; nasEntries.value = res.data.entries || [] }
-  } catch (e: any) { message.error('浏览失败：' + (e?.message || '未知原因')) }
+    if (res.code === 0 && res.data) {
+      nasCurrentPath.value = res.data.path
+      nasParent.value = res.data.parent
+      nasEntries.value = res.data.entries || []
+    } else {
+      // 后端 1001（无权限 / 目录不存在等）以前被静默吞掉，界面停在上一层的列表里；现在直接展示原因并可重试
+      nasEntries.value = []
+      nasError.value = res?.message || '目录读取失败'
+    }
+  } catch (e: any) {
+    nasEntries.value = []
+    nasError.value = '浏览失败：' + (e?.message || '未知原因')
+  }
   nasLoading.value = false
 }
 function nasGoUp() { if (nasParent.value) navigateNas(nasParent.value) }
@@ -2121,6 +2323,39 @@ async function saveCheckupResult() {
       font-size: 13px; line-height: 1.6; color: var(--ck-ink); background: var(--ck-surface);
       border: 1px solid var(--ck-line); border-radius: 6px; resize: vertical; white-space: pre-wrap;
     }
+    .report-ocr-extract { margin-top: 10px; padding-top: 9px; border-top: 1px dashed var(--ck-line); }
+    .report-ocr-extract-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .report-ocr-extract-title { font-size: 13px; font-weight: 600; color: var(--ck-ink); }
+    .report-ocr-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .report-ocr-chip {
+      display: inline-flex; align-items: center; max-width: 100%;
+      padding: 2px 8px; border-radius: 999px; font-size: 12px; line-height: 1.6;
+      color: var(--ck-ink); background: var(--ck-surface); border: 1px solid var(--ck-line);
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .report-ocr-extract-tip { margin-top: 8px; font-size: 12px; line-height: 1.6; color: var(--ck-ink-3); }
+    /* OCR 确认弹窗（同样 teleport，颜色只用 CSS 变量） */
+    .ocr-add-dialog { display: flex; flex-direction: column; gap: 10px; }
+    .ocr-add-tip { font-size: 13px; line-height: 1.65; color: var(--ck-ink-2, var(--ck-ink)); }
+    .ocr-add-date-row { display: flex; align-items: center; gap: 10px; }
+    .ocr-add-date-label { font-size: 13px; font-weight: 600; color: var(--ck-ink); }
+    .ocr-add-list { display: flex; flex-direction: column; gap: 8px; max-height: 52vh; overflow-y: auto; padding-right: 2px; }
+    .ocr-add-item {
+      display: flex; align-items: flex-start; gap: 8px;
+      padding: 8px 10px; border: 1px solid var(--ck-line); border-radius: 8px; background: var(--ck-surface);
+    }
+    .ocr-add-item.is-unchecked { opacity: .62; }
+    .ocr-add-item-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+    .ocr-add-item-label { font-size: 13px; font-weight: 600; color: var(--ck-ink); }
+    .ocr-add-unit { font-weight: 400; color: var(--ck-ink-3); }
+    .ocr-add-item-hint { font-size: 12px; color: var(--ck-accent); }
+    .ocr-add-item-raw { font-size: 11px; color: var(--ck-ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ocr-add-warn { font-size: 12px; line-height: 1.6; color: var(--ck-ink-3); }
+    .ocr-add-actions { display: flex; justify-content: flex-end; gap: 10px; width: 100%; }
+    @media (max-width: 520px) {
+      .ocr-add-list { max-height: 46vh; }
+      .ocr-add-actions .n-button { flex: 1; }
+    }
 .thumb-cat-tag {
   position: absolute; top: 0; left: 0; right: 0;
   background: linear-gradient(transparent, rgba(0,0,0,.55));
@@ -2157,6 +2392,8 @@ async function saveCheckupResult() {
 .nas-entry-size { font-size: 12px; color: var(--ck-ink-3); }
 .nas-empty { text-align: center; padding: 40px; color: var(--ck-ink-3); }
 .nas-loading { text-align: center; padding: 40px; color: var(--ck-ink-3); }
+.nas-tip { font-size: 12px; line-height: 1.5; color: var(--ck-ink-3); margin-bottom: 8px; }
+.nas-error { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 32px 12px; text-align: center; font-size: 14px; color: var(--ck-ink-2); }
 
 /* ⚠️ 这里原本有一条 `.native-date-input`：本文件模板用的是 `.date-input-small`，
    其它页面里虽然也有同名类，但那是它们自己的 scoped 规则、管不到这里 ——

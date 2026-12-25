@@ -57,7 +57,9 @@ function _timeoutFromEnv(name, fallback) {
 const THUMB_TIMEOUT_MS = _timeoutFromEnv('PJ_MEDIA_THUMB_TIMEOUT_MS', 90000);
 const HEIC_TIMEOUT_MS = _timeoutFromEnv('PJ_MEDIA_HEIC_TIMEOUT_MS', 120000);
 // OCR（2026-12-23）：2 核 NAS 上 12MP 图实测 >10s；给足 180s，超时杀进程按失败返回（不阻断上传）
-const OCR_TIMEOUT_MS = _timeoutFromEnv('PJ_MEDIA_OCR_TIMEOUT_MS', 180000);
+// 2026-12-25：PDF 支持多页扫描件（每页渲染 + OCR，2 核 NAS 单页约 4–6s），默认 240s；图片仍远小于此值。
+// 实测超时由 PJ_MEDIA_OCR_TIMEOUT_MS 覆盖（测试用 40ms），与前端 260s 请求超时配合。
+const OCR_TIMEOUT_MS = _timeoutFromEnv('PJ_MEDIA_OCR_TIMEOUT_MS', 240000);
 
 const MAX_STDOUT_CHARS = 2 * 1024 * 1024;
 const MAX_STDERR_CHARS = 64 * 1024;
@@ -306,8 +308,11 @@ async function runOcr(srcPath, opts) {
   if (process.env.PJ_MEDIA_IN_PROCESS === '1') {
     _stats.in_process += 1;
     try {
-      const r = await require('./ocr-engine').recognize(srcPath, options);
-      return { ok: true, text: r.text, lines: r.lines, width: r.width, height: r.height, ms: r.ms, timings: r.timings };
+      const r = await require('./ocr-engine').recognizeDocument(srcPath, options);
+      return {
+        ok: true, text: r.text, lines: r.lines, width: r.width, height: r.height, ms: r.ms, timings: r.timings,
+        engine: r.engine, pages: r.pages, page_count: r.page_count, raster_pages: r.raster_pages,
+      };
     } catch (e) {
       return { ok: false, reason: _cleanText(e.message) || '识别失败' };
     }

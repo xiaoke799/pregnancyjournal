@@ -199,6 +199,43 @@ function tmpFile(n) { return path.join(tmp, n); }
     rec('记录单 OCR 真跑（onnxruntime-web + PP-OCRv4）', ok, `${r.lines.length} 行, ${r.ms}ms`);
   } catch (e) { rec('记录单 OCR 真跑（onnxruntime-web + PP-OCRv4）', false, e.message); }
 
+  // ---------- ⑩ WebP 记录单 OCR 真跑（@jsquash/webp WASM 解码，2026-12-25） ----------
+  // 用户手机截图上传后实际是 WebP：decode.js / codec/dec/webp_dec.{js,wasm} 任一被裁剪删错，
+  // 症状是「图片解码失败」；这里直接拿 WebP 样张真跑并断言识别出关键文字。
+  try {
+    const ocr = require(path.join(NODE_DIR, 'services', 'ocr-engine'));
+    const sampleWebp = path.join(__dirname, '..', 'verify', 'fixtures', 'ocr', 'sample-checkup.webp');
+    if (!fs.existsSync(sampleWebp)) throw new Error('缺少 WebP OCR 冒烟样张: ' + sampleWebp);
+    const r = await ocr.recognize(sampleWebp);
+    const ok = /产检|血压|胎心|血红蛋白/.test(r.text) && r.lines.length >= 5;
+    rec('WebP 记录单 OCR 真跑（@jsquash/webp WASM 解码）', ok, `${r.lines.length} 行, ${r.ms}ms`);
+  } catch (e) { rec('WebP 记录单 OCR 真跑（@jsquash/webp WASM 解码）', false, e.message); }
+
+  // ---------- ⑪ PDF 记录单识别真跑（@hyzyla/pdfium WASM，2026-12-25） ----------
+  // index.cjs / pdfium.wasm 任一被裁剪删错，症状是「PDF 识别组件加载失败」或 PDF 全部打不开；
+  // 数字 PDF 验文字层，扫描 PDF 验渲染 + PP-OCRv4 复用（约 5 秒）。
+  try {
+    const ocr = require(path.join(NODE_DIR, 'services', 'ocr-engine'));
+    const fields = require(path.join(NODE_DIR, 'services', 'ocr-fields'));
+    const sampleDigitalPdf = path.join(__dirname, '..', 'verify', 'fixtures', 'ocr', 'sample-digital-report.pdf');
+    if (!fs.existsSync(sampleDigitalPdf)) throw new Error('缺少数字 PDF OCR 冒烟样张: ' + sampleDigitalPdf);
+    const rd = await ocr.recognizeDocument(sampleDigitalPdf);
+    const fd = fields.extractFields(rd.text);
+    const okD = rd.engine === 'pdf-text' && /血红蛋白/.test(rd.text) && fd.items.length === 13;
+    rec('PDF 数字文字层识别真跑（@hyzyla/pdfium WASM）', okD, `engine=${rd.engine}, ${fd.items.length} 项, ${rd.ms}ms`);
+  } catch (e) { rec('PDF 数字文字层识别真跑（@hyzyla/pdfium WASM）', false, e.message); }
+  try {
+    const ocr = require(path.join(NODE_DIR, 'services', 'ocr-engine'));
+    const fields = require(path.join(NODE_DIR, 'services', 'ocr-fields'));
+    const sampleScanPdf = path.join(__dirname, '..', 'verify', 'fixtures', 'ocr', 'sample-scan-report.pdf');
+    if (!fs.existsSync(sampleScanPdf)) throw new Error('缺少扫描 PDF OCR 冒烟样张: ' + sampleScanPdf);
+    const rs = await ocr.recognizeDocument(sampleScanPdf);
+    const fs2 = fields.extractFields(rs.text);
+    const okS = rs.engine === 'pdf-ocr' && /检验报告单/.test(rs.text) && fs2.items.length === 8
+      && fs2.items.some((x) => x.key === 'hemoglobin' && x.value === 112);
+    rec('PDF 扫描件渲染 + OCR 真跑（pdfium + onnxruntime）', okS, `engine=${rs.engine}, ${fs2.items.length} 项, ${rs.ms}ms`);
+  } catch (e) { rec('PDF 扫描件渲染 + OCR 真跑（pdfium + onnxruntime）', false, e.message); }
+
   // ---------- 汇总 ----------
   fs.rmSync(tmp, { recursive: true, force: true });
   const fail = results.filter((r) => !r.ok);

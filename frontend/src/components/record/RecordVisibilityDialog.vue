@@ -13,8 +13,10 @@
     preset="card"
     title="添加记录项"
     style="max-width: 460px; width: 94vw;"
-    :mask-closable="!savingCustom"
-    @update:show="emit('update:show', $event)"
+    :mask-closable="!savingCustom && !formOpen && !removing"
+    :close-on-esc="!savingCustom && !formOpen && !removing"
+    :closable="!formOpen && !removing"
+    @update:show="onModalShow"
   >
     <div class="rv-dialog">
       <div class="rv-tip">
@@ -117,6 +119,8 @@
           <div v-if="draft.kind === 'number'" id="rv-form-hint" class="rv-cf-hint">数值型可填单位（如 kg、ml、分），不填也可以</div>
           <div v-else-if="draft.kind === 'option'" id="rv-form-hint" class="rv-cf-hint">至少 1 个、最多 {{ CUSTOM_RECORD_OPTION_MAX }} 个选项，用逗号 / 顿号分隔；类型创建后不能修改</div>
           <div v-else id="rv-form-hint" class="rv-cf-hint">文本型适合记一句话，例如「胎教故事」「今天学到的」</div>
+          <!-- 错误提示放在图标区之前：手机弹窗里图标区可能超出首屏，放在最底部会被遮住看不清 -->
+          <div v-if="formError" id="rv-form-error" class="rv-cf-error" role="alert">{{ formError }}</div>
           <div class="rv-cf-icons" role="group" aria-label="图标选择">
             <button
               v-for="ic in CUSTOM_ICON_CHOICES"
@@ -129,13 +133,6 @@
               :disabled="savingCustom"
               @click="draft.icon = ic"
             >{{ ic }}</button>
-          </div>
-          <div v-if="formError" id="rv-form-error" class="rv-cf-error" role="alert">{{ formError }}</div>
-          <div class="rv-cf-actions">
-            <button type="button" class="rv-cf-btn" :disabled="savingCustom" @click="cancelEdit">取消</button>
-            <button type="submit" class="rv-cf-btn primary" :disabled="savingCustom">
-              {{ savingCustom ? '保存中…' : (editingId !== '' ? '保存修改' : '保存') }}
-            </button>
           </div>
         </form>
 
@@ -166,12 +163,6 @@
         <div v-if="removing" class="rv-cf-confirm" role="group" aria-label="确认删除自定义记录项">
           <span>删除「{{ removing.name }}」？已记过的历史数据会保留，但不再显示。只是暂时不想看到的话，关掉这一行的显示开关就行，不用删。</span>
           <div v-if="removeError" class="rv-cf-error" role="alert">{{ removeError }}</div>
-          <div class="rv-cf-actions">
-            <button type="button" class="rv-cf-btn" :disabled="savingCustom" @click="cancelRemove">取消</button>
-            <button type="button" class="rv-cf-btn danger" :disabled="savingCustom" @click="confirmRemove">
-              {{ savingCustom ? '删除中…' : '删除' }}
-            </button>
-          </div>
         </div>
       </section>
 
@@ -208,7 +199,21 @@
     </div>
     <template #footer>
       <div class="rv-footer">
-        <button type="button" class="rv-done" :disabled="savingCustom" @click="emit('update:show', false)">完成</button>
+        <!-- 底部操作区常驻可见（不随弹窗内容滚动）：编辑/删除时直接承接「取消 + 保存/删除」，
+             不再让手机用户以为只能点「完成」——以前「完成」会直接关闭弹窗并丢掉未保存的草稿。 -->
+        <template v-if="formOpen">
+          <button type="button" class="rv-cf-btn" :disabled="savingCustom" @click="cancelEdit">取消</button>
+          <button type="button" class="rv-done" :disabled="savingCustom" @click="submitEdit">
+            {{ savingCustom ? '保存中…' : (editingId !== '' ? '保存修改' : '保存') }}
+          </button>
+        </template>
+        <template v-else-if="removing">
+          <button type="button" class="rv-cf-btn" :disabled="savingCustom" @click="cancelRemove">取消</button>
+          <button type="button" class="rv-cf-btn danger" :disabled="savingCustom" @click="confirmRemove">
+            {{ savingCustom ? '删除中…' : '删除' }}
+          </button>
+        </template>
+        <button v-else type="button" class="rv-done" :disabled="savingCustom" @click="closeDialog">完成</button>
       </div>
     </template>
   </n-modal>
@@ -283,6 +288,18 @@ const groups = computed<DialogGroup[]>(() => {
   if (rest.length > 0) out.push({ key: '__other', label: '其他', cats: rest })
   return out
 })
+
+// 编辑 / 删除确认期间不允许从右上角、遮罩或 Esc 直接关掉弹窗（否则未保存的草稿会被
+// watch(props.show=false) 静默清空）；必须先点底部常驻的「保存」或「取消」。
+function onModalShow(v: boolean): void {
+  if (!v && (savingCustom.value || formOpen.value || removing.value)) return
+  emit('update:show', v)
+}
+
+function closeDialog(): void {
+  if (savingCustom.value || formOpen.value || removing.value) return
+  emit('update:show', false)
+}
 
 function onToggle(type: string, visible: boolean): void {
   if (savingCustom.value) return
@@ -390,30 +407,39 @@ function parseOptions(text: string): string[] {
   return out
 }
 
+/** 统一显示校验/保存失败：同时把名称输入框带回视野，避免手机滚动到底部后看不到顶部错误 */
+function showFormError(msg: string): void {
+  formError.value = msg
+  nextTick(() => {
+    nameInput.value?.scrollIntoView({ block: 'center' })
+    nameInput.value?.focus({ preventScroll: true })
+  })
+}
+
 async function submitEdit(): Promise<void> {
   if (savingCustom.value) return
   formError.value = ''
   const name = draft.value.name.trim()
-  if (!name) { formError.value = '请填写名称'; return }
-  if (name.length > CUSTOM_RECORD_NAME_MAX) { formError.value = `名称最多 ${CUSTOM_RECORD_NAME_MAX} 个字`; return }
+  if (!name) { showFormError('请填写名称'); return }
+  if (name.length > CUSTOM_RECORD_NAME_MAX) { showFormError(`名称最多 ${CUSTOM_RECORD_NAME_MAX} 个字`); return }
   // 不许和内置的 42 个记录项重名：否则记录列表 / 统计里会出现两个同名项，分不清谁是谁
   const builtin = allCategories.find((c) => c.label === name)
-  if (builtin) { formError.value = `「${name}」已经是内置记录项的名字了，换一个吧`; return }
+  if (builtin) { showFormError(`「${name}」已经是内置记录项的名字了，换一个吧`); return }
   // 也不许和其它自定义项重名（后端同样会拦；这里先给即时反馈）
   if (customRecordTypes.value.some((t) => t.id !== editingId.value && t.name === name)) {
-    formError.value = `已经有同名的自定义记录项「${name}」了`
+    showFormError(`已经有同名的自定义记录项「${name}」了`)
     return
   }
   const kind = draft.value.kind
   const unit = kind === 'number' ? draft.value.unit.trim() : ''
-  if (unit.length > CUSTOM_RECORD_UNIT_MAX) { formError.value = `单位最多 ${CUSTOM_RECORD_UNIT_MAX} 个字`; return }
+  if (unit.length > CUSTOM_RECORD_UNIT_MAX) { showFormError(`单位最多 ${CUSTOM_RECORD_UNIT_MAX} 个字`); return }
   let options: string[] = []
   if (kind === 'option') {
     options = parseOptions(draft.value.optionsText)
-    if (options.length === 0) { formError.value = '「选项」类型至少要填 1 个选项（用逗号分隔）'; return }
-    if (options.length > CUSTOM_RECORD_OPTION_MAX) { formError.value = `选项最多 ${CUSTOM_RECORD_OPTION_MAX} 个`; return }
+    if (options.length === 0) { showFormError('「选项」类型至少要填 1 个选项（用逗号分隔）'); return }
+    if (options.length > CUSTOM_RECORD_OPTION_MAX) { showFormError(`选项最多 ${CUSTOM_RECORD_OPTION_MAX} 个`); return }
     if (options.some((o) => o.length > CUSTOM_RECORD_OPTION_LEN_MAX)) {
-      formError.value = `单个选项最多 ${CUSTOM_RECORD_OPTION_LEN_MAX} 个字`
+      showFormError(`单个选项最多 ${CUSTOM_RECORD_OPTION_LEN_MAX} 个字`)
       return
     }
   }
@@ -424,7 +450,7 @@ async function submitEdit(): Promise<void> {
       ? await updateCustomRecordType(editingId.value, payload)
       : await createCustomRecordType(payload)
     if (!r.ok) {
-      formError.value = r.message || '保存失败'
+      showFormError(r.message || '保存失败')
       return
     }
     formOpen.value = false
@@ -846,6 +872,8 @@ async function confirmRemove(): Promise<void> {
 .rv-footer {
   display: flex;
   justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
 }
 .rv-done {
   min-height: 44px;

@@ -95,8 +95,9 @@ async function run(job) {
       // 记录单 OCR（2026-12-23）：PP-OCRv4 mobile + onnxruntime-web WASM，纯本地。
       // 必须在这个一次性子进程里跑：解码 + wasm 堆峰值 200–400MB，留在主进程就还不回去
       // （与 HEIC 同一条实测依据）。只传文本和框，不回传像素。
+      // 2026-12-25：改用 recognizeDocument —— 图片走原 OCR，PDF 走 ocr-pdf（文字层优先 / 扫描页渲染 OCR）。
       const engine = require(path.join(__dirname, 'ocr-engine'));
-      const r = await engine.recognize(job.src, opts);
+      const r = await engine.recognizeDocument(job.src, opts);
       if (!r || typeof r !== 'object') return { ok: false, error: '识别结果无效' };
       return {
         ok: true,
@@ -106,6 +107,10 @@ async function run(job) {
         height: r.height,
         ms: r.ms,
         timings: r.timings,
+        engine: r.engine,
+        pages: r.pages,
+        page_count: r.page_count,
+        raster_pages: r.raster_pages,
       };
     }
     default:

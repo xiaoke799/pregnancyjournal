@@ -62,6 +62,8 @@ const SUITES = [
   // 记录单 OCR（2026-12-23）：NAS 本地识别（onnxruntime-web WASM + PP-OCRv4 模型），
   // 真 server + 真 OCR 子进程：识别/缓存/force/落库/PDF 与格式不支持口径/并发合并/老库补列
   [path.join(UP, 'verify_report_ocr.js'), '记录单 OCR（本地识别）', '约 45 秒'],
+  // 记录单 OCR 结构化抽取（2026-12-25）：纯函数单测，防「血红蛋白/RDW-SD 误成脐动脉 S/D」等价误命中
+  [path.join(UP, 'verify_ocr_fields.js'), 'OCR 结构化字段抽取', '约 1 秒'],
   [path.join(UP, 'e2e_backup_field_coverage.js'), '备份字段覆盖', ''],
   [path.join(UP, 'verify_backup_schema_coverage.js'), '备份表结构覆盖核对', ''],
   [path.join(UP, 'e2e_backup_all_fields.js'), '备份全字段往返', ''],
@@ -81,6 +83,9 @@ const SUITES = [
   // 相册视频封面：网格此前对视频拉整文件（实测一段 77MB），改由服务端抽首帧。
   // 这套守「没有 ffmpeg 也不能假装成功」——本机没 ffmpeg 时真实抽帧那条会标未执行。
   [path.join(UP, 'verify_video_poster.js'), '相册视频封面(抽首帧)', '约 5 秒·无 ffmpeg 则真实抽帧未执行'],
+  // 相册「从 NAS 导入」（2026-12-25 用户反馈）：/photos/nas/browse + /photos/from-nas，
+  // 守路径白名单/软链越界/类型与大小校验/去重/HEIC/视频/删除引用计数与前端接线。
+  [path.join(UP, 'verify_photo_nas_import.js'), '相册从 NAS 导入', '约 2 秒·真后端临时库'],
   // 用户反馈三件事（2026-12-11，0.0.38 送审前修）：产检切图误删 + 落盘名可读 / 相册多选与自定义标签 / 日记图片限尺寸。
   [path.join(UP, 'verify_user_feedback_038.js'), '用户反馈三修(产检·相册·日记)', '约 1 秒'],
   // 产后（2026-12-11）：routes/postpartum.js 的读写/校验/白名单，含删除幂等与非法日期反例。

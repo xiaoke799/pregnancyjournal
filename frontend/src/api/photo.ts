@@ -41,6 +41,21 @@ export const photoApi = {
   },
   list: (pregnancyId: string, params?: { photo_type?: string; gestational_week?: number }) =>
     client.get('/photos', { params: { pregnancy_id: pregnancyId, ...params } }),
+  /** NAS 目录浏览（相册用：只列目录 + 图片/视频；路径白名单与 from-nas 同一判据） */
+  browseNas: (path: string = '/') =>
+    client.get('/photos/nas/browse', { params: { path } }),
+  /** 从 NAS 导入照片/视频（服务端复制并走与上传相同的去重/HEIC/缩略图/封面/入库管线） */
+  importFromNas: (payload: {
+    nas_path: string
+    pregnancy_id: string
+    photo_type: string
+    media_type?: string
+    photo_date?: string
+    gestational_week?: number | null
+    gestational_day?: number | null
+    note?: string
+    tags?: string
+  }) => client.post('/photos/from-nas', payload, { timeout: MAX_UPLOAD_TIMEOUT_MS }),
   get: (id: string) => client.get(`/photos/${encodePhotoId(id)}`),
   update: (id: string, data: any) => client.put(`/photos/${encodePhotoId(id)}`, data),
   delete: (id: string) => client.delete(`/photos/${encodePhotoId(id)}`),

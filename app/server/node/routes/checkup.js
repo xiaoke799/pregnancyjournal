@@ -19,11 +19,15 @@ const pathGuard = require('../services/path-guard');
 // 分块上传收尾挂钩（2026-12-13）：请求头带 X-PJ-Staged-Upload 时把攒好的文件塞进 req.file
 const staged = require('../services/chunked-upload');
 const reportMeta = require('../services/report-meta');
+// 记录单 OCR 文本 → 可写入日常记录的结构化字段（纯函数，2026-12-25）
+const ocrFields = require('../services/ocr-fields');
 const { paging } = require('../services/paging');
 const { moveFileSync } = require('../services/fs-move');
 // 🔴 多语句「读-改-写」共用进程内写队列，见 services/write-queue.js / CS-26
 const { serialize } = require('../services/write-queue');
 const checkupIdentity = require('../services/checkup-identity');
+// NAS 浏览共用「显式授权根的上层回虚拟根」口径（2026-12-25 全面审查；与相册 picker 同一判据）
+const nasMedia = require('../services/nas-media');
 
 const ALLOWED_PHOTO_MIMES = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif', 'image/heic', 'image/heif', 'application/pdf'];
 const PHOTO_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.heic', '.heif', '.pdf'];
@@ -370,6 +374,29 @@ function _nasRoots() {
   return [...set];
 }
 const NAS_WHITELIST = _nasRoots();
+// 虚拟根展示用（2026-12-25）：只摆真的能列出来的目录——真机 app 用户是 pregnancyjournal，
+// /vol1、/home、/share 这些通用卷根 stat 得到但 readdir 是 EACCES，摆出来只会让用户点进去报错。
+// 配了授权目录/共享目录时只展示这些（授权目录在前），没配时才退回通用卷根并过滤不可读项。
+function _explicitNasRoots() {
+  const out = [];
+  const addAll = (val) => {
+    for (const raw of String(val || '').split(path.delimiter)) {
+      const p = raw.trim();
+      if (p) out.push(p.replace(/\\/g, '/').replace(/\/+$/, '') || '/');
+    }
+  };
+  addAll(process.env.TRIM_DATA_ACCESSIBLE_PATHS);
+  addAll(process.env.TRIM_DATA_SHARE_PATHS);
+  return [...new Set(out)];
+}
+function _canListNasDir(p) {
+  try {
+    if (!fs.statSync(p).isDirectory()) return false;
+    fs.readdirSync(p);
+    return true;
+  } catch (e) { return false; }
+}
+const NAS_PERM_DENIED_MSG = '没有权限读取该目录，请在 飞牛应用中心 → 孕程记 → 授权目录 中添加该文件夹后重试';
 // ⚠️ 原 JSON 文件版产检日期（schedule_dates.json）的路由与常量已于 2026-10-15 删除：
 //    前端只用 checkup-schedule.js 里操作 schedule_dates **表**的那套，两套实现并存必长歪。
 
@@ -425,14 +452,19 @@ function _inRoots(x, roots) {
   }
   return false;
 }
+function _isNasLexicallySafe(p) {
+  const normalized = path.normalize(p).replace(/\\/g, '/');
+  if (normalized === '/') return true;
+  const fold = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+  return _inRoots(fold(normalized), _nasRoots().map(fold));
+}
 function _isNasPathSafe(p) {
+  if (!_isNasLexicallySafe(p)) return false;
   const normalized = path.normalize(p).replace(/\\/g, '/');
   if (normalized === '/') return true; // 虚拟根：允许从根开始浏览
-  const win = process.platform === 'win32';
-  const fold = (s) => (win ? s.toLowerCase() : s);
+  const fold = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
   const roots = _nasRoots();
-  // ① 字面判断：明显越界的不必付 realpath 的代价
-  if (!_inRoots(fold(normalized), roots.map(fold))) return false;
+  // ① 字面判断已在 _isNasLexicallySafe 做过
   // ② 软链复判：解析后的真实路径必须仍落在某个根的真实路径之内
   try {
     const real = fold(fs.realpathSync(normalized).replace(/\\/g, '/'));
@@ -441,7 +473,7 @@ function _isNasPathSafe(p) {
     });
     return _inRoots(real, realRoots);
   } catch (e) {
-    return false; // 不存在 / 解析失败：调用方随后会回「目录/文件不存在」
+    return false; // 不存在 / 解析失败
   }
 }
 
@@ -887,7 +919,17 @@ router.get('/checkups/:id/reports', async (req, res) => {
     // 读时归一（不写库）：① 历史子项旧名 → 现名；② 附件种类 / MIME / 体积。
     // 前端缩略图判定以前写死 file_type === 'image'，而库里存的是扩展名 ⇒ 恒假。
     // 这里补 is_image / is_pdf / kind，且不覆盖 file_type 原值（迁移护栏直接查表断言 jpg）。
-    rows.forEach(r => { normalizeReportSubItem(r); reportMeta.normalizeReportRow(r); });
+    rows.forEach(r => {
+      normalizeReportSubItem(r); reportMeta.normalizeReportRow(r);
+      // 已识别过的报告直接带上结构化字段：打开预览弹窗不用再等一次请求（无 OCR 文本的旧记录不附加）
+      if (r.ocr_status === 'done' && typeof r.ocr_text === 'string') {
+        try {
+          const ex = ocrFields.extractFields(r.ocr_text);
+          r.ocr_fields = ex.items;
+          r.ocr_record_date = ex.record_date;
+        } catch (e) { r.ocr_fields = []; r.ocr_record_date = null; }
+      }
+    });
     res.json({ code: 0, data: rows, message: 'success' });
   } catch (e) {
     logger.error('checkup', `GET /checkups/:id/reports error: ${_logText(e && e.message, 300)}`);
@@ -902,9 +944,11 @@ router.get('/checkups/:id/reports', async (req, res) => {
 //
 // 路径与 DELETE /checkups/reports/:id、GET /checkups/reports/:id/download 同形（只凭报告 id）。
 // 【为什么是同步返回、不挂长任务心跳】
-//   2 核 NAS 上单张 10–60s（子进程超时上限 180s），离 300s 的网关读超时还有富余；
+//   2 核 NAS 上单张图片 10–60s、多页扫描 PDF 每页约 4–6s（子进程默认超时 240s），离 300s 的网关读超时还有富余；
 //   同步请求最简单，也省得在前端做任务轮询。识别完写回 checkup_report.ocr_text，
 //   下次点开直接命中缓存（不重新跑），?force=1 才重跑。
+// 2026-12-25：支持 PDF 记录单（kind='pdf'）——数字版读文字层，扫描页渲染后走同一套 OCR；响应带 engine
+//   （pdf-text / pdf-ocr / pdf-hybrid / image-ocr）与页数，日志记录引擎/字数/耗时便于排查。
 // 【为什么放路由里而不是 service】
 //   只有这一个调用方；子进程纪律（一次性子进程 + 串行队列 + 超时）全在
 //   services/media-exec.js 的 runOcr 里，路由只做归属校验与结果落库。
@@ -916,6 +960,8 @@ const _ocrInflight = new Map(); // reportId -> Promise：同一份报告并发�
 function _ocrUserMessage(reason) {
   const msg = String(reason || '');
   if (/^暂不支持|^图片超过|^图片解码失败|^图片分辨率过大/.test(msg)) return msg;
+  // PDF 明确的中文原因（超限/损坏/加密/无页面/空文件/渲染失败）原样告诉用户；内部错误如「PDF 识别组件加载失败」不外泄
+  if (/^PDF (?:超过|文件无法打开|文件为空|没有可识别的页面|页面渲染失败)/.test(msg) || /^该 PDF/.test(msg)) return msg;
   if (/超时/.test(msg)) return '识别超时，请稍后重试或换一张更小的图片';
   return '识别失败，请稍后重试';
 }
@@ -927,14 +973,15 @@ router.post('/checkups/reports/:id/ocr', async (req, res) => {
     if (!report) return res.json({ code: 1001, data: null, message: '报告不存在' });
 
     const meta = reportMeta.classifyReport(report);
-    if (meta.kind !== 'image') {
-      return res.json({ code: 1001, data: null, message: '目前只支持图片记录单识别（PDF 请截图或上传图片）' });
+    if (meta.kind !== 'image' && meta.kind !== 'pdf') {
+      return res.json({ code: 1001, data: null, message: '目前只支持图片或 PDF 记录单识别' });
     }
     const force = req.query.force === '1';
     // 缓存命中看「done + 文本是字符串」而不是「文本非空」：空图识别结果就是 ''，
     // 若按真值判断，每次点开都会把空图重跑一遍 OCR（done 却永远命中不了缓存）。
     if (!force && report.ocr_status === 'done' && typeof report.ocr_text === 'string') {
-      return res.json({ code: 0, data: { text: report.ocr_text, at: report.ocr_at || null, cached: true }, message: 'success' });
+      const ex = ocrFields.extractFields(report.ocr_text);
+      return res.json({ code: 0, data: { text: report.ocr_text, at: report.ocr_at || null, cached: true, fields: ex.items, record_date: ex.record_date }, message: 'success' });
     }
 
     const resolvedPath = path.resolve(report.file_path);
@@ -949,7 +996,7 @@ router.post('/checkups/reports/:id/ocr', async (req, res) => {
     let owner = false;
     if (!job) {
       owner = true;
-      job = mediaExec.runOcr(resolvedPath).finally(() => { _ocrInflight.delete(report.id); });
+      job = mediaExec.runOcr(resolvedPath, { kind: meta.kind }).finally(() => { _ocrInflight.delete(report.id); });
       _ocrInflight.set(report.id, job);
     }
     const r = await job;
@@ -973,9 +1020,20 @@ router.post('/checkups/reports/:id/ocr', async (req, res) => {
         "UPDATE checkup_report SET ocr_text = ?, ocr_status = 'done', ocr_at = datetime('now') WHERE id = ?",
         [text, report.id]
       );
-      logger.info('checkup', `报告 OCR 完成 ${report.id}: ${text.length} 字, ${r.ms || 0}ms`);
+      const engineName = r.engine || (meta.kind === 'pdf' ? 'pdf-text' : 'image-ocr');
+      logger.info('checkup', `报告 OCR 完成 ${report.id}: engine=${engineName} pages=${r.pages || 1} ${text.length} 字, ${r.ms || 0}ms`);
     }
-    res.json({ code: 0, data: { text, lines: r.lines || [], ms: r.ms || 0, cached: false }, message: 'success' });
+    const ex = ocrFields.extractFields(text);
+    const engineName = r.engine || (meta.kind === 'pdf' ? 'pdf-text' : 'image-ocr');
+    res.json({
+      code: 0,
+      data: {
+        text, lines: r.lines || [], ms: r.ms || 0, cached: false,
+        engine: engineName, pages: r.pages || null, page_count: r.page_count || null, raster_pages: r.raster_pages || null,
+        fields: ex.items, record_date: ex.record_date,
+      },
+      message: 'success',
+    });
   } catch (e) {
     logger.warn('checkup', `POST /checkups/reports/:id/ocr error: ${e.message}`);
     res.json({ code: 1001, data: null, message: '识别失败，请稍后重试' });
@@ -1046,10 +1104,13 @@ router.get('/files/browse', async (req, res) => {
     if (typeof reqPath !== 'string' || reqPath === '') reqPath = '/';
     const normalized = path.normalize(reqPath).replace(/\\/g, '/');
 
-    // 根目录：作为虚拟入口，列出所有实际存在的可访问卷，避免“从根开始浏览”被白名单直接拒绝
+    // 根目录：作为虚拟入口，只列当前进程能真正列出的授权目录/共享目录（见 _explicitNasRoots 注释）；
+    // 避免把 /vol1 这类无权限卷根摆出来误导用户。
     if (normalized === '/' || normalized === '.') {
-      const entries = _nasRoots()
-        .filter(p => { try { return fs.existsSync(p) && fs.statSync(p).isDirectory(); } catch { return false; } })
+      const explicit = _explicitNasRoots();
+      const candidates = explicit.length ? explicit : _nasRoots();
+      const entries = candidates
+        .filter(_canListNasDir)
         .map(p => ({
           name: p.split('/').filter(Boolean).pop() || p,
           path: p,
@@ -1060,19 +1121,28 @@ router.get('/files/browse', async (req, res) => {
       return res.json({ code: 0, data: { path: '/', parent: null, entries }, message: 'success' });
     }
 
-    if (!_isNasPathSafe(normalized)) {
+    // 顺序（2026-12-25 审查同步）：先字面白名单 → stat 区分「无权限 / 不存在」→ realpath 复判软链，
+// 不再把授权目录内不存在的子目录误报成「路径不在允许范围内」。
+    if (!_isNasLexicallySafe(normalized)) {
       return res.json({ code: 1001, data: null, message: '路径不在允许范围内' });
     }
-    // stat 失败（不存在 / 无权限 / 悬挂链接）一律按「目录不存在」回，
-    // 不把 Node 原始错误（带服务端绝对路径）回给客户端（P3-58）
+    // stat 失败：无权限回授权引导；不存在 / 悬挂链接回「目录不存在」；不把 Node 原始错误（带绝对路径）回给客户端
     let dirStat = null;
-    try { dirStat = fs.statSync(normalized); } catch (e) { dirStat = null; }
+    try { dirStat = fs.statSync(normalized); } catch (e) {
+      if (e && (e.code === 'EACCES' || e.code === 'EPERM')) {
+        return res.json({ code: 1001, data: null, message: NAS_PERM_DENIED_MSG });
+      }
+      return res.json({ code: 1001, data: null, message: '目录不存在' });
+    }
     if (!dirStat || !dirStat.isDirectory()) {
       return res.json({ code: 1001, data: null, message: '目录不存在' });
     }
-    // 父目录：卷根（如 /vol1）的上一层回到虚拟根 '/'
-    const absParent = path.dirname(normalized).replace(/\\/g, '/');
-    const parentPath = _isNasPathSafe(absParent) ? absParent : '/';
+    if (!_isNasPathSafe(normalized)) {
+      return res.json({ code: 1001, data: null, message: '路径不在允许范围内' });
+    }
+    // 父目录：显式授权根/共享根的上一层回虚拟根 '/'，卷根（如 /vol1）的上一层也回虚拟根
+    // （不能拼出 /vol1/@appshare 这类未授权目录，否则点「上层」报无权限且回不去/越出授权目录）
+    const parentPath = nasMedia.parentOf(normalized);
     const entries = [];
     for (const dirent of fs.readdirSync(normalized, { withFileTypes: true })) {
       if (dirent.name.startsWith('.')) continue;
@@ -1100,7 +1170,7 @@ router.get('/files/browse', async (req, res) => {
   } catch (e) {
     // 读目录失败（EACCES/EPERM/IO 等）只进日志：Node 原始错误带服务端绝对路径，不回给客户端（P3-58）
     logger.warn('checkup', `/files/browse 读取失败 [${e.code || 'ERR'}]: ${e.message}`);
-    res.json({ code: 1001, data: null, message: '目录读取失败' });
+    res.json({ code: 1001, data: null, message: (e && (e.code === 'EACCES' || e.code === 'EPERM')) ? NAS_PERM_DENIED_MSG : '目录读取失败' });
   }
 });
 

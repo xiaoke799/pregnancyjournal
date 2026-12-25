@@ -79,7 +79,8 @@ export const checkupApi = {
     // body 必须传空对象 {}：传 null 时 axios 会序列化成 JSON 字面量 `null`，
     // express.json 默认严格模式只认对象/数组，会直接 400「请求体不是合法的 JSON」（2026-12-25 真机踩到）。
     client.post(`/checkups/reports/${encodeApiPathSegment(reportId)}/ocr`, {}, {
-      timeout: 200000,
+      // 2026-12-25：PDF 多页扫描件逐页 OCR 需更长时间；后端子进程默认超时 240s，这里 260s 略大于后端
+      timeout: 260000,
       params: force ? { force: 1 } : undefined,
     }),
 

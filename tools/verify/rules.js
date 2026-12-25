@@ -190,9 +190,9 @@ const RULES = [
     id: 'report-ocr',
     // 2026-12-23：记录单 OCR（NAS 本地识别，零上云）。模型/字典随包 + 一次性子进程（串行队列 + 超时）
     // + 文本落库缓存（force 重跑）+ 并发合并只跑一次 + 格式/PDF 明确口径；改其中任一处都要跑这套。
-    match: /^(app\/server\/node\/(db\.js|routes\/checkup\.js|services\/(ocr-engine|media-exec|media-worker-child)\.js|models\/ocr\/.*)|frontend\/src\/(api\/checkup\.ts|views\/CheckupScheduleView\.vue)|tools\/verify\/verify_report_ocr\.js)$/i,
-    suites: ['verify_report_ocr'],
-    why: '记录单 OCR：引擎只走本地模型不联网、子进程失败 fail-open、识别文本落库/缓存/并发合并、webp 与 PDF 的中文提示口径、老库自动补 ocr_* 三列',
+    match: /^(app\/server\/node\/(db\.js|routes\/checkup\.js|services\/(ocr-engine|ocr-fields|ocr-pdf|media-exec|media-worker-child)\.js|models\/ocr\/.*)|frontend\/src\/(api\/checkup\.ts|views\/CheckupScheduleView\.vue)|tools\/verify\/(verify_report_ocr|verify_ocr_fields)\.js)$/i,
+    suites: ['verify_report_ocr', 'verify_ocr_fields'],
+    why: '记录单 OCR：引擎只走本地模型不联网（含 WebP 解码）、结构化字段抽取/防误命中（含 PDF 表格/OGTT/妊娠囊）、确认后写日常记录、子进程失败 fail-open、识别文本落库/缓存/并发合并、图片与 PDF（数字文字层/扫描 OCR/混合/加密/超限）中文口径、老库自动补 ocr_* 三列',
   },
   {
     id: 'routes',
@@ -457,8 +457,8 @@ const RULES = [
   },
   {
     id: 'server-lib-media',
-    match: /^app\/server\/node\/services\/(heic|media-dedup|media-backfill|media-types|image-thumb|video-poster|fs-move|media-exec|media-worker-child)\.js$/i,
-    suites: ['e2e_heic', 'e2e_media_dedup', 'e2e_media_backfill', 'e2e_video_backup', 'verify_video_poster', 'test_image_thumb', 'probe_media_watermark', 'probe_data_safety', 't16_storage_migrate'],
+    match: /^app\/server\/node\/services\/(heic|media-dedup|media-backfill|media-types|image-thumb|video-poster|fs-move|media-exec|media-worker-child|nas-media)\.js$/i,
+    suites: ['e2e_heic', 'e2e_media_dedup', 'e2e_media_backfill', 'e2e_video_backup', 'verify_video_poster', 'test_image_thumb', 'probe_media_watermark', 'probe_data_safety', 't16_storage_migrate', 'verify_photo_nas_import'],
     why: '媒体链：HEIC 转码、内容去重（删错一个引用就是裂图）、缩略图/视频封面、跨挂载点搬迁（EXDEV 降级写错就是文件凭空消失）、解码的进程边界（退回主进程解码 = 12MP 一张就把 RSS 钉在 300MB）',
   },
   {

@@ -12,7 +12,10 @@
  *
  * 【边界（先写清楚，别让用户以为万能）】
  *   · 只认印刷体（医院打印的记录单 / 化验单）；医生手写基本认不出，照旧手填。
- *   · 只支持 JPEG / PNG（上传链路里 HEIC 已转 JPEG；WebP/GIF/BMP/PDF 返回明确错误）。
+ *   · 支持 JPEG / PNG / WebP（HEIC 上传时已转 JPEG）；GIF/BMP 返回明确错误。
+ *     WebP 用 @jsquash/webp 的 WASM 解码器在本地解码（手机截图/网页保存常见 WebP，2026-12-25 补）。
+ *   · PDF 记录单（2026-12-25 补）走 recognizeDocument → services/ocr-pdf.js：数字版读文字层，
+ *     扫描页用 PDFium 渲染成位图后复用本文件的 ONNX 会话识别；PDF 的页数/大小守卫见 ocr-pdf.js。
  *   · 不做 180°/90° 旋转矫正（clf 模型没带），拍反了的单子请用户转正再传；
  *     但手机竖拍写在 EXIF Orientation 里的 90° 旋转会按标记转正（2/3/4/5/6/7/8 都映射了）。
  *   · 分辨率上限 4000 万像素（防解压炸弹：30MB 的 PNG 能声称 20000×20000 撑爆内存），
@@ -148,6 +151,25 @@ function _peekImageSize(buf, ext) {
       if (buf.toString('ascii', 12, 16) !== 'IHDR') return null;
       return { w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) };
     }
+    if (e === '.webp') {
+      // RIFF....WEBP + 第一个 chunk：VP8（有损）/ VP8L（无损）/ VP8X（扩展画布）
+      if (buf.length < 30 || buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WEBP') return null;
+      const fourcc = buf.toString('ascii', 12, 16);
+      if (fourcc === 'VP8 ') {
+        if (buf[23] !== 0x9d || buf[24] !== 0x01 || buf[25] !== 0x2a) return null;
+        return { w: buf.readUInt16LE(26) & 0x3fff, h: buf.readUInt16LE(28) & 0x3fff };
+      }
+      if (fourcc === 'VP8L') {
+        if (buf[20] !== 0x2f) return null;
+        const bits = buf.readUInt32LE(21);
+        return { w: (bits & 0x3fff) + 1, h: ((bits >> 14) & 0x3fff) + 1 };
+      }
+      if (fourcc === 'VP8X') {
+        if (buf.length < 30) return null;
+        return { w: buf.readUIntLE(24, 3) + 1, h: buf.readUIntLE(27, 3) + 1 };
+      }
+      return null;
+    }
     if (e === '.jpg' || e === '.jpeg' || e === '.jpe' || e === '.jfif') {
       let off = 2;
       while (off + 4 <= buf.length) {
@@ -221,7 +243,7 @@ function decodeImage(srcPath) {
   const ext = path.extname(srcPath).toLowerCase();
   if (!IMAGE_EXTS.has(ext)) {
     const shown = /^\.[a-z0-9]{1,10}$/.test(ext) ? ext : '未知';
-    throw new Error(`暂不支持该图片格式识别（${shown}），请上传 JPG / PNG 图片`);
+    throw new Error(`暂不支持该图片格式识别（${shown}），请上传 JPG / PNG / WebP 图片`);
   }
   const dims = _peekImageSize(buf, ext);
   if (dims && dims.w > 0 && dims.h > 0 && dims.w * dims.h > MAX_PIXELS) {
@@ -248,7 +270,7 @@ function decodeImage(srcPath) {
       w = img.width; h = img.height; rgba = img.data;
       _assertDecodedDims(w, h);
     } else {
-      throw new Error(`暂不支持该图片格式识别（${ext || '未知'}），请上传 JPG / PNG 图片`);
+      throw new Error(`暂不支持该图片格式识别（${ext || '未知'}），请上传 JPG / PNG / WebP 图片`);
     }
   } catch (e) {
     const msg = String((e && e.message) || '');
@@ -264,6 +286,80 @@ function decodeImage(srcPath) {
     rgb[j] = rgba[i]; rgb[j + 1] = rgba[i + 1]; rgb[j + 2] = rgba[i + 2];
   }
   return { width: w, height: h, rgb };
+}
+
+// ---------------------------------------------------------------------------
+// WebP 解码（异步 WASM）→ 与 decodeImage 同一份 { width, height, rgb }
+// ---------------------------------------------------------------------------
+let _webpDecoderPromise = null;
+function _loadWebpDecoder() {
+  if (_webpDecoderPromise) return _webpDecoderPromise;
+  _webpDecoderPromise = (async () => {
+    const mod = await import('@jsquash/webp/decode.js');
+    const wasmPath = path.join(__dirname, '..', 'node_modules', '@jsquash', 'webp', 'codec', 'dec', 'webp_dec.wasm');
+    const wasm = await WebAssembly.compile(fs.readFileSync(wasmPath));
+    await mod.init(wasm);
+    return mod.default;
+  })().catch((e) => {
+    _webpDecoderPromise = null;
+    throw e;
+  });
+  return _webpDecoderPromise;
+}
+
+async function _decodeWebp(buf) {
+  const decode = await _loadWebpDecoder();
+  const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+  const img = await decode(ab);
+  if (!img || !Number.isInteger(img.width) || !Number.isInteger(img.height) || !img.data || img.data.length < img.width * img.height * 4) {
+    throw new Error(DECODE_FAIL_MSG);
+  }
+  const rgba = Buffer.from(img.data.buffer, img.data.byteOffset, img.data.byteLength);
+  return { width: img.width, height: img.height, rgba };
+}
+
+function _rgbFromRgba(rgba, w, h) {
+  const rgb = new Uint8Array(w * h * 3);
+  for (let i = 0, j = 0; i < rgba.length && j < rgb.length; i += 4, j += 3) {
+    rgb[j] = rgba[i]; rgb[j + 1] = rgba[i + 1]; rgb[j + 2] = rgba[i + 2];
+  }
+  return rgb;
+}
+
+/**
+ * 异步解码入口：JPG/PNG 仍走同步 decodeImage；WebP 走本地 WASM。
+ * 路径/体积/分辨率炸弹守卫与同步版一致，任何解码失败统一中文口径。
+ */
+async function decodeImageAsync(srcPath) {
+  if (typeof srcPath !== 'string' || !srcPath || srcPath.length > MAX_PATH_LEN || /[\x00-\x1f\x7f]/.test(srcPath)) {
+    throw new Error(DECODE_FAIL_MSG);
+  }
+  let stat;
+  try { stat = fs.lstatSync(srcPath); } catch (e) { throw new Error(DECODE_FAIL_MSG); }
+  if (!stat.isFile() || stat.size <= 0) throw new Error(DECODE_FAIL_MSG);
+  if (stat.size > MAX_INPUT_BYTES) throw new Error('图片超过 30MB，无法识别');
+  const ext = path.extname(srcPath).toLowerCase();
+  if (ext !== '.webp') return decodeImage(srcPath);
+
+  let buf;
+  try { buf = fs.readFileSync(srcPath); } catch (e) { throw new Error(DECODE_FAIL_MSG); }
+  if (!buf || !buf.length) throw new Error(DECODE_FAIL_MSG);
+  if (buf.length > MAX_INPUT_BYTES) throw new Error('图片超过 30MB，无法识别');
+  const dims = _peekImageSize(buf, ext);
+  if (dims && dims.w > 0 && dims.h > 0 && dims.w * dims.h > MAX_PIXELS) {
+    throw new Error(`图片分辨率过大（${dims.w}×${dims.h}），请压缩或裁剪后再识别`);
+  }
+  let w, h, rgba;
+  try {
+    const dec = await _decodeWebp(buf);
+    w = dec.width; h = dec.height; rgba = dec.rgba;
+  } catch (e) {
+    const msg = String((e && e.message) || '');
+    if (/^暂不支持|^图片超过|^图片解码失败|^图片分辨率过大/.test(msg)) throw e;
+    throw new Error(DECODE_FAIL_MSG);
+  }
+  _assertDecodedDims(w, h);
+  return { width: w, height: h, rgb: _rgbFromRgba(rgba, w, h) };
 }
 
 // ---------------------------------------------------------------------------
@@ -417,28 +513,16 @@ function _ctcDecode(probs, steps, classes, dict) {
 // ---------------------------------------------------------------------------
 // 主入口
 // ---------------------------------------------------------------------------
-/**
- * 识别一张记录单图片。
- * @param {string} srcPath 本地绝对路径（jpg/png）
- * @param {{detLimit?:number}} [opts]
- * @returns {Promise<{ok:true, text:string, lines:Array<{text:string,box:number[],score:number}>, width:number, height:number, ms:number, timings:object}>}
- *          失败抛 Error（调用方 media-exec 会折成 {ok:false, reason}）
- */
-async function recognize(srcPath, opts = {}) {
-  const t0 = Date.now();
-  const options = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+function _assertRuntime() {
   const ort = _loadOrt();
   if (!ort) throw new Error('OCR 运行时不可用: ' + (_ortError ? _ortError.message : '未知原因'));
   if (!fs.existsSync(DET_MODEL) || !fs.existsSync(REC_MODEL) || !fs.existsSync(DICT_FILE)) {
     throw new Error('OCR 模型文件缺失（models/ocr）');
   }
+  return ort;
+}
 
-  const tDec0 = Date.now();
-  const img = decodeImage(srcPath);
-  const { width: W, height: H, rgb } = img;
-  const timings = { decode: Date.now() - tDec0 };
-
-  // ---- det 尺度 ----
+function _parseDetLimit(options) {
   // detLimit 只接受有限正数并夹在 [32, DET_MAX_SIDE]：以前传 1e9/Infinity 会把 det 输入放大到原图尺寸
   let limit = DET_MAX_SIDE;
   const rawLimit = options.detLimit;
@@ -448,63 +532,11 @@ async function recognize(srcPath, opts = {}) {
   if (Number.isFinite(parsedLimit) && parsedLimit > 0) {
     limit = Math.max(32, Math.min(DET_MAX_SIDE, Math.floor(parsedLimit)));
   }
-  const scale = Math.min(1, limit / Math.max(W, H));
-  const dw = Math.max(32, Math.round((W * scale) / 32) * 32);
-  const dh = Math.max(32, Math.round((H * scale) / 32) * 32);
+  return limit;
+}
 
-  const tDet0 = Date.now();
-  const detSession = await ort.InferenceSession.create(DET_MODEL, { executionProviders: ['wasm'] });
-  let detMap, detDims;
-  try {
-    const detInput = new ort.Tensor('float32', _detTensor(rgb, W, H, dw, dh), [1, 3, dh, dw]);
-    const detOut = await detSession.run({ x: detInput });
-    const detName = detSession.outputNames[0];
-    const detTensor = detOut && detOut[detName];
-    detMap = detTensor && detTensor.data;
-    detDims = detTensor && detTensor.dims; // [1,1,dh,dw]
-  } finally {
-    try { await detSession.release(); } catch (e) { /* 释放失败不影响主流程 */ }
-  }
-  const pw = detDims && detDims[3], ph = detDims && detDims[2];
-  if (!Number.isInteger(pw) || !Number.isInteger(ph) || pw <= 0 || ph <= 0 || !detMap || detMap.length < pw * ph) {
-    throw new Error('OCR 检测输出异常');
-  }
-  const boxesOnDet = _detectBoxes(detMap, pw, ph, DET_THRESH);
-  // 映射回原图坐标（两个方向各自的比例，别用同一个 scale 算 y）
-  const sx = W / pw, sy = H / ph;
-  const boxes = boxesOnDet.map((b) => ({
-    x0: Math.max(0, Math.floor(b.x0 * sx)), y0: Math.max(0, Math.floor(b.y0 * sy)),
-    x1: Math.min(W, Math.ceil(b.x1 * sx)), y1: Math.min(H, Math.ceil(b.y1 * sy)),
-  })).filter((b) => (b.x1 - b.x0) >= 6 && (b.y1 - b.y0) >= 8).slice(0, MAX_BOXES);
-  timings.det = Date.now() - tDet0;
-
-  // ---- rec ----
-  const tRec0 = Date.now();
-  const dict = _loadDict();
-  const recSession = await ort.InferenceSession.create(REC_MODEL, { executionProviders: ['wasm'] });
-  const lines = [];
-  try {
-    const recOutName = recSession.outputNames[0];
-    for (const b of boxes) {
-      const recT = _recTensor(rgb, W, H, b);
-      if (!recT) continue;
-      const { data, width: tw } = recT;
-      const recIn = new ort.Tensor('float32', data, [1, 3, REC_HEIGHT, tw]);
-      const recOut = await recSession.run({ x: recIn });
-      const o = recOut && recOut[recOutName];
-      if (!o || !o.dims) continue;
-      const dims = o.dims; // [1, T, C]
-      const steps = dims[1], classes = dims[2];
-      const dec = _ctcDecode(o.data, steps, classes, dict);
-      if (!dec.text || !Number.isFinite(dec.score) || dec.score < REC_MIN_SCORE) continue;
-      lines.push({ text: dec.text, box: [b.x0, b.y0, b.x1, b.y1], score: Number(dec.score.toFixed(3)) });
-    }
-  } finally {
-    try { await recSession.release(); } catch (e) { /* 释放失败不影响主流程 */ }
-  }
-  timings.rec = Date.now() - tRec0;
-
-  // ---- 阅读顺序：按行聚类（y 中心差 < 半行高 → 同一行），行内按 x 排 ----
+/** 阅读顺序：按行聚类（y 中心差 < 半行高 → 同一行），行内按 x 排（与原单图实现逐行一致） */
+function _orderLines(lines) {
   lines.sort((a, b) => (a.box[1] + a.box[3]) / 2 - (b.box[1] + b.box[3]) / 2 || a.box[0] - b.box[0]);
   const rows = [];
   for (const ln of lines) {
@@ -527,20 +559,175 @@ async function recognize(srcPath, opts = {}) {
     for (const it of r.items) ordered.push(it);
     rowTexts.push(r.items.map((it) => it.text).join('  '));
   }
+  return { ordered, text: rowTexts.join('\n') };
+}
 
-  return {
-    ok: true,
-    text: rowTexts.join('\n'),
-    lines: ordered,
-    width: W,
-    height: H,
-    ms: Date.now() - t0,
-    timings,
-  };
+/**
+ * 创建一个可复用的 RGB 识别会话（2026-12-25 为 PDF 多页扫描件抽取）。
+ * 会话把 det/rec 两个 ONNX Session 建一次，后续 recognizeOne 复用；
+ * 调用方必须 finally close()，否则 WASM 会话不会释放。
+ * 仅允许在 media-exec 的一次性子进程（op:'ocr'）里使用。
+ */
+async function createRgbRecognizer(opts = {}) {
+  const options = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const ort = _assertRuntime();
+  const dict = _loadDict();
+  const limit = _parseDetLimit(options);
+  let detSession = null;
+  let recSession = null;
+  try {
+    detSession = await ort.InferenceSession.create(DET_MODEL, { executionProviders: ['wasm'] });
+    recSession = await ort.InferenceSession.create(REC_MODEL, { executionProviders: ['wasm'] });
+  } catch (e) {
+    try { if (detSession) await detSession.release(); } catch (_) { /* ignore */ }
+    try { if (recSession) await recSession.release(); } catch (_) { /* ignore */ }
+    throw e;
+  }
+  const detName = detSession.outputNames[0];
+  const recOutName = recSession.outputNames[0];
+  let closed = false;
+
+  async function recognizeOne(rgb, W, H) {
+    if (closed) throw new Error('OCR 会话已关闭');
+    if (!rgb || typeof rgb.length !== 'number' || !Number.isInteger(W) || !Number.isInteger(H) || W <= 0 || H <= 0) {
+      throw new Error(DECODE_FAIL_MSG);
+    }
+    if (rgb.length < W * H * 3) throw new Error(DECODE_FAIL_MSG);
+
+    // ---- det 尺度 ----
+    const tDet0 = Date.now();
+    const scale = Math.min(1, limit / Math.max(W, H));
+    const dw = Math.max(32, Math.round((W * scale) / 32) * 32);
+    const dh = Math.max(32, Math.round((H * scale) / 32) * 32);
+    const detInput = new ort.Tensor('float32', _detTensor(rgb, W, H, dw, dh), [1, 3, dh, dw]);
+    const detOut = await detSession.run({ x: detInput });
+    const detTensor = detOut && detOut[detName];
+    const detMap = detTensor && detTensor.data;
+    const detDims = detTensor && detTensor.dims; // [1,1,dh,dw]
+    const pw = detDims && detDims[3], ph = detDims && detDims[2];
+    if (!Number.isInteger(pw) || !Number.isInteger(ph) || pw <= 0 || ph <= 0 || !detMap || detMap.length < pw * ph) {
+      throw new Error('OCR 检测输出异常');
+    }
+    const boxesOnDet = _detectBoxes(detMap, pw, ph, DET_THRESH);
+    // 映射回原图坐标（两个方向各自的比例，别用同一个 scale 算 y）
+    const sx = W / pw, sy = H / ph;
+    const boxes = boxesOnDet.map((b) => ({
+      x0: Math.max(0, Math.floor(b.x0 * sx)), y0: Math.max(0, Math.floor(b.y0 * sy)),
+      x1: Math.min(W, Math.ceil(b.x1 * sx)), y1: Math.min(H, Math.ceil(b.y1 * sy)),
+    })).filter((b) => (b.x1 - b.x0) >= 6 && (b.y1 - b.y0) >= 8).slice(0, MAX_BOXES);
+    const detMs = Date.now() - tDet0;
+
+    // ---- rec ----
+    const tRec0 = Date.now();
+    const lines = [];
+    for (const b of boxes) {
+      const recT = _recTensor(rgb, W, H, b);
+      if (!recT) continue;
+      const { data, width: tw } = recT;
+      const recIn = new ort.Tensor('float32', data, [1, 3, REC_HEIGHT, tw]);
+      const recOut = await recSession.run({ x: recIn });
+      const o = recOut && recOut[recOutName];
+      if (!o || !o.dims) continue;
+      const dims = o.dims; // [1, T, C]
+      const steps = dims[1], classes = dims[2];
+      const dec = _ctcDecode(o.data, steps, classes, dict);
+      if (!dec.text || !Number.isFinite(dec.score) || dec.score < REC_MIN_SCORE) continue;
+      lines.push({ text: dec.text, box: [b.x0, b.y0, b.x1, b.y1], score: Number(dec.score.toFixed(3)) });
+    }
+    const recMs = Date.now() - tRec0;
+
+    const { ordered, text } = _orderLines(lines);
+    return { text, lines: ordered, width: W, height: H, timings: { det: detMs, rec: recMs } };
+  }
+
+  async function close() {
+    if (closed) return;
+    closed = true;
+    try { await detSession.release(); } catch (e) { /* 释放失败不影响主流程 */ }
+    try { await recSession.release(); } catch (e) { /* 释放失败不影响主流程 */ }
+    detSession = null;
+    recSession = null;
+  }
+
+  return { recognizeOne, close };
+}
+
+/**
+ * 识别一张记录单图片。
+ * @param {string} srcPath 本地绝对路径（jpg/png/webp）
+ * @param {{detLimit?:number}} [opts]
+ * @returns {Promise<{ok:true, text:string, lines:Array<{text:string,box:number[],score:number}>, width:number, height:number, ms:number, timings:object}>}
+ *          失败抛 Error（调用方 media-exec 会折成 {ok:false, reason}）
+ */
+async function recognize(srcPath, opts = {}) {
+  const t0 = Date.now();
+  const options = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  _assertRuntime(); // 保持原口径：先查运行时/模型，再解码
+
+  const tDec0 = Date.now();
+  const img = await decodeImageAsync(srcPath);
+  const decodeMs = Date.now() - tDec0;
+  const rec = await createRgbRecognizer(options);
+  try {
+    const r = await rec.recognizeOne(img.rgb, img.width, img.height);
+    return {
+      ok: true,
+      text: r.text,
+      lines: r.lines,
+      width: img.width,
+      height: img.height,
+      ms: Date.now() - t0,
+      timings: { decode: decodeMs, ...r.timings },
+    };
+  } finally {
+    await rec.close();
+  }
+}
+
+/** 识别一批已解码的 RGB 图像（多页 PDF 扫描件/图片复用同一组 ONNX 会话；返回与 recognize 相同形状的数组） */
+async function recognizeRgbBatch(images, opts = {}) {
+  const t0 = Date.now();
+  const options = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const list = Array.isArray(images) ? images : [];
+  if (!list.length) throw new Error(DECODE_FAIL_MSG);
+  const rec = await createRgbRecognizer(options);
+  try {
+    const out = [];
+    for (const im of list) {
+      if (!im || !im.rgb || !Number.isInteger(im.width) || !Number.isInteger(im.height)) throw new Error(DECODE_FAIL_MSG);
+      const r = await rec.recognizeOne(im.rgb, im.width, im.height);
+      out.push({
+        ok: true, text: r.text, lines: r.lines, width: im.width, height: im.height,
+        ms: Date.now() - t0, timings: r.timings,
+      });
+    }
+    return out;
+  } finally {
+    await rec.close();
+  }
+}
+
+async function recognizeRgb(rgb, width, height, opts = {}) {
+  const [r] = await recognizeRgbBatch([{ rgb, width, height }], opts);
+  return r;
+}
+
+/**
+ * 文档识别统一入口（2026-12-25）：
+ *   · .pdf 或 opts.kind==='pdf' → services/ocr-pdf.js（文字层优先，扫描件渲染成位图复用本引擎）；
+ *   · 其它图片 → recognize（JPG / PNG / WebP，行为与之前逐字一致）。
+ */
+async function recognizeDocument(srcPath, opts = {}) {
+  const options = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  if (typeof srcPath === 'string' && (/\.pdf$/i.test(srcPath) || options.kind === 'pdf')) {
+    return require('./ocr-pdf').recognizePdf(srcPath, options);
+  }
+  return recognize(srcPath, options);
 }
 
 module.exports = {
-  recognize, decodeImage, _loadDict, _loadOrt,
+  recognize, recognizeDocument, recognizeRgb, recognizeRgbBatch, createRgbRecognizer,
+  decodeImage, decodeImageAsync, _loadDict, _loadOrt,
   _readExifOrientation, _peekImageSize, _rotateRgba, _detTensor, _detectBoxes, _recTensor, _ctcDecode,
   MAX_INPUT_BYTES, MAX_PIXELS, MAX_BOXES, DET_MAX_SIDE, REC_MIN_SCORE,
 };

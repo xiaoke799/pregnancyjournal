@@ -317,12 +317,25 @@
                 multiple
                 @change="onFileSelect"
               />
+              <!-- 2026-12-25 用户反馈：相册不能从 NAS 导入。NAS 上的照片/视频不必先下载到手机再选，
+                   在弹窗里直接浏览 NAS 目录并多选，沿用下面的分类/日期/标签/描述一起导入 -->
+              <div class="nas-pick-row">
+                <n-button size="small" secondary :disabled="uploading" @click="openNasPicker">从 NAS 选择</n-button>
+                <span class="nas-pick-hint">直接选 NAS 上的照片/视频，可多选</span>
+              </div>
               <div v-if="uploadFiles.length" class="file-name">
                 已选 {{ uploadFiles.length }} 个文件{{ uploadFiles.length === 1 ? `（${uploadFiles[0].name} · ${fileSizeText}）` : `（合计 ${totalSizeText}）` }}
               </div>
+              <div v-if="nasFiles.length" class="nas-selected-box">
+                <div class="file-name">已选 {{ nasFiles.length }} 个 NAS 文件（{{ nasTotalSizeText }}）</div>
+                <div class="nas-selected-list">
+                  <span v-for="f in nasFiles" :key="f.path" class="nas-selected-chip" :title="f.path">{{ f.name }}</span>
+                </div>
+                <n-button v-if="!uploading" size="tiny" quaternary @click="clearNasFiles">清空 NAS 选择</n-button>
+              </div>
               <!-- 上传中的进度反馈（用户实测反馈：点「上传」后毫无变化，像没反应。
                    视频常有几十 MB，必须有可见的"在传、传到哪了"，否则会被当成卡死） -->
-              <div v-if="uploading" class="upload-progress">
+              <div v-if="uploading && !nasImporting" class="upload-progress">
                 <n-progress type="line" :percentage="uploadProgress" :height="8" :border-radius="4"
                   color="#c44680" rail-color="#f1ebf2" :show-indicator="false" />
                 <div class="upload-progress-text">
@@ -331,6 +344,12 @@
                 <div class="upload-progress-actions">
                   <n-button size="small" secondary :disabled="!uploading" @click="cancelUpload">停止上传</n-button>
                 </div>
+              </div>
+              <div v-else-if="uploading && nasImporting" class="upload-progress">
+                <!-- NAS 导入是服务端逐条复制，拿不到字节进度：按已完成条数推进，不假装 100% -->
+                <n-progress type="line" :percentage="nasImportPercent" :height="8" :border-radius="4"
+                  color="#c44680" rail-color="#f1ebf2" :show-indicator="false" />
+                <div class="upload-progress-text">{{ nasImportLabel }} —— 正在由 NAS 复制处理，请勿关闭</div>
               </div>
               <div class="format-hint">
                 <div><span class="fh-label">照片</span>JPG、PNG、WebP、GIF、BMP、HEIC/HEIF —— iPhone 拍的 HEIC 会自动转成 JPG 保存（原图保留）</div>
@@ -384,7 +403,53 @@
       </div>
       <template #action>
         <n-button :disabled="uploading" @click="showUploadDialog = false">取消</n-button>
-        <n-button type="primary" :disabled="!uploadFiles.length || uploading" :loading="uploading" @click="handleUploadSubmit">上传</n-button>
+        <n-button type="primary" :disabled="(!uploadFiles.length && !nasFiles.length) || uploading" :loading="uploading" @click="handleUploadSubmit">{{ nasFiles.length ? '导入' : '上传' }}</n-button>
+      </template>
+    </n-modal>
+
+    <!-- 从 NAS 选择照片/视频（2026-12-25）：可跨目录多选，只列图片/视频（与上传白名单同一套扩展名） -->
+    <n-modal
+      v-model:show="showNasPicker"
+      preset="card"
+      title="从 NAS 选择照片/视频"
+      style="max-width: 600px; width: 94vw; height: 72vh;"
+      :closable="!nasLoading"
+      :mask-closable="false"
+    >
+      <div class="nas-browser">
+        <div class="nas-breadcrumb">
+          <n-button size="tiny" quaternary @click="nasGoUp" :disabled="!nasParent || nasLoading">上层</n-button>
+          <span class="nas-current-path" :title="nasCurrentPath">{{ nasCurrentPath }}</span>
+          <n-button v-if="nasFileEntries.length" size="tiny" quaternary @click="toggleSelectAllCurrent">
+            {{ allCurrentNasSelected ? '取消本层' : '全选本层' }}
+          </n-button>
+        </div>
+        <div class="nas-pick-tip">点文件夹进入；跨文件夹勾选也可以，已选 {{ nasSelected.length }} 个</div>
+        <div class="nas-pick-hint">只显示应用能访问的目录；找不到 NAS 里的文件夹时，请先到 飞牛应用中心 → 孕程记 → 授权目录 添加。</div>
+        <div v-if="nasLoading" class="nas-loading">加载中...</div>
+        <div v-else-if="nasError" class="nas-error">
+          <span>{{ nasError }}</span>
+          <n-button size="small" secondary @click="navigateNas(nasCurrentPath)">重试</n-button>
+        </div>
+        <div v-else class="nas-file-list">
+          <div
+            v-for="entry in nasEntries"
+            :key="entry.path"
+            class="nas-entry"
+            :class="{ 'is-dir': entry.type === 'dir', 'is-file': entry.type === 'file', 'is-selected': entry.type === 'file' && isNasSelected(entry.path) }"
+            @click="entry.type === 'dir' ? navigateNas(entry.path) : toggleNasEntry(entry)"
+          >
+            <span class="nas-entry-check" aria-hidden="true">{{ entry.type === 'file' ? (isNasSelected(entry.path) ? '✓' : '') : '›' }}</span>
+            <span class="nas-entry-icon"><AppIcon :name="entry.type === 'dir' ? 'folder' : 'file'" :size="20" /></span>
+            <span class="nas-entry-name">{{ entry.name }}</span>
+            <span v-if="entry.type === 'file'" class="nas-entry-size">{{ uploadBytesText(entry.size || 0) }}</span>
+          </div>
+          <div v-if="nasEntries.length === 0" class="nas-empty">{{ nasCurrentPath === '/' ? '暂无可访问的文件夹。请到 飞牛应用中心 → 孕程记 → 授权目录 添加存放照片/视频的文件夹，再回来点「重试」' : '此目录没有照片或视频' }}</div>
+        </div>
+      </div>
+      <template #action>
+        <n-button @click="showNasPicker = false">取消</n-button>
+        <n-button type="primary" :disabled="!nasSelected.length || nasLoading" @click="confirmNasPick">选择这 {{ nasSelected.length }} 个</n-button>
       </template>
     </n-modal>
 
@@ -586,6 +651,15 @@ interface PhotoGroup {
   items: PhotoItem[]
 }
 
+/** NAS 浏览器条目（后端 /photos/nas/browse 返回：仅目录 + 图片/视频） */
+interface NasEntry {
+  name: string
+  path: string
+  type: 'dir' | 'file'
+  size: number | null
+  mtime?: number | null
+}
+
 const allPhotos = ref<PhotoItem[]>([])
 const loading = ref(false)
 /** 加载失败（与「一张都没有」分开：前者要能重试，后者是真空） */
@@ -603,6 +677,42 @@ const uploadProgress = ref(0)
 /** 当前文件已传 / 总字节（进度文案里显示「123.4 / 500.0 MB」） */
 const uploadLoadedBytes = ref(0)
 const uploadTotalBytes = ref(0)
+// ── 从 NAS 导入照片/视频（2026-12-25 用户反馈：相册不能从 NAS 导入） ──
+/** 已从 NAS 选中、待导入的条目（与 uploadFiles 二选一：选本地会清 NAS，选 NAS 会清本地） */
+const nasFiles = ref<NasEntry[]>([])
+const showNasPicker = ref(false)
+const nasLoading = ref(false)
+const nasError = ref('')
+const nasCurrentPath = ref('/')
+const nasParent = ref<string | null>(null)
+const nasEntries = ref<NasEntry[]>([])
+/** 跨目录多选：按 path 去重，目录导航不清空选择 */
+const nasSelected = ref<NasEntry[]>([])
+/** 正在由服务端从 NAS 复制/导入（不能用 multipart 的 0–100% 进度语义） */
+const nasImporting = ref(false)
+const nasImportIndex = ref(0)
+const nasImportTotal = ref(0)
+const nasImportName = ref('')
+const nasFileEntries = computed(() => nasEntries.value.filter(e => e.type === 'file'))
+const allCurrentNasSelected = computed(() => (
+  nasFileEntries.value.length > 0 && nasFileEntries.value.every(e => nasSelected.value.some(s => s.path === e.path))
+))
+const nasTotalSizeText = computed(() => {
+  const total = nasFiles.value.reduce((n, f) => n + (Number(f.size) || 0), 0)
+  return uploadBytesText(total)
+})
+const nasImportLabel = computed(() => {
+  const total = Math.max(1, nasImportTotal.value)
+  const idx = Math.min(nasImportIndex.value + 1, total)
+  const prefix = nasImportTotal.value > 1 ? `第 ${idx}/${nasImportTotal.value} 个 · ` : ''
+  return `正在从 NAS 导入${prefix}${nasImportName.value || ''}`
+})
+/** 已开始处理的条数占比（最后一条复制完前最多 99%，避免进度条提前满格让人以为卡住） */
+const nasImportPercent = computed(() => {
+  const total = nasImportTotal.value
+  if (!total) return 0
+  return Math.min(99, Math.round((nasImportIndex.value / total) * 100))
+})
 /** 大视频在弱网下不能干等十几分钟：45 秒没有任何进度就主动 abort 并提示 */
 const UPLOAD_STALL_MS = 45000
 let uploadAbort: AbortController | null = null
@@ -676,6 +786,73 @@ function cancelUpload() {
   if (uploadAbort) uploadAbort.abort()
 }
 const fileInputRef = ref<HTMLInputElement | null>(null)
+
+// ── 从 NAS 选择照片/视频 ──
+function isNasSelected(path: string): boolean {
+  return nasSelected.value.some(s => s.path === path)
+}
+function toggleNasEntry(entry: NasEntry) {
+  if (entry.type !== 'file') return
+  const i = nasSelected.value.findIndex(s => s.path === entry.path)
+  if (i >= 0) nasSelected.value.splice(i, 1)
+  else nasSelected.value.push(entry)
+}
+function toggleSelectAllCurrent() {
+  const files = nasFileEntries.value
+  if (!files.length) return
+  if (allCurrentNasSelected.value) {
+    const cur = new Set(files.map(f => f.path))
+    nasSelected.value = nasSelected.value.filter(s => !cur.has(s.path))
+  } else {
+    for (const f of files) if (!isNasSelected(f.path)) nasSelected.value.push(f)
+  }
+}
+async function openNasPicker() {
+  if (uploading.value) return
+  // 已选过 NAS 文件时再点「从 NAS 选择」：沿用当前选中项（可继续跨目录加选），
+  // 不再无提示清空上一次的选择；全新打开（nasFiles 为空）时自然从 0 开始。
+  nasSelected.value = nasFiles.value.slice()
+  nasError.value = ''
+  showNasPicker.value = true
+  await navigateNas('/')
+}
+let nasBrowseSeq = 0
+async function navigateNas(path: string) {
+  const seq = ++nasBrowseSeq
+  nasLoading.value = true
+  nasError.value = ''
+  try {
+    const res: any = await photoApi.browseNas(path)
+    if (seq !== nasBrowseSeq) return
+    if (res && res.code === 0 && res.data) {
+      nasCurrentPath.value = res.data.path || path
+      nasParent.value = res.data.parent || null
+      nasEntries.value = Array.isArray(res.data.entries) ? res.data.entries : []
+    } else {
+      nasError.value = '目录读取失败，请稍后重试'
+    }
+  } catch (e: any) {
+    if (seq !== nasBrowseSeq) return
+    nasError.value = '读取 NAS 目录失败：' + (e?.message || '未知原因')
+  } finally {
+    if (seq === nasBrowseSeq) nasLoading.value = false
+  }
+}
+function nasGoUp() {
+  if (nasParent.value && !nasLoading.value) navigateNas(nasParent.value)
+}
+function confirmNasPick() {
+  if (!nasSelected.value.length) return
+  nasFiles.value = nasSelected.value.slice()
+  // 本地文件与 NAS 文件同一批只走一种来源：选了 NAS 就清掉本地选择，避免元信息/进度混淆
+  uploadFiles.value = []
+  if (fileInputRef.value) fileInputRef.value.value = ''
+  showNasPicker.value = false
+}
+function clearNasFiles() {
+  if (uploading.value) return
+  nasFiles.value = []
+}
 
 // 照片预览
 const showImagePreview = ref(false)
@@ -1324,6 +1501,8 @@ function onFileSelect(e: Event) {
   uploadFiles.value = files
   // 清空原生 input：不清的话重选同一个文件不会触发 change（浏览器只在值变了才派发）
   target.value = ''
+  // 本地文件与 NAS 选择二选一：选了本地文件就丢掉之前的 NAS 选中，避免混传来源不明
+  if (files.length) nasFiles.value = []
 }
 
 /**
@@ -1338,7 +1517,7 @@ async function handleUploadSubmit(): Promise<boolean> {
   //    （2026-09-26 用户实测：上传视频点击后毫无反馈。复现脚本 repro_album_video_upload.js：
   //      ① 无孕期档案时静默 return（请求不发、零提示）；② 上传全程按钮无 loading；
   //      ③ 超 500MB 被后端拒绝，但原因被 catch 吞掉只显示"上传失败"。）
-  if (!uploadFiles.value.length) { message.warning('请先选择要上传的文件'); return false }
+  if (!uploadFiles.value.length && !nasFiles.value.length) { message.warning('请先选择要上传的文件，或从 NAS 选择'); return false }
   if (!pregnancyStore.currentPregnancy) {
     // 直链/刷新进来时档案可能还没加载：补取一次；仍没有则明确提示（不再静默返回）
     try { await pregnancyStore.fetchActivePregnancy() } catch { /* 下面统一提示 */ }
@@ -1349,6 +1528,7 @@ async function handleUploadSubmit(): Promise<boolean> {
     else message.warning('请先在首页创建孕期档案，再来上传')
     return false
   }
+  if (nasFiles.value.length) return await handleNasImportSubmit()
 
   const files = uploadFiles.value
   const MAX_UPLOAD_MB = 500
@@ -1479,6 +1659,74 @@ async function handleUploadSubmit(): Promise<boolean> {
   }
 }
 
+/**
+ * 从 NAS 批量导入（2026-12-25）。
+ * 与本地多选上传同一套元信息（分类/日期/标签/描述）与失败留存策略：逐条串行、一条失败不影响其余，
+ * 失败项留在 nasFiles 里可重试；全部成功才清空并关闭对话框。
+ */
+async function handleNasImportSubmit(): Promise<boolean> {
+  if (uploading.value) return false
+  const preg = pregnancyStore.currentPregnancy
+  if (!preg) { message.warning('请先在首页创建孕期档案，再来导入'); return false }
+  const list = nasFiles.value.slice()
+  if (!list.length) return false
+  const pregnancyId = preg.id
+  const uploadDateStr = uploadDate.value || dayjs().format('YYYY-MM-DD')
+  const weekOnDate = gestationalWeekOn(uploadDateStr)
+  uploading.value = true
+  nasImporting.value = true
+  nasImportTotal.value = list.length
+  nasImportIndex.value = 0
+  nasImportName.value = list[0]?.name || ''
+  let done = 0
+  const failed: NasEntry[] = []
+  const failedReasons: string[] = []
+  try {
+    for (let i = 0; i < list.length; i += 1) {
+      const entry = list[i]
+      nasImportIndex.value = i
+      nasImportName.value = entry.name
+      try {
+        const isVideo = /\.(mp4|webm|mov|avi|ogg|mkv|flv|wmv|m4v|3gp|3g2|mts|m2ts|ts|vob|rm|rmvb|asf)$/i.test(entry.name)
+        await photoApi.importFromNas({
+          nas_path: entry.path,
+          pregnancy_id: pregnancyId,
+          photo_type: uploadPhotoType.value,
+          media_type: isVideo ? 'video' : 'image',
+          photo_date: uploadDateStr,
+          gestational_week: weekOnDate,
+          ...(uploadNote.value ? { note: uploadNote.value } : {}),
+          ...(uploadTags.value ? { tags: uploadTags.value } : {}),
+        })
+        done += 1
+      } catch (e: any) {
+        failed.push(entry)
+        failedReasons.push(`${entry.name}（${humanizeUploadError(e)}）`)
+      }
+    }
+    if (failed.length) {
+      nasFiles.value = failed
+      message.error(`有 ${failed.length} 个没导进去：${failedReasons.join('；')}。这几个已留在列表里，可再点「导入」重试`)
+    } else {
+      nasFiles.value = []
+      uploadNote.value = ''
+      uploadTags.value = ''
+      uploadDate.value = dayjs().format('YYYY-MM-DD')
+      message.success(list.length > 1 ? `${done} 个文件已从 NAS 导入` : '已从 NAS 导入')
+      showUploadDialog.value = false
+    }
+    await loadPhotos()
+    return done > 0
+  } finally {
+    uploading.value = false
+    nasImporting.value = false
+    nasImportIndex.value = 0
+    nasImportTotal.value = 0
+    nasImportName.value = ''
+    if (!showUploadDialog.value) resetUploadForm()
+  }
+}
+
 /** 把 axios 的英文错误翻成人话（原来只显示一句泛泛的"上传失败"，原因被吞掉） */
 function humanizeUploadError(e: any): string {
   // 服务端明确给的原因（如「文件过大，最大支持 500MB」「视频格式不支持」）优先原样带出来
@@ -1502,6 +1750,9 @@ function resetUploadForm() {
   //（关闭入口已在模板里锁住：遮罩/Esc/关闭按钮/取消按钮上传中都不可用）
   if (uploading.value) return
   uploadFiles.value = []
+  nasFiles.value = []
+  nasSelected.value = []
+  showNasPicker.value = false
   uploadNote.value = ''
   uploadTags.value = ''
   uploadDate.value = dayjs().format('YYYY-MM-DD')
@@ -2088,6 +2339,154 @@ onUnmounted(() => {
 .file-input {
   margin-bottom: 8px;
   max-width: 100%;
+}
+
+/* 从 NAS 选择（2026-12-25） */
+.nas-pick-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 2px 0 6px;
+}
+.nas-selected-box {
+  background: var(--bg-tint-pink);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-bottom: 6px;
+}
+.nas-selected-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 2px;
+}
+.nas-selected-chip {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--primary-700);
+  background: var(--primary-100);
+  border-radius: 10px;
+  padding: 2px 8px;
+}
+.nas-browser {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.nas-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-color);
+  margin-bottom: 8px;
+}
+.nas-current-path {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nas-pick-tip {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-bottom: 6px;
+}
+.nas-pick-hint {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-hint);
+  margin-bottom: 8px;
+}
+.nas-loading,
+.nas-empty {
+  text-align: center;
+  padding: 40px 12px;
+  color: var(--text-secondary);
+  font-size: 14px;
+}
+.nas-error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 32px 12px;
+  color: var(--error-ink);
+  font-size: 14px;
+  text-align: center;
+}
+.nas-file-list {
+  flex: 1;
+  overflow-y: auto;
+  min-height: 0;
+  -webkit-overflow-scrolling: touch;
+}
+.nas-entry {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 8px;
+  cursor: pointer;
+  border-radius: 8px;
+  user-select: none;
+}
+.nas-entry:hover {
+  background: var(--bg-hover);
+}
+.nas-entry.is-selected {
+  background: var(--tint-active);
+}
+.nas-entry-check {
+  flex: 0 0 20px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid var(--border-color-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--text-inverse);
+  background: var(--bg-card);
+}
+.nas-entry.is-dir .nas-entry-check {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-hint);
+  font-size: 18px;
+}
+.nas-entry.is-file.is-selected .nas-entry-check {
+  background: var(--primary-color);
+  border-color: var(--primary-color);
+}
+.nas-entry-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--primary-soft);
+}
+.nas-entry-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-color);
+}
+.nas-entry-size {
+  flex: 0 0 auto;
+  font-size: 12px;
+  color: var(--text-secondary);
 }
 
 .album-date-input {

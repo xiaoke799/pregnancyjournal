@@ -7,7 +7,9 @@
  *   O3  结果落库：GET reports 读回 ocr_status='done' / ocr_text / ocr_at
  *   O4  缓存：不带 force 再点一次直接回上次结果（cached:true，毫秒级、不再跑 OCR）
  *   O5  force=1 强制重跑 → cached:false，结果仍正确；重跑时原件已损坏 → 明确提示且不覆盖上一次好结果
- *   O6  不支持的图片格式（webp）→ 明确中文提示；ocr_status 记 failed、不写假文本
+ *   O6  不支持的图片格式（gif）→ 明确中文提示；ocr_status 记 failed、不写假文本
+ *   O18 WebP 真实解码识别成功（原误判为不支持）+ 返回 7 项结构化字段/报告日期 + 缓存与列表行都带 fields
+ *   O19 孕囊超声/多指标检验样张真 OCR：三径+均值、8 项化验；O20 确认后写入日常记录并读回、二次确认只改勾选项
  *   O7  PDF → 明确提示只支持图片记录单（不跑 OCR、状态不动）
  *   O8  报告不存在 → 「报告不存在」
  *   O9  同一份报告并发点两次 → 只跑一次 OCR（_ocrInflight 合并），两边都拿到文本
@@ -157,10 +159,11 @@ function uploadReport(port, checkupId, fields, filename, contentType, buf) {
   const rq = (m, p, o) => req(PORT, m, p, o);
 
   // 建孕期档案（上传报告不强制依赖，但按真机顺序来）
-  await rq('POST', '/api/v1/pregnancies', {
+  const pregRes = await rq('POST', '/api/v1/pregnancies', {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ last_period_date: '2026-05-01', due_date: '2027-02-05' }),
   });
+  const pregId = pregRes.json && pregRes.json.data && pregRes.json.data.id;
 
   // ---------- O1 上传记录单图片：行里自带 OCR 三列且为 NULL ----------
   const up1 = await uploadReport(PORT, 'cs_009', { checkup_type: 'standard', report_category: '其他', sub_item: '血常规' },
@@ -326,18 +329,18 @@ function uploadReport(port, checkupId, fields, filename, contentType, buf) {
     check('O13 EXIF 旋转验证执行', false, '异常: ' + e.message);
   }
 
-  // ---------- O6 不支持的图片格式（webp）----------
-  const dummyWebp = Buffer.concat([Buffer.from('RIFF'), Buffer.from([0x20, 0, 0, 0]), Buffer.from('WEBPVP8 '), Buffer.alloc(16)]);
+  // ---------- O6 不支持的图片格式（gif；2026-12-25 起 webp 已支持）----------
+  const dummyGif = Buffer.concat([Buffer.from('GIF89a'), Buffer.alloc(20)]);
   const upW = await uploadReport(PORT, 'cs_011', { checkup_type: 'standard', report_category: '其他' },
-    'report.webp', 'image/webp', dummyWebp);
+    'report.gif', 'image/gif', dummyGif);
   const ridW = upW.json && upW.json.data && upW.json.data.id;
-  check('O6 前置：webp 报告上传成功（分类为 image）', !!upW.json && upW.json.code === 0 && !!ridW,
+  check('O6 前置：gif 报告上传成功（分类为 image）', !!upW.json && upW.json.code === 0 && !!ridW,
     `code=${upW.json && upW.json.code} msg=${upW.json && upW.json.message}`);
   if (ridW) {
     const ocrW = await rq('POST', `/api/v1/checkups/reports/${ridW}/ocr`);
     const msgW = String((ocrW.json && ocrW.json.message) || '');
-    check('O6b webp → code:1001 + 明确中文提示「暂不支持该图片格式识别」',
-      !!ocrW.json && ocrW.json.code === 1001 && /暂不支持该图片格式识别/.test(msgW),
+    check('O6b gif → code:1001 + 明确中文提示「暂不支持该图片格式识别」并列出 JPG/PNG/WebP',
+      !!ocrW.json && ocrW.json.code === 1001 && /暂不支持该图片格式识别/.test(msgW) && /JPG \/ PNG \/ WebP/.test(msgW),
       `code=${ocrW.json && ocrW.json.code} msg=${msgW}`);
     const rowW = (await getReports('cs_011')).find((x) => x.id === ridW);
     check('O6c 格式不支持时记 ocr_status=failed、不写假文本',
@@ -345,23 +348,390 @@ function uploadReport(port, checkupId, fields, filename, contentType, buf) {
       rowW ? `status=${rowW.ocr_status} text=${JSON.stringify(rowW.ocr_text)}` : 'N/A');
   }
 
-  // ---------- O7 PDF ----------
+  // ---------- O18 WebP 解码识别 + 结构化字段（2026-12-25：用户截图上传后实际是 WebP）----------
+  const webpSample = fs.readFileSync(path.join(VERIFY_DIR, 'fixtures/ocr/sample-checkup.webp'));
+  const upWebp = await uploadReport(PORT, 'cs_018', { checkup_type: 'standard', report_category: '其他', sub_item: '血常规' },
+    'sample-checkup.webp', 'image/webp', webpSample);
+  const ridWebp = upWebp.json && upWebp.json.data && upWebp.json.data.id;
+  check('O18 前置：WebP 记录单上传成功', !!upWebp.json && upWebp.json.code === 0 && !!ridWebp,
+    `code=${upWebp.json && upWebp.json.code} msg=${upWebp.json && upWebp.json.message}`);
+  if (ridWebp) {
+    const ocrWb = await rq('POST', `/api/v1/checkups/reports/${ridWebp}/ocr`);
+    const dw = ocrWb.json && ocrWb.json.data;
+    const wf = (k) => ((dw && dw.fields) || []).find((x) => x.key === k) || {};
+    check('O18b WebP 走 WASM 解码真识别成功（cached:false、文本含产检记录单/血红蛋白）',
+      !!ocrWb.json && ocrWb.json.code === 0 && !!dw && dw.cached === false
+      && /产检记录单/.test(dw.text || '') && /血红蛋白/.test(dw.text || '') && Array.isArray(dw.lines) && dw.lines.length >= 8,
+      `code=${ocrWb.json && ocrWb.json.code} cached=${dw && dw.cached} lines=${dw && dw.lines && dw.lines.length} ms=${dw && dw.ms}`);
+    const fws = (dw && dw.fields) || [];
+    check('O18c 返回 7 项结构化字段且数值正确（胎心 148/体重 58.6/血压 118·76/宫高 26/腹围 92/血红蛋白 112）',
+      fws.length === 7
+      && wf('fetal_heart_rate').value === 148 && wf('weight').value === 58.6
+      && wf('blood_pressure_systolic').value === 118 && wf('blood_pressure_diastolic').value === 76
+      && wf('fundal_height').value === 26 && wf('abdominal_girth').value === 92
+      && wf('hemoglobin').value === 112 && wf('hemoglobin').unit === 'g/L',
+      `n=${fws.length} ` + fws.map((x) => `${x.key}=${x.value}${x.unit || ''}`).join(' '));
+    check('O18d 报告单日期取出 2026-12-20', dw && dw.record_date === '2026-12-20', `date=${dw && dw.record_date}`);
+    const ocrWb2 = await rq('POST', `/api/v1/checkups/reports/${ridWebp}/ocr`);
+    const dw2 = ocrWb2.json && ocrWb2.json.data;
+    check('O18e 缓存命中仍返回同样的 fields/record_date（前端回看不再跑 OCR）',
+      !!dw2 && dw2.cached === true && dw2.record_date === '2026-12-20'
+      && JSON.stringify(dw2.fields) === JSON.stringify(fws),
+      `cached=${dw2 && dw2.cached} n=${dw2 && dw2.fields && dw2.fields.length}`);
+    const rowWb = (await getReports('cs_018')).find((x) => x.id === ridWebp);
+    check('O18f GET reports 行附带 ocr_fields(7) 与 ocr_record_date=2026-12-20',
+      !!rowWb && Array.isArray(rowWb.ocr_fields) && rowWb.ocr_fields.length === 7
+      && rowWb.ocr_record_date === '2026-12-20' && rowWb.ocr_fields.some((x) => x.key === 'hemoglobin' && x.value === 112),
+      rowWb ? `fields=${rowWb.ocr_fields && rowWb.ocr_fields.length} date=${rowWb.ocr_record_date}` : 'N/A');
+
+    // ---------- O20 用户在确认弹窗点「确认添加到记录」后的真实写库链路 ----------
+    if (pregId && fws.length) {
+      const json = (m, pth, obj) => rq(m, pth, { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(obj) });
+      const recDate = dw.record_date || '2026-12-20';
+      const saveBody = { pregnancy_id: pregId, record_date: recDate };
+      for (const f of fws) saveBody[f.key] = f.value; // 与前端 saveOcrFieldsToRecords 一致：按 key 原值写
+      const saveRes = await json('POST', '/api/v1/daily-records', saveBody);
+      check('O20 确认后的 7 项 OCR 字段一次写入日常记录成功（POST /daily-records code:0）',
+        !!saveRes.json && saveRes.json.code === 0,
+        `code=${saveRes.json && saveRes.json.code} msg=${saveRes.json && saveRes.json.message}`);
+      const got1 = await rq('GET', `/api/v1/daily-records/by-date/${recDate}?pregnancy_id=${encodeURIComponent(pregId)}`);
+      const rec1 = got1.json && got1.json.data;
+      check('O20b 日常记录读回与识别值一致：胎心 148 / 体重 58.6 / 血压 118·76 / 宫高 26 / 腹围 92 / 血红蛋白 112',
+        !!rec1 && Number(rec1.fetal_heart_rate) === 148 && Number(rec1.weight) === 58.6
+        && Number(rec1.blood_pressure_systolic) === 118 && Number(rec1.blood_pressure_diastolic) === 76
+        && Number(rec1.fundal_height) === 26 && Number(rec1.abdominal_girth) === 92 && Number(rec1.hemoglobin) === 112,
+        rec1 ? `fhr=${JSON.stringify(rec1.fetal_heart_rate)} wt=${JSON.stringify(rec1.weight)} bp=${JSON.stringify(rec1.blood_pressure_systolic)}/${JSON.stringify(rec1.blood_pressure_diastolic)} fh=${JSON.stringify(rec1.fundal_height)} ag=${JSON.stringify(rec1.abdominal_girth)} hb=${JSON.stringify(rec1.hemoglobin)}` : `status=${got1.status}`);
+      // 同一天再确认一次、只勾了血红蛋白并修正为 113：不能把其它刚写入的项清空
+      const saveRes2 = await json('POST', '/api/v1/daily-records', { pregnancy_id: pregId, record_date: recDate, hemoglobin: 113 });
+      const got2 = await rq('GET', `/api/v1/daily-records/by-date/${recDate}?pregnancy_id=${encodeURIComponent(pregId)}`);
+      const rec2 = got2.json && got2.json.data;
+      check('O20c 同日期二次确认只改勾选项（血红蛋白→113），其它已写入项保留',
+        !!saveRes2.json && saveRes2.json.code === 0 && !!rec2 && rec2.hemoglobin === 113
+        && rec2.fetal_heart_rate === 148 && rec2.weight === 58.6 && rec2.fundal_height === 26,
+        rec2 ? `hb=${rec2.hemoglobin} fhr=${rec2.fetal_heart_rate} wt=${rec2.weight} fh=${rec2.fundal_height}` : 'N/A');
+    } else {
+      check('O20 确认后写入日常记录（前置：孕期档案 + WebP 识别字段）', false, `pregId=${pregId} fields=${fws.length}`);
+    }
+  }
+
+  // ---------- O19 孕囊三径 + 多项检验单（真实图片走完整 HTTP，验证几类报告都能抽）----------
+  const sacSample = fs.readFileSync(path.join(VERIFY_DIR, 'fixtures/ocr/sample-sac-report.jpg'));
+  const upSac = await uploadReport(PORT, 'cs_019', { checkup_type: 'standard', report_category: '其他', sub_item: 'B超' },
+    'sample-sac-report.jpg', 'image/jpeg', sacSample);
+  const ridSac = upSac.json && upSac.json.data && upSac.json.data.id;
+  check('O19 前置：孕囊超声样张上传成功', !!upSac.json && upSac.json.code === 0 && !!ridSac,
+    `code=${upSac.json && upSac.json.code}`);
+  if (ridSac) {
+    const ocrSac = await rq('POST', `/api/v1/checkups/reports/${ridSac}/ocr`);
+    const ds = ocrSac.json && ocrSac.json.data;
+    const fsac = ((ds && ds.fields) || []).find((x) => x.key === 'gestational_sac_size') || {};
+    check('O19b 孕囊三径抽为一项（14×13×10 mm，mean 12.3），不会误抽 S/D 等其它字段',
+      !!ds && ds.fields && ds.fields.length === 1 && fsac.value === '14×13×10' && fsac.mean === 12.3
+      && fsac.kind === 'sac' && ds.record_date === '2026-12-24',
+      `n=${ds && ds.fields && ds.fields.length} value=${fsac.value} mean=${fsac.mean} date=${ds && ds.record_date}`);
+  }
+  const labsSample = fs.readFileSync(path.join(VERIFY_DIR, 'fixtures/ocr/sample-labs-report.jpg'));
+  const upLabs = await uploadReport(PORT, 'cs_020', { checkup_type: 'standard', report_category: '其他', sub_item: '抽血' },
+    'sample-labs-report.jpg', 'image/jpeg', labsSample);
+  const ridLabs = upLabs.json && upLabs.json.data && upLabs.json.data.id;
+  check('O19c 前置：多指标检验样张上传成功', !!upLabs.json && upLabs.json.code === 0 && !!ridLabs,
+    `code=${upLabs.json && upLabs.json.code}`);
+  if (ridLabs) {
+    const ocrLabs = await rq('POST', `/api/v1/checkups/reports/${ridLabs}/ocr`);
+    const dl = ocrLabs.json && ocrLabs.json.data;
+    const lf = (k) => ((dl && dl.fields) || []).find((x) => x.key === k) || {};
+    check('O19d 检验单一次抽出 8 项（Hb 112 / HbA1c 5.4 / 空腹血糖 5.1 / TSH 2.35 / 铁蛋白 38.5 / 维D 31.2 / 胆汁酸 3.2 / 尿酸 268）',
+      !!dl && dl.fields && dl.fields.length === 8
+      && lf('hemoglobin').value === 112 && lf('hba1c').value === 5.4
+      && lf('blood_glucose_fasting').value === 5.1 && lf('tsh').value === 2.35
+      && lf('ferritin').value === 38.5 && lf('vitamin_d').value === 31.2
+      && lf('bile_acid').value === 3.2 && lf('uric_acid').value === 268,
+      `n=${dl && dl.fields && dl.fields.length} ` + ((dl && dl.fields) || []).map((x) => `${x.key}=${x.value}`).join(' '));
+  }
+
+  // ---------- O7 损坏/伪装 PDF（2026-12-25：PDF 已支持，损坏文件走明确中文错误）----------
   const fakePdf = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n');
   const upP = await uploadReport(PORT, 'cs_012', { checkup_type: 'standard', report_category: '其他' },
-    'scan.pdf', 'application/pdf', fakePdf);
+    'broken-scan.pdf', 'application/pdf', fakePdf);
   const ridP = upP.json && upP.json.data && upP.json.data.id;
-  check('O7 前置：PDF 报告上传成功', !!upP.json && upP.json.code === 0 && !!ridP,
+  check('O7 前置：损坏的 PDF 报告仍可上传（上传层不做 PDF 解析）', !!upP.json && upP.json.code === 0 && !!ridP,
     `code=${upP.json && upP.json.code} msg=${upP.json && upP.json.message}`);
   if (ridP) {
     const ocrP = await rq('POST', `/api/v1/checkups/reports/${ridP}/ocr`);
     const msgP = String((ocrP.json && ocrP.json.message) || '');
-    check('O7b PDF → code:1001「目前只支持图片记录单识别」',
-      !!ocrP.json && ocrP.json.code === 1001 && /只支持图片记录单识别/.test(msgP),
+    check('O7b 损坏/伪装 PDF → code:1001「PDF 文件无法打开，可能已损坏或不是有效的 PDF」',
+      !!ocrP.json && ocrP.json.code === 1001 && msgP === 'PDF 文件无法打开，可能已损坏或不是有效的 PDF',
       `code=${ocrP.json && ocrP.json.code} msg=${msgP}`);
     const rowP = (await getReports('cs_012')).find((x) => x.id === ridP);
-    check('O7c PDF 不跑 OCR：ocr_status 仍为 null、ocr_text 仍为 null',
-      !!rowP && rowP.ocr_status === null && rowP.ocr_text === null,
+    check('O7c 损坏 PDF 不写假文本：ocr_status=failed、ocr_text 仍为 null',
+      !!rowP && rowP.ocr_status === 'failed' && rowP.ocr_text === null,
       rowP ? `status=${JSON.stringify(rowP.ocr_status)} text=${JSON.stringify(rowP.ocr_text)}` : 'N/A');
+  }
+
+  // =================== O21 PDF 记录单识别（2026-12-25）：数字文字层 / 扫描 OCR / 混合 / 加密 / 空 PDF / 截断 ===================
+  try {
+    const ocrPdfSvc = require(path.join(NODE_DIR, 'services/ocr-pdf'));
+    const engSvc = require(path.join(NODE_DIR, 'services/ocr-engine'));
+    const fx = (name) => path.join(VERIFY_DIR, 'fixtures/ocr', name);
+    const pdfDir = path.join(T, 'pdf-direct');
+    fs.mkdirSync(pdfDir, { recursive: true });
+    const json = (m, pth, obj) => rq(m, pth, { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(obj) });
+    const uploadPdfAs = async (filename, buf, subItem = '抽血') => {
+      const up = await uploadReport(PORT, 'cs_009', {
+        checkup_type: 'standard', report_category: '其他', sub_item: subItem,
+      }, filename, 'application/pdf', buf);
+      return { up, rid: up.json && up.json.data && up.json.data.id };
+    };
+    const keyMap = (data) => {
+      const m = {};
+      for (const f of ((data && data.fields) || [])) m[f.key] = f;
+      return m;
+    };
+
+    // ---- 纯函数 / 服务直调（不经 HTTP 的边界与截断）----
+    check('O21a PDF 文字层可用性判定：正常报告 true、乱码/空页 false',
+      ocrPdfSvc._isUsableText('产前检查检验报告单 血红蛋白 112 g/L') === true
+      && ocrPdfSvc._isUsableText('血红蛋白检测报告\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd') === false
+      && ocrPdfSvc._isUsableText('') === false && ocrPdfSvc._isUsableText('\ufffd\ufffd\ufffd') === false,
+      '命中');
+    const scA4 = ocrPdfSvc._renderScale(595, 842);
+    const scHuge = ocrPdfSvc._renderScale(10000, 10000);
+    check('O21b 渲染尺度：A4 → 长边 2000px；异常超大页受 1600 万像素上限约束；0 尺寸拒绝',
+      Math.abs(scA4 - 2000 / 842) < 1e-6 && scHuge > 0 && 10000 * 10000 * scHuge * scHuge <= 16 * 1024 * 1024 * 1.001
+      && ocrPdfSvc._renderScale(0, 842) === 0,
+      `A4 scale=${scA4.toFixed(3)} huge scale=${scHuge.toFixed(4)}`);
+    const rgb2 = ocrPdfSvc._rgbaToRgb(new Uint8Array([10, 20, 30, 255, 40, 50, 60, 128]), 2, 1);
+    check('O21c RGBA→RGB 去 alpha：字节序正确（R,G,B 连续）',
+      rgb2.length === 6 && rgb2[0] === 10 && rgb2[1] === 20 && rgb2[2] === 30 && rgb2[3] === 40 && rgb2[4] === 50 && rgb2[5] === 60,
+      Array.from(rgb2).join(','));
+
+    const spaced = await engSvc.recognizeDocument(fx('sample-spaced-digital.pdf'));
+    const spacedEx = require(path.join(NODE_DIR, 'services/ocr-fields')).extractFields(spaced.text);
+    check('O21d 分列绘制的数字 PDF（内容流数值在前）仍按版面行归并：engine=pdf-text、4 项化验、不栅格',
+      spaced.engine === 'pdf-text' && spaced.raster_pages === 0 && spacedEx.items.length === 4
+      && spacedEx.items.some((x) => x.key === 'hemoglobin' && x.value === 112)
+      && spacedEx.items.some((x) => x.key === 'hba1c' && x.value === 5.2),
+      `engine=${spaced.engine} raster=${spaced.raster_pages} fields=${spacedEx.items.map((x) => x.key + '=' + x.value).join(',')}`);
+
+    const truncRender = await ocrPdfSvc.recognizePdf(fx('sample-scan-2pages.pdf'), { maxRenderPages: 1 });
+    const truncRenderEx = require(path.join(NODE_DIR, 'services/ocr-fields')).extractFields(truncRender.text);
+    check('O21e 扫描页上限（maxRenderPages=1）：只 OCR 第 1 页，文本注明「扫描页仅识别前 1 页」，不混入第 2 页内容',
+      truncRender.engine === 'pdf-ocr' && truncRender.raster_pages === 1 && truncRender.page_count === 2
+      && /检验报告单/.test(truncRender.text) && !/超声检查报告单/.test(truncRender.text)
+      && /扫描页仅识别前 1 页，其余 1 页未识别/.test(truncRender.text)
+      && truncRenderEx.items.length === 8 && !truncRenderEx.items.some((x) => x.key === 'gestational_sac_size'),
+      `engine=${truncRender.engine} raster=${truncRender.raster_pages} fields=${truncRenderEx.items.length} tail=${truncRender.text.slice(-40)}`);
+
+    const truncText = await ocrPdfSvc.recognizePdf(fx('sample-scan-2pages.pdf'), { maxTextPages: 1 });
+    check('O21f 总页数上限（maxTextPages=1）：只处理第 1 页，文本注明「PDF 共 2 页，仅处理前 1 页」',
+      truncText.page_count === 2 && truncText.pages === 1 && /PDF 共 2 页，仅处理前 1 页/.test(truncText.text)
+      && !/超声检查报告单/.test(truncText.text),
+      `pages=${truncText.pages}/${truncText.page_count} tail=${truncText.text.slice(-40)}`);
+
+    const blankPdfDirect = await ocrPdfSvc.recognizePdf(fx('sample-blank.pdf'));
+    check('O21g 空白 PDF（无文字层、无图片）：OCR 也认不出字 → engine=pdf-text、text 为空、不抛异常',
+      blankPdfDirect.ok === true && blankPdfDirect.engine === 'pdf-text' && blankPdfDirect.text === ''
+      && blankPdfDirect.raster_pages <= 1, `engine=${blankPdfDirect.engine} len=${blankPdfDirect.text.length}`);
+
+    const errOf = async (fn) => { try { await fn(); return ''; } catch (e) { return e.message; } };
+    const zeroPdf = path.join(pdfDir, 'zero.pdf'); fs.writeFileSync(zeroPdf, Buffer.alloc(0));
+    const txtPdf = path.join(pdfDir, 'fake.txt'); fs.writeFileSync(txtPdf, 'not a pdf');
+    const bigPdf = path.join(pdfDir, 'big.pdf'); fs.writeFileSync(bigPdf, Buffer.alloc(30 * 1024 * 1024 + 1, 0x25));
+    const mZero = await errOf(() => ocrPdfSvc.recognizePdf(zeroPdf));
+    const mTxt = await errOf(() => ocrPdfSvc.recognizePdf(txtPdf));
+    const mBig = await errOf(() => ocrPdfSvc.recognizePdf(bigPdf));
+    const mMiss = await errOf(() => ocrPdfSvc.recognizePdf(path.join(pdfDir, 'nope.pdf')));
+    const mEnc = await errOf(() => ocrPdfSvc.recognizePdf(fx('sample-encrypted.pdf')));
+    check('O21h PDF 守卫错误口径：空文件/伪装非 PDF/超过 30MB/不存在/加密 全部中文明确',
+      mZero === 'PDF 文件为空，无法识别'
+      && mTxt === 'PDF 文件无法打开，可能已损坏或不是有效的 PDF'
+      && mBig === 'PDF 超过 30MB，无法识别'
+      && mMiss === 'PDF 文件无法打开，可能已损坏或不是有效的 PDF'
+      && mEnc === '该 PDF 已加密，请先解除密码后重试，或截图上传',
+      `zero=${mZero} txt=${mTxt} big=${mBig} miss=${mMiss} enc=${mEnc}`);
+    try { fs.rmSync(bigPdf, { force: true }); } catch (e) { /* ignore */ }
+
+    // ---- HTTP 全链路：数字 PDF ----
+    const digitalBuf = fs.readFileSync(fx('sample-digital-report.pdf'));
+    const uD = await uploadPdfAs('digital-simple-report.pdf', digitalBuf);
+    check('O21i 前置：数字 PDF 上传成功', !!uD.up.json && uD.up.json.code === 0 && !!uD.rid,
+      `code=${uD.up.json && uD.up.json.code} msg=${uD.up.json && uD.up.json.message}`);
+    let digitalFields = [];
+    if (uD.rid) {
+      const od = await rq('POST', `/api/v1/checkups/reports/${uD.rid}/ocr`);
+      const dd = od.json && od.json.data;
+      const fm = keyMap(dd);
+      digitalFields = (dd && dd.fields) || [];
+      check('O21j 数字 PDF：code 0 / cached false / engine=pdf-text / pages=1，秒级不走 OCR',
+        !!od.json && od.json.code === 0 && !!dd && dd.cached === false && dd.engine === 'pdf-text'
+        && dd.pages === 1 && dd.page_count === 1 && Array.isArray(dd.lines) && dd.lines.length >= 10,
+        `code=${od.json && od.json.code} engine=${dd && dd.engine} pages=${dd && dd.pages} lines=${dd && dd.lines && dd.lines.length} ms=${dd && dd.ms}`);
+      check('O21k 数字 PDF 抽出 13 项（含括号缩写 HGB/HbA1c/TSH 与孕囊/血压/胎心/体重/宫高/腹围/胎位）且日期=2026-12-20',
+        digitalFields.length === 13 && dd.record_date === '2026-12-20'
+        && fm.hemoglobin && fm.hemoglobin.value === 112 && fm.hemoglobin.unit === 'g/L'
+        && fm.hba1c && fm.hba1c.value === 5.2 && fm.blood_glucose_fasting && fm.blood_glucose_fasting.value === 4.6
+        && fm.tsh && fm.tsh.value === 2.15 && fm.ferritin && fm.ferritin.value === 38.5
+        && fm.gestational_sac_size && fm.gestational_sac_size.value === '14×13×10' && fm.gestational_sac_size.mean === 12.3
+        && fm.fetal_heart_rate && fm.fetal_heart_rate.value === 148
+        && fm.weight && fm.weight.value === 58.6
+        && fm.blood_pressure_systolic && fm.blood_pressure_systolic.value === 118
+        && fm.blood_pressure_diastolic && fm.blood_pressure_diastolic.value === 76
+        && fm.fundal_height && fm.fundal_height.value === 26 && fm.abdominal_girth && fm.abdominal_girth.value === 92
+        && fm.fetal_position && fm.fetal_position.value === '头位',
+        `n=${digitalFields.length} date=${dd && dd.record_date} ` + digitalFields.map((x) => `${x.key}=${x.value}`).join(' '));
+      const od2 = await rq('POST', `/api/v1/checkups/reports/${uD.rid}/ocr`);
+      const dd2 = od2.json && od2.json.data;
+      check('O21l 数字 PDF 缓存命中：cached true、fields/record_date 与首次一致（不再读 PDF）',
+        !!od2.json && od2.json.code === 0 && !!dd2 && dd2.cached === true && dd2.record_date === '2026-12-20'
+        && JSON.stringify(dd2.fields) === JSON.stringify(digitalFields),
+        `cached=${dd2 && dd2.cached} n=${dd2 && dd2.fields && dd2.fields.length}`);
+      const rowD = (await getReports('cs_009')).find((x) => x.id === uD.rid);
+      check('O21m 报告列表回填 PDF 的 ocr_fields（13 项）与 ocr_record_date=2026-12-20、ocr_status=done',
+        !!rowD && rowD.ocr_status === 'done' && rowD.ocr_record_date === '2026-12-20'
+        && Array.isArray(rowD.ocr_fields) && rowD.ocr_fields.length === 13
+        && rowD.ocr_fields.some((x) => x.key === 'tsh' && x.value === 2.15),
+        rowD ? `n=${rowD.ocr_fields && rowD.ocr_fields.length} date=${rowD.ocr_record_date}` : 'N/A');
+    }
+
+    // ---- HTTP：表格数字 PDF（检验单行）----
+    const uT = await uploadPdfAs('digital-table-report.pdf', fs.readFileSync(fx('sample-digital-table.pdf')));
+    if (uT.rid) {
+      const ot = await rq('POST', `/api/v1/checkups/reports/${uT.rid}/ocr`);
+      const dt = ot.json && ot.json.data;
+      const ft = keyMap(dt);
+      check('O21n 数字表格 PDF：engine=pdf-text、4 项（Hb 108 / HbA1c 5.4 / TSH 2.36 / 铁蛋白 36.2）且日期=2026-12-21',
+        !!ot.json && ot.json.code === 0 && !!dt && dt.engine === 'pdf-text' && dt.cached === false
+        && (dt.fields || []).length === 4 && dt.record_date === '2026-12-21'
+        && ft.hemoglobin && ft.hemoglobin.value === 108 && ft.hba1c && ft.hba1c.value === 5.4
+        && ft.tsh && ft.tsh.value === 2.36 && ft.ferritin && ft.ferritin.value === 36.2,
+        `n=${dt && dt.fields && dt.fields.length} date=${dt && dt.record_date} ` + ((dt && dt.fields) || []).map((x) => `${x.key}=${x.value}`).join(' '));
+    }
+
+    // ---- HTTP：扫描版 PDF（无文字层 → 渲染 + PP-OCRv4）----
+    const uS = await uploadPdfAs('scan-labs-report.pdf', fs.readFileSync(fx('sample-scan-report.pdf')));
+    check('O21o 前置：扫描版 PDF 上传成功', !!uS.up.json && uS.up.json.code === 0 && !!uS.rid,
+      `code=${uS.up.json && uS.up.json.code}`);
+    let scanFields = [];
+    if (uS.rid) {
+      const os1 = await rq('POST', `/api/v1/checkups/reports/${uS.rid}/ocr`);
+      const dsc = os1.json && os1.json.data;
+      const fs1 = keyMap(dsc);
+      scanFields = (dsc && dsc.fields) || [];
+      check('O21p 扫描 PDF：engine=pdf-ocr / raster_pages=1 / cached false，文本含检验报告单与血红蛋白',
+        !!os1.json && os1.json.code === 0 && !!dsc && dsc.engine === 'pdf-ocr' && dsc.raster_pages === 1 && dsc.cached === false
+        && /检验报告单/.test(dsc.text || '') && /血红蛋白/.test(dsc.text || '')
+        && Array.isArray(dsc.lines) && dsc.lines.length >= 10,
+        `code=${os1.json && os1.json.code} engine=${dsc && dsc.engine} lines=${dsc && dsc.lines && dsc.lines.length} ms=${dsc && dsc.ms}`);
+      check('O21q 扫描 PDF 抽出 8 项化验且日期=2026-12-24（Hb 112 / HbA1c 5.4 / 空腹血糖 5.1 / TSH 2.35 / 铁蛋白 38.5 / 维D 31.2 / 胆汁酸 3.2 / 尿酸 268）',
+        scanFields.length === 8 && dsc.record_date === '2026-12-24'
+        && fs1.hemoglobin && fs1.hemoglobin.value === 112 && fs1.hba1c && fs1.hba1c.value === 5.4
+        && fs1.blood_glucose_fasting && fs1.blood_glucose_fasting.value === 5.1
+        && fs1.tsh && fs1.tsh.value === 2.35 && fs1.ferritin && fs1.ferritin.value === 38.5
+        && fs1.vitamin_d && fs1.vitamin_d.value === 31.2 && fs1.bile_acid && fs1.bile_acid.value === 3.2
+        && fs1.uric_acid && fs1.uric_acid.value === 268,
+        `n=${scanFields.length} date=${dsc && dsc.record_date} ` + scanFields.map((x) => `${x.key}=${x.value}`).join(' '));
+      const os2 = await rq('POST', `/api/v1/checkups/reports/${uS.rid}/ocr`);
+      const dsc2 = os2.json && os2.json.data;
+      check('O21r 扫描 PDF 缓存命中：cached true，fields/record_date 一致',
+        !!os2.json && os2.json.code === 0 && !!dsc2 && dsc2.cached === true && dsc2.record_date === '2026-12-24'
+        && JSON.stringify(dsc2.fields) === JSON.stringify(scanFields),
+        `cached=${dsc2 && dsc2.cached} n=${dsc2 && dsc2.fields && dsc2.fields.length}`);
+
+      // 确认后写入日常记录（与前端确认弹窗同一 POST /daily-records 路径）
+      if (pregId && scanFields.length) {
+        const recDate = dsc.record_date || '2026-12-24';
+        const saveBody = { pregnancy_id: pregId, record_date: recDate };
+        for (const f of scanFields) saveBody[f.key] = f.value;
+        const saved = await json('POST', '/api/v1/daily-records', saveBody);
+        check('O21s 扫描 PDF 的 8 项字段确认后一次写入日常记录成功（POST /daily-records code:0）',
+          !!saved.json && saved.json.code === 0, `code=${saved.json && saved.json.code} msg=${saved.json && saved.json.message}`);
+        const gotP = await rq('GET', `/api/v1/daily-records/by-date/${recDate}?pregnancy_id=${encodeURIComponent(pregId)}`);
+        const recP = gotP.json && gotP.json.data;
+        check('O21t 日常记录读回与 PDF 识别值一致（Hb 112 / HbA1c 5.4 / 空腹 5.1 / TSH 2.35 / 铁蛋白 38.5 / 维D 31.2 / 胆汁酸 3.2 / 尿酸 268）',
+          !!recP && Number(recP.hemoglobin) === 112 && Number(recP.hba1c) === 5.4
+          && Number(recP.blood_glucose_fasting) === 5.1 && Number(recP.tsh) === 2.35
+          && Number(recP.ferritin) === 38.5 && Number(recP.vitamin_d) === 31.2
+          && Number(recP.bile_acid) === 3.2 && Number(recP.uric_acid) === 268,
+          recP ? `hb=${recP.hemoglobin} a1c=${recP.hba1c} glu=${recP.blood_glucose_fasting} tsh=${recP.tsh} ferr=${recP.ferritin} vd=${recP.vitamin_d} ba=${recP.bile_acid} ua=${recP.uric_acid}` : `status=${gotP.status}`);
+      }
+    }
+
+    // ---- HTTP：混合 PDF（少量可见文字 + 整页图片 → 文字层抽不出字段且有图片对象 → 栅格回退）----
+    const uH = await uploadPdfAs('hybrid-report.pdf', fs.readFileSync(fx('sample-hybrid-report.pdf')), 'B超');
+    if (uH.rid) {
+      const oh = await rq('POST', `/api/v1/checkups/reports/${uH.rid}/ocr`);
+      const dh = oh.json && oh.json.data;
+      const fh = keyMap(dh);
+      check('O21u 混合 PDF：文字层可用但无字段且含图片 → 栅格回退，engine=pdf-hybrid、抽到孕囊 14×13×10、日期=2026-12-24',
+        !!oh.json && oh.json.code === 0 && !!dh && dh.engine === 'pdf-hybrid' && dh.cached === false
+        && (dh.fields || []).length === 1 && fh.gestational_sac_size && fh.gestational_sac_size.value === '14×13×10'
+        && dh.record_date === '2026-12-24' && /超声检查报告单/.test(dh.text || ''),
+        `code=${oh.json && oh.json.code} engine=${dh && dh.engine} n=${dh && dh.fields && dh.fields.length} date=${dh && dh.record_date}`);
+    }
+
+    // ---- HTTP：2 页扫描 PDF 并发合并 + 两页内容都进字段 ----
+    const u2 = await uploadPdfAs('scan-2pages-report.pdf', fs.readFileSync(fx('sample-scan-2pages.pdf')), 'B超');
+    if (u2.rid) {
+      const [a2, b2] = await Promise.all([
+        rq('POST', `/api/v1/checkups/reports/${u2.rid}/ocr`),
+        rq('POST', `/api/v1/checkups/reports/${u2.rid}/ocr`),
+      ]);
+      const da2 = a2.json && a2.json.data;
+      const db2 = b2.json && b2.json.data;
+      const f2 = keyMap(da2);
+      check('O21v 2 页扫描 PDF 并发两次合并为一次识别：都成功、文本一致、pages=2/raster_pages=2、合并两页字段（9 项）',
+        !!a2.json && a2.json.code === 0 && !!b2.json && b2.json.code === 0
+        && !!da2 && da2.text === (db2 && db2.text) && da2.engine === 'pdf-ocr'
+        && da2.pages === 2 && da2.page_count === 2
+        && (da2.fields || []).length === 9
+        && f2.gestational_sac_size && f2.gestational_sac_size.value === '14×13×10'
+        && f2.hemoglobin && f2.hemoglobin.value === 112 && f2.tsh && f2.tsh.value === 2.35
+        && da2.record_date === '2026-12-24',
+        `a.code=${a2.json && a2.json.code} b.code=${b2.json && b2.json.code} 同文本=${da2 && db2 && da2.text === db2.text} n=${da2 && da2.fields && da2.fields.length} ` + ((da2 && da2.fields) || []).map((x) => `${x.key}=${x.value}`).join(' '));
+      await sleep(300);
+      const done2 = srv.log.split('\n').filter((l) => l.indexOf(`报告 OCR 完成 ${u2.rid}`) !== -1);
+      check('O21w 2 页扫描 PDF 并发只跑一次（日志「报告 OCR 完成」出现 1 次，含 engine=pdf-ocr pages=2）',
+        done2.length === 1 && /engine=pdf-ocr pages=2/.test(done2[0]),
+        `出现 ${done2.length} 次 :: ` + done2.map((l) => l.trim().slice(0, 130)).join(' || '));
+    }
+
+    // ---- HTTP：加密 PDF → 明确中文错误、不写假文本、不污染缓存 ----
+    const uE = await uploadPdfAs('encrypted-report.pdf', fs.readFileSync(fx('sample-encrypted.pdf')));
+    if (uE.rid) {
+      const oe = await rq('POST', `/api/v1/checkups/reports/${uE.rid}/ocr`);
+      const msgE = String((oe.json && oe.json.message) || '');
+      check('O21x 加密 PDF → code:1001「该 PDF 已加密，请先解除密码后重试，或截图上传」',
+        !!oe.json && oe.json.code === 1001 && msgE === '该 PDF 已加密，请先解除密码后重试，或截图上传',
+        `code=${oe.json && oe.json.code} msg=${msgE}`);
+      const rowE = (await getReports('cs_009')).find((x) => x.id === uE.rid);
+      check('O21y 加密 PDF 失败：ocr_status=failed、ocr_text 仍为 null（不写假文本）',
+        !!rowE && rowE.ocr_status === 'failed' && rowE.ocr_text === null,
+        rowE ? `status=${rowE.ocr_status} text=${JSON.stringify(rowE.ocr_text)}` : 'N/A');
+      const oe2 = await rq('POST', `/api/v1/checkups/reports/${uE.rid}/ocr`);
+      check('O21z 加密 PDF 重试仍给同一中文提示（失败不缓存坏结果）',
+        !!oe2.json && oe2.json.code === 1001 && oe2.json.message === '该 PDF 已加密，请先解除密码后重试，或截图上传',
+        `code=${oe2.json && oe2.json.code} msg=${oe2.json && oe2.json.message}`);
+    }
+
+    // ---- HTTP：空白 PDF → 空文本 done + 缓存命中（与空图同一语义）----
+    const uB = await uploadPdfAs('blank-report.pdf', fs.readFileSync(fx('sample-blank.pdf')));
+    if (uB.rid) {
+      const ob = await rq('POST', `/api/v1/checkups/reports/${uB.rid}/ocr`);
+      const dbl = ob.json && ob.json.data;
+      check('O21aa 空白 PDF：code 0、text 为空、fields=[]、record_date=null、engine=pdf-text',
+        !!ob.json && ob.json.code === 0 && !!dbl && dbl.text === '' && Array.isArray(dbl.fields)
+        && dbl.fields.length === 0 && dbl.record_date === null && dbl.engine === 'pdf-text',
+        `code=${ob.json && ob.json.code} text=${JSON.stringify(dbl && dbl.text)} engine=${dbl && dbl.engine}`);
+      const rowB = (await getReports('cs_009')).find((x) => x.id === uB.rid);
+      const ob2 = await rq('POST', `/api/v1/checkups/reports/${uB.rid}/ocr`);
+      const dbl2 = ob2.json && ob2.json.data;
+      check('O21ab 空白 PDF 落库 done + 空文本；再点命中缓存（不重复解析）',
+        !!rowB && rowB.ocr_status === 'done' && rowB.ocr_text === ''
+        && !!dbl2 && dbl2.cached === true && dbl2.text === '',
+        rowB ? `status=${rowB.ocr_status} 第二次cached=${dbl2 && dbl2.cached}` : 'N/A');
+    }
+  } catch (e) {
+    check('O21 PDF 记录单识别验证执行', false, '异常: ' + (e && e.stack ? e.stack.split('\n').slice(0, 3).join(' | ') : e.message));
   }
 
   // ---------- O8 报告不存在 ----------
@@ -610,11 +980,14 @@ function uploadReport(port, checkupId, fields, filename, contentType, buf) {
     check('O11 路由含 POST /checkups/reports/:id/ocr（归属校验 + pathGuard + runOcr + inflight 合并 + force）',
       /router\.post\('\/checkups\/reports\/:id\/ocr'/.test(routeSrc)
       && routeSrc.includes('pathGuard.isAllowed(resolvedPath)')
-      && routeSrc.includes('mediaExec.runOcr(resolvedPath)')
+      && routeSrc.includes('mediaExec.runOcr(resolvedPath, { kind: meta.kind })')
       && routeSrc.includes('_ocrInflight')
       && routeSrc.includes("req.query.force === '1'")
       && routeSrc.includes("ocr_status = 'done'")
-      && routeSrc.includes("'目前只支持图片记录单识别（PDF 请截图或上传图片）'"),
+      && routeSrc.includes("meta.kind !== 'image' && meta.kind !== 'pdf'")
+      && routeSrc.includes("'目前只支持图片或 PDF 记录单识别'")
+      && routeSrc.includes('^PDF (?:超过|文件无法打开|文件为空|没有可识别的页面|页面渲染失败)')
+      && routeSrc.includes('/^该 PDF/'),
       '逐项命中');
     check('O11b 路由不把内部错误原文/服务端路径回给客户端（失败口径走 _ocrUserMessage）',
       routeSrc.includes('function _ocrUserMessage') && routeSrc.includes("return '识别失败，请稍后重试'")
@@ -654,6 +1027,16 @@ function uploadReport(port, checkupId, fields, filename, contentType, buf) {
     check('O11i 前端预览弹窗有「识别文字」入口、结果面板、复制按钮与已缓存回填',
       vueSrc.includes('识别文字') && vueSrc.includes('report-ocr-panel') && vueSrc.includes('ocrReport')
       && vueSrc.includes('copyOcrText') && vueSrc.includes('ocr_status'),
+      '命中');
+    // 2026-12-25：确认弹窗「逐项勾选 → 写日常记录」。NCheckbox 必须在 naive-ui 的具名 import 里，
+    // 漏了 Vue 会把 <n-checkbox> 当未知元素静默不渲染（真机浏览器实测抓到过，纯 build/tsc 不报错）。
+    check('O11s 前端 OCR 确认弹窗：NCheckbox 已具名导入 + 勾选/改值/日期 + dailyRecordApi.upsert + 孕囊只发 size',
+      /import\s*\{[^}]*\bNCheckbox\b[^}]*\}\s*from\s*'naive-ui'/.test(vueSrc)
+      && /<n-checkbox\s+v-model:checked="item\.checked"/.test(vueSrc)
+      && vueSrc.includes('showOcrRecordDialog') && vueSrc.includes('ocrFieldDrafts') && vueSrc.includes('ocrSacMeanHint')
+      && vueSrc.includes('OCR_NUM_RANGES') && vueSrc.includes('dailyRecordApi.upsert')
+      && /payload\.gestational_sac_size\s*=\s*size/.test(vueSrc)
+      && !/payload\.gestational_sac\s*=/.test(vueSrc),
       '命中');
 
     const dbSrc = rd('app/server/node/db.js');
@@ -696,6 +1079,33 @@ function uploadReport(port, checkupId, fields, filename, contentType, buf) {
       '命中');
     check('O11r EXIF 扫描不会在第一段非 Exif APP1（XMP）就放弃（继续扫后续段）',
       /不是 Exif（例如 XMP）或没找到 Orientation/.test(engineSrc) && !/if \(marker === 0xe1\) \{[\s\S]{0,900}?return 1;\s*\}\s*if \(marker === 0xda/.test(engineSrc),
+      '命中');
+
+    // 2026-12-25：PDF 记录单识别（文字层 + 扫描页渲染 OCR）静态护栏
+    const pdfSrc = rd('app/server/node/services/ocr-pdf.js');
+    const pdfNetHits = (pdfSrc.match(/require\(['"](https?|node:https?|net|tls|axios|node-fetch)['"]\)|fetch\s*\(|XMLHttpRequest|WebSocket/g) || []);
+    check('O11t PDF 服务：本地 pdfium WASM、文字层优先 + 扫描页渲染 OCR、零联网、不写死机器路径',
+      pdfSrc.includes("require('@hyzyla/pdfium')") && pdfSrc.includes('PDFiumLibrary.init')
+      && pdfSrc.includes('page.render(') && pdfSrc.includes('createRgbRecognizer')
+      && pdfSrc.includes("engine: engineName") && pdfSrc.includes('DEFAULT_MAX_PAGES = 20')
+      && pdfSrc.includes('DEFAULT_MAX_RENDER_PAGES = 5') && pdfSrc.includes('MAX_RENDER_PIXELS = 16 * 1024 * 1024')
+      && pdfNetHits.length === 0 && !/[A-Za-z]:\\\\Users|\/Users\/|\/home\//.test(pdfSrc)
+      && pdfSrc.includes("'该 PDF 已加密，请先解除密码后重试，或截图上传'")
+      && pdfSrc.includes("'PDF 超过 30MB，无法识别'"),
+      `netHits=${pdfNetHits.length}`);
+    check('O11u 引擎/子进程/执行器统一走 recognizeDocument：.pdf 或 kind=pdf → ocr-pdf，图片仍走原 OCR',
+      engineSrc.includes('async function recognizeDocument') && engineSrc.includes("require('./ocr-pdf').recognizePdf")
+      && engineSrc.includes('async function createRgbRecognizer') && engineSrc.includes('async function recognizeRgbBatch')
+      && childSrc.includes("engine.recognizeDocument(job.src, opts)") && childSrc.includes('engine: r.engine')
+      && execSrc.includes("require('./ocr-engine').recognizeDocument(srcPath, options)")
+      && /OCR_TIMEOUT_MS = _timeoutFromEnv\('PJ_MEDIA_OCR_TIMEOUT_MS', 240000\)/.test(execSrc),
+      '命中');
+    check('O11v 前端 PDF 入口已放开：OCR 面板/按钮不再排除 PDF，有 PDF 专用提示与更长的请求超时',
+      !vueSrc.includes('!isPdfReport(previewReport)')
+      && vueSrc.includes('正在识别 PDF，多页扫描件可能需要 1–3 分钟')
+      && vueSrc.includes('请对照报告原件核对')
+      && vueSrc.includes('PDF 数字版通常几秒完成')
+      && /timeout:\s*260000/.test(tsSrc),
       '命中');
   } catch (e) {
     check('O11 源码静态检查执行', false, '异常: ' + e.message);

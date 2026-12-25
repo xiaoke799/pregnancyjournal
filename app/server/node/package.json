@@ -8,6 +8,8 @@
     "dev": "node --watch server.js"
   },
   "dependencies": {
+    "@hyzyla/pdfium": "3.0.1",
+    "@jsquash/webp": "^1.5.0",
     "archiver": "^7.0.1",
     "cors": "^2.8.5",
     "dayjs": "^1.11.13",
