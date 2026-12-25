@@ -17,6 +17,7 @@
           :to="item.path"
           class="nav-item"
           :class="{ active: isNavActive(item) }"
+          :aria-current="isNavActive(item) ? 'page' : undefined"
         >
           <span class="nav-indicator"></span>
           <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -37,7 +38,7 @@
       </div>
     </aside>
 
-    <main class="main-content" :class="{ 'has-tabbar': isMobile }">
+    <main ref="mainContentRef" class="main-content" :class="{ 'has-tabbar': isMobile }">
       <div class="content-inner">
         <router-view />
       </div>
@@ -47,9 +48,10 @@
       <router-link
         v-for="item in tabbarItems"
         :key="item.path"
-        :to="item.path"
+        :to="tabbarTo(item)"
         class="tabbar-item"
         :class="{ 'tabbar-active': isNavActive(item) }"
+        :aria-current="isNavActive(item) ? 'page' : undefined"
       >
         <svg class="tabbar-icon" viewBox="0 0 24 24" aria-hidden="true">
           <path v-for="(d, di) in item.paths" :key="di" :d="d" />
@@ -62,14 +64,31 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { useResize } from '@/composables/useResize'
+import { isValidDateStr } from '@/utils/format'
 
 const appStore = useAppStore()
 const { isMobile } = useResize()
 const route = useRoute()
+
+/**
+ * 主内容滚动容器复位。
+ *
+ * ⚠️ 本项目滚动条不在 window 上，而在 .main-content 里：从滚到很深的统计页点顶部
+ *    「记录」回到记录页时，浏览器不会自动把 .main-content 滚回顶部 —— 记录页会被
+ *    直接顶到半截（顶部切换条都看不见）。路由 path 变化后统一把主容器拉回顶部。
+ */
+const mainContentRef = ref<HTMLElement | null>(null)
+watch(
+  () => route.path,
+  async () => {
+    await nextTick()
+    if (mainContentRef.value) mainContentRef.value.scrollTop = 0
+  },
+)
 
 /**
  * 导航高亮判定。
@@ -144,6 +163,17 @@ const tabbarItems = computed(() => navItems.filter(i =>
 ).map(i => i.path === '/record'
   ? { ...i, extraPaths: [...(i.extraPaths || []), '/stats'] }
   : i))
+
+/**
+ * 底栏跳转目标：统计页是从记录页的某一天切过去的（`?recordDate=`），
+ * 从统计页点底栏「记录」也应回到那一天，而不是突然跳回今天；
+ * 其它 tab 与桌面侧边栏不受影响（仍走 item.path）。
+ */
+function tabbarTo(item: { path: string }): any {
+  if (item.path !== '/record' || route.path !== '/stats') return item.path
+  const d = typeof route.query.recordDate === 'string' ? route.query.recordDate : ''
+  return isValidDateStr(d) ? { path: '/record', query: { date: d } } : item.path
+}
 </script>
 
 <style scoped>

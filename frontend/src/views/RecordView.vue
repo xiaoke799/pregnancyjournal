@@ -1,7 +1,7 @@
 <template>
   <div ref="pageRoot" class="record-view" :class="{ 'is-mobile': isMobile }">
-    <!-- 手机端顶部二级页切换：记录 / 统计（统计是独立的 /stats 页面，不再挤在操作栏） -->
-    <RecordSectionTabs />
+    <!-- 手机端顶部二级页切换：记录 / 统计（统计是独立的 /stats 页面，不再挤在操作栏；带上当前选中日期） -->
+    <RecordSectionTabs :record-date="selectedDate" />
 
     <!-- ====== 1. 日历区域（固定不滚动）====== -->
     <div class="calendar-section">
@@ -2789,8 +2789,12 @@ function toggleSuppItem(s: string) {
 /* ====== 手机端适配 ====== */
 @media (max-width: 768px) {
   .record-view {
-    height: 100vh;
-    height: 100dvh;
+    /* 🔴 不要写 100dvh：.main-content 自己还要给底部 tabbar 留出 60px + 安全区，
+       写成整屏会让本页底部钻到 tabbar 后面，外层 .main-content 多出一段可滚动距离，
+       用户一滑动顶部「记录 / 统计」切换条就被卷出屏幕。
+       扣掉上下安全区与 tabbar 高度，刚好停在 tabbar 上沿，外层不再产生滚动。 */
+    height: calc(100vh - var(--safe-top, 0px) - var(--tabbar-height, 60px) - var(--safe-bottom, 0px));
+    height: calc(100dvh - var(--safe-top, 0px) - var(--tabbar-height, 60px) - var(--safe-bottom, 0px));
     min-height: 0;
     overflow: hidden;
   }
@@ -2843,12 +2847,13 @@ function toggleSuppItem(s: string) {
     font-size: 10px;
   }
 
-  /* 列表区域独立滚动 */
+  /* 列表区域独立滚动：底部留一点呼吸位，最后一行不贴着 tabbar 上沿 */
   .list-section {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
+    padding-bottom: 10px;
   }
 
   .type-menu-item {

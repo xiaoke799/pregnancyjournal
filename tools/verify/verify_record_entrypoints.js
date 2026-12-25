@@ -21,7 +21,7 @@ const F = {
   quick: `${ROOT}/frontend/src/components/record/QuickLogDialog.vue`,
   /** 全项目「多处必须一致的字面量」的唯一真源（心情/睡眠质量/…）——铁律 #34 */
   fmt: `${ROOT}/frontend/src/utils/format.ts`,
-  /** 统计卡片已抽成共享组件：记录页「统计」标签 与 独立「统计」页 都用它。
+  /** 统计卡片已抽成共享组件：手机端独立的「统计」二级页面（/stats）使用它。
    *  ⚠️ 三围/胎心/宫缩这些统计卡现在断言这个文件，别再回 RecordView 里找（会假红）。 */
   panel: `${ROOT}/frontend/src/views/StatsView/StatsPanel.vue`,
   /** 单张曲线卡：参考带 / 阈值线 / 越界点 / 数据列表都在这一个文件里 */
@@ -29,6 +29,8 @@ const F = {
   statsPage: `${ROOT}/frontend/src/views/StatsView.vue`,
   /** 手机端记录区顶部切换条：「记录 / 统计」两个独立二级页面的共用入口（不占底栏） */
   tabs: `${ROOT}/frontend/src/components/record/RecordSectionTabs.vue`,
+  /** 主布局：手机底栏 / 主滚动容器 / 路由切换复位 */
+  layout: `${ROOT}/frontend/src/layouts/MainLayout.vue`,
   /** 记录类别元数据（icon/label/color/addable）的唯一真源。
    *  ⚠️ 2026-10-15 起类别清单从 RecordList.vue 抽到这里（统计页也要用同一个类目色，
    *  "运动色两处硬写"就是这么来的）。**类别清单断言必须读这个文件**，
@@ -90,11 +92,32 @@ check('记录页不再内嵌统计面板（不再受子标签控制，首屏不�
   && !/^\s*import StatsPanel from/m.test(src.view));
 check('独立统计页用同一份 StatsPanel', has('statsPage', "import StatsPanel from './StatsView/StatsPanel.vue'") && has('statsPage', '<StatsPanel size="page"'));
 check('记录页 / 统计页各自挂载顶部二级页切换条（记录 ↔ 统计）',
-  has('view', '<RecordSectionTabs />') && has('statsPage', '<RecordSectionTabs />')
-  && has('tabs', 'to="/record"') && has('tabs', 'to="/stats"'));
+  /<RecordSectionTabs\s+:record-date="selectedDate"\s*\/>/.test(src.view)
+  && has('statsPage', '<RecordSectionTabs />')
+  && has('tabs', ':to="recordTo"') && has('tabs', ':to="statsTo"'));
+check('记录 ↔ 统计切换时保留当前选中日期（记录→统计带 recordDate，统计→记录还原 ?date）',
+  has('tabs', "defineProps<{ recordDate?: string }>()")
+  && has('tabs', 'query: { recordDate: d }')
+  && has('tabs', 'query: { date: d }')
+  && has('tabs', 'isValidDateStr')
+  && has('layout', 'route.query.recordDate')
+  && has('layout', 'tabbarTo')
+  && /:to="tabbarTo\(item\)"/.test(src.layout));
 check('顶部切换条只在手机端显示（桌面端仍用侧边栏）',
   /@media \(max-width: 768px\)/.test(src.tabs)
   && /\.record-section-tabs\s*\{\s*display:\s*none;/.test(src.tabs));
+check('切换条吸顶位置让开状态栏安全区（滚动统计页时不钻到状态栏下面）',
+  /top:\s*var\(--safe-top, 0px\)/.test(src.tabs));
+check('记录页手机端高度扣掉底栏与上下安全区（不会钻到底栏后面、外层不再产生滚动把顶栏卷走）',
+  /height:\s*calc\(100dvh - var\(--safe-top, 0px\) - var\(--tabbar-height, 60px\) - var\(--safe-bottom, 0px\)\)/.test(src.view)
+  && !/\.record-view\s*\{[^}]*height:\s*100dvh;/s.test(src.view));
+check('MainLayout 路由切换后把主滚动容器复位到顶部（从滚到底的统计页切回记录页不落在半截）',
+  has('layout', 'ref="mainContentRef"')
+  && has('layout', 'watch(')
+  && has('layout', '() => route.path')
+  && has('layout', 'mainContentRef.value.scrollTop = 0'));
+check('侧边栏 / 手机底栏的当前项带 aria-current（无障碍）',
+  (src.layout.match(/isNavActive\(item\) \? 'page' : undefined/g) || []).length >= 2);
 
 // ============ 运动（统计可视化 + 强度感受落库）============
 // 【背景】运动数据一直有（类型 + 时长），但统计页 12 张卡里**从来没有运动**；

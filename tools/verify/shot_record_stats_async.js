@@ -97,6 +97,12 @@ const PROBE = `
     // 统计面板是否真的渲染出来了（异步组件成功 vs 空白）
     const panel = document.querySelector('.stats-panel, [class*="stats"]');
     const canvas = document.querySelector('canvas');
+    // 记录页 → 顶部「统计」独立二级页后：底栏「记录」仍高亮，顶部「统计」高亮；
+    // 同时验证选中日期跟着带过来（recordDate=2026-12-25），底栏「记录」链接也保留该日期。
+    const barActive = document.querySelector('.tabbar-item.tabbar-active .tabbar-label');
+    const secActive = document.querySelector('.record-section-tab.active');
+    const barRecordLink = [...document.querySelectorAll('.tabbar-item')]
+      .find(a => /记录/.test((a.textContent || '').trim()));
     out.steps.push({
       step:'点统计后',
       hash: location.hash,
@@ -107,6 +113,46 @@ const PROBE = `
       panelFound: !!panel,
       panelText: panel ? (panel.textContent||'').trim().slice(0,80) : null,
       bodyHasStatsWord: /统计/.test(document.body.textContent||''),
+      activeBar: barActive ? barActive.textContent.trim() : null,
+      sectionActive: secActive ? secActive.textContent.trim() : null,
+      barRecordHref: barRecordLink ? barRecordLink.getAttribute('href') : null,
+    });
+
+    // 把统计页滚到底，再点顶部「记录」切回：验证主滚动区复位、顶部切换条不被卷走、
+    // 记录页高度停在底栏上沿（不钻到底栏后面，也不产生外层滚动溢出）。
+    const mc = document.querySelector('.main-content');
+    let scrolledBefore = 0;
+    if (mc) {
+      mc.scrollTop = mc.scrollHeight;
+      await wait(250);
+      scrolledBefore = mc.scrollTop;
+    }
+    const recordTab = [...document.querySelectorAll('a.record-section-tab')]
+      .find(b => /^记录$/.test((b.textContent || '').trim()));
+    if (recordTab) recordTab.click();
+    await wait(2800);
+
+    const mc2 = document.querySelector('.main-content');
+    const tabs2 = document.querySelector('.record-section-tabs');
+    const rv2 = document.querySelector('.record-view');
+    const tb2 = document.querySelector('.tabbar');
+    const barActive2 = document.querySelector('.tabbar-item.tabbar-active .tabbar-label');
+    const secActive2 = document.querySelector('.record-section-tab.active');
+    const dateTitle2 = document.querySelector('.date-title');
+    const tabsRect = tabs2 ? tabs2.getBoundingClientRect() : null;
+    out.steps.push({
+      step:'返回记录页',
+      hash: location.hash,
+      dateTitle: dateTitle2 ? dateTitle2.textContent.trim() : null,
+      scrolledBefore,
+      clickedRecord: !!recordTab,
+      mainScrollTop: mc2 ? mc2.scrollTop : null,
+      mainScrollable: mc2 ? mc2.scrollHeight > mc2.clientHeight : null,
+      tabsVisible: !!(tabsRect && tabsRect.height > 0 && tabsRect.top >= -1 && tabsRect.top < 80),
+      tabsTop: tabsRect ? Math.round(tabsRect.top) : null,
+      recordBottomGap: rv2 && tb2 ? Math.round(rv2.getBoundingClientRect().bottom - tb2.getBoundingClientRect().top) : null,
+      activeBar: barActive2 ? barActive2.textContent.trim() : null,
+      sectionActive: secActive2 ? secActive2.textContent.trim() : null,
     });
 
     const d = document.createElement('div');
@@ -238,13 +284,17 @@ function findBrowser() {
   const pid = p.json && p.json.data && p.json.data.id;
   if (!pid) { console.log('❌ 建档失败: ' + p.raw.slice(0, 200)); cleanup(); process.exit(2); }
   for (const [d, w] of [['2026-11-01', 60.5], ['2026-11-15', 62.0], ['2026-12-01', 63.5]]) {
-    await req('POST', `${API}/daily-records`, { pregnancy_id: pid, record_date: d, weight: w });
+    // 顺手写入血压/饮水，让统计页多几张卡、内容高度超过手机视口，才能实测「滚到底再切回」的复位
+    await req('POST', `${API}/daily-records`, {
+      pregnancy_id: pid, record_date: d, weight: w,
+      blood_pressure_systolic: 112, blood_pressure_diastolic: 72, water_intake: 1800,
+    });
   }
 
   const browser = findBrowser();
   if (!browser) { console.log('找不到 Edge/Chrome'); try { fs.unlinkSync(variant); } catch (e) {} cleanup(); process.exit(2); }
 
-  const url = `http://127.0.0.1:${PORT}${GW}/_tmp_recstats.html#/record`;
+  const url = `http://127.0.0.1:${PORT}${GW}/_tmp_recstats.html#/record?date=2026-12-25`;
   // ⚠️ 用 _edge_dom（CDP）取 DOM，不用 --dump-dom：Edge 159（2026-12-08 更新）之后
   //    启动器会分离浏览器进程、不继承 stdout，--dump-dom 静默返回空串（exit 0），
   //    本套件会量出一串 undefined 的假红。详见 _edge_dom.js 文件头。
@@ -278,12 +328,26 @@ function findBrowser() {
   const s0 = (r.steps || [])[0] || {};
   const s1 = (r.steps || [])[1] || {};
   const s2 = (r.steps || [])[2] || {};
+  const s3 = (r.steps || [])[3] || {};
   ok(s0.echartsLoaded === 0, `首屏（记录页）不加载 echarts（实际 ${s0.echartsLoaded} 个）`, s0.urls);
   ok(s1.found === true, '找到顶部「记录 / 统计」切换入口里的「统计」', s1.all);
   ok(s1.tabsDisplay && s1.tabsDisplay !== 'none', `手机端顶部切换条可见（display=${s1.tabsDisplay}）`, s1);
   ok(/\/stats/.test(s2.hash || ''), `点「统计」后进入独立统计页 /stats（hash=${s2.hash}）`, s2.hash);
+  ok(s2.activeBar === '记录', '统计页底栏仍高亮「记录」（统计不是第 9 个 tab）', s2.activeBar);
+  ok(s2.sectionActive === '统计', '顶部切换条「统计」高亮', s2.sectionActive);
+  ok(/recordDate=2026-12-25/.test(s2.hash || ''), `切到统计时带上当前选中日期（hash=${s2.hash}）`, s2.hash);
+  ok(/\/record\?date=2026-12-25/.test(s2.barRecordHref || ''), `统计页底栏「记录」链接也保留该日期（href=${s2.barRecordHref}）`, s2.barRecordHref);
   ok((s2.echartsLoaded || 0) > 0, `进入统计页后才加载 echarts（实际 ${s2.echartsLoaded} 个）`, s2.urls);
   ok(s2.hasCanvas === true, `图表真的画出来了（canvas ${s2.canvasSize}）`, s2);
+  ok(s3.clickedRecord === true, '统计页顶部「记录」入口可点', s3);
+  ok(/\/record/.test(s3.hash || ''), `点「记录」回到记录页（hash=${s3.hash}）`, s3.hash);
+  ok(/date=2026-12-25/.test(s3.hash || '') && s3.dateTitle === '2026-12-25', `回到原选中日期 2026-12-25（hash=${s3.hash}，标题=${s3.dateTitle}）`, s3);
+  ok((s3.scrolledBefore || 0) > 0, `切回前已把统计页滚到底（实际 scrollTop=${s3.scrolledBefore}）`, s3);
+  ok(s3.mainScrollTop === 0, `切回记录页后主滚动区复位到顶部（实际 ${s3.mainScrollTop}）`, s3);
+  ok(s3.tabsVisible === true, `顶部切换条回到可视区（top=${s3.tabsTop}）`, s3);
+  ok(s3.recordBottomGap !== null && Math.abs(s3.recordBottomGap) <= 2, `记录页高度正好停在底栏上沿（差值 ${s3.recordBottomGap}px）`, s3);
+  ok(s3.mainScrollable === false, '记录页外层不再产生可滚动溢出（顶栏不会被卷走）', s3);
+  ok(s3.activeBar === '记录' && s3.sectionActive === '记录', '返回记录页后上下两处高亮都正确', s3);
   ok(!!mm && (r.errors || []).length === 0, '全程无 JS 报错', r.errors || grabErr);
 
   console.log(`\n==== 结果：${pass} 通过 / ${fail} 失败 ====`);

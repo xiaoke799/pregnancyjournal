@@ -1,13 +1,13 @@
 <template>
   <nav class="record-section-tabs" aria-label="记录与统计">
     <router-link
-      to="/record"
+      :to="recordTo"
       class="record-section-tab"
       :class="{ active: route.path === '/record' }"
       :aria-current="route.path === '/record' ? 'page' : undefined"
     >记录</router-link>
     <router-link
-      to="/stats"
+      :to="statsTo"
       class="record-section-tab"
       :class="{ active: route.path === '/stats' }"
       :aria-current="route.path === '/stats' ? 'page' : undefined"
@@ -24,10 +24,38 @@
  *  2. 「统计」和「记录」现在是两个独立页面（/record 与 /stats），
  *     切换条固定在标题下方，进入统计页后页面里不再顶着占半屏的日历；
  *  3. 桌面端有侧边栏「记录 / 统计」两个入口，这里只作为手机端导航，不重复显示。
+ *
+ * 日期衔接：记录页通常是先选定某天再切到统计看趋势，切回来若直接落到今天会很突兀。
+ * 从记录页点「统计」时把当前选中日期挂到 `?recordDate=YYYY-MM-DD`，点「记录」再还原成
+ * `/record?date=YYYY-MM-DD`；直接访问 /stats（没有 recordDate）时仍回今天的记录。
  */
+import { computed } from 'vue'
 import { useRoute } from 'vue-router'
+import { isValidDateStr } from '@/utils/format'
 
+const props = defineProps<{ recordDate?: string }>()
 const route = useRoute()
+
+function dateStr(v: unknown): string {
+  return typeof v === 'string' && isValidDateStr(v) ? v : ''
+}
+
+const onRecord = computed(() => route.path === '/record')
+
+const statsTo = computed(() => {
+  if (onRecord.value) {
+    const d = dateStr(props.recordDate)
+    return d ? { path: '/stats', query: { recordDate: d } } : '/stats'
+  }
+  // 已在统计页：点当前标签不丢 recordDate 等查询参数
+  return route.fullPath
+})
+
+const recordTo = computed(() => {
+  if (onRecord.value) return route.fullPath
+  const d = dateStr(route.query.recordDate)
+  return d ? { path: '/record', query: { date: d } } : '/record'
+})
 </script>
 
 <style scoped>
@@ -41,7 +69,8 @@ const route = useRoute()
     display: flex;
     flex-shrink: 0;
     position: sticky;
-    top: 0;
+    /* 吸顶位置要让开状态栏安全区：滚动统计页时切换条不能钻到刘海/状态栏下面 */
+    top: var(--safe-top, 0px);
     z-index: 20;
     background: var(--bg-card, #ffffff);
     border-bottom: 1px solid var(--border-color-soft, #eef0f3);
