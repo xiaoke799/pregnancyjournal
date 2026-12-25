@@ -11,6 +11,15 @@
          半透明导航栏渲染成透明。应用内的深色主题由 html.dark 的 color-scheme:dark 覆盖，
          不依赖系统深色设置。 -->
     <meta name="color-scheme" content="light" />
+    <!-- 轻量 PWA（0.0.41）：仅提供添加到主屏幕/独立窗口图标与标题，不注册 Service Worker、
+         不做离线数据缓存（孕期隐私数据始终以 NAS 实时鉴权为准）。 -->
+    <meta name="theme-color" content="#c44680" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="孕程记" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="apple-touch-icon" sizes="180x180" href="./icons/icon-180.png" />
     <title>孕程记</title>
     <!-- 首屏加载骨架：主 JS 包下载 + 解析的这段时间里，#app 原本是空的，
          页面就是一片纯白 —— 网络越慢白得越久，看着像坏了。

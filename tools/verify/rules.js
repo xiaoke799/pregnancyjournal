@@ -77,6 +77,15 @@ const RULES = [
     why: '路由加载失败 ⇒ health 必须 degraded，不许变成「接口不存在」式的静默功能消失',
   },
   {
+    id: 'web-access',
+    // 0.0.41 独立 Web 访问（公网反代支持）+ 家庭访问密码鉴权 + 免责声明 + 软件内部安全。
+    // 改动范围横跨独立端口/入口闸门/会话与密码/权限矩阵/前端登录页与设置面板；
+    // verify_web_access 会真起 server.js 走完登录、CSRF、权限、限流、公网 HTTPS 与恢复失效。
+    match: /^(app\/server\/node\/(middleware\/(auth|web-gate)\.js|routes\/(web-access|web-auth|app-config|devices)\.js|services\/web-(access|audit|channel|disclaimer|guard)\.js)|frontend\/(index\.html|public\/(manifest\.webmanifest|icons\/)|src\/(App\.vue|api\/client\.ts|utils\/web-(auth|disclaimer)\.ts|views\/(WebLoginView|SettingsView)\.vue|components\/web\/))|tools\/verify\/verify_web_access\.js)$/i,
+    suites: ['verify_web_access'],
+    why: 'Web 通道安全边界一旦松动就是公网未授权访问孕期隐私数据；密码/会话/CSRF/权限矩阵/免责声明确认/启停回滚必须有正反例实测',
+  },
+  {
     id: 'data-perms',
     // 2026-12-07：`normalizeDataPerms` 在 Windows 上一直 early-return —— 也就是说这个
     // 启动迁移写了大半年，**从未在任何机器上被真正断言过**。它是在 root 下跑 chmod 的，

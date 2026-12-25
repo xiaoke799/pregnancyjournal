@@ -1,0 +1,18 @@
+{
+  "name": "孕程记 · 孕期记录",
+  "short_name": "孕程记",
+  "description": "本地优先的家庭孕期记录本：日常记录、产检、日记、相册与纪念册。数据只保存在自己的 NAS，零上云。",
+  "lang": "zh-CN",
+  "dir": "ltr",
+  "start_url": "/app/pregnancyjournal/",
+  "scope": "/app/pregnancyjournal/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#fdfaf7",
+  "theme_color": "#c44680",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

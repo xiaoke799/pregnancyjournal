@@ -1,6 +1,9 @@
 <template>
   <div class="settings-view">
     <h2>设置</h2>
+    <div v-if="isWebSession" class="setting-hint web-session-limited" data-testid="settings-web-limited-note">
+      当前为家庭 Web 访问：仅显示日常记录与页面级导出；整库备份/恢复、NAS 目录、设备配对、推送、日志与 Web 访问配置已隐藏，请到飞牛桌面操作。
+    </div>
     <div class="settings-sections">
       <!-- 外观 -->
       <div class="section">
@@ -121,8 +124,13 @@
         </div>
       </div>
 
+      <!-- Web 访问（0.0.41）：仅飞牛网关管理员可见；Web 会话与普通成员看不到 -->
+      <div v-if="webAuthState.canManageWeb && !isWebSession" class="section" data-testid="settings-web-access-section">
+        <WebAccessCard />
+      </div>
+
       <!-- 数据备份（备份/导出任何人都能做；只有「恢复」会覆盖记录，锁管理员） -->
-      <div class="section">
+      <div v-if="!isWebSession" class="section">
         <h3>数据备份与恢复</h3>
 
         <div class="backup-simple">
@@ -570,7 +578,7 @@
       </div>
 
       <!-- 手机客户端：只是一个入口，真正的开关在 pair.html 上（要勾同意才会开端口） -->
-      <div class="section">
+      <div v-if="!isWebSession" class="section">
         <h3>手机客户端</h3>
         <div class="setting-item" style="flex-wrap: wrap; gap: 10px;">
           <n-button type="primary" @click="openPairPage">配对手机 App</n-button>
@@ -586,7 +594,7 @@
       </div>
 
       <!-- 数据对账（第 171 轮；第 172 轮收口命名与口径）：NAS 自身干不干净 —— 孤儿行 / 没版本号 / 同日重复 / 过期留痕 / 缺文件 -->
-      <div class="section">
+      <div v-if="!isWebSession" class="section">
         <h3>数据对账 · NAS 侧</h3>
         <div class="setting-hint" style="padding-left: 0; margin: -8px 0 12px">
           这里查的是 <b>NAS 自己那份数据</b>（孤儿行 / 没有版本号 / 同一天多行 / 过期留痕 / 缺文件的索引）。
@@ -595,10 +603,10 @@
         <AuditCard @open-conflicts="openConflictDialog" />
       </div>
 
-      <ConflictResolveDialog v-model:show="showConflicts" @resolved="refreshConflictCount" />
+      <ConflictResolveDialog v-if="!isWebSession" v-model:show="showConflicts" @resolved="refreshConflictCount" />
 
       <!-- 推送渠道：企业微信 / 飞书（结构一致，共用一套模板） -->
-      <div v-for="ch in pushChannelMeta" :key="ch.key" class="section wecom-section">
+      <div v-for="ch in pushChannelMeta" v-if="!isWebSession" :key="ch.key" class="section wecom-section">
         <h3>{{ ch.name }}推送</h3>
         <div class="setting-item" style="flex-direction: column; align-items: stretch; gap: 8px;">
           <label>Webhook URL</label>
@@ -660,13 +668,13 @@
       </div>
 
       <!-- 自定义推送出口（2026-12-22）：可增删多条，每条一个独立渠道 custom:<id> -->
-      <div class="section">
+      <div v-if="!isWebSession" class="section">
         <h3>自定义推送</h3>
         <CustomPushCard @configured="customConfigured = $event" @list="onCustomList" />
       </div>
 
       <!-- 推送记录（两个渠道合并展示，可按渠道筛选） -->
-      <div v-if="anyChannelConfigured" class="section">
+      <div v-if="anyChannelConfigured && !isWebSession" class="section">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
           <h3 style="margin:0;">
             推送记录
@@ -711,7 +719,7 @@
       </div>
 
       <!-- 软件日志 -->
-      <div class="section">
+      <div v-if="!isWebSession" class="section">
         <div style="display:flex; justify-content:space-between; align-items:center;">
           <h3>软件日志</h3>
           <div style="display:flex; gap:8px;">
@@ -738,6 +746,18 @@
         <div class="setting-item">
           <label>理念</label>
           <span>数据私有 · NAS 本地 · 零上云</span>
+        </div>
+        <div class="setting-item" data-testid="settings-disclaimer-row">
+          <label>免责声明与隐私</label>
+          <div>
+            <n-button size="small" @click="openDisclaimerModal" data-testid="settings-disclaimer-open">查看</n-button>
+          </div>
+        </div>
+        <div v-if="isWebSession" class="setting-item" data-testid="settings-web-session-row">
+          <label>家庭访问</label>
+          <div>
+            <n-button size="small" @click="logoutWebSession" data-testid="settings-web-logout">退出登录</n-button>
+          </div>
         </div>
         <div class="setting-item">
           <label>反馈</label>
@@ -784,6 +804,21 @@
       <img class="donate-large" :src="activeDonate.img" :alt="activeDonate.label" />
       <div class="donate-modal-tip">{{ activeDonate.tip }}，或长按图片识别</div>
     </n-modal>
+
+    <!-- 免责声明与隐私说明（唯一文案真源来自后端公开接口） -->
+    <n-modal
+      v-model:show="showDisclaimerModal"
+      preset="card"
+      title="免责声明与隐私说明"
+      style="max-width: 640px;"
+      data-testid="settings-disclaimer-modal"
+    >
+      <div style="max-height: 62vh; overflow-y: auto;" data-testid="settings-disclaimer-body">
+        <p v-if="disclaimerLoading" style="margin: 12px 0; font-size: 13px; color: var(--text-hint); text-align: center;">正在加载免责声明…</p>
+        <p v-else-if="disclaimerError" style="margin: 12px 0; font-size: 13px; color: #b52b2b;" role="alert">{{ disclaimerError }}</p>
+        <DisclaimerContent v-else-if="disclaimerDoc" :doc="disclaimerDoc" />
+      </div>
+    </n-modal>
   </div>
 </template>
 
@@ -797,6 +832,10 @@ import AppIcon from '@/components/common/AppIcon.vue'
 import ConflictResolveDialog from '@/components/sync/ConflictResolveDialog.vue'
 import AuditCard from '@/components/settings/AuditCard.vue'
 import CustomPushCard from '@/components/settings/CustomPushCard.vue'
+import WebAccessCard from '@/components/web/WebAccessCard.vue'
+import DisclaimerContent from '@/components/web/DisclaimerContent.vue'
+import { webAuthState, clearWebAuthSession } from '@/utils/web-auth'
+import { fetchDisclaimerDoc, type DisclaimerDoc } from '@/utils/web-disclaimer'
 import { syncApi } from '@/api/sync'
 import { pregnancyApi } from '@/api/pregnancy'
 import { exportApi } from '@/api/export'
@@ -911,6 +950,36 @@ const appStore = useAppStore()
 // 安全获取 message（防止在特殊上下文中失败导致整个组件崩溃）
 let message: any = { success: () => {}, error: () => {}, warning: () => {}, info: () => {} }
 try { message = useMessage() } catch {}
+
+// ===== 独立 Web 访问（0.0.41） =====
+const isWebSession = computed(() => webAuthState.channel === 'web')
+const showDisclaimerModal = ref(false)
+const disclaimerDoc = ref<DisclaimerDoc | null>(null)
+const disclaimerLoading = ref(false)
+const disclaimerError = ref('')
+
+async function openDisclaimerModal(): Promise<void> {
+  showDisclaimerModal.value = true
+  if (disclaimerDoc.value) return
+  disclaimerLoading.value = true
+  disclaimerError.value = ''
+  try {
+    disclaimerDoc.value = await fetchDisclaimerDoc()
+  } catch (e: any) {
+    disclaimerError.value = e?.message || '读取免责声明失败，请稍后重试'
+  } finally {
+    disclaimerLoading.value = false
+  }
+}
+
+async function logoutWebSession(): Promise<void> {
+  try {
+    await client.post('/web-auth/logout', {})
+  } catch {
+    // 服务端不可达/会话已过期时也清掉本地状态，避免停在假登录界面；过期提示由拦截器写入
+  }
+  if (webAuthState.authenticated) clearWebAuthSession('')
+}
 
 const dueDateMode = ref<'lmp' | 'direct'>('lmp')
 const primaryDate = ref('')
@@ -1114,6 +1183,7 @@ onMounted(() => {
     }
   }).catch(() => {})
   loadAllPregnancies()
+  if (isWebSession.value) return // Web 会话只保留日常与页面导出；隐藏区的加载器一律不发请求（否则会被 403）
   loadChannels()
   loadLogs()
   loadStorageInfo()

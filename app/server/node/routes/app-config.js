@@ -18,8 +18,10 @@ const logger = require('../logger');
 //   · check-path 限制 path 长度/控制字符，预先识破「存在但为普通文件」，探针文件随机命名并保证清理。
 const BAD_CHAR_TEST_RE = /[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\ufeff]/;
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype', '__hidden_keys']);
-// 保留键：restore_code_* / secret_* 统一前缀判定（check 静态契约要求声明出现在引用前）
-const RESERVED_KEY_PREFIXES = ['restore_code', 'secret'];
+// 保留键：restore_code_* / secret_* / web_access_* 统一前缀判定（check 静态契约要求声明出现在引用前）
+// web_access_*（0.0.41）：Web 访问配置与密码哈希，只能经 routes/web-access.js（仅网关管理员）读写；
+// 通用 /app-config 读写必须永远看不到、也写不进（CS-28）。
+const RESERVED_KEY_PREFIXES = ['restore_code', 'secret', 'web_access'];
 const MAX_CONFIG_KEY_LEN = 128;
 const MAX_CONFIG_VALUE_LEN = 100000;
 const MAX_CHECK_PATH_LEN = 4096;

@@ -86,6 +86,8 @@ const SUITES = [
   // 相册「从 NAS 导入」（2026-12-25 用户反馈）：/photos/nas/browse + /photos/from-nas，
   // 守路径白名单/软链越界/类型与大小校验/去重/HEIC/视频/删除引用计数与前端接线。
   [path.join(UP, 'verify_photo_nas_import.js'), '相册从 NAS 导入', '约 2 秒·真后端临时库'],
+  // 独立 Web 访问（0.0.41）：公网反代支持 + 家庭访问密码 + 免责声明 + 权限矩阵 / CSRF / 限流 / HTTPS / 恢复失效 / PWA
+  [path.join(UP, 'verify_web_access.js'), 'Web 访问鉴权与公网安全', '约 25 秒·真 server 临时库'],
   // 用户反馈三件事（2026-12-11，0.0.38 送审前修）：产检切图误删 + 落盘名可读 / 相册多选与自定义标签 / 日记图片限尺寸。
   [path.join(UP, 'verify_user_feedback_038.js'), '用户反馈三修(产检·相册·日记)', '约 1 秒'],
   // 产后（2026-12-11）：routes/postpartum.js 的读写/校验/白名单，含删除幂等与非法日期反例。

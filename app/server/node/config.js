@@ -171,6 +171,11 @@ const config = {
   // （CA 签发，或 NAS 已导入受信根的证书）。
   DEVICE_TLS_CERT: process.env.PJ_DEVICE_TLS_CERT || '',
   DEVICE_TLS_KEY: process.env.PJ_DEVICE_TLS_KEY || '',
+  // 独立 Web 访问端口（0.0.41）：默认关闭，开启后监听。
+  // 0 = 由系统分配端口（仅供回归套件用）；生产默认 7803。
+  // 公网反代由用户自行配置 HTTPS；同机反代建议 PJ_WEB_HOST=127.0.0.1。
+  WEB_PORT: parsePort(process.env.PJ_WEB_PORT, 7803, true),
+  WEB_HOST: process.env.PJ_WEB_HOST || '0.0.0.0',
   APP_VERSION: '0.0.40',
   // FnOS 统一网关模式：优先用 FNOS_SOCKET_PATH（由 cmd/main 导出）
   FNOS_SOCKET_PATH: process.env.FNOS_SOCKET_PATH || '',

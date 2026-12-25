@@ -49,6 +49,25 @@ const { requireAdmin, requireBrowserUser } = require('../middleware/auth');
 // app_config 的写都排队，避免与其它配置写撞车
 const { serialize } = require('../services/write-queue');
 
+/**
+ * 整库导入/恢复成功后的统一收尾（0.0.41）：
+ *   · Web 访问会话一律失效（恢复进来的旧配置/旧密码不能让既有浏览器会话继续有效）；
+ *   · 按恢复后的 web_access_setting 重新对齐 Web 端口监听（该停的停、该起的起，异常不影响恢复结果）。
+ * 这两步都是旁路安全动作，失败只记日志，绝不改写已完成的恢复响应。
+ */
+function _afterDbRestored(reason) {
+  try {
+    require('../services/web-access').revokeAllSessions(`db_restore:${reason}`, { by: 'system' });
+  } catch (e) {
+    log.warn('Web访问', `恢复后清空 Web 会话失败: ${e && e.message}`);
+  }
+  try {
+    require('../services/web-channel').reconcile(`restore:${reason}`);
+  } catch (e) {
+    log.warn('Web访问', `恢复后对齐 Web 端口失败: ${e && e.message}`);
+  }
+}
+
 // ============================================================================
 // 破坏性操作的闸门（2026-12-07 定版：**身份闸门 → 恢复码**）
 //
@@ -1050,6 +1069,7 @@ router.post('/export/import-json', async (req, res) => {
       return res.json({ code: 1001, data: null, message: `导入失败，已整体回滚（原有数据未被修改）: ${e.message}` });
     }
     db.saveDb();
+    _afterDbRestored('import_json');
     log.api('导入', `JSON导入完成`, { totalRows, tables: Object.keys(results).length, dropped: droppedRows });
     res.json({
       code: 0,
@@ -1169,6 +1189,7 @@ router.post('/export/import-dir', async (req, res) => {
     } catch {}
 
     db.saveDb();
+    _afterDbRestored('import_dir');
     log.api('导入', `目录导入完成`, { totalRows, photos: photoCount, dropped: droppedRows });
     res.json({
       code: 0,
@@ -1376,6 +1397,7 @@ router.post('/export/restore-db', async (req, res) => {
     // 整库文件替换没有"逐行删除"，不会产生假的删除留痕；但数据整体倒退了，
     // 增量游标已失去意义：把数据代次 +1，让手机端清缓存全量重拉。
     db.bumpSyncEpoch();
+    _afterDbRestored('restore_db');
     log.api('恢复', `数据库恢复完成（已重载内存）`, { from: backupPath });
     res.json({ code: 0, data: { restored: true, pre_restore_backup: preRestore }, message: '恢复成功，已立即生效（无需重启）' });
   } catch (error) {
@@ -2265,6 +2287,7 @@ router.post('/restore', async (req, res) => {
     // 否则它会一直拿着"恢复前才有、恢复后已不存在"的记录。
     db.clearSyncTombstones();
     db.bumpSyncEpoch();
+    _afterDbRestored('restore');
     log.api('恢复', '全量恢复完成', { rows: totalRows, files: fileCount, dropped: droppedRows, strippedThumbs, failed: fileFailures.length });
     // 🔴 与 /restore-latest 同一口径：必须说清「恢复的是哪一份、什么时候的快照」。
     //    2026-12-08 巡检记下的缺口 —— 这里原来只回「恢复完成: 155 条记录」，
@@ -4122,6 +4145,7 @@ router.post('/restore-latest', async (req, res) => {
     // 与 /restore 同口径：清掉本次恢复自己造的删除留痕，并把数据代次 +1
     db.clearSyncTombstones();
     db.bumpSyncEpoch();
+    _afterDbRestored('restore_latest');
     log.api('恢复', '一键恢复完成', { dir: latestBackup, rows: totalRows, files: fileCount, dropped: droppedRows, strippedThumbs, failed: fileFailures.length });
     res.json({
       code: 0,

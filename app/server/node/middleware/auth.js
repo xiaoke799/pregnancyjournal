@@ -58,6 +58,14 @@ function isDeviceExportForbidden(reqPath) {
 }
 
 function authMiddleware(req, res, next) {
+  // ============ 独立 Web 访问通道（0.0.41） ============
+  // 独立 7803 端口的请求在 services/web-channel.js 里已标记 req._webChannel 并删除全部 X-Trim-*。
+  // 这条分支必须最先走：Web 通道不认网关身份、不认设备令牌，只认家庭访问会话 Cookie；
+  // 网关/设备端口不会设置 _webChannel，因此也不会接受 Web Cookie。
+  if (req._webChannel) {
+    return require('./web-gate').webGate(req, res, next);
+  }
+
   // 网关 Header 可能被重复发送变成数组（Node 对部分头会合并）；直接 .trim() 会 500
   const uid = _cleanHeaderText(_headerString(req, 'x-trim-userid'), 128);
   const isAdmin = _headerString(req, 'x-trim-isadmin') === 'true';
@@ -257,6 +265,15 @@ function isDirectLocal(req) {
  * ⚠️ 本闸门**不改变可见性**，不要拿它当"用户隔离"用 —— 零隔离是有意决策。
  */
 function requireAdmin(req, res, next) {
+  // 独立 Web 会话永远不是网关管理员：必须在 dev 放行之前拒绝（否则 dev 回归/本地调试时
+  // Web 会话可以借 APP_MODE=dev 碰到管理员接口）。
+  if (req._webChannel) {
+    return res.status(403).json({
+      code: 403,
+      data: null,
+      message: '需要飞牛桌面管理员权限：Web 访问会话不能执行该操作',
+    });
+  }
   if (config.APP_MODE === 'dev') return next();
   const st = req.state || {};
   if (st.auth_source === 'gateway') {
@@ -290,6 +307,13 @@ function requireAdmin(req, res, next) {
  * 语义与 `requireAdmin` 对齐：dev 模式放行便于本地调试；fnos 下非 gateway 来源一律 403。
  */
 function requireBrowserUser(req, res, next) {
+  if (req._webChannel) {
+    return res.status(403).json({
+      code: 403,
+      data: null,
+      message: '需要先在飞牛桌面登录 NAS 账号才能操作该功能',
+    });
+  }
   if (config.APP_MODE === 'dev') return next();
   const st = req.state || {};
   if (st.auth_source === 'gateway') return next();
@@ -300,9 +324,22 @@ function requireBrowserUser(req, res, next) {
   });
 }
 
+/** Web 访问管理专用：只接受统一网关管理员（dev 且非 Web 通道的本地调试也放行）。 */
+function requireGatewayAdmin(req, res, next) {
+  if (req._webChannel) {
+    return res.status(403).json({
+      code: 403,
+      data: null,
+      message: '需要飞牛桌面管理员权限：Web 访问配置只能在飞牛桌面中修改',
+    });
+  }
+  return requireAdmin(req, res, next);
+}
+
 module.exports = authMiddleware;
 // 具名导出：供路由挂闸门用（`router.post('/restore-code', requireBrowserUser, handler)`）
 module.exports.requireAdmin = requireAdmin;
+module.exports.requireGatewayAdmin = requireGatewayAdmin;
 module.exports.requireBrowserUser = requireBrowserUser;
 module.exports.isDirectLocal = isDirectLocal;
 module.exports.isDeviceExportForbidden = isDeviceExportForbidden;

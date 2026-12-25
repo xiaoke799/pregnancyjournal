@@ -6,7 +6,19 @@
     :date-locale="dateZhCN"
   >
     <n-message-provider>
-      <n-dialog-provider>
+      <div v-if="!webAuthState.loaded" class="web-auth-boot" role="status" data-testid="web-auth-checking">
+        <div class="web-auth-boot-card">正在检查访问状态…</div>
+      </div>
+      <WebLoginView v-else-if="webAuthState.channel === 'web' && !webAuthState.authenticated" />
+      <div v-else-if="webAuthState.channel === 'unknown'" class="web-auth-boot" role="alert" data-testid="web-auth-unavailable">
+        <div class="web-auth-boot-card">
+          <div class="web-auth-boot-emoji" aria-hidden="true">📡</div>
+          <div class="web-auth-boot-title">暂时无法连接服务</div>
+          <div class="web-auth-boot-desc">{{ webAuthState.statusError || '请检查网络或稍后重试' }}</div>
+          <button type="button" class="web-auth-boot-btn" data-testid="web-auth-retry" @click="retryWebAuth">重试</button>
+        </div>
+      </div>
+      <n-dialog-provider v-else>
         <n-notification-provider>
           <!-- 数据安全横幅：落盘失败 / 数据库未就绪时，用户必须知道——
                否则界面照常显示「保存成功」，而数据其实没进磁盘。 -->
@@ -42,6 +54,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { getApiBase } from '@/utils/api-base'
 import { usePregnancyStore } from '@/stores/pregnancy'
 import { useAppStore } from '@/stores/app'
+import WebLoginView from '@/views/WebLoginView.vue'
+import { webAuthState, refreshWebAuthStatus } from '@/utils/web-auth'
 import {
   NConfigProvider,
   NMessageProvider,
@@ -68,12 +82,17 @@ import { darkTheme } from '@/styles/naive-theme-dark'
 // 不轮询这一下，磁盘满、目录权限丢失这类问题用户永远发现不了。
 const dbWarning = ref('')
 let healthTimer: number | undefined
+let healthCheckInFlight = false
 
 async function checkDbHealth() {
+  // 独立 Web 通道未登录（登录页）时不做业务健康检查；登录后再开始轮询
+  if (webAuthState.channel === 'web' && !webAuthState.authenticated) return
+  if (healthCheckInFlight) return
+  healthCheckInFlight = true
   try {
     // health 挂在 /api/health（不是 /api/v1），从 api base 里去掉版本段
     const base = getApiBase().replace(/\/api\/v1$/, '')
-    const res = await fetch(`${base}/api/health`, { cache: 'no-store' })
+    const res = await fetch(`${base}/api/health`, { cache: 'no-store', credentials: 'same-origin' })
     if (!res.ok) return
     const data = await res.json()
     // 路由整块没挂上（某个后端模块加载失败）时，功能是「静默消失」：
@@ -98,11 +117,61 @@ async function checkDbHealth() {
     }
   } catch (e) {
     /* 网络抖动不提示：误报比不报更伤信任 */
+  } finally {
+    healthCheckInFlight = false
   }
 }
 
-onMounted(() => { checkDbHealth(); healthTimer = window.setInterval(checkDbHealth, 30000) })
-onBeforeUnmount(() => { if (healthTimer) window.clearInterval(healthTimer) })
+// 独立 Web 会话登录页/未就绪页不挂数据库轮询；只有进入主界面后才开始
+const pregnancyStore = usePregnancyStore()
+const appServicesStarted = ref(false)
+function startAppServices(): void {
+  if (webAuthState.channel === 'unknown') return
+  if (webAuthState.channel === 'web' && !webAuthState.authenticated) return
+  if (!healthTimer) {
+    checkDbHealth()
+    healthTimer = window.setInterval(checkDbHealth, 30000)
+  }
+  if (!appServicesStarted.value) {
+    appServicesStarted.value = true
+    // 孕期档案预取：**故意不 await**，与首页组件下载并行；store 内部有并发去重
+    pregnancyStore.fetchActivePregnancy().catch(() => {
+      // 没有档案 / 网络异常都不影响渲染，各视图自己有兜底，这里静默即可
+    })
+  }
+}
+function stopAppServices(): void {
+  if (healthTimer) { window.clearInterval(healthTimer); healthTimer = undefined }
+  dbWarning.value = ''
+  hasError.value = false
+  appServicesStarted.value = false
+}
+async function retryWebAuth(): Promise<void> {
+  await refreshWebAuthStatus()
+  if (webAuthState.channel !== 'unknown') startAppServices()
+}
+
+onMounted(() => {
+  window.addEventListener('pj-web-auth-expired', stopAppServices)
+  refreshWebAuthStatus().finally(() => {
+    if (webAuthState.channel !== 'unknown' && (webAuthState.channel !== 'web' || webAuthState.authenticated)) {
+      startAppServices()
+    }
+  })
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('pj-web-auth-expired', stopAppServices)
+  if (healthTimer) { window.clearInterval(healthTimer); healthTimer = undefined }
+})
+watch(() => webAuthState.authenticated, (ok) => {
+  if (webAuthState.channel === 'web') {
+    if (ok) startAppServices()
+    else stopAppServices()
+  }
+})
+watch(() => webAuthState.channel, (ch) => {
+  if (ch === 'gateway') startAppServices()
+})
 
 // ============ 错误边界 ============
 // 捕获子组件渲染异常，避免单个视图崩溃导致整个应用白板（历史上 PDF 导出触发
@@ -122,16 +191,8 @@ onErrorCaptured((err, _instance, info) => {
 // 跳转到其他路由时自动清除错误状态
 watch(() => route.fullPath, () => { hasError.value = false })
 
-// 孕期档案预取：**故意不 await**。
-// 以前这个请求要等首页组件下载完、挂载后才发出（首页 onMounted 里 await 它，
-// 拿到结果再去请求看板数据），等于把「下载组件」和「取数据」串成了两步。
-// 这里在应用壳层就先发出去，让它与首页组件的下载并行，首屏能省一个来回。
-// store 内部有并发去重，首页再调一次会复用同一个请求，不会打两遍。
-const pregnancyStore = usePregnancyStore()
-pregnancyStore.fetchActivePregnancy().catch(() => {
-  // 没有档案 / 网络异常都不影响渲染，各视图自己有兜底，这里静默即可
-})
-
+// 孕期档案预取已收进 startAppServices()：Web 未登录时不发业务请求，避免登录页
+// 一出现就 401 并把空数据/错误横幅带到主界面。
 function reloadPage() { window.location.reload() }
 function goHome() {
   hasError.value = false
@@ -436,6 +497,31 @@ const darkThemeOverrides: GlobalThemeOverrides = {
   width: 100%;
   min-height: 100vh;
 }
+
+/* 独立 Web 通道启动检查/不可用页 */
+.web-auth-boot {
+  min-height: 100vh; min-height: 100dvh;
+  display: flex; align-items: center; justify-content: center;
+  padding: 24px 16px; box-sizing: border-box;
+  background: var(--bg-color, #fdfaf7); color: var(--text-color, #1f1730);
+}
+.web-auth-boot-card {
+  max-width: 360px; width: 100%;
+  background: var(--bg-card, #ffffff);
+  border: 1px solid var(--border-color, #efe7ef);
+  border-radius: 20px;
+  box-shadow: 0 12px 36px rgba(134, 41, 82, 0.1);
+  padding: 26px 22px; text-align: center; font-size: 14px; line-height: 1.7;
+  color: var(--text-secondary, #5c5275);
+}
+.web-auth-boot-emoji { font-size: 34px; line-height: 1; margin-bottom: 8px; }
+.web-auth-boot-title { font-size: 17px; font-weight: 700; color: var(--text-color, #1f1730); margin-bottom: 6px; }
+.web-auth-boot-desc { font-size: 13px; color: var(--text-secondary, #5c5275); }
+.web-auth-boot-btn {
+  margin-top: 16px; height: 38px; padding: 0 22px; border: none; border-radius: 10px;
+  background: var(--primary-color, #c44680); color: #ffffff; font-size: 14px; font-weight: 600; cursor: pointer;
+}
+.web-auth-boot-btn:hover { background: var(--primary-color-hover, #b13a72); }
 
 /* 错误边界兜底样式 */
 .app-error-boundary {

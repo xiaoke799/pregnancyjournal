@@ -11,6 +11,7 @@ import type { AxiosInstance, AxiosRequestConfig, AxiosResponse } from 'axios'
 import type { ApiResponse } from '@/types'
 import logger from '@/utils/logger'
 import { getApiBase } from '@/utils/api-base'
+import { getCsrfToken, webAuthState, expireWebAuthSession } from '@/utils/web-auth'
 
 /** 飞牛网关拦截时的响应体（与应用自身的 `code/message` 不是一套） */
 interface GatewayErrorBody {
@@ -85,6 +86,21 @@ client.interceptors.request.use(
     logger.debug('HTTP', `${config.method?.toUpperCase()} ${config.url}`, {
       params: config.params,
     })
+    // 独立 Web 会话：所有写请求带会话级 CSRF 令牌头（登录接口此时还没有令牌，无需带）。
+    // 统一网关通道没有该令牌，不附加任何头，保持既有行为不变。
+    if (webAuthState.channel === 'web' && !['get', 'head', 'options'].includes(String(config.method || 'get').toLowerCase())) {
+      const token = getCsrfToken()
+      if (token) {
+        try {
+          if (config.headers && typeof (config.headers as any).set === 'function') {
+            (config.headers as any).set('X-PJ-CSRF', token)
+          } else {
+            config.headers = config.headers || ({} as any)
+            ;(config.headers as any)['X-PJ-CSRF'] = token
+          }
+        } catch { /* 头写入失败让后端 403 兜底，不在这里抛错 */ }
+      }
+    }
     return config
   },
   (error) => {
@@ -181,6 +197,13 @@ client.interceptors.response.use(
             ? (typeof dataObj.errmsg === 'string' ? dataObj.errmsg : '')
             : (dataMsg || error.message)
           logger.warn('HTTP', isFnOS ? 'FnOS网关未授权' : '应用未授权', { ...logPayload, message: msg })
+          // 独立 Web 会话过期/被踢：清本地 CSRF 并让 App 壳层切回登录页；登录接口自身的 401 不触发。
+          if (webAuthState.channel === 'web') {
+            const reqUrl = String(error.config?.url || '')
+            if (!reqUrl.includes('/web-auth/login') && !reqUrl.includes('/web-auth/status')) {
+              expireWebAuthSession()
+            }
+          }
           break
         }
         case 403:

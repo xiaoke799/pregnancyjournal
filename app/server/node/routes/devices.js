@@ -29,6 +29,13 @@ const log = require('../logger');
  * ⚠️ 不接受设备令牌 —— 设备不能再给自己签发新设备。
  */
 function requireBrowserUser(req, res, next) {
+  if (req._webChannel) {
+    return res.status(403).json({
+      code: 403,
+      data: null,
+      message: '需要先在飞牛桌面登录 NAS 账号才能管理设备',
+    });
+  }
   if (config.APP_MODE === 'dev') return next();
   const st = req.state || {};
   if (st.auth_source === 'gateway') return next();

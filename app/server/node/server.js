@@ -35,6 +35,45 @@ if (config.DATABASE_PATH) {
 
 const app = express();
 
+// ============ Web 通道请求体前置闸门（0.0.41） ============
+// body parser 在鉴权之前运行：若不在最前面限制 Web 通道的体积，匿名访问 7803 的人可以
+// 往任何 /api 路径塞 50MB JSON 让 express.json 先吃满内存（还没走到 401）。
+// 这里按「匿名接口 ≤16KB、登录 ≤4KB、已登录日常 JSON ≤10MB」先看 Content-Length；
+// JSON/urlencoded/octet-stream 的 chunked 请求在 Web 通道直接拒绝（浏览器 axios 会带长度）。
+// multipart（相册/检查单上传）不经过这些 parser，由路由在鉴权之后自己限量读取，不在此列。
+app.use((req, res, next) => {
+  if (!req._webChannel) return next();
+  const rawPath = String(req.url || '').split('?')[0].toLowerCase();
+  const ct = String(req.headers['content-type'] || '').toLowerCase();
+  const parsedByExpress = ct.includes('application/json') || ct.includes('application/x-www-form-urlencoded') || ct.includes('application/octet-stream');
+  if (!parsedByExpress) return next();
+  const hasLen = req.headers['content-length'] !== undefined;
+  const hasChunked = req.headers['transfer-encoding'] !== undefined;
+  if (!hasLen && !hasChunked) return next();
+  const isLogin = /(?:^|\/)api\/v1\/web-auth\/login\/?$/.test(rawPath);
+  const isAnon = /(?:^|\/)api\/v1\/web-auth\/(?:status|disclaimer)\/?$/.test(rawPath) || /(?:^|\/)api\/health\/?$/.test(rawPath);
+  // 已登录会话才允许日常 JSON 到 10MB；未带有效会话 Cookie 的匿名请求一律按 16KB 上限，
+  // 否则匿名攻击者能往任意业务接口塞近 10MB JSON 让 express.json 先吃满内存（还没走到 401）。
+  let hasUsableSession = false;
+  if (!isLogin && !isAnon) {
+    try {
+      const webAccess = require('./services/web-access');
+      const meta = webAccess.getRequestMeta(req);
+      const token = webAccess.getSessionTokenFromRequest(req, meta.secure);
+      const sess = token ? webAccess.findSessionByToken(token) : null;
+      const now = Date.now();
+      hasUsableSession = !!(sess && sess.expires_at > now && now - sess.last_seen_at <= webAccess.IDLE_MS);
+    } catch (e) { hasUsableSession = false; }
+  }
+  const max = isLogin ? 4096 : ((isAnon || !hasUsableSession) ? 16384 : 10 * 1024 * 1024);
+  const len = Number(req.headers['content-length']);
+  if (hasChunked || !Number.isFinite(len) || len < 0 || len > max) {
+    res.status(413).json({ code: 413, data: null, message: '请求体过大或格式不受支持' });
+    return;
+  }
+  return next();
+});
+
 // `verify` 里把原始字节留一份给请求签名校验用（services/device-sign.js 要算 sha256）。
 // 直接引用 buf、不复制：那是 body-parser 已经收集好的 Buffer，多存一个指针不额外占内存。
 // 只对 JSON / urlencoded 生效；multipart 上传不解析，摘要规则是 `multipart:<Content-Length>`。
@@ -75,7 +114,13 @@ app.use('/api/', (req, res, next) => {
 });
 
 if (config.APP_MODE === 'dev') {
-  app.use(cors({ origin: true, credentials: true }));
+  // 独立 Web 通道不启用 CORS：Web 会话靠同源 Cookie 工作，dev 的 origin:true 绝不能
+  // 把任意来源带凭据的跨源读取放开到 7803 端口。
+  const _devCors = cors({ origin: true, credentials: true });
+  app.use((req, res, next) => {
+    if (req._webChannel) return next();
+    return _devCors(req, res, next);
+  });
 }
 
 // 网关前缀处理：
@@ -146,7 +191,7 @@ app.use((req, res, next) => {
   // 🔴 2026-12-11 审计 P3-3：这段摘要把**所有**短字符串原样写进 app.jsonl，
   //    于是 `code` / `old_code` / `secret`（恢复码、推送密钥）在 LOG_LEVEL=DEBUG 时明文落盘。
   //    日志比数据库更容易被打包带走（巡检包、反馈附件），凭据不能出现在里面。
-  const SECRET_BODY_KEYS = /^(code|old_code|new_code|restore_code|secret|secret_key|password|token|access_token|app_token|api_key|key)$/i;
+  const SECRET_BODY_KEYS = /^(code|old_code|new_code|restore_code|secret|secret_key|password|new_password|web_password|token|access_token|app_token|refresh_token|session_token|csrf|csrf_token|api_key|key|hash|password_hash)$/i;
   if ((req.method === 'POST' || req.method === 'PUT') && req.body && Object.keys(req.body).length > 0) {
     const bodyKeys = Object.keys(req.body);
     const bodyPreview = {};
@@ -211,6 +256,23 @@ app.get('/api/health', (req, res) => {
   // 但完整信息（pid / 路由数 / 库错误里的本机绝对路径）不该给未认证方。
   // 未认证只回探针需要的最小集；已认证（网关注入 X-Trim-Userid）才给详情。
   // 复用网关身份判定（要求 FNOS_SOCKET_PATH 存在且注入 header），别自己再判断一遍
+  // 独立 Web 通道（0.0.41）：只回最小探针字段；已登录 Web 会话加一份脱敏数据库健康摘要
+  //（不含 pid / 路由数 / 文件路径 / 进程内存等运维指纹）；绝不复用 dev 放行逻辑。
+  if (req._webChannel) {
+    const webAuthed = !!(req.state && req.state.auth_source === 'web');
+    const body = { status: degraded ? 'degraded' : 'ok', version: config.APP_VERSION, uptime: Math.floor(process.uptime()) };
+    if (webAuthed) {
+      body.routes_failed = failedRoutes;
+      body.db = dbHealth ? {
+        ok: dbHealth.ok,
+        last_save_error: dbHealth.last_save_error ? 'save_failed' : null,
+        last_save_at: dbHealth.last_save_at || null,
+        disk_low: !!dbHealth.disk_low,
+        disk_free_mb: Number.isFinite(dbHealth.disk_free_mb) ? dbHealth.disk_free_mb : null,
+      } : null;
+    }
+    return res.json(body);
+  }
   const authed = config.APP_MODE !== 'fnos' || getGatewayUser(req).authenticated;
   const body = {
     status: degraded ? 'degraded' : 'ok',
@@ -616,6 +678,9 @@ async function start() {
     './routes/audit',
     // 分块上传 / 断点续传（2026-12-13）：弱网下大图、报告、视频的重传成本
     './routes/uploads',
+    // 独立 Web 访问（0.0.41）：家庭访问密码登录会话 + 网关管理员配置/会话管理
+    './routes/web-auth',
+    './routes/web-access',
   ];
 
   loadedRoutes = 0;
@@ -741,6 +806,15 @@ async function start() {
   } catch (e) {
     // 这一层出错不能拖垮主服务：网页端必须照常可用
     log.error('设备通道', `初始化失败（网关访问不受影响）: ${e.message}`);
+  }
+
+  // ============ 独立 Web 访问端口（0.0.41） ============
+  // 默认关闭；仅网关管理员在设置页开启且配置就绪后才监听。初始化异常只记日志，
+  // 绝不影响统一网关与设备通道。
+  try {
+    require('./services/web-channel').attach(app);
+  } catch (e) {
+    log.error('Web访问', `初始化失败（网关访问不受影响）: ${e.message}`);
   }
 
   // WebSocket 服务（FnOS 统一网关模式）
