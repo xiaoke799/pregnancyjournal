@@ -319,7 +319,7 @@
               />
               <!-- 2026-12-25 用户反馈：相册不能从 NAS 导入。NAS 上的照片/视频不必先下载到手机再选，
                    在弹窗里直接浏览 NAS 目录并多选，沿用下面的分类/日期/标签/描述一起导入 -->
-              <div class="nas-pick-row">
+              <div v-if="!isWebSession" class="nas-pick-row">
                 <n-button size="small" secondary :disabled="uploading" @click="openNasPicker">从 NAS 选择</n-button>
                 <span class="nas-pick-hint">直接选 NAS 上的照片/视频，可多选</span>
               </div>
@@ -615,9 +615,12 @@ import { usePhotoUpload } from '@/composables/usePhotoUpload'
 import dayjs from 'dayjs'
 import { parseServerTime } from '@/utils/format'
 import { gestationalAgeOn } from '@/utils/gestational'
+import { webAuthState } from '@/utils/web-auth'
 
 const pregnancyStore = usePregnancyStore()
 const router = useRouter()
+/** 家庭 Web 会话不开放 NAS 目录浏览（服务端 /photos/nas* 同样拒绝），只保留本地文件上传 */
+const isWebSession = computed(() => webAuthState.channel === 'web')
 const { uploading } = usePhotoUpload()
 const message = useMessage()
 // 删除确认走应用内对话框：手机 WebView 里原生 confirm 有时直接被吞掉 ⇒ 点了删除没反应也没提示

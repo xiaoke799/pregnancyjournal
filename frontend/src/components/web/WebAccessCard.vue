@@ -414,25 +414,26 @@ async function saveConfig(extra: Record<string, any> = {}): Promise<void> {
 
 async function onPrimaryAction(): Promise<void> {
   error.value = ''
+  // 先做本地可立即判断的必填/强度校验，再决定是否弹免责声明：
+  // 否则没设密码时会先让用户读完并勾选声明，提交后才被告知缺密码，像卡住了一样。
+  if (!cfg.value.has_password) {
+    error.value = '请先设置访问密码，再开启 Web 访问'
+    return
+  }
   if (mode.value === 'public') {
+    if (!cfg.value.password_public_grade) {
+      error.value = '公网反代模式要求访问密码至少 10 位且不是常见弱口令，请先重新设置访问密码'
+      return
+    }
+    if (!originInput.value.trim()) {
+      error.value = '请填写公网访问地址（https://...）'
+      return
+    }
     const needAccept = !cfg.value.public_mode || !cfg.value.enabled || !cfg.value.disclaimer_ack_ok
     if (needAccept) {
       openDisclaimer('accept')
       return
     }
-  }
-  // 未设置密码时让服务端给出统一提示也可以，但先在前端拦一下更直观（服务端仍会强校验）
-  if (!cfg.value.has_password) {
-    error.value = '请先设置访问密码，再开启 Web 访问'
-    return
-  }
-  if (mode.value === 'public' && !cfg.value.password_public_grade) {
-    error.value = '公网反代模式要求访问密码至少 10 位且不是常见弱口令，请先重新设置访问密码'
-    return
-  }
-  if (mode.value === 'public' && !originInput.value.trim()) {
-    error.value = '请填写公网访问地址（https://...）'
-    return
   }
   await saveConfig()
 }

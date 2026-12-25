@@ -513,6 +513,7 @@ function scanFiles(dir, needles, skipNames = new Set()) {
     ok(headerHas(r, 'pj_web_sid', /HttpOnly/i) && headerHas(r, 'pj_web_sid', /SameSite=Lax/i) && headerHas(r, 'pj_web_sid', /Path=\//i) && headerHas(r, 'pj_web_sid', /Max-Age=7776000/i) && !headerHas(r, 'pj_web_sid', /;\s*Secure/i), 'LAN Cookie 属性 HttpOnly/SameSite=Lax/Path=/Max-Age 且无 Secure');
     ok(typeof L1.csrf === 'string' && L1.csrf.length >= 32 && typeof r.json.data.session_id === 'string', '登录返回会话级 csrf_token 与 session_id');
     ok(!/scrypt\$|token_hash/.test(r.text) && r.text.indexOf(L1.token) === -1, '登录响应不回显密码哈希/会话令牌/令牌哈希');
+    ok(r.json.data.status === undefined && !/trusted_proxies|login_fail|user_agent|audit-web-access/.test(r.text), '登录响应不泄漏管理状态/全部会话列表/审计记录（最小权限）', r.text.slice(0, 260));
     ok(/no-store/i.test(r.headers['cache-control'] || ''), '登录响应 no-store');
     const cookie1 = L1.cookie, csrf1 = L1.csrf, token1 = L1.token;
     auditSecrets = [...auditSecrets, { label: 'PW_LAN', buf: Buffer.from(PW_LAN) }, { label: 'cookie1', buf: Buffer.from(token1) }];
@@ -904,6 +905,12 @@ function scanFiles(dir, needles, skipNames = new Set()) {
     ok(/isWebSession/.test(settings) && /settings-web-limited-note/.test(settings), 'SettingsView 对 Web 会话显示受限提示');
     ok(/settings-disclaimer-open/.test(settings) && /settings-web-logout/.test(settings), 'SettingsView 提供免责声明入口与退出家庭访问');
     ok(/!isWebSession/.test(settings) && /备份/.test(settings), 'SettingsView 维护区（备份/恢复/推送/日志）按 !isWebSession 隐藏');
+    const albumView = read('frontend/src/views/AlbumView.vue');
+    const checkupView = read('frontend/src/views/CheckupScheduleView.vue');
+    const dashboardView = read('frontend/src/views/DashboardView.vue');
+    ok(/webAuthState/.test(albumView) && /isWebSession/.test(albumView) && /v-if="!isWebSession" class="nas-pick-row"/.test(albumView), '相册弹窗对 Web 会话隐藏「从 NAS 选择」（对应服务端 /photos/nas* 403）');
+    ok(/webAuthState/.test(checkupView) && /isWebSession/.test(checkupView) && /v-if="!isWebSession" class="upload-link nas-upload"/.test(checkupView), '产检报告对 Web 会话隐藏「NAS选择」（对应服务端 /files/browse 与 from-nas 403）');
+    ok(/webAuthState/.test(dashboardView) && /webAuthState\.channel !== 'web'/.test(dashboardView), '看板对 Web 会话隐藏「推送消息」（对应服务端 /push 403）');
     for (const kw of ['web-access-mode-lan', 'web-access-mode-public', 'web-access-origin-input', 'web-access-password-input', 'web-access-disclaimer-check', 'web-access-sessions-list', 'web-access-revoke-all']) {
       ok(card.includes(kw), `WebAccessCard 含关键交互 ${kw}`);
     }

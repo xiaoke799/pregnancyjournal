@@ -61,7 +61,7 @@
             <template v-if="todayCount && upcomingCount"> · </template>
             <template v-if="upcomingCount">{{ isPostpartum ? '待办' : '孕期计划' }} {{ upcomingCount }} 项</template>
           </span>
-          <n-button size="tiny" :loading="pushing" @click="pushToWecom" v-if="todayTodos.length">推送消息</n-button>
+          <n-button v-if="todayTodos.length && webAuthState.channel !== 'web'" size="tiny" :loading="pushing" @click="pushToWecom">推送消息</n-button>
         </div>
       </div>
       <!-- 三态而非两态：以前只有「有数据 / 暂无提醒」两种，数据还没回来时
@@ -415,6 +415,7 @@ import { customRecordTypes, customRecordValue, loadCustomRecordTypes } from '@/u
 import { weightDisplay, weightUnitLabel } from '@/utils/weight-unit'
 import { loadUnitPrefs, toDisplayTemp, unitLabel as unitLabelOf } from '@/utils/units'
 import { isRecordTypeVisible } from '@/utils/record-visibility'
+import { webAuthState } from '@/utils/web-auth'
 const unitPrefs = loadUnitPrefs()
 const tempUnitLabel = unitLabelOf('temp', unitPrefs)
 const tempUnitForDisplay = unitPrefs.temp

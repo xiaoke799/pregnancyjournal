@@ -2,7 +2,7 @@
 
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-FnOS%20x86--64%20%2F%20ARM64-8c8c8c.svg)](https://www.fnos.com/)
-[![Version](https://img.shields.io/badge/version-0.0.40-green.svg)](manifest)
+[![Version](https://img.shields.io/badge/version-0.0.41-green.svg)](manifest)
 
 > 飞牛 OS 原生应用 · 数据 100% 本地存储 · 零上云
 >
@@ -23,6 +23,7 @@
 - 🔒 **零追踪** — No analytics, ads, or tracking SDKs
 - 🔒 **零第三方数据传输** — No third-party data sharing
 - 🔒 **您完全掌控数据** — You own your data, export anytime
+- 🌐 **可选 Web 访问默认关闭** — v0.0.41 起可自行开启独立 Web 入口（家庭访问密码 + 最小权限）；公网 HTTPS 反向代理、域名与防火墙由用户自配并承担运维责任，应用只提供能力开关与软件内安全。详见 [Web 访问说明](docs/v0.0.41-web-access.md) / Optional Web access is off by default; public HTTPS reverse proxy, domain and firewall are user-managed.
 
 ---
 
@@ -35,9 +36,9 @@
 
 ### 安装方式 / Installation
 
-从 [Releases](https://github.com/xiaoke799/pregnancyjournal/releases) 页面下载 `pregnancyjournal_v0.0.40.fpk`（**以 Releases 页最新版为准**；包体积随版本变化，不在此写死），然后在飞牛 OS 的「应用中心 → 手动安装」中上传即可。**只上传正式签名包，不要下载带 `.nosign` 后缀的文件。**
+从 [Releases](https://github.com/xiaoke799/pregnancyjournal/releases) 页面下载 `pregnancyjournal_v0.0.41.fpk`（**以 Releases 页最新版为准**；包体积随版本变化，不在此写死），然后在飞牛 OS 的「应用中心 → 手动安装」中上传即可。**只上传正式签名包，不要下载带 `.nosign` 后缀的文件。**
 
-Download `pregnancyjournal_v0.0.40.fpk` from [Releases](https://github.com/xiaoke799/pregnancyjournal/releases) (always use the newest release; package size varies by version), then upload it in FnOS App Center via Manual Install. **Use only the signed package — never a `.nosign` build.**
+Download `pregnancyjournal_v0.0.41.fpk` from [Releases](https://github.com/xiaoke799/pregnancyjournal/releases) (always use the newest release; package size varies by version), then upload it in FnOS App Center via Manual Install. **Use only the signed package — never a `.nosign` build.**
 
 > 应用依赖已完整内置在安装包中，安装后无需联网下载任何组件。
 > All dependencies are bundled in the package — no network download needed after install.
@@ -201,7 +202,7 @@ fnpack build --directory <组装好的 stage 目录>
 
 ### 回归测试 / Regression Tests
 
-仓库自带一套端到端回归与核查脚本（**143 套**），位于 `tools/verify/`：
+仓库自带一套端到端回归与核查脚本（**145 套**），位于 `tools/verify/`：
 
 ```bash
 node tools/verify/run_all_suites.js              # 全套，约 6–10 分钟
@@ -252,12 +253,14 @@ This project is licensed under the [Apache License 2.0](LICENSE).
 - 不提供医疗诊断 — 所有健康建议仅供参考，不能替代专业医疗意见
 - 不保证数据准确性 — 用户应自行核实所有记录数据
 - 不承担健康责任 — 任何健康决策请咨询专业医生
+- 可选 Web 访问公网风险自担 — 公网 HTTPS 反向代理、域名、证书、端口与防火墙由用户自行配置并承担运维责任；应用不保证公网链路不中断、不被攻击或数据不丢失。开启公网反代模式前必须在应用内勾选同意《孕程记 Web 访问免责声明与隐私说明》（当前版本 `2026-12-26-v1`），完整正文见 [docs/v0.0.41-web-access.md](docs/v0.0.41-web-access.md) 与登录页/设置页入口。
 
 This software provides pregnancy health data recording and reference functions, but:
 
 - Does NOT provide medical diagnosis — all health advice is for reference only
 - Does NOT guarantee data accuracy — users should verify all recorded data
 - Does NOT assume health responsibility — consult a professional doctor for health decisions
+- Optional Web access / public exposure is user-managed — HTTPS reverse proxy, domain, certificates, ports and firewall are configured and operated by the user. Public reverse-proxy mode requires explicit acceptance of the in-app Web Access Disclaimer & Privacy Notice (version `2026-12-26-v1`).
 
 ---
 

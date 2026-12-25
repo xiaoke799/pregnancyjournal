@@ -4,6 +4,35 @@
 
 ---
 
+## [0.0.41] - 2026-12-26
+
+### 新增 / Added
+
+- **独立 Web 访问（默认关闭）**：仅飞牛网关管理员可在「设置 → Web 访问」开启；独立端口默认 `7803`（`PJ_WEB_PORT`/`PJ_WEB_HOST` 可配），复用同一套后端与前端，固定前缀 `/app/pregnancyjournal/`。支持局域网 HTTP 直连或自配 HTTPS 反向代理公网访问（公网地址归一为 `https://.../app/pregnancyjournal/`）。
+- **家庭访问密码与会话**：全家共用一个访问密码（不做多账号）；密码仅存 `scrypt` 加盐哈希；随机会话令牌写入 HttpOnly + SameSite=Lax Cookie（HTTPS 下使用 `__Host-` + Secure），30 天闲置 + 90 天绝对过期；服务端只存令牌 SHA-256；登录轮换、退出/踢出/改密/关闭开关/切换模式/恢复数据库均使旧会话失效。
+- **公网反代与软件内安全**：公网模式强制强密码（≥10 位且非弱口令）、HTTPS（非 HTTPS API 403 / 页面 302，仅留最小 health）、Secure Cookie、HSTS 与配置的 Origin 校验；会话级 CSRF 头 `X-PJ-CSRF` + `Sec-Fetch-Site`/Origin 同源校验；只信 `PJ_WEB_TRUSTED_PROXIES` 的 `X-Forwarded-For`/`X-Forwarded-Proto`；单 IP 5 次与全局 30 次失败双重限流（429 + Retry-After）；Web 入口删除 `X-Trim-*`、不认设备令牌、不挂 WebSocket，屏蔽 `/docs`、`/openapi.json`、`/redoc`、`/pair*`、`/ws`；匿名面只留登录页/静态资源/登录/status/disclaimer/最小 health；请求体前置限额（登录 4KB、匿名 16KB、仅有效会话 10MB）；审计 `<DATA_DIR>/audit-web-access.log`（0600、2MB 轮转），凭据不落日志/响应。
+- **最小权限矩阵**：Web 会话允许日常记录、相册本地上传、产检/报告（本地选择）、日记、统计、提醒/清单等业务读写与 8 个页面级导出 GET；服务端拒绝整库备份/恢复、导入、恢复码、NAS 目录浏览/按路径导入（含任意 `.../from-nas`）、`/app-config`、同步/对账、设备配对、推送、日志、`/uploads` 与 Web 访问管理；前端同步隐藏 NAS 导入、备份/推送/日志/Web 配置等入口。
+- **免责声明与隐私说明**：唯一真源 `services/web-disclaimer.js`（版本 `2026-12-26-v1`，7 段）；公网模式开启前强制勾选确认并记录版本/时间/管理员；版本变更需重新确认；登录页底部短提示、设置页「免责声明与隐私」入口、Web 会话设置页同步展示。
+- **轻量 PWA**：`manifest.webmanifest` + 180/192/512/maskable 图标 + iOS/Android meta，可添加到主屏幕；不注册 Service Worker、不做离线数据缓存。
+- **文档与向导**：新增 `docs/v0.0.41-web-access.md`（启用步骤、Nginx 反照样例、可信代理配置、安全清单、权限矩阵、故障排查、已知边界）；安装向导与隐私政策补充可选 Web 访问说明。
+
+### 安全 / Security
+
+- 修复登录响应泄漏管理状态（`status` 内全部会话列表、可信代理与最近审计）的问题：登录只返回当前会话 `csrf_token`/`session_id`/过期时间。
+- 修复权限矩阵遗漏 `/restore-latest`、`/files`、`/photos/nas`、`/photos/from-nas` 与动态 `.../from-nas` 的问题；Web 匿名业务请求体限额从 10MB 收紧至 16KB（仅有效会话允许日常 10MB）。
+- 修复 Web 入口 `status`/`health` 在会话识别前提前返回导致刷新后读不到登录态与 CSRF 的问题。
+- 修复公网模式下缺少密码时先弹免责声明、提交后才报错的交互；先校密码强度/公网地址，再进入声明确认。
+
+### 稳定性 / Stability
+
+- 监听失败（端口被占/地址不可用）返回 409/1004 并回滚配置、记录 `last_error`，主网关健康不受影响；端口释放后可重试。
+- 配置与密码写入走 `write-queue` 串行；Web 通道初始化/监听异常只记日志，不影响飞牛统一网关与设备通道。
+
+### 测试 / Tests
+
+- 新增 `tools/verify/verify_web_access.js`（真启动 server.js + 临时库 + 动态端口）：覆盖纯策略（白名单/密码/公网地址归一/同源/可信代理/限流/Cookie/免责声明）、默认关闭、开启/改密/审计、匿名面与静态屏蔽、伪造网关头与设备令牌、登录/Cookie/CSRF/权限矩阵/导出/跨会话 CSRF/轮换/踢出/退出/持久化、公网模式（免责声明确认/HTTPS/HSTS/Secure Cookie/Origin/体积/WS）、关闭重开、备份恢复后失效、双重限流、敏感信息全盘扫描、端口占用回滚、前端静态契约与 PWA；登记进 `rules.js` 与 `run_all_suites.js`（全量 145 套）。
+- 本地真浏览器（Edge 手机视口 390×844，隔离构建 UI + 真 server 临时库）覆盖设置页 Web 访问卡/密码校验/局域网开启/登录页/错密与正确登录/刷新恢复/权限拒绝/相册隐藏 NAS 上传/设置页受限与退出/管理员踢出/公网模式弹窗与 HTTPS 强制/关闭停监听，共 65 项全通过。
+
 ## [0.0.40] - 2026-12-25
 
 ### 修复 / Fixed

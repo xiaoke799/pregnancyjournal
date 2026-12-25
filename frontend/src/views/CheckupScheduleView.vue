@@ -217,7 +217,7 @@
               <input type="file" accept="image/*,.pdf" multiple style="display:none" @change="(e) => handleReportUpload(e, item)" />
               <span>{{ uploadBtnText(item, undefined, '本地上传') }}</span>
             </label>
-            <span class="upload-link nas-upload" @click.stop="openNasBrowser(item)">NAS选择</span>
+            <span v-if="!isWebSession" class="upload-link nas-upload" @click.stop="openNasBrowser(item)">NAS选择</span>
             <span class="current-cat-hint">当前: {{ getCurrentCatLabel(item) }}</span>
           </div>
           <div class="report-grid" v-if="filteredReports(item).length">
@@ -614,10 +614,13 @@ import { exportApi } from '@/api/export'
 import { getApiBase } from '@/utils/api-base'
 import { isValidDateStr } from '@/utils/format'
 import { parseSacSize, sacMeanFromDims, sacSizeFromDims } from '@/utils/gestational-sac'
+import { webAuthState } from '@/utils/web-auth'
 import dayjs from 'dayjs'
 
 const pregnancyStore = usePregnancyStore()
 const message = useMessage()
+/** 家庭 Web 会话只能本地选择报告上传；NAS 目录浏览/按路径导入仅限飞牛桌面 */
+const isWebSession = computed(() => webAuthState.channel === 'web')
 // 删除确认框：naive-ui 的 dialog 提供者已在 App.vue 挂好（NCDialogProvider），
 // 比原生 confirm() 在各家手机 WebView 里更可靠（有的 WebView 直接吞掉 confirm）
 const dialog = useDialog()

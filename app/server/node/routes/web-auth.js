@@ -16,7 +16,6 @@ const router = express.Router();
 const config = require('../config');
 const log = require('../logger');
 const webAccess = require('../services/web-access');
-const webChannel = require('../services/web-channel');
 const webAudit = require('../services/web-audit');
 const disclaimer = require('../services/web-disclaimer');
 
@@ -177,7 +176,6 @@ router.post('/web-auth/login', async (req, res) => {
         expires_at: new Date(sess.session.expires_at).toISOString(),
         idle_days: Math.round(webAccess.IDLE_MS / 86400000),
         absolute_days: Math.round(webAccess.ABSOLUTE_MS / 86400000),
-        status: webChannel.status(),
       },
       message: '登录成功',
     });
