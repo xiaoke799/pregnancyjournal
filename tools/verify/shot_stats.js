@@ -3,7 +3,7 @@
  *
  * 覆盖两个面：
  *   - stats  ：独立页 #/stats（视图 views/StatsView.vue，大号版式）
- *   - record ：记录页 #/record → 点「统计」子标签（内嵌紧凑版式）
+ *   - record ：记录页 #/record → 点顶部「记录 / 统计」切换条到独立统计页 /stats
  *
  * 为什么这样做：
  *   - 不肉眼看缩略图估结果：探针读真实 DOM，输出卡片标题、汇总条文字、时段按钮、
@@ -239,7 +239,7 @@ const PROBE = `
     document.body.appendChild(host);
   }
 
-  // 记录页：先切到「统计」子标签，再切时段到「孕期全部」；需要时展开所有数据列表
+  // 记录页：先点顶部「统计」进入独立统计页，再切时段到「孕期全部」；需要时展开所有数据列表
   function expandTables() {
     var tg = document.querySelectorAll('.table-toggle');
     for (var i = 0; i < tg.length; i++) tg[i].click();
@@ -247,7 +247,7 @@ const PROBE = `
 
   function drive() {
     if (MODE === 'record') {
-      clicked = clickByText('.sub-tab-btn', '统计');
+      clicked = clickByText('.record-section-tab', '统计');
     }
     setTimeout(function () {
       if (PERIOD) clickByText('.period-tab', PERIOD);

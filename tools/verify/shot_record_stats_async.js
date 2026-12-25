@@ -1,18 +1,19 @@
 /**
- * 记录页「统计」子标签异步加载实测（2026-12-08）。
+ * 记录页「顶部切换到统计二级页」异步加载实测（2026-12-08；2026-12-25 页面拆分后更新）。
  *
  * 【为什么需要】
- * `RecordView.vue` 的 `<StatsPanel v-if="activeSubTab === 'stats'" />` 原本是静态 import，
- * 于是「记录」页首屏要下载整个 echarts + zrender（488KB / gzip 165KB），
- * 而用户不切到「统计」子标签根本不会渲染它。改成 `defineAsyncComponent` 之后必须证明两件事：
- *   ① 首屏**不**拉 echarts（否则优化没生效）；
- *   ② 点了「统计」之后异步组件**真的能加载并渲染**（否则用户看到的是一块空白）。
+ * 2026-12-25 起记录与统计拆成顶部切换条下的两个独立二级页面（/record、/stats）。
+ * 记录页不再引入统计面板 → 首屏绝不能下载 echarts + zrender（488KB / gzip 165KB）；
+ * 点顶部「统计」进入 /stats 的懒加载路由后，统计面板与图表才加载并渲染。
+ * 必须证明两件事：
+ *   ① 首屏（记录页）**不**拉 echarts（否则优化没生效）；
+ *   ② 点了顶部「统计」之后图表库**真的能加载并渲染**（否则用户看到的是一块空白）。
  *
- * 🔴 `verify_render.js` 两样都证明不了：它只渲染路由默认态（activeSubTab='record'），
- *    既不统计网络请求，也不会去点子标签。这类「按需加载」改动的唯一验证手段就是真浏览器。
+ * 🔴 `verify_render.js` 证明不了这两件事：它只渲染路由默认态，既不看网络请求，
+ *    也不会去点顶部切换入口。这类「按需加载」改动的验证手段是真浏览器 + 手机视口。
  *
  * 做法：往 index.html 注入探针 → 用 PerformanceObserver 记 resource 加载 →
- *       点击「统计」按钮 → 等图表出现 → 把结果写进 #DIAG 供 --dump-dom 读取。
+ *       点击顶部「统计」→ 等图表出现 → 把结果写进 #DIAG 供 CDP 读取。
  *
  * 用法：node tools/verify/shot_record_stats_async.js [标签]
  */
@@ -74,11 +75,20 @@ const PROBE = `
     const before = loaded.filter(isEcharts);
     out.steps.push({ step:'首屏', echartsLoaded: before.length, urls: before.map(u=>u.split('/').pop()) });
 
-    // 找「统计」子标签按钮
-    const btns = [...document.querySelectorAll('button.sub-tab-btn')];
-    const statBtn = btns.find(b=>/统计/.test(b.textContent||''));
-    out.steps.push({ step:'找按钮', found: !!statBtn, all: btns.map(b=>(b.textContent||'').trim()) });
-    if(!statBtn){ document.body.setAttribute('data-diag','NO_BTN'); return; }
+    // 找标题下方的「记录 / 统计」二级页切换入口（手机端）
+    const tabs = [...document.querySelectorAll('a.record-section-tab')];
+    const statBtn = tabs.find(b=>/统计/.test(b.textContent||''));
+    const tabsNav = document.querySelector('.record-section-tabs');
+    out.steps.push({ step:'找按钮', found: !!statBtn, all: tabs.map(b=>(b.textContent||'').trim()), tabsDisplay: tabsNav ? getComputedStyle(tabsNav).display : null });
+    if(!statBtn){
+      // 找不到入口也要落 #DIAG：原先是只写 data-diag 然后 return，CDP 端 waitFor 等到超时，
+      // 诊断里只剩一串 undefined，看不出是「首页没按钮」还是「页面崩了」。
+      const d = document.createElement('div');
+      d.id = 'DIAG';
+      d.textContent = JSON.stringify(out);
+      document.body.appendChild(d);
+      return;
+    }
 
     statBtn.click();
     await wait(6000);
@@ -89,6 +99,7 @@ const PROBE = `
     const canvas = document.querySelector('canvas');
     out.steps.push({
       step:'点统计后',
+      hash: location.hash,
       echartsLoaded: after.length,
       urls: after.map(u=>u.split('/').pop()),
       hasCanvas: !!canvas,
@@ -242,7 +253,7 @@ function findBrowser() {
   let grabErr = '';
   try {
     dom = await renderDom(url, {
-      width: 1280, height: 900, settleMs: 500,
+      width: 390, height: 844, settleMs: 500,
       waitFor: "!!document.getElementById('DIAG')",
       waitForTimeoutMs: 30000,
     });
@@ -260,16 +271,18 @@ function findBrowser() {
   let pass = 0, fail = 0;
   const ok = (c, m, x) => { if (c) { pass++; console.log('  ✅ ' + m); } else { fail++; console.log('  🔴 ' + m + (x ? '  → ' + JSON.stringify(x) : '')); } };
 
-  console.log('\n【记录页 → 统计子标签：异步加载实测】');
+  console.log('\n【记录页 → 顶部「统计」二级页：懒加载实测】');
   // 先证「真的抓到浏览器诊断」：2026-12-12 的假红里 4 条红 + 「无 JS 报错」1 条绿，
   // 绿的那条是因为 r 是空对象 —— 空跑也能得一个绿，等于留了个假绿出口，这里先堵上。
   ok(!!mm, '取到浏览器诊断数据（不是空跑）', grabErr || dom.slice(0, 160));
   const s0 = (r.steps || [])[0] || {};
   const s1 = (r.steps || [])[1] || {};
   const s2 = (r.steps || [])[2] || {};
-  ok(s0.echartsLoaded === 0, `首屏不加载 echarts（实际 ${s0.echartsLoaded} 个）`, s0.urls);
-  ok(s1.found === true, '找到「统计」子标签按钮', s1.all);
-  ok((s2.echartsLoaded || 0) > 0, `点「统计」后才加载 echarts（实际 ${s2.echartsLoaded} 个）`, s2.urls);
+  ok(s0.echartsLoaded === 0, `首屏（记录页）不加载 echarts（实际 ${s0.echartsLoaded} 个）`, s0.urls);
+  ok(s1.found === true, '找到顶部「记录 / 统计」切换入口里的「统计」', s1.all);
+  ok(s1.tabsDisplay && s1.tabsDisplay !== 'none', `手机端顶部切换条可见（display=${s1.tabsDisplay}）`, s1);
+  ok(/\/stats/.test(s2.hash || ''), `点「统计」后进入独立统计页 /stats（hash=${s2.hash}）`, s2.hash);
+  ok((s2.echartsLoaded || 0) > 0, `进入统计页后才加载 echarts（实际 ${s2.echartsLoaded} 个）`, s2.urls);
   ok(s2.hasCanvas === true, `图表真的画出来了（canvas ${s2.canvasSize}）`, s2);
   ok(!!mm && (r.errors || []).length === 0, '全程无 JS 报错', r.errors || grabErr);
 

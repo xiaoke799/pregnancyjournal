@@ -82,6 +82,17 @@ const tabbarBlock = src.match(/const tabbarItems = computed\(\(\) => navItems\.f
 check('手机端 tabbar 独立白名单（不含月子/统计，保持 8 项）',
   !!tabbarBlock && tabbarBlock[1].match(/'[^']+'/g).length === 8,
   tabbarBlock ? `${tabbarBlock[1].match(/'[^']+'/g).length} 项` : '抽不到 tabbarItems');
+// 2026-12-25：手机端记录区拆成「记录 / 统计」两个独立二级页面，底栏仍 8 项；
+// 进入 /stats 时底栏「记录」要保持高亮（统计是记录区下的二级页，不是第 9 个 tab）。
+check('手机端 tabbar 的「记录」把 /stats 作为同分区子页面映射',
+  /i\.path === '\/record'[\s\S]{0,160}?extraPaths: \[\.\.\.\(i\.extraPaths \|\| \[\]\), '\/stats'\]/.test(src));
+{
+  const statsStub = { path: '/stats' };
+  const fnStats = new Function('route', `return function isNavActive(item) {${fnBody}\n}`)(statsStub);
+  const recordItem = items.find((i) => i.path === '/record');
+  check('实跑真实 isNavActive：/stats 时手机底栏记录项高亮',
+    !!recordItem && fnStats({ ...recordItem, extraPaths: [...recordItem.extraPaths, '/stats'] }) === true);
+}
 
 // 月子撤出导航后，入口不能跟着丢：首页卡片 + 路由必须都还在（否则页面变成孤儿路由）
 const dashSrc = fs.readFileSync(path.join(ROOT, 'frontend/src/views/DashboardView.vue'), 'utf-8');

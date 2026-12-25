@@ -1,17 +1,16 @@
 <template>
   <div ref="pageRoot" class="record-view" :class="{ 'is-mobile': isMobile }">
+    <!-- 手机端顶部二级页切换：记录 / 统计（统计是独立的 /stats 页面，不再挤在操作栏） -->
+    <RecordSectionTabs />
+
     <!-- ====== 1. 日历区域（固定不滚动）====== -->
     <div class="calendar-section">
       <MiniCalendar @select="onDateSelect" />
     </div>
 
-    <!-- ====== 2. 操作栏（+ 添加按钮 / 日期标题 / 子级Tab切换）====== -->
+    <!-- ====== 2. 操作栏（日期标题 / + 添加按钮）====== -->
     <div class="action-bar">
       <h3 class="date-title">{{ selectedDate }}</h3>
-      <div class="sub-tab-bar">
-        <button class="sub-tab-btn" :class="{ active: activeSubTab === 'record' }" @click="activeSubTab = 'record'">记录</button>
-        <button class="sub-tab-btn" :class="{ active: activeSubTab === 'stats' }" @click="activeSubTab = 'stats'">统计</button>
-      </div>
       <n-popover v-model:show="typeMenuShow" trigger="click" placement="bottom-end" :show-arrow="false" :style="{ maxWidth: '340px', padding: '8px' }">
         <template #trigger>
           <n-button type="primary" round :size="isMobile ? 'medium' : 'small'">
@@ -54,8 +53,6 @@
       </n-popover>
     </div>
 
-    <!-- ====== 记录模式内容 ====== -->
-    <template v-if="activeSubTab === 'record'">
     <!-- ====== 3. 今日数据预览卡片 ====== -->
     <div v-if="previewItems.length > 0" class="preview-section">
       <div class="preview-grid">
@@ -125,16 +122,8 @@
         @detail="openSessionDetail"
       />
     </div>
-    </template>
 
-    <!-- ====== 统计模式内容 ====== -->
-    <!-- 🔴 异步组件（2026-12-08）：这里原本是静态 import StatsPanel，
-         于是「记录」页首屏就要下载整个 echarts + zrender（488KB / gzip 165KB）——
-         而 StatsPanel 是 `v-if="activeSubTab === 'stats'"`，用户不切到「统计」子标签
-         根本不会渲染它。QuickLogDialog / RecordList 这些同页组件也被连带拖下水。
-         改成 defineAsyncComponent 后，图表库只在这个子标签真正打开时才下载。
-         ⚠️ 别改回静态 import：那是「按需渲染却全量加载」的典型反例。 -->
-    <component :is="StatsPanelAsync" v-if="activeSubTab === 'stats'" @open-day="openStatDay" />
+    <!-- 统计已独立成 /stats 页面（顶部切换条进入），本页不加载图表库 -->
 
     <!-- ====== 各类型独立小弹窗 ====== -->
 
@@ -1034,7 +1023,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted, defineAsyncComponent, nextTick } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import {
   NButton, NModal, NInput, NInputNumber, NDatePicker, NTimePicker,
   NRadioGroup, NRadioButton, NPopover, NSelect,
@@ -1051,6 +1040,7 @@ import RecordList from '@/components/record/RecordList.vue'
 import AddRecordDialog from '@/components/record/AddRecordDialog.vue'
 import QuickLogDialog from '@/components/record/QuickLogDialog.vue'
 import RecordVisibilityDialog from '@/components/record/RecordVisibilityDialog.vue'
+import RecordSectionTabs from '@/components/record/RecordSectionTabs.vue'
 import { isRecordTypeVisible, visibleRecordTypeCount, totalRecordTypeCount } from '@/utils/record-visibility'
 // 自定义记录条目（用户自建）：定义 reactive 共享，取值在 daily_record.custom_records
 import {
@@ -1076,12 +1066,7 @@ import {
   loadUnitPrefs, toDisplayWater, fromDisplayWater, toDisplayTemp, fromDisplayTemp,
   unitLabel as unitLabelOf, waterInputBounds, tempInputBounds, waterAdvice, tempAdvice,
 } from '@/utils/units'
-// 统计面板已抽成共享组件 views/StatsView/StatsPanel.vue（本页与「统计」页共用，避免两份实现漂移）
-// 🔴 但这里必须用**异步**组件：StatsPanel → MetricCard → echarts + zrender（488KB / gzip 165KB）。
-//   它由 `v-if="activeSubTab === 'stats'"` 控制，不切到「统计」子标签就不渲染；
-//   静态 import 会让「记录」页首屏白下载这 488KB（连 QuickLogDialog / RecordList 一起拖下水）。
-//   「统计」页（StatsView.vue）本身是懒加载路由，静态 import 没问题 —— 别照着它改。
-const StatsPanelAsync = defineAsyncComponent(() => import('./StatsView/StatsPanel.vue'))
+// 统计已独立成 /stats 页面（StatsView.vue 懒加载路由），记录页不再加载图表库
 import AppIcon from '@/components/common/AppIcon.vue'
 import StateBlock from '@/components/common/StateBlock.vue'
 
@@ -1153,23 +1138,11 @@ function onDetailQuickLog(type: 'fetal_movement' | 'contraction') {
   else showFmModal.value = true
 }
 
-// ====== 子级 Tab 切换 ======
-const activeSubTab = ref<'record' | 'stats'>('record')
-
-/**
- * 统计「本期提醒 → 明细」里点某一行：切到「记录」子标签并定位到那一天。
- * ⚠️ 两件事缺一不可 —— 只改 selectedDate，用户还停在统计标签上，画面纹丝不动（点了等于没点）。
- * 另外要点完回到顶部：统计面板可能已经滚到很深的地方，切标签后若不回顶，
- * 用户落在一屏"记录项列表"中间，看不出日期已经换了。
- */
+// 记录 / 统计已拆成两个独立二级页面（手机端由顶部 RecordSectionTabs 切换）；
+// 统计页的「本期提醒 → 明细」会带着 `?date=` 跳回本页。
 const pageRoot = ref<HTMLElement>()
-function openStatDay(date: string) {
-  selectedDate.value = date
-  activeSubTab.value = 'record'
-  nextTick(() => scrollPageToTop(pageRoot.value))
-}
 
-// 从别处带 `?date=` 进来（例如统计页的提醒明细）：同样从顶部开始看那一天，
+// 从别处带 `?date=` 进来（例如统计页的提醒明细）：从顶部开始看那一天，
 // 否则会保留上一页的滚动位置，落在列表中间。
 onMounted(async () => {
   if (!route.query || !route.query.date) return
@@ -2441,7 +2414,6 @@ function toggleSuppItem(s: string) {
   else supplementForm.value.items.push(s)
 }
 
-// 统计面板已抽成共享组件 views/StatsView/StatsPanel.vue（本页与「统计」页共用，避免两份实现漂移）
 </script>
 
 <style scoped>
@@ -2920,30 +2892,5 @@ function toggleSuppItem(s: string) {
   }
 }
 
-/* ====== 子级 Tab 切换 ====== */
-.sub-tab-bar {
-  display: flex;
-  gap: 6px;
-  flex-shrink: 0;
-}
-.sub-tab-btn {
-  padding: 5px 16px;
-  border: 1.5px solid var(--border-color, #e2e8f0);
-  border-radius: 20px;
-  background: var(--bg-elev, #ffffff);
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-secondary, #64748b);
-  cursor: pointer;
-  transition: all .2s;
-  white-space: nowrap;
-}
-.sub-tab-btn:hover { border-color: #c44680; color: var(--primary-color, #c44680); }
-.sub-tab-btn.active {
-  background: linear-gradient(135deg, #e879a0, #c44680);
-  color: white;
-  border-color: transparent;
-}
-
-/* 统计面板样式随组件走：见 views/StatsView/StatsPanel.vue */
+/* 统计面板已独立到 /stats 页面（样式随 StatsView 走） */
 </style>

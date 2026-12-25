@@ -86,7 +86,7 @@ function findBrowser() {
 /**
  * 多场景探针（SCENE）：
  *  - record-click ：记录页，点「宫缩」类别行（原场景，已验证正常）
- *  - record-stats ：记录页，切到「统计」子标签（统计卡读 daily_record，最可疑）
+ *  - record-stats ：记录页 → 顶部「统计」二级页（统计卡读 daily_record，最可疑）
  *  - stats-page   ：独立统计页 /stats
  *  - dashboard    ：首页（含宫缩计时器入口）
  * 每个场景都先看「页面本身有没有崩」，再执行点击，再看「点了之后有没有崩」。
@@ -127,9 +127,9 @@ const probeFor = (scene) => `
         out.steps.push('找到宫缩行: ' + (target.textContent || '').trim().slice(0, 30).replace(/\\s+/g, ' '));
         target.click(); out.clicked = true;
       } else if (SCENE === 'record-stats') {
-        // 记录页顶部子标签：记录 / 统计
-        out.clicked = clickByText('button, .n-tab, .sub-tab, .seg-item, .n-radio-button', '统计');
-        out.steps.push('点击「统计」子标签=' + out.clicked);
+        // 记录页顶部「记录 / 统计」二级页切换条 → 独立统计页
+        out.clicked = clickByText('button, .n-tab, .sub-tab, a.record-section-tab, .seg-item, .n-radio-button', '统计');
+        out.steps.push('点击顶部「统计」入口=' + out.clicked);
       } else if (SCENE === 'stats-page' || SCENE === 'dashboard') {
         out.clicked = true; // 纯打开页面，看渲染本身
         out.steps.push('页面已打开，等待渲染');
@@ -212,7 +212,7 @@ const SCENES = [
   { key: 'record-click', hash: 'record', title: '记录页 · 点「宫缩」类别行' },
   { key: 'fuzz-record', hash: 'record', title: '记录页 · 逐个点所有类别行（自动找崩点）' },
   { key: 'quick-contraction', hash: 'record', title: '记录页 · 「添加记录」→ 宫缩 → 保存' },
-  { key: 'record-stats', hash: 'record', title: '记录页 · 切「统计」子标签' },
+  { key: 'record-stats', hash: 'record', title: '记录页 → 顶部「统计」二级页' },
   { key: 'stats-page', hash: 'stats', title: '独立统计页 /stats' },
   { key: 'dashboard', hash: '', title: '首页（含宫缩计时器入口）' },
   { key: 'timer-flow', hash: 'contraction-timer', title: '宫缩计时器 · 开始→停止→结束会话' },

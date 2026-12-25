@@ -27,6 +27,8 @@ const F = {
   /** 单张曲线卡：参考带 / 阈值线 / 越界点 / 数据列表都在这一个文件里 */
   card: `${ROOT}/frontend/src/views/StatsView/MetricCard.vue`,
   statsPage: `${ROOT}/frontend/src/views/StatsView.vue`,
+  /** 手机端记录区顶部切换条：「记录 / 统计」两个独立二级页面的共用入口（不占底栏） */
+  tabs: `${ROOT}/frontend/src/components/record/RecordSectionTabs.vue`,
   /** 记录类别元数据（icon/label/color/addable）的唯一真源。
    *  ⚠️ 2026-10-15 起类别清单从 RecordList.vue 抽到这里（统计页也要用同一个类目色，
    *  "运动色两处硬写"就是这么来的）。**类别清单断言必须读这个文件**，
@@ -79,20 +81,20 @@ check('RecordView saveWaist 提交 bust/hip', has('view', 'payload.bust = bust')
 check('RecordView 预览卡显示三围', has('view', "parts.push('胸' + r.bust)"));
 check('统计面板三围卡有胸/腰/臀三条曲线', has('panel', "hasData('girth')") && has('panel', "chartValues('bust')") && has('panel', "chartValues('waist')") && has('panel', "chartValues('hip')") && has('panel', ":legend=\"['胸围', '腰围', '臀围']\""));
 check('统计面板 hasData 认 bust/waist/hip', has('panel', "case 'girth': return any((r) => num(r, 'bust') || num(r, 'waist') || num(r, 'hip'))"));
-// 断言「记录页统计确实指向这份共享实现」——否则卡片搬到别处就没人接上了。
-// 🔴 2026-12-08：记录页这份改成**异步**组件（defineAsyncComponent），因为静态 import
-//    会让「记录」页首屏白下载整个 echarts+zrender（488KB），而它只在切到「统计」子标签时才渲染。
-//    所以这里不能死卡 `import StatsPanel from ...` 那一行字面 —— 那会把正确优化判成红灯。
-//    改成按**意图**断言：仍然指向同一份 `./StatsView/StatsPanel.vue`（不许复制一份），
-//    且仍然受 `activeSubTab === 'stats'` 控制（不许变成无条件渲染）。
-//    异步加载是否真的生效由 `shot_record_stats_async.js` 真浏览器实测（首屏 0 个 echarts
-//    请求 + 点统计后 canvas 画出来），静态扫描证不了这件事。
-check('RecordView 统计标签用共享 StatsPanel',
-  has('view', "import('./StatsView/StatsPanel.vue')")
-  && has('view', 'StatsPanelAsync')
-  && has('view', "v-if=\"activeSubTab === 'stats'\"")
+// 断言「统计使用共享实现」——2026-12-25 起手机端记录区拆成「记录 / 统计」两个
+// 独立二级页面（顶部切换条），记录页不再内嵌统计面板，echarts 只在进入 /stats 时加载。
+check('记录页不再内嵌统计面板（不再受子标签控制，首屏不拉 echarts）',
+  !has('view', 'StatsPanel')
+  && !has('view', 'activeSubTab')
+  && !has('view', 'StatsPanelAsync')
   && !/^\s*import StatsPanel from/m.test(src.view));
-check('独立统计页也用同一份 StatsPanel', has('statsPage', "import StatsPanel from './StatsView/StatsPanel.vue'") && has('statsPage', '<StatsPanel size="page"'));
+check('独立统计页用同一份 StatsPanel', has('statsPage', "import StatsPanel from './StatsView/StatsPanel.vue'") && has('statsPage', '<StatsPanel size="page"'));
+check('记录页 / 统计页各自挂载顶部二级页切换条（记录 ↔ 统计）',
+  has('view', '<RecordSectionTabs />') && has('statsPage', '<RecordSectionTabs />')
+  && has('tabs', 'to="/record"') && has('tabs', 'to="/stats"'));
+check('顶部切换条只在手机端显示（桌面端仍用侧边栏）',
+  /@media \(max-width: 768px\)/.test(src.tabs)
+  && /\.record-section-tabs\s*\{\s*display:\s*none;/.test(src.tabs));
 
 // ============ 运动（统计可视化 + 强度感受落库）============
 // 【背景】运动数据一直有（类型 + 时长），但统计页 12 张卡里**从来没有运动**；
@@ -1261,8 +1263,7 @@ if (judgeValue && REF) {
 
 // ============ 提醒明细 → 那一天 ============
 // 【背景】明细能看出「12-04 餐后1h 7.8 偏高」，下一步必然是回去看那天的备注/吃了什么。
-// 这条链路最容易静默失效：面板自己改 URL 时，嵌在记录页里**子标签不动**，
-// 用户停在同一屏，点了跟没点一样；或者只改了日期没回顶，落在一屏列表中间看不出换了天。
+// 2026-12-25 起统计是独立 /stats 页面：点明细 → 跳 /record?date= → 记录页读 query 定位到那天并回顶。
 out.push('');
 out.push('【提醒明细 → 跳到那天的记录】');
 check('明细行是按钮且发 open-day（面板不自己 router.push）',
@@ -1270,8 +1271,8 @@ check('明细行是按钮且发 open-day（面板不自己 router.push）',
   && !has('panel', "path: '/record'"));
 check('独立统计页接住 open-day → 跳记录页并带 ?date',
   has('statsPage', '@open-day="openDay"') && has('statsPage', 'query: { date }'));
-check('记录页内嵌面板接住 open-day → 同时切子标签 + 换日期 + 回顶',
-  has('view', '@open-day="openStatDay"') && has('view', "activeSubTab.value = 'record'")
+check('记录页读取 ?date → 定位到那天并回顶（统计明细跳转落点）',
+  has('view', 'route.query') && has('view', 'selectedDate.value = s')
   && has('view', 'scrollPageToTop(pageRoot.value)'));
 
 // ============ 数据列表：多列 + 越界标红 ============

@@ -112,6 +112,8 @@ function buildFns(src, names) {
 console.log('\n【A】StatsView.vue 页面级语义')
 check('StatsView 读取成功', view.length > 0, VIEW)
 has(view, '<h1 class="sr-only">数据统计</h1>', '独立统计页有页面级 h1（sr-only）')
+has(view, '<RecordSectionTabs />', '独立统计页顶部挂载手机端「记录 / 统计」切换条')
+has(view, 'class="stats-body"', '顶部切换条通栏贴边，统计内容收进 .stats-body 内边距')
 has(view, 'import StatsPanel from \'./StatsView/StatsPanel.vue\'', '仍复用 StatsPanel')
 has(view, '<StatsPanel size="page" @open-day="openDay"', 'StatsPanel 仍以 page 版式挂载')
 has(view, 'query: { date }', 'openDay 仍带 date 跳记录页')

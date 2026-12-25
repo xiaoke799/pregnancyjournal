@@ -98,7 +98,8 @@ const navItems = [
   // （DashboardView 的 router-link to="/postpartum"，任何阶段都在）。
   // 2026-12-11 曾把这里放开过一版，代价是桌面侧边栏从 9 项变 10 项 —— 别再放开。
   // 统计：2026-10-15 补入口。此前 /stats 是**孤儿路由** —— 页面写好了却没有任何
-  // 导航能到，只能手输 URL。记录页里那个「统计」标签是另一份入口（同一个 StatsPanel）。
+  // 导航能到，只能手输 URL。手机端记录区已拆成「记录 / 统计」两个独立二级页面，
+  // 由页面顶部切换条互相进入；桌面端仍用这里的侧边栏入口。
   { path: '/stats', label: '统计', paths: [
     'M3 3v18h18',
     'M7 15l4-4 3 3 5-6',
@@ -134,12 +135,15 @@ const navItems = [
 ]
 
 // 手机端 tabbar 只放最常用的几个（宽度有限，8 个已是这台设备的显示极限）。
-// 「统计」特意不放进来 —— 手机上在「记录」页切「统计」标签就能看同样的内容，不必再挤一个图标。
+// 「统计」不再塞进底栏：它和「记录」是记录区下的两个独立二级页面，由页面顶部
+// 「记录 / 统计」切换条互相进入；进入统计页时底栏仍高亮「记录」（见下方 map）。
 // 「月子」同样不放（2026-12-11 用户反馈：tab 已到极限，多了不好点；2026-12-12 用户又要求
 // 侧边栏也别占一格）—— 唯一入口是首页的月子卡片，页面本身仍可直接访问 /postpartum。
 const tabbarItems = computed(() => navItems.filter(i =>
   ['/', '/record', '/diary', '/album', '/checkup-schedule', '/diet', '/checklist', '/settings'].includes(i.path)
-))
+).map(i => i.path === '/record'
+  ? { ...i, extraPaths: [...(i.extraPaths || []), '/stats'] }
+  : i))
 </script>
 
 <style scoped>
