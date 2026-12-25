@@ -2451,10 +2451,19 @@ router.get('/export/csv', verifyAuth, async (req, res) => {
 });
 
 function _htmlToPlainText(html) {
-  const ENT = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+  const ENT = {
+    nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'",
+    ndash: '–', mdash: '—', hellip: '…', ldquo: '“', rdquo: '”', lsquo: '‘', rsquo: '’',
+    middot: '·', ensp: ' ', emsp: ' ', thinsp: ' ', copy: '©', reg: '®', trade: '™',
+    deg: '°', times: '×', divide: '÷', le: '≤', ge: '≥', ne: '≠',
+  };
   return String(html || '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    // 历史富文本可能从网页复制夹带脚本/样式；正文只留可读文字，别把 CSS/JS 当日记印出去
+    .replace(/<\s*(script|style)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
     .replace(/<\s*br\s*\/?\s*>/gi, '\n')
-    .replace(/<\s*\/\s*(?:p|div|h[1-6]|li|blockquote|tr)\s*>/gi, '\n')
+    .replace(/<\s*hr\s*\/?\s*>/gi, '\n')
+    .replace(/<\s*\/\s*(?:p|div|h[1-6]|li|blockquote|tr|table|ul|ol|pre)\s*>/gi, '\n')
     .replace(/<[^>]*>/g, '')
     .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
       if (e[0] === '#') {
@@ -2464,6 +2473,7 @@ function _htmlToPlainText(html) {
       const v = ENT[e.toLowerCase()];
       return v === undefined ? m : v;
     })
+    .replace(/\u00a0/g, ' ')
     .replace(/\r\n?/g, '\n')
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
@@ -2475,22 +2485,72 @@ function _plainDiaryText(raw) {
   return /<\/?[a-z][^>]*>/i.test(s) ? _htmlToPlainText(s) : s;
 }
 
+/**
+ * TipTap JSON 拍平成纯文本。
+ * ⚠️ 旧实现把每个 text 节点都当独立段落用 '\n' 拼：一段话里只要局部加粗/斜体，
+ *    「今天」+<strong>「很开心」</strong>+「。」就被拆成三行；正常段落之间反倒没有真正的
+ *    块级换行。这里按节点类型区分 inline 与 block：inline 直接拼接，块之间换行，
+ *    hardBreak 保留换行，列表项带项目符号/序号，图片节点不输出文字（插图另外嵌入）。
+ */
+function _tiptapInlineText(node) {
+  if (!node) return '';
+  if (typeof node === 'string') return node;
+  if (node.type === 'text') return String(node.text || '');
+  if (node.type === 'hardBreak') return '\n';
+  if (node.type === 'image') return '';
+  if (Array.isArray(node.content)) return node.content.map(_tiptapInlineText).join('');
+  return '';
+}
+
+function _tiptapBlockText(node) {
+  if (!node) return '';
+  if (typeof node === 'string') return node;
+  if (node.type === 'doc') {
+    return (node.content || []).map(_tiptapBlockText).filter(Boolean).join('\n');
+  }
+  if (node.type === 'bulletList' || node.type === 'orderedList') {
+    return (node.content || []).map((item, idx) => {
+      const body = _tiptapBlockText(item);
+      if (!body) return '';
+      const prefix = node.type === 'orderedList' ? `${idx + 1}. ` : '• ';
+      return prefix + body.replace(/\n/g, '\n' + ' '.repeat(prefix.length));
+    }).filter(Boolean).join('\n');
+  }
+  if (node.type === 'listItem' || node.type === 'blockquote') {
+    return (node.content || []).map(_tiptapBlockText).filter(Boolean).join('\n');
+  }
+  if (node.type === 'heading' || node.type === 'paragraph') return _tiptapInlineText(node);
+  if (node.type === 'codeBlock') {
+    return (node.content || []).map(n => (n && typeof n.text === 'string') ? n.text : '').join('');
+  }
+  if (Array.isArray(node.content)) {
+    return node.content.map(_tiptapBlockText).filter(Boolean).join('\n');
+  }
+  return _tiptapInlineText(node);
+}
+
 function extractTextFromTiptap(jsonContent) {
   try {
     if (!jsonContent) return '';
-    const doc = typeof jsonContent === 'string' ? JSON.parse(jsonContent) : jsonContent;
-    // 历史日记 / 富文本直接存 HTML 字符串（NAS 真机 2026-09-26 那篇就是 <h3>…</h3><p></p>）：
-    // 之前 JSON.parse 失败后原样返回 HTML，PDF 里直接印出尖括号标签。
-    if (typeof doc === 'string') return _plainDiaryText(doc);
-    let texts = [];
-    function walk(node) {
-      if (!node) return;
-      if (node.type === 'text' && node.text) texts.push(node.text);
-      if (Array.isArray(node.content)) node.content.forEach(walk);
+    let doc = jsonContent;
+    if (typeof jsonContent === 'string') {
+      try {
+        doc = JSON.parse(jsonContent);
+      } catch (e) {
+        // 历史日记 / 富文本直接存 HTML 字符串（NAS 真机 2026-09-26 那篇就是 <h3>…</h3><p></p>）：
+        // JSON.parse 失败后按 HTML/纯文本处理，PDF 里不再印出尖括号标签。
+        return _plainDiaryText(jsonContent);
+      }
     }
-    walk(doc);
-    return texts.join('\n');
-  } catch { return _plainDiaryText(jsonContent); }
+    if (typeof doc === 'string') return _plainDiaryText(doc);
+    if (!doc || typeof doc !== 'object') return _plainDiaryText(doc);
+    const text = Array.isArray(doc)
+      ? doc.map(_tiptapBlockText).filter(Boolean).join('\n')
+      : _tiptapBlockText(doc);
+    return String(text || '').replace(/\r\n?/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  } catch {
+    return _plainDiaryText(jsonContent);
+  }
 }
 
 function escapeHtml(str) {
@@ -2549,6 +2609,14 @@ function registerChineseFont(doc, font) {
   try {
     if (font.family) doc.registerFont('Chinese', font.path, font.family);
     else doc.registerFont('Chinese', font.path);
+    // 字形覆盖检测：决定写进 PDF 前要不要丢弃字体里根本没有的字符。
+    // 检测失败不阻断注册，退回下面的静态 emoji 正则兜底。
+    try {
+      const check = _glyphCheckerForFont(font);
+      if (check) doc.__pjFontHasGlyph = check;
+    } catch (e) {
+      log.warn('导出', `字体字形覆盖检测不可用(${path.basename(String(font.path))}): ${e.message}`);
+    }
     return true;
   } catch (e) {
     log.warn('导出', `注册中文字体失败(${font.path}): ${e.message}`);
@@ -2556,20 +2624,77 @@ function registerChineseFont(doc, font) {
   }
 }
 
-// 随包字体不含彩色 emoji 字形：保留会在 PDF 里变成方框（□）。
-// 统一在写入前剥掉 emoji / 变体选择符 / ZWJ / 组合键帽，中文、拉丁、数字和常用标点不动。
+// 字体里没有的字符（彩色 emoji、私人区、变体选择符、零宽/双向控制符）写进 PDF 会变成
+// 方框（□）、空白页或者让文字方向错乱。用真实的 fontkit 字体面判断 codepoint 有没有字形：
+// 有字形的 ✓ ★ ♥ 等符号保留，没有的 emoji 丢弃；检测不到字体时才退回静态区间正则。
+let _pdfFontkitLib = null;
+const _pdfGlyphCheckerCache = new Map();
+function _glyphCheckerForFont(font) {
+  if (!font || !font.path) return null;
+  const key = `${font.path}|${font.family || ''}`;
+  if (_pdfGlyphCheckerCache.has(key)) return _pdfGlyphCheckerCache.get(key);
+  let checker = null;
+  try {
+    if (!_pdfFontkitLib) _pdfFontkitLib = require('fontkit');
+    const face = font.family
+      ? _pdfFontkitLib.openSync(font.path, font.family)
+      : _pdfFontkitLib.openSync(font.path);
+    if (face && Array.isArray(face.characterSet)) {
+      // 只留「有字形的码点集合」并立刻释放字体面（fontkit 对象 ~8MB），
+      // 避免一次导出后长期把字体二进制挂在模块缓存里；Set 约 1MB 且查询 O(1)。
+      const supported = new Set(face.characterSet);
+      checker = (cp) => cp === 0x09 || cp === 0x0A || cp === 0x0D || supported.has(cp);
+    } else if (face && typeof face.hasGlyphForCodePoint === 'function') {
+      const memo = new Map();
+      checker = (cp) => {
+        if (cp === 0x09 || cp === 0x0A || cp === 0x0D) return true;
+        if (!memo.has(cp)) {
+          let ok = false;
+          try { ok = !!face.hasGlyphForCodePoint(cp); } catch (_) { ok = false; }
+          memo.set(cp, ok);
+        }
+        return memo.get(cp);
+      };
+    }
+  } catch (e) {
+    checker = null;
+  }
+  _pdfGlyphCheckerCache.set(key, checker);
+  return checker;
+}
+
+// 零宽、双向控制、变体选择符等不可见格式字符：无论字体是否“有字形”都应该剥掉。
+const PDF_FORMAT_CHAR_RE = /[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u206F\u20D0-\u20FF\uFE00-\uFE0F\uFEFF\u{E0000}-\u{E007F}]/gu;
+// 没有字体字形检测时的静态兜底：去掉 emoji 与符号区只留中文/拉丁/常用标点。
 const PDF_EMOJI_RE = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{200D}\u{20E3}]/gu;
-function pdfSafeText(text) {
+function pdfSafeText(text, doc) {
   if (typeof text !== 'string') return text;
-  return text.replace(PDF_EMOJI_RE, '');
+  let out = text.replace(PDF_FORMAT_CHAR_RE, '');
+  const hasGlyph = doc && doc.__pjFontHasGlyph;
+  if (typeof hasGlyph === 'function') {
+    let kept = '';
+    for (const ch of out) {
+      const cp = ch.codePointAt(0);
+      if (cp === 0x0A || cp === 0x0D || cp === 0x09 || cp === 0x20 || hasGlyph(cp)) kept += ch;
+    }
+    return kept;
+  }
+  out = out.replace(PDF_EMOJI_RE, '');
+  return out;
 }
 function installPdfTextSanitizer(doc) {
   if (!doc || doc.__pjPdfTextSanitized || typeof doc.text !== 'function') return;
   const origText = doc.text.bind(doc);
   doc.text = function (text, ...args) {
-    return origText(pdfSafeText(text), ...args);
+    return origText(pdfSafeText(text, doc), ...args);
   };
   doc.__pjPdfTextSanitized = true;
+}
+
+// 按 Unicode 码点截断（而不是 UTF-16 code unit），避免把代理对切成半个乱码字符。
+function _pdfClipChars(text, max) {
+  const chars = Array.from(String(text == null ? '' : text));
+  return chars.length > max ? chars.slice(0, max).join('') : chars.join('');
 }
 
 // 页脚 / 页码角标画在底部页边距里（y > PH - bottomMargin）。pdfkit 的 doc.text 在
@@ -2601,6 +2726,24 @@ const DIARY_PDF_MAX_IMAGES = 9;                       // 单篇最多 9 张（�
 /** 从正文 HTML 里按出现顺序取 <img src> —— 口径统一在 services/diary-images（删除清盘也用同一份） */
 function _diaryImageSrcs(content) {
   return diaryImages.srcsFromContent(content);
+}
+
+/**
+ * 导出时一篇日记的插图清单：正文里内联的 <img> 在前，再补上只写进 image_urls 的历史图。
+ * 老接口 / 手工导入的日记可能只在 image_urls 里留了图、正文没有 <img>；只扫正文会漏图。
+ * 返回 src 字符串（可能是完整 URL 或纯文件名），去重口径复用 diary-images.fileNameOf。
+ */
+function _diaryRowImageSrcs(row) {
+  const out = _diaryImageSrcs(row && row.content);
+  try {
+    const seen = new Set(out.map(s => diaryImages.fileNameOf(s)).filter(Boolean));
+    for (const name of diaryImages.namesOfRow(row)) {
+      if (seen.has(name)) continue;
+      seen.add(name);
+      out.push(name);
+    }
+  } catch (e) { /* 读不出 image_urls 不影响正文里的图 */ }
+  return out;
 }
 
 /**
@@ -2708,15 +2851,18 @@ router.get('/export/diary-pdf', verifyAuth, async (req, res) => {
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
       const plainText = extractTextFromTiptap(row.content);
+      const bodyText = pdfSafeText(plainText, doc) || '(无内容)';
+      const diaryTitle = pdfSafeText(_plainDiaryText(row.title || '').replace(/\s+/g, ' ').trim(), doc);
 
-      // 检查剩余空间，不够则换页
-      if (doc.y > PH - MB - 120) doc.addPage();
+      // 检查剩余空间，不够则换页（预留日期条 + 标题 + 正文最少几行，别把标题孤零零留在页底）
+      if (doc.y > PH - MB - 160) doc.addPage();
 
-      // 日期标签（圆角矩形背景）
-      const dateStr = String(row.entry_date || '');
+      // 日期标签（圆角矩形背景）：日期/心情都限长，导入的脏数据不能把 24pt 色条顶破
+      const dateStr = _pdfClipChars(String(row.entry_date || ''), 20);
       const weekNum = Number(row.gestational_week) || weekOf(row) || 0;
       const weekStr = weekNum ? `孕${weekNum}周` : '';
-      const moodStr = row.mood ? (moodMap[row.mood] || row.mood) : '';
+      const moodRaw = row.mood ? (moodMap[row.mood] || String(row.mood)) : '';
+      const moodStr = moodRaw ? _pdfClipChars(pdfSafeText(moodRaw, doc), 12) : '';
 
       // 绘制日期背景条
       const startY = doc.y;
@@ -2737,29 +2883,38 @@ router.get('/export/diary-pdf', verifyAuth, async (req, res) => {
       }
 
       doc.y = startY + 30;
-      doc.moveDown(0.3);
+
+      // 标题：老版本导出完全没画 title，用户写下的标题在 PDF 里丢失；单行截断防顶坏版式
+      if (diaryTitle) {
+        doc.font(titleFont).fontSize(15).fillColor('#333')
+          .text(diaryTitle, ML + 14, doc.y, { width: CW - 18, height: 22, ellipsis: true });
+        doc.moveDown(0.2);
+      } else {
+        doc.moveDown(0.3);
+      }
 
       // 正文内容 - 左侧色条 + 文字区域
+      // 先量正文高度再画色条：跨页长日记不能等 doc.text 翻完页才用最后一页的 doc.y 算高度
+      //（旧写法在长文跨页时会把色条画到末页的错误位置，首页反而没有色条）。
       const bodyStartY = doc.y;
       doc.save();
+      doc.font(bodyFont).fontSize(12);
+      const bodyH = doc.heightOfString(bodyText, { width: CW - 18, lineGap: 5 });
+      const barHeight = Math.max(30, Math.min(bodyH, PH - MB - bodyStartY));
+      doc.rect(ML, bodyStartY, 3, barHeight).fill('#e91e63');
+      doc.restore();
       doc.font(bodyFont).fontSize(12).fillColor('#333')
-        .text(plainText || '(无内容)', ML + 14, bodyStartY, {
+        .text(bodyText, ML + 14, bodyStartY, {
           width: CW - 18,
           lineGap: 5,
         });
-      const bodyEndY = doc.y;
-      // 色条高度 = 正文实际高度，最少 30pt
-      const barHeight = Math.max(30, bodyEndY - bodyStartY);
-      doc.save();
-      doc.rect(ML, bodyStartY, 3, barHeight).fill('#e91e63');
-      doc.restore();
 
       doc.moveDown(0.8);
 
-      // ---- 插图（按正文顺序，单篇最多 9 张，全篇总量封顶）----
+      // ---- 插图（按正文顺序 + 历史 image_urls，单篇最多 9 张，全篇总量封顶）----
       let placed = 0;
       let skipped = 0;
-      for (const src of _diaryImageSrcs(row.content)) {
+      for (const src of _diaryRowImageSrcs(row)) {
         if (placed >= DIARY_PDF_MAX_IMAGES) { skipped += 1; continue; }
         const hit = _diaryImageFile(src);
         if (!hit) { skipped += 1; continue; }
@@ -2821,9 +2976,7 @@ router.get('/export/diary-pdf', verifyAuth, async (req, res) => {
       }
     });
 
-    doc.end();
-
-    // 等待流结束再发送响应
+    // 先挂 end 监听再 end()：避免流实现同步触发 end 时漏掉响应回调
     doc.on('end', () => {
       try {
         const pdfBuf = Buffer.concat(chunks);
@@ -2842,9 +2995,11 @@ router.get('/export/diary-pdf', verifyAuth, async (req, res) => {
         }
       }
     });
+
+    doc.end();
   } catch (error) {
     log.error('日记PDF导出', '失败', { error: error.message });
-    res.json({ code: 1001, data: null, message: error.message });
+    if (!res.headersSent) res.json({ code: 1001, data: null, message: error.message });
   }
 });
 
@@ -2899,12 +3054,14 @@ function _buildAlbumPdf(photos, font, opts = {}) {
     const fontName = fontOk ? 'Chinese' : 'Helvetica';
 
     // ---- 封面 ----
+    // 固定版式页面上的文字都限高 + ellipsis：自定义书名/副标题再长也不会挤爆版心，
+    // 更不会让 pdfkit 自动 addPage（封面多翻出一张空白页、后续页脚页码全错位）。
     doc.fontSize(32).font(fontName).fillColor('#7b1fa2')
-      .text(title, 0, 200, { align: 'center', width: PW });
+      .text(title, 0, 200, { align: 'center', width: PW, height: 44, ellipsis: true });
     doc.moveDown(0.8);
     doc.fontSize(13).fillColor('#666').font(fontName)
-      .text(subtitle, { align: 'center', width: PW });
-    doc.text(`生成时间：${new Date().toLocaleString('zh-CN')}`, { align: 'center', width: PW });
+      .text(subtitle, { align: 'center', width: PW, height: 20, ellipsis: true });
+    doc.text(`生成时间：${new Date().toLocaleString('zh-CN')}`, { align: 'center', width: PW, height: 18, ellipsis: true });
 
     // ---- 封面照片（2026-12-11）----
     // 用户没指定封面时这段整块跳过，输出与老版本逐字节同构（e2e_album_pdf 断言
@@ -2948,13 +3105,14 @@ function _buildAlbumPdf(photos, font, opts = {}) {
       const typeLabel = photo.milestone_type || photo.photo_type || '';
 
       doc.font(fontName).fontSize(16).fillColor('#7b1fa2')
-        .text(`${weekLabel}${typeLabel ? ' · ' + typeLabel : ''}`, ML, MT, { width: CW });
+        .text(`${weekLabel}${typeLabel ? ' · ' + typeLabel : ''}`, ML, MT,
+          { width: CW, height: 21, ellipsis: true });
 
       // 日期
-      const photoDate = photo.created_at ? photo.created_at.slice(0, 10) : '';
+      const photoDate = photo.created_at ? String(photo.created_at).slice(0, 10) : '';
       if (photoDate) {
         doc.font(fontName).fontSize(10).fillColor('#999')
-          .text(photoDate, ML, doc.y + 2, { width: CW });
+          .text(photoDate, ML, doc.y + 2, { width: CW, height: 14, ellipsis: true });
       }
       doc.moveDown(0.5);
 
@@ -2989,10 +3147,15 @@ function _buildAlbumPdf(photos, font, opts = {}) {
       }
 
       // 描述文字
+      // 固定一页一图版式：照片备注最长可到 2000 字（见 photo.js），不限高时余下几十行会让
+      // pdfkit 自动 addPage，多出无标题/无角标的续页甚至空白页（2026-12-25 压测：1 张图 4 页）。
+      // 备注区域截止到页码角标上方，超出用省略号截断；版面永远保持 封面 + 每图一页 + 尾页。
       const descY = imgY + imgH + 12;
+      const noteMaxH = Math.max(16, PH - MB - 40 - descY);
       if (photo.note) {
         doc.font(fontName).fontSize(11).fillColor('#555')
-          .text(String(photo.note), ML, descY, { width: CW, lineGap: 3 });
+          .text(pdfSafeText(String(photo.note), doc), ML, descY,
+            { width: CW, lineGap: 3, height: noteMaxH, ellipsis: true });
       }
 
       // 页码角标（画在底部页边距内，不能触发自动换页）
@@ -3100,7 +3263,7 @@ router.get('/export/album-pdf', verifyAuth, async (req, res) => {
     log.api('相册PDF导出', '成功', { count: photos.length, size: pdfBuf.length });
   } catch (error) {
     log.error('相册PDF导出', '失败', { error: error.message });
-    res.json({ code: 1001, data: null, message: error.message });
+    if (!res.headersSent) res.json({ code: 1001, data: null, message: error.message });
   }
 });
 
@@ -4438,13 +4601,17 @@ function _ckDrawSectionPage(doc, F, it, plan) {
 /** 画「一份报告一页」的标题 + 图片；降级报告画提示页。 */
 function _ckDrawReportPage(doc, F, it, entry, placeholderText, plan) {
   if (it._isSection) { _ckDrawSectionPage(doc, F, it, plan); return; }
+  // 检查单报告页标题/元信息/文件名都限高 + ellipsis：自定义产检名或导入的很长文件名
+// 不能把固定坐标的下一行盖住，更不能把内容顶出页面触发 pdfkit 自动加页（会让页序校验失败）。
   doc.font(F).fontSize(14).fillColor('#7b1fa2')
-    .text(`${String(entry.index + 1).padStart(2, '0')}  ${it._title}`, CK_L, CK_T, { width: CK_CW });
+    .text(`${String(entry.index + 1).padStart(2, '0')}  ${it._title}`, CK_L, CK_T,
+      { width: CK_CW, height: 20, ellipsis: true });
   const meta = [it._weekLabel, it._date, it.report_category, it.sub_item].filter(Boolean).join(' · ');
   doc.font(F).fontSize(10).fillColor('#888')
-    .text(meta || ' ', CK_L, CK_T + 24, { width: CK_CW });
+    .text(meta || ' ', CK_L, CK_T + 24, { width: CK_CW, height: 14, ellipsis: true });
   doc.font(F).fontSize(9).fillColor('#aaa')
-    .text(`原文件：${String(it.filename || '').slice(0, 60)}`, CK_L, CK_T + 42, { width: CK_CW });
+    .text(`原文件：${_pdfClipChars(it.filename || '', 60)}`, CK_L, CK_T + 42,
+      { width: CK_CW, height: 13, ellipsis: true });
   const imgY = CK_T + 70;
   const imgH = CK_PH - imgY - CK_B - 34;
 
@@ -4534,7 +4701,8 @@ function _buildCheckupBasePdf(items, font, plan) {
         _ckDrawKeepsakeCover(doc, F, plan);
       } else {
       doc.font(F).fontSize(28).fillColor('#7b1fa2')
-        .text(plan.bookTitle || '孕程记 · 产检检查单合集', 0, 200, { align: 'center', width: CK_PW });
+        .text(plan.bookTitle || '孕程记 · 产检检查单合集', 0, 200,
+          { align: 'center', width: CK_PW, height: 36, ellipsis: true });
       doc.font(F).fontSize(13).fillColor('#666')
         .text(`共 ${s.total} 份检查报告 · 合计 ${plan.totalPages} 页`, 0, 250, { align: 'center', width: CK_PW });
       if (plan.pregnancy.text) {
@@ -4560,7 +4728,8 @@ function _buildCheckupBasePdf(items, font, plan) {
         doc.font(F).fontSize(18).fillColor('#7b1fa2')
           .text(plan.style === 'keepsake'
             ? `目录 · 这段孕期的 ${contentEntries.length} 份记录（${p + 1} / ${plan.tocPages}）`
-            : `目录（${p + 1} / ${plan.tocPages}）`, CK_L, CK_T, { width: CK_CW });
+            : `目录（${p + 1} / ${plan.tocPages}）`, CK_L, CK_T,
+          { width: CK_CW, height: 26, ellipsis: true });
         const slice = contentEntries.slice(p * CK_TOC_PER_PAGE, (p + 1) * CK_TOC_PER_PAGE);
         slice.forEach((e, j) => {
           const y = CK_T + 44 + j * 26;
@@ -4574,11 +4743,11 @@ function _buildCheckupBasePdf(items, font, plan) {
           ].join('  ·  ');
           // 右侧留出页码列，主行不能占满整宽，否则页码会被盖住
           doc.font(F).fontSize(10).fillColor('#444')
-            .text(line.slice(0, 92), CK_L, y, { width: CK_CW - 66, height: 13, ellipsis: true });
+            .text(_pdfClipChars(line, 92), CK_L, y, { width: CK_CW - 66, height: 13, ellipsis: true });
           doc.font(F).fontSize(9).fillColor('#7b1fa2')
             .text(e.label, CK_PW - CK_R - 62, y + 1, { width: 62, align: 'right' });
           doc.font(F).fontSize(8).fillColor('#aaa')
-            .text(String(it.filename || '').slice(0, 70), CK_L + 14, y + 13,
+            .text(_pdfClipChars(it.filename || '', 70), CK_L + 14, y + 13,
               { width: CK_CW - 80, height: 11, ellipsis: true });
         });
       }
@@ -5082,9 +5251,20 @@ router.get('/export/checkup-reports-zip', verifyAuth, async (req, res) => {
   }
 });
 
-// ⚠️ 导出必须放在文件末尾：本文件有 20 条路由，中途导出虽然在语法上没错
+// 导出必须放在文件末尾：本文件有 20 条路由，中途导出虽然在语法上没错
 //    （导出的是同一个 router 引用），但会让后来的人在「导出点之后」新增路由时
 //    误以为已经接不上，也让「这个模块到底挂了哪些路由」无法一眼看全。
+// PDF 排版/文本清洗辅助的只读导出：供回归套件直接做纯函数与产物级断言，不改变路由行为。
+router._findChineseFont = findChineseFont;
+router._pdfSafeText = pdfSafeText;
+router._installPdfTextSanitizer = installPdfTextSanitizer;
+router._pdfClipChars = _pdfClipChars;
+router._extractTextFromTiptap = extractTextFromTiptap;
+router._htmlToPlainText = _htmlToPlainText;
+router._diaryRowImageSrcs = _diaryRowImageSrcs;
+router._buildAlbumPdf = _buildAlbumPdf;
+router._buildCheckupBasePdf = _buildCheckupBasePdf;
+
 module.exports = router;
 
 /**

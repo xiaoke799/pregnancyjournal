@@ -107,7 +107,7 @@ function multipart(fields, fileField, filePath, filename, contentType) {
     });
     const diaryRes = await req('POST', '/api/v1/diaries', {
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pregnancy_id: pid, entry_date: '2026-09-26', content: '<p>今天很有精神</p>', mood: 'happy' }),
+      body: JSON.stringify({ pregnancy_id: pid, entry_date: '2026-09-26', title: '独家标题甲乙丙', content: '<p>今天很有精神</p>', mood: '5' }),
     });
     const diaryId = diaryRes.json?.data?.id;
     const jpegLib = require(path.join(NODE_DIR, 'node_modules/jpeg-js'));
@@ -123,12 +123,19 @@ function multipart(fields, fileField, filePath, filename, contentType) {
     const dimg = await req('POST', '/api/v1/daily-records/diary-image', multipart({ pregnancy_id: pid }, 'file', jpg, 'p.jpg', 'image/jpeg'));
     const dimgUrl = dimg.json?.data?.url || '';
     check('日记插图上传成功', dimg.json?.code === 0 && /\/daily-records\/diary\//.test(dimgUrl), JSON.stringify(dimg.json).slice(0, 120));
-    const newContent = `<p>今天很有精神 🌸😊 0123456789 ABC abc</p><p><img src="${dimgUrl}"></p>`;
+    const newContent = `<p>今天很有精神 🌸😊 0123456789 ABC abc ✓ℳ</p><p><img src="${dimgUrl}"></p>`;
     const upd = await req('PUT', `/api/v1/diaries/${diaryId}`, {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ content: newContent }),
     });
     check('日记正文挂上插图', upd.json?.code === 0, JSON.stringify(upd.json).slice(0, 120));
+
+    // 只写了 emoji 的日记：剥掉 emoji 后不能变成一块空白粉条，必须落到「(无内容)」占位
+    const emojiOnly = await req('POST', '/api/v1/diaries', {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pregnancy_id: pid, entry_date: '2026-09-27', content: '<p>😊🌸</p>', mood: '4' }),
+    });
+    check('准备 emoji-only 日记', emojiOnly.json?.code === 0, JSON.stringify(emojiOnly.json).slice(0, 120));
 
     console.log('\n[1] 预检（check=1）：只数条数、不生成文件');
     for (const [name, ep] of [['CSV', 'csv'], ['日记 PDF', 'diary-pdf'], ['纪念册 PDF', 'album-pdf']]) {
@@ -170,6 +177,12 @@ function multipart(fields, fileField, filePath, filename, contentType) {
     check('日记正文 emoji 已在写入 PDF 前剥除（不会落成方框）',
       !dPdf.unicodes.has(0x1F338) && !dPdf.unicodes.has(0x1F60A),
       [...dPdf.unicodes].filter(c => c >= 0x2600).map(c => c.toString(16)).join(','));
+    check('日记 PDF 保留字体支持的 ✓，剥掉字体缺字的 ℳ',
+      dPdf.unicodes.has(0x2713) && !dPdf.unicodes.has(0x2133),
+      `✓=${dPdf.unicodes.has(0x2713)} ℳ=${dPdf.unicodes.has(0x2133)}`);
+    check('日记标题在 PDF 里显示（旧实现完全没画 title）',
+      [...'独家标题甲乙丙'].every(c => dPdf.unicodes.has(c.codePointAt(0))),
+      [...'独家标题甲乙丙'].filter(c => !dPdf.unicodes.has(c.codePointAt(0))).join(''));
     check('日记 HTML 正文转成纯文本（PDF 不印出 <p>/<h3> 标签）',
       !dPdf.unicodes.has(0x3c) && !dPdf.unicodes.has(0x3e),
       [...dPdf.unicodes].filter(c => c === 0x3c || c === 0x3e).map(c => c.toString(16)).join(','));
@@ -177,6 +190,9 @@ function multipart(fields, fileField, filePath, filename, contentType) {
     const dDoc = await PDFDocument.load(dpdf.buf);
     check('日记 PDF 页数正确（封面 + 正文 2 页；页脚不再自动多出空白页）',
       dDoc.getPageCount() === 2, `实际 ${dDoc.getPageCount()} 页`);
+    check('emoji-only 日记剥除后显示「(无内容)」，不是空白正文',
+      [...'无内容'].every(c => dPdf.unicodes.has(c.codePointAt(0))),
+      [...'无内容'].filter(c => !dPdf.unicodes.has(c.codePointAt(0))).join(''));
 
     const apdf = await req('GET', `/api/v1/export/album-pdf?pregnancy_id=${pid}`);
     check('纪念册 PDF 返回 200 且是 PDF', apdf.status === 200 && apdf.buf.slice(0, 5).toString('latin1') === '%PDF-', `${apdf.status}`);

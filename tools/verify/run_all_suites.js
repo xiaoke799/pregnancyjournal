@@ -162,6 +162,7 @@ const SUITES = [
   [path.join(UP, 'verify_checkup_reports_pdf.js'), '检查单 PDF 合集', ''],
   [path.join(UP, 'verify_checkup_report_view.js'), '检查单存储与查看', ''],
   [path.join(UP, 'verify_checkup_keepsake.js'), '孕期纪念册与原始文件包', ''],
+  [path.join(UP, 'verify_pdf_export_quality.js'), 'PDF 导出富文本/字体/防溢出', ''],
   // ---- 契约 / 探针 ----
   [path.join(UP, 'verify_navbar_highlight.js'), '导航高亮', ''],
   [path.join(UP, 'verify_push_log_limit.js'), '推送记录限量', ''],
