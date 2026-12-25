@@ -24,6 +24,7 @@ const ROOT = require('./_env').REPO;
 const VERIFY_DIR = require('./_env').VERIFY_DIR;
 const NODE_DIR = path.join(ROOT, 'app/server/node');
 const SHIM = path.join(VERIFY_DIR, 'tcp_shim.js');
+const { pdfFontInfo } = require('./_pdf_probe');
 const EX = path.join(NODE_DIR, 'routes/export.js');
 const FE = path.join(ROOT, 'frontend/src/views/CheckupScheduleView.vue');
 const API = path.join(ROOT, 'frontend/src/api/export.ts');
@@ -642,6 +643,17 @@ async function run(src) {
   check('中文文件名走 RFC 5987',
     /filename\*=UTF-8''/.test(String(book.headers['content-disposition'] || '')),
     String(book.headers['content-disposition']));
+  // 2026-12-25 真机乱码回归：纪念册与检查单合集共用 _buildCheckupBasePdf + findChineseFont，
+  // 必须嵌随包 NotoSansSC；若退回 NAS 的 DroidSansFallbackFull，封面年份/页码全是方框。
+  const bookFont = pdfFontInfo(book.buf);
+  check('纪念册嵌入随包 NotoSansSC（不是缺 ASCII 的 DroidSansFallback）',
+    bookFont.fonts.some(f => /NotoSansSC/.test(f)) && !bookFont.fonts.some(f => /DroidSansFallback/.test(f)),
+    bookFont.fonts.join(','));
+  check('纪念册文字映射含中文与 ASCII 数字',
+    bookFont.unicodes.has(0x5b55) && bookFont.unicodes.has(0x671f)
+    && bookFont.unicodes.has(0x7eaa) && bookFont.unicodes.has(0x5ff5)
+    && [...bookFont.unicodes].some(cp => cp >= 0x30 && cp <= 0x39),
+    `映射数=${bookFont.unicodes.size}`);
   const { PDFDocument, PDFName, PDFDict } = require(path.join(NODE_DIR, 'node_modules/pdf-lib'));
   const doc = await PDFDocument.load(book.buf);
   const nPages = doc.getPageCount();

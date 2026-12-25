@@ -464,6 +464,7 @@ $inner = @(& tar -tzf "$verify\app.tgz")
 foreach ($f in @("server\node\server.js","server\node\websocket.js","server\node\data\recipes.json",
                  "server\node\data\food_safety_v3.json","server\node\node_modules\express\package.json",
                  "server\node\node_modules\sql.js\package.json",
+                 "server\node\assets\fonts\NotoSansSC-Regular.otf","server\node\assets\fonts\OFL.txt",
                  "server\node\models\ocr\det.onnx","server\node\models\ocr\rec.onnx","server\node\models\ocr\keys.txt",
                  "server\node\node_modules\onnxruntime-web\dist\ort.node.min.js",
                  "server\node\node_modules\onnxruntime-web\dist\ort-wasm-simd-threaded.mjs",

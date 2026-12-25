@@ -19,6 +19,7 @@ const os = require('os');
 const ROOT = require('./_env').REPO;
 const NODE_DIR = path.join(ROOT, 'app/server/node');
 const SHIM = path.join(require('./_env').VERIFY_DIR, 'tcp_shim.js');
+const { pdfFontInfo } = require('./_pdf_probe');
 const PORT = Number(process.env.PJ_TCP_PORT || 38479);
 const T = path.join(os.tmpdir(), 'pj-export-mobile-e2e');
 
@@ -122,7 +123,7 @@ function multipart(fields, fileField, filePath, filename, contentType) {
     const dimg = await req('POST', '/api/v1/daily-records/diary-image', multipart({ pregnancy_id: pid }, 'file', jpg, 'p.jpg', 'image/jpeg'));
     const dimgUrl = dimg.json?.data?.url || '';
     check('日记插图上传成功', dimg.json?.code === 0 && /\/daily-records\/diary\//.test(dimgUrl), JSON.stringify(dimg.json).slice(0, 120));
-    const newContent = `<p>今天很有精神</p><p><img src="${dimgUrl}"></p>`;
+    const newContent = `<p>今天很有精神 🌸😊 0123456789 ABC abc</p><p><img src="${dimgUrl}"></p>`;
     const upd = await req('PUT', `/api/v1/diaries/${diaryId}`, {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ content: newContent }),
@@ -157,10 +158,39 @@ function multipart(fields, fileField, filePath, filename, contentType) {
     check('日记 PDF 真的嵌入了插图（不是只导文字）',
       /\/DCTDecode|\/Subtype\s*\/Image/.test(dpdf.buf.toString('latin1')),
       `size=${dpdf.buf.length} 找不到图像对象`);
+    // 2026-12-25 真机乱码回归：NAS 系统只有缺 ASCII 的 DroidSansFallbackFull，
+    // 曾导致标题/中文正常，但所有数字、英文、日期显示成方框（□）。
+    const dPdf = pdfFontInfo(dpdf.buf);
+    check('日记 PDF 嵌入随包 NotoSansSC（不是缺 ASCII 的 DroidSansFallback）',
+      dPdf.fonts.some(f => /NotoSansSC/.test(f)) && !dPdf.fonts.some(f => /DroidSansFallback/.test(f)),
+      dPdf.fonts.join(','));
+    check('日记 PDF 文字映射覆盖数字 0-9 与英文字母',
+      [...'0123456789ABCabc'].map(c => c.codePointAt(0)).every(cp => dPdf.unicodes.has(cp)),
+      `映射数=${dPdf.unicodes.size}`);
+    check('日记正文 emoji 已在写入 PDF 前剥除（不会落成方框）',
+      !dPdf.unicodes.has(0x1F338) && !dPdf.unicodes.has(0x1F60A),
+      [...dPdf.unicodes].filter(c => c >= 0x2600).map(c => c.toString(16)).join(','));
+    check('日记 HTML 正文转成纯文本（PDF 不印出 <p>/<h3> 标签）',
+      !dPdf.unicodes.has(0x3c) && !dPdf.unicodes.has(0x3e),
+      [...dPdf.unicodes].filter(c => c === 0x3c || c === 0x3e).map(c => c.toString(16)).join(','));
+    const { PDFDocument } = require(path.join(NODE_DIR, 'node_modules/pdf-lib'));
+    const dDoc = await PDFDocument.load(dpdf.buf);
+    check('日记 PDF 页数正确（封面 + 正文 2 页；页脚不再自动多出空白页）',
+      dDoc.getPageCount() === 2, `实际 ${dDoc.getPageCount()} 页`);
 
     const apdf = await req('GET', `/api/v1/export/album-pdf?pregnancy_id=${pid}`);
     check('纪念册 PDF 返回 200 且是 PDF', apdf.status === 200 && apdf.buf.slice(0, 5).toString('latin1') === '%PDF-', `${apdf.status}`);
     check("纪念册 PDF 带 filename*=UTF-8''", /filename\*=UTF-8''/.test(String(apdf.headers['content-disposition'] || '')), String(apdf.headers['content-disposition']).slice(0, 160));
+    const aPdf = pdfFontInfo(apdf.buf);
+    check('纪念册 PDF 嵌入随包 NotoSansSC（不是 DroidSansFallback）',
+      aPdf.fonts.some(f => /NotoSansSC/.test(f)) && !aPdf.fonts.some(f => /DroidSansFallback/.test(f)),
+      aPdf.fonts.join(','));
+    check('纪念册 PDF 文字映射覆盖中文标题/副标题与数字',
+      [0x5b55, 0x7a0b, 0x7eaa, 0x5ff5, 0x518c, 0x5171, 0x0031].every(cp => aPdf.unicodes.has(cp)),
+      `映射数=${aPdf.unicodes.size}`);
+    const aDoc = await PDFDocument.load(apdf.buf);
+    check('纪念册 PDF 页数正确（封面 + 1 张照片 + 尾页 = 3 页；角标/页脚不再多出空白页）',
+      aDoc.getPageCount() === 3, `实际 ${aDoc.getPageCount()} 页`);
 
     console.log('\n[4] 进程存活');
     check('服务仍然健康', (await req('GET', '/api/health')).status === 200);

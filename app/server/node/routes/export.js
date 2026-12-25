@@ -2450,10 +2450,38 @@ router.get('/export/csv', verifyAuth, async (req, res) => {
   }
 });
 
+function _htmlToPlainText(html) {
+  const ENT = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+  return String(html || '')
+    .replace(/<\s*br\s*\/?\s*>/gi, '\n')
+    .replace(/<\s*\/\s*(?:p|div|h[1-6]|li|blockquote|tr)\s*>/gi, '\n')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
+      if (e[0] === '#') {
+        const cp = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+        try { return String.fromCodePoint(cp); } catch { return ''; }
+      }
+      const v = ENT[e.toLowerCase()];
+      return v === undefined ? m : v;
+    })
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function _plainDiaryText(raw) {
+  const s = String(raw || '');
+  return /<\/?[a-z][^>]*>/i.test(s) ? _htmlToPlainText(s) : s;
+}
+
 function extractTextFromTiptap(jsonContent) {
   try {
     if (!jsonContent) return '';
     const doc = typeof jsonContent === 'string' ? JSON.parse(jsonContent) : jsonContent;
+    // 历史日记 / 富文本直接存 HTML 字符串（NAS 真机 2026-09-26 那篇就是 <h3>…</h3><p></p>）：
+    // 之前 JSON.parse 失败后原样返回 HTML，PDF 里直接印出尖括号标签。
+    if (typeof doc === 'string') return _plainDiaryText(doc);
     let texts = [];
     function walk(node) {
       if (!node) return;
@@ -2462,7 +2490,7 @@ function extractTextFromTiptap(jsonContent) {
     }
     walk(doc);
     return texts.join('\n');
-  } catch { return String(jsonContent || ''); }
+  } catch { return _plainDiaryText(jsonContent); }
 }
 
 function escapeHtml(str) {
@@ -2476,13 +2504,15 @@ function escapeHtml(str) {
 }
 
 // ========== PDF 字体查找 ==========
-// 查找可用的中文字体。
-// ⚠️ .ttc 是「字体集合」，pdfkit 直接注册会在嵌入子集时报
-// `this.font.createSubset is not a function`；必须传入具体字族名（第三个参数）。
-// 因此优先单字体文件（.ttf/.otf），实在没有才退回 .ttc + 字族名。
-// 返回 { path, family } —— family 为 null 表示普通单字体文件。
+// 随包自带的开源中文字体（SIL OFL 1.1，见 assets/fonts/OFL.txt）。
+// ⚠️ 2026-12-25 真机乱码事故：NAS 系统只装了 DroidSansFallbackFull.ttf，它只有 CJK 字形、
+// 缺基本拉丁与数字（fc-query 实测 charset 只有 U+0020 后直接跳到 U+0E3F）——pdfkit 用它生成
+// 日记/纪念册/检查单封面时，中文能显示但所有数字、英文、日期都变成方框（□）。
+// 所以必须优先使用随包字体（Noto Sans SC：中文 + 拉丁 + 数字 + 标点完整覆盖）。
+const BUNDLED_PDF_FONT = path.join(__dirname, '..', 'assets', 'fonts', 'NotoSansSC-Regular.otf');
 function findChineseFont() {
   const singleFace = [
+    BUNDLED_PDF_FONT,
     '/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf',
     '/usr/share/fonts/truetype/wqy/wqy-microhei.ttf',
     '/usr/share/fonts/truetype/wqy/wqy-zenhei.ttf',
@@ -2523,6 +2553,37 @@ function registerChineseFont(doc, font) {
   } catch (e) {
     log.warn('导出', `注册中文字体失败(${font.path}): ${e.message}`);
     return false;
+  }
+}
+
+// 随包字体不含彩色 emoji 字形：保留会在 PDF 里变成方框（□）。
+// 统一在写入前剥掉 emoji / 变体选择符 / ZWJ / 组合键帽，中文、拉丁、数字和常用标点不动。
+const PDF_EMOJI_RE = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{200D}\u{20E3}]/gu;
+function pdfSafeText(text) {
+  if (typeof text !== 'string') return text;
+  return text.replace(PDF_EMOJI_RE, '');
+}
+function installPdfTextSanitizer(doc) {
+  if (!doc || doc.__pjPdfTextSanitized || typeof doc.text !== 'function') return;
+  const origText = doc.text.bind(doc);
+  doc.text = function (text, ...args) {
+    return origText(pdfSafeText(text), ...args);
+  };
+  doc.__pjPdfTextSanitized = true;
+}
+
+// 页脚 / 页码角标画在底部页边距里（y > PH - bottomMargin）。pdfkit 的 doc.text 在
+// y + 行高超过 page.maxY() 时会自动 addPage —— 之前“每页加页脚”的循环因此每页都多长出
+// 一张空白页，页脚反而全印在空白页上（2026-12-25 真机日记 PDF 2 页变 4 页、相册 6 页变 20 页）。
+// 画这类内容时临时放开 bottom margin，并关掉自动换行，画完恢复。
+function pdfTextInMargin(doc, text, x, y, options = {}) {
+  const page = doc.page;
+  const oldBottom = page.margins.bottom;
+  page.margins.bottom = 0;
+  try {
+    return doc.text(text, x, y, { ...options, lineBreak: false });
+  } finally {
+    page.margins.bottom = oldBottom;
   }
 }
 
@@ -2597,6 +2658,7 @@ router.get('/export/diary-pdf', verifyAuth, async (req, res) => {
 
     const font = findChineseFont();
     const doc = new (pdfkit())({ size: 'A4', margins: { top: 50, bottom: 50, left: 55, right: 55 }, bufferPages: true });
+    installPdfTextSanitizer(doc);
     const chunks = [];
     doc.on('data', chunk => chunks.push(chunk));
 
@@ -2613,7 +2675,7 @@ router.get('/export/diary-pdf', verifyAuth, async (req, res) => {
 
     // ---- 封面页 ----
     doc.fontSize(32).font(titleFont).fillColor('#e91e63')
-      .text('🌸 孕程日记', 0, 200, { align: 'center', width: PW });
+      .text('孕程日记', 0, 200, { align: 'center', width: PW });
     doc.moveDown(0.8);
     doc.fontSize(13).fillColor('#666').font(bodyFont)
       .text(`共 ${rows.length} 篇日记`, { align: 'center', width: PW });
@@ -2623,7 +2685,7 @@ router.get('/export/diary-pdf', verifyAuth, async (req, res) => {
     // ---- 分隔线 + 换页 ----
     doc.addPage();
 
-    const moodMap = { '1': '😢 很差', '2': '😔 不好', '3': '😐 一般', '4': '😊 不错', '5': '😄 很好' };
+    const moodMap = { '1': '很差', '2': '不好', '3': '一般', '4': '不错', '5': '很好' };
 
     // 孕周：新保存的日记已落库；改版前的老日记是 0，这里按 LMP 兜底算
     // （PDF 是给家里人看的成品，不能因为老数据就整栏空着）。
@@ -2742,9 +2804,10 @@ router.get('/export/diary-pdf', verifyAuth, async (req, res) => {
     const pages = doc.bufferedPageRange();
     for (let p = 0; p < pages.count; p++) {
       doc.switchToPage(p);
-      doc.font(bodyFont).fontSize(9).fillColor('#bbb')
-        .text(`— 孕程记 v${config.APP_VERSION || '0.0.28'} —   第 ${p + 1} / ${pages.count} 页`,
-          ML, PH - 35, { align: 'center', width: CW });
+      doc.font(bodyFont).fontSize(9).fillColor('#bbb');
+      pdfTextInMargin(doc,
+        `— 孕程记 v${config.APP_VERSION || '0.0.28'} —   第 ${p + 1} / ${pages.count} 页`,
+        ML, PH - 35, { align: 'center', width: CW });
     }
 
     // ⚠️ 下面两个回调在 try/catch 之外执行，抛出即 uncaughtException
@@ -2812,11 +2875,12 @@ function _albumImageCandidates(p) {
  */
 function _buildAlbumPdf(photos, font, opts = {}) {
   return new Promise((resolve, reject) => {
-    const title = opts.title || '📷 孕程纪念相册';
+    const title = opts.title || '孕程纪念相册';
     const subtitle = opts.subtitle || `共 ${photos.length} 张珍贵瞬间`;
     const epilogue = opts.epilogue || '— 全文完 —';
     const outStream = opts.outStream || null;
     const doc = new (pdfkit())({ size: 'A4', margins: { top: 45, bottom: 45, left: 45, right: 45 }, bufferPages: true });
+    installPdfTextSanitizer(doc);
     const chunks = [];
     if (outStream) {
       outStream.on('error', reject);
@@ -2931,9 +2995,10 @@ function _buildAlbumPdf(photos, font, opts = {}) {
           .text(String(photo.note), ML, descY, { width: CW, lineGap: 3 });
       }
 
-      // 页码角标
-      doc.font(fontName).fontSize(9).fillColor('#ccc')
-        .text(`${i + 1} / ${photos.length}`, PW - MR - 40, PH - MB - 5, { width: 60, align: 'right' });
+      // 页码角标（画在底部页边距内，不能触发自动换页）
+      doc.font(fontName).fontSize(9).fillColor('#ccc');
+      pdfTextInMargin(doc, `${i + 1} / ${photos.length}`, PW - MR - 60, PH - MB - 22,
+        { width: 60, align: 'right' });
 
       if (i < photos.length - 1) doc.addPage();
     }
@@ -2950,9 +3015,10 @@ function _buildAlbumPdf(photos, font, opts = {}) {
     const pages = doc.bufferedPageRange();
     for (let p = 0; p < pages.count; p++) {
       doc.switchToPage(p);
-      doc.font(fontName).fontSize(9).fillColor('#bbb')
-        .text(`— 孕程记 v${config.APP_VERSION || '0.0.28'} —   第 ${p + 1} / ${pages.count} 页`,
-          ML, PH - 35, { align: 'center', width: CW });
+      doc.font(fontName).fontSize(9).fillColor('#bbb');
+      pdfTextInMargin(doc,
+        `— 孕程记 v${config.APP_VERSION || '0.0.28'} —   第 ${p + 1} / ${pages.count} 页`,
+        ML, PH - 35, { align: 'center', width: CW });
     }
 
     doc.on('error', reject);
@@ -3222,7 +3288,7 @@ router.get('/export/album-weekly-zip', verifyAuth, async (req, res) => {
         pendingStream = ws;
         // 🔴 流式写临时文件：不产生整本 Buffer，也就不会有「N 本册的 Buffer 等 GC」堆积。
         await _buildAlbumPdf(part.photos, font, {
-          title: w.week === null ? '📷 未标注孕周' : `📷 第 ${_p2(w.week)} 周`,
+          title: w.week === null ? '未标注孕周' : `第 ${_p2(w.week)} 周`,
           subtitle: `共 ${part.photos.length} 张珍贵瞬间`,
           epilogue: '— 本册完 —',
           outStream: ws,
@@ -4455,6 +4521,7 @@ function _buildCheckupBasePdf(items, font, plan) {
       size: 'A4', bufferPages: true,
       margins: { top: CK_T, bottom: CK_B, left: CK_L, right: CK_R },
     });
+    installPdfTextSanitizer(doc);
     const chunks = [];
     doc.on('data', c => chunks.push(c));
     doc.on('error', reject);

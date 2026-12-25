@@ -163,6 +163,12 @@ async function run() {
     const imgCount = (pdf.buf.toString('latin1').match(/\/Subtype\s*\/Image/g) || []).length;
     check('有缩略图的那张被嵌进了 PDF', imgCount >= 1, `/Subtype /Image 出现 ${imgCount} 次`);
     check('没有缩略图的那张不产生图片（仍为占位框）', imgCount === 1, `期望恰好 1 张，实际 ${imgCount} 张`);
+    // 页数回归（2026-12-25 真机发现）：照片页右下角「1 / N」角标与底部页脚都画在页边距内，
+    // 之前触发 pdfkit 自动 addPage，2 张照片（视频不计）的相册从 4 页胀成 10 页且夹杂空白页。
+    const { PDFDocument } = require(path.join(NODE_DIR, 'node_modules/pdf-lib'));
+    const pdfDoc = await PDFDocument.load(pdf.buf);
+    check('相册 PDF 页数正确（封面 + 2 张照片 + 尾页 = 4 页）',
+      pdfDoc.getPageCount() === 4, `实际 ${pdfDoc.getPageCount()} 页`);
     check('进程存活', (await req('GET', '/api/health')).status === 200);
     const logText = fs.readFileSync(path.join(T, 'server.log'), 'utf8');
     check('日志记录了回退（尝试下一个候选）', logText.includes('嵌入失败') || logText.includes('尝试下一个候选'), '（未命中也不影响结论）');
