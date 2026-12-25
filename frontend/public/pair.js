@@ -97,8 +97,12 @@
       if (tailList.length) {
         $('addrTail').style.display = '';
         $('addrTailText').textContent = tailList[0];
+        $('addrNoTail').style.display = 'none';
       } else {
+        // 没有 100.x 组网地址（NAS 没装 Tailscale / 没登录）：明说只能同 Wi-Fi 用，
+        // 别让用户以为「开启设备通道 = 出门也能连」。
         $('addrTail').style.display = 'none';
+        $('addrNoTail').style.display = '';
       }
       if (st.discover && st.discover.port) $('discText').textContent = st.discover.port;
     } else {

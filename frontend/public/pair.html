@@ -111,6 +111,11 @@
           出门在外（已装 Tailscale 并登进同一网络）时用：
           <span id="addrTailText"></span>
         </div>
+        <div id="addrNoTail" class="hint" style="display:none">
+          这台 NAS <b>还没有加入组网</b>（没检测到 Tailscale 等组网地址）：现在<b>只能在同一 Wi-Fi 下使用</b>，
+          出门用手机流量连不上。要在外面也能连：在这台 NAS 上装好 Tailscale 并登录，手机 App
+          「设置 → 内置组网」登录同一个账号即可。
+        </div>
         <div class="hint" style="margin-top:8px">
           也可以完全<b>不填地址</b>：App 首次启动页点「自动发现」，会在同一 Wi-Fi 内广播寻找本机
           （UDP <span id="discText">7802</span>，只回内网来源，不含任何密钥）。<br />

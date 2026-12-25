@@ -89,6 +89,10 @@ const pairHtmlSrc = fs.existsSync(pairHtml) ? fs.readFileSync(pairHtml, 'utf8') 
 const pairJsSrc = fs.existsSync(pairJs) ? fs.readFileSync(pairJs, 'utf8') : '';
 ok('pair.html 改为外链 pair.js', /<script\b[^>]*\bsrc\s*=\s*["']pair\.js["'][^>]*>\s*<\/script>/i.test(pairHtmlSrc));
 ok('pair.js 存在且保留配对码 / 通道开关逻辑', /pair-code/.test(pairJsSrc) && /\/channel/.test(pairJsSrc) && /loadDevices|revoke-all/.test(pairJsSrc));
+ok('pair.html 含「NAS 未加入组网」提示（无组网地址时明说只能同 Wi-Fi 用）',
+  /id=["']addrNoTail["']/.test(pairHtmlSrc) && /还没有加入组网/.test(pairHtmlSrc) && /只能在同一 Wi-Fi 下使用/.test(pairHtmlSrc));
+ok('pair.js 按 tailnet[] 有无切换 addrTail / addrNoTail 提示',
+  /\$\('addrNoTail'\)\.style\.display\s*=\s*''/.test(pairJsSrc) && /\$\('addrNoTail'\)\.style\.display\s*=\s*'none'/.test(pairJsSrc));
 
 console.log('\n[3. main.ts 保留 8 秒启动提示]');
 ok('main.ts 含 8000ms setTimeout 提示', /setTimeout\s*\(/.test(mainSrc) && /8000/.test(mainSrc));
