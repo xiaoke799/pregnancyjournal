@@ -565,6 +565,85 @@ function killTree(pid) {
       !!(csvRes2.status === 200 && csvRaw2.includes('喝水打卡：1500 ml') && csvRaw2.includes(textType.id + '：小红帽')),
       `含喝水打卡=${csvRaw2.includes('喝水打卡：1500 ml')} 含旧id=${csvRaw2.includes(textType.id + '：小红帽')}`);
 
+    // ===== 自定义症状（2026-12-25 用户需求）：症状清单 CRUD + 与 daily_record.symptoms 往返 =====
+    console.log(`\n===== 自定义症状：清单 CRUD + 历史记录保留 =====`);
+    {
+      const symList0 = await req('GET', `${API}/custom-symptoms`);
+      const symItems0 = (symList0.json && symList0.json.data && symList0.json.data.items) || [];
+      check('自定义症状：列表接口可用（初始为空数组）',
+        !!(symList0.json && symList0.json.code === 0 && Array.isArray(symItems0) && symItems0.length === 0),
+        `body=${JSON.stringify(symList0.json).slice(0, 160)}`);
+
+      const symBad = await Promise.all([
+        req('POST', `${API}/custom-symptoms`, { name: '   ' }),
+        req('POST', `${API}/custom-symptoms`, { name: 123 }),
+        req('POST', `${API}/custom-symptoms`, null),
+        req('POST', `${API}/custom-symptoms`, { name: '😀'.repeat(17) }),
+        req('POST', `${API}/custom-symptoms`, { name: '腰/酸' }),
+        req('POST', `${API}/custom-symptoms`, { name: '恶\u0000心' }),
+      ]);
+      check('自定义症状：空名 / 非字符串 / 非对象 / 超 16 码点 / 斜杠 / 控制字符 全部拒绝',
+        symBad.every((r) => r.json && r.json.code !== 0),
+        symBad.map((r) => r.json && r.json.code).join(','));
+
+      const symAdd1 = await req('POST', `${API}/custom-symptoms`, { name: ' 孕吐 ' });
+      check('自定义症状：新增成功（去首尾空白、返回规范名称）',
+        !!(symAdd1.json && symAdd1.json.code === 0 && symAdd1.json.data && symAdd1.json.data.name === '孕吐'),
+        JSON.stringify(symAdd1.json));
+      const symDup = await req('POST', `${API}/custom-symptoms`, { name: ' 孕吐 ' });
+      check('自定义症状：同名（仅首尾空白不同）被拒', !!(symDup.json && symDup.json.code !== 0));
+      const symAdd2 = await req('POST', `${API}/custom-symptoms`, { name: 'YunTie' });
+      const symDupCase = await req('POST', `${API}/custom-symptoms`, { name: 'yuntie' });
+      check('自定义症状：忽略英文大小写判重名（YunTie / yuntie 只收一个）',
+        !!(symAdd2.json && symAdd2.json.code === 0 && symDupCase.json && symDupCase.json.code !== 0),
+        `add2=${symAdd2.json && symAdd2.json.code} dup=${symDupCase.json && symDupCase.json.code}`);
+      const symAdd3 = await req('POST', `${API}/custom-symptoms`, { name: '😀'.repeat(16) });
+      check('自定义症状：长度按 Unicode 码点（16 个 emoji 可加）', !!(symAdd3.json && symAdd3.json.code === 0));
+
+      const symList1 = await req('GET', `${API}/custom-symptoms`);
+      const symItems1 = (symList1.json && symList1.json.data && symList1.json.data.items) || [];
+      check('自定义症状：列表读回 3 项（定义存 app_config，重启不丢）',
+        !!(symList1.json && symList1.json.code === 0 && symItems1.length === 3
+          && symItems1.includes('孕吐') && symItems1.includes('YunTie') && symItems1.includes('😀'.repeat(16))),
+        JSON.stringify(symItems1));
+
+      // 历史记录：daily_record.symptoms 存自定义症状名字（字符串数组，与内置标签同列）
+      const symDay = dstr(-1292);
+      const sw = await req('POST', `${API}/daily-records`, {
+        pregnancy_id: pid, record_date: symDay, weight: 61.1,
+        symptoms: JSON.stringify(['孕吐', '恶心', 'YunTie']),
+      });
+      let sg = (await getByDate(symDay)).data || {};
+      let sArr = null; try { sArr = JSON.parse(sg.symptoms); } catch (e) { /* */ }
+      check('自定义症状：与内置症状一起存进 daily_record.symptoms 并能读回',
+        !!(sw.json && sw.json.code === 0 && Array.isArray(sArr) && sArr.includes('孕吐') && sArr.includes('恶心') && sArr.includes('YunTie')),
+        `读回 ${JSON.stringify(sg.symptoms)}`);
+
+      const symDelEncoded = await req('DELETE', `${API}/custom-symptoms/${encodeURIComponent('孕吐')}`);
+      const symDelAgain = await req('DELETE', `${API}/custom-symptoms/${encodeURIComponent('孕吐')}`);
+      const symList2 = await req('GET', `${API}/custom-symptoms`);
+      const symItems2 = (symList2.json && symList2.json.data && symList2.json.data.items) || [];
+      sg = (await getByDate(symDay)).data || {};
+      let sArr2 = null; try { sArr2 = JSON.parse(sg.symptoms); } catch (e) { /* */ }
+      check('自定义症状：删除成功且再删报错；已记过的历史症状原样保留（不删数据）',
+        !!(symDelEncoded.json && symDelEncoded.json.code === 0
+          && symDelAgain.json && symDelAgain.json.code !== 0
+          && !symItems2.includes('孕吐') && symItems2.length === 2
+          && Array.isArray(sArr2) && sArr2.includes('孕吐')),
+        `items=${JSON.stringify(symItems2)} symptoms=${JSON.stringify(sg.symptoms)}`);
+
+      // 删掉后仍可重新加回（用户误删恢复）；最后清掉，保持临时库干净
+      const symReAdd = await req('POST', `${API}/custom-symptoms`, { name: '孕吐' });
+      await req('DELETE', `${API}/custom-symptoms/${encodeURIComponent('孕吐')}`);
+      await req('DELETE', `${API}/custom-symptoms/${encodeURIComponent('YunTie')}`);
+      await req('DELETE', `${API}/custom-symptoms/${encodeURIComponent('😀'.repeat(16))}`);
+      const symList3 = await req('GET', `${API}/custom-symptoms`);
+      const symItems3 = (symList3.json && symList3.json.data && symList3.json.data.items) || [];
+      check('自定义症状：删掉后可重新加回，最后全部删除后清单为空',
+        !!(symReAdd.json && symReAdd.json.code === 0 && symItems3.length === 0),
+        `reAdd=${symReAdd.json && symReAdd.json.code} left=${symItems3.length}`);
+    }
+
     // ===== 产检检查结果（2026-12-23 用户反馈 4）：文字结论 + 数值项 =====
     const scGet0 = await req('GET', `${API}/checkups/cs_001/result?pregnancy_id=${pid}`);
     check('产检检查结果：初始读取返回空文字 / 空数值项（不报错）',

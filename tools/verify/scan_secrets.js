@@ -184,7 +184,7 @@ const PATH_RULES = [
   },
   {
     id: 'unix-userdir', level: 'block',
-    // 前置边界必须有：否则 `https://example.com/Users/x/` 里的 `/Users/` 也会命中
+    // 前置边界必须有：否则 `https://example.com<用户目录>` 里的 `/Users/` 也会命中
     re: /(?:^|[\s"'`(=])\/(?:Users|home)\/[A-Za-z0-9._-]+(?:[\\/]|["'\s]|$)/,
     why: '本机用户目录绝对路径（macOS / Linux）',
   },

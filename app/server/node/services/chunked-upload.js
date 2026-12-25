@@ -162,7 +162,7 @@ function _rmDir(dir) {
 }
 
 // ============ fs 异常归一（2026-12-22，P3-42）============
-// 底层 fs 报错的原文带绝对路径（`ENOENT: ... open 'D:\...\.upload-sessions\<id>\part'`）：
+// 底层 fs 报错的原文带绝对路径（`ENOENT: ... open '<repo>\.upload-sessions\<id>\part'`）：
 //   ① 把 DATA_DIR 的目录结构漏给客户端（dev 模式 / 设备端口直接回 e.message；fnos 模式虽被
 //      server.js 出口脱敏换成通用「操作失败，请稍后重试」，但原来那句真实原因也跟着丢了）；
 //   ② 客户端分不清「会话没了、重新 init」与「NAS 暂时写不进、字节先留着等会儿再试」。

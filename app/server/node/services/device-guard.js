@@ -38,7 +38,7 @@ let _now = () => Date.now();
 
 function _ip(ip) {
   let s = String(ip == null ? '' : ip).trim();
-  // 双栈 socket 的 IPv4 映射地址归到同一来源：::ffff:192.168.1.9 == 192.168.1.9
+  // 双栈 socket 的 IPv4 映射地址归到同一来源：::ffff:192.168.1.190 == 192.168.1.190
   if (/^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(s)) s = s.slice(7);
   if (s.length > 64) s = s.slice(0, 64);
   return s || 'unknown';

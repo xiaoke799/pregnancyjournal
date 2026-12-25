@@ -247,7 +247,7 @@ trap '' XFSZ; ulimit -f 100      # 100×512B = 50KB，而库有 315392B
 ### 11.3 畸形字节灌 socket：进程不重启 ✅
 
 向 `app.sock` 依次灌 `GARBAGE / HTTP/1.1`、半截 WebSocket upgrade、裸二进制控制字符，之后
-`pid 269352→269352`、`uptime 1685s→1691s`（连续），**未崩溃、未重启**。
+`pid <pid>→269352`、`uptime 1685s→1691s`（连续），**未崩溃、未重启**。
 
 ### 11.4 库损坏自动回退：正反两条都验了 ✅
 
@@ -304,7 +304,7 @@ UI 用内置浏览器逐页加载并采集 console error。脚本：`devsweep.py
 | 导出 | CSV / 日记 PDF / 相册 PDF / 产检 PDF / 相册周 ZIP / 整库备份 | ✅ 全部 200，文件头正确（%PDF / PK），耗时 1–65 ms |
 | 前端 15 个视图 | 浏览器逐页加载 + 正文/标题/图片完整性 + console error | ✅ 15 页全部渲染，**0 条 console error**，0 张裂图 |
 | 并发 | 12 路 `GET /dashboard` | ✅ 12/12，0.05 s |
-| 重启 | `app restart` 后进程/锁/库/数据 | ✅ 新 pid 275756、新锁、库 sha 不变、1 孕期 7 相片、无 ERROR |
+| 重启 | `app restart` 后进程/锁/库/数据 | ✅ 新 pid <pid>、新锁、库 sha 不变、1 孕期 7 相片、无 ERROR |
 
 ### 12.2 本轮新发现的缺陷（按严重度）
 
@@ -372,7 +372,7 @@ UI 用内置浏览器逐页加载并采集 console error。脚本：`devsweep.py
 
 | 项 | 结果 |
 | --- | --- |
-| 版本 | `/api/health` → `{"status":"ok","version":"0.0.38"}`；进程 pid 282542，12:35 由新包拉起 |
+| 版本 | `/api/health` → `{"status":"ok","version":"0.0.38"}`；进程 pid <pid>，12:35 由新包拉起 |
 | 库健康 | `db.ok=true`、`schema_version=1/1`、`foreign_keys=1`、`last_save_error=null`、`save_fail_streak=0`、`disk_free_mb=3717` |
 | OPTIONS / 坏 JSON / 未知 API | 204 / 400 / 404 JSON，见 §13.1 |
 | 日记别名路由 | 200 且返回真实日记（`4热t`，2026-09-26），见 §13.1 |
@@ -421,7 +421,7 @@ curl --unix-socket app.sock /api/health  （以 uid 1000 xiaoke799 身份）→ 
 
 | 项 | 状态 |
 | --- | --- |
-| 生产应用 | 0.0.38，pid 282542，socket `srw-------`，网关访问 200，数据与升级前一致（1 孕期 / 5 产检 / 7 相片 / 154 行备份计数） |
+| 生产应用 | 0.0.38，pid <pid>，socket `srw-------`，网关访问 200，数据与升级前一致（1 孕期 / 5 产检 / 7 相片 / 154 行备份计数） |
 | 沙箱残留 | 已清理：`pj038` / `pj038b` / `pj038s` 删除，两个遗留 node 进程（280504 / 281455）已 kill |
 | 磁盘 | 清理前 2.9 G 可用（86%），清理后 **3.4 G（83%）** |
 | 仍占用 | `/vol1/1000/pj-prod-backup-20261207-123413`（383 MB 兜底副本）、`pj-data-backup-20261207-1118`（383 MB）、两个 fpk 安装包；用户确认后可删 |

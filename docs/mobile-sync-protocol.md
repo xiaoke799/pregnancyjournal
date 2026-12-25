@@ -54,8 +54,8 @@
 
 ```json
 {"app":"pregnancyjournal","v":1,"hostname":"fnos","device_port":7801,
- "discover_port":7802,"lan":["http://192.168.1.13:7801"],
- "tailnet":["http://100.95.88.91:7801"],"pairing_required":true}
+ "discover_port":7802,"lan":["http://192.168.1.131:7801"],
+ "tailnet":["http://100.64.9.91:7801"],"pairing_required":true}
 ```
 
 约束（都是刻意的）：
@@ -136,8 +136,8 @@ Retry-After: 900
 JSONL，一行一条，`0600`，单文件超 2MB 轮转为 `.1`。
 
 ```json
-{"ts":"2026-12-13T12:21:03.871Z","action":"pair","ip":"192.168.1.9","device":"sdk_gphone16k_x86_64","device_id":"1cf8..."}
-{"ts":"2026-12-13T12:21:10.002Z","action":"upload","device_id":"1cf8...","bytes":184320,"upload_id":"up_...","ip":"192.168.1.9"}
+{"ts":"2026-12-13T12:21:03.871Z","action":"pair","ip":"192.168.1.190","device":"sdk_gphone16k_x86_64","device_id":"1cf8..."}
+{"ts":"2026-12-13T12:21:10.002Z","action":"upload","device_id":"1cf8...","bytes":184320,"upload_id":"up_...","ip":"192.168.1.190"}
 ```
 
 动作：`pair` / `pair_fail` / `upload` / `revoke` / `revoke_all` / `channel_on` /

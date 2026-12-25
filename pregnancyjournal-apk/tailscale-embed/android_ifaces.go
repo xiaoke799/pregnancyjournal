@@ -46,7 +46,7 @@ var (
 
 // SetInterfaces takes a JSON list from the Java side, e.g.
 //
-//	{"ifs":[{"name":"wlan0","index":2,"mtu":1500,"up":true,"addrs":["192.168.1.27/24"]}]}
+//	{"ifs":[{"name":"wlan0","index":2,"mtu":1500,"up":true,"addrs":["192.168.1.127/24"]}]}
 //
 // The Java side calls it at start and again on every default-network change, so
 // tsnet follows Wi-Fi/mobile switches instead of using the addresses it saw at boot.

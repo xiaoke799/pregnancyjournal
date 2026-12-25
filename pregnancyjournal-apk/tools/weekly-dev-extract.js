@@ -14,7 +14,7 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..');
-const SRC = 'D:/pregnancy-journal/frontend/src/data/weekly-development.ts';
+const SRC = path.resolve(ROOT, '..', 'frontend/src/data/weekly-development.ts');
 const OUT = path.join(ROOT, 'app/src/main/assets/weekly_development.json');
 
 const src = fs.readFileSync(SRC, 'utf8');

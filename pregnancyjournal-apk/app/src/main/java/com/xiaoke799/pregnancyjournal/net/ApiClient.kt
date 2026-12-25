@@ -1264,10 +1264,10 @@ class ApiClient(
             // 少了端口、带了路径）就在这里拦下给人一句人话，别让 NumberFormatException
             // 冒到界面上 —— 真机上见过用户被 "For input string: \"7801http:\"" 挡在门外。
             val m = Regex("^(https?)://([A-Za-z0-9._-]+)(?::(\\d{1,5}))?$").find(s)
-                ?: throw ApiException("NAS 地址看起来不对，只要填 `192.168.1.9:7801` 这样的一个地址")
+                ?: throw ApiException("NAS 地址看起来不对，只要填 `192.168.1.190:7801` 这样的一个地址")
             val port = m.groupValues[3].ifBlank { "7801" }.toIntOrNull()
             if (port == null || port !in 1..65535) {
-                throw ApiException("端口不对：设备端口默认是 7801，填 `192.168.1.9:7801` 这样")
+                throw ApiException("端口不对：设备端口默认是 7801，填 `192.168.1.190:7801` 这样")
             }
             return "${m.groupValues[1]}://${m.groupValues[2]}:$port"
         }

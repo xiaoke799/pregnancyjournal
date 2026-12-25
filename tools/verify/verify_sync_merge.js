@@ -312,10 +312,10 @@ async function waitUp(base) {
   const lanInfo = require(path.join(SERVER_DIR, 'services', 'lan-info.js'));
   const ordered = lanInfo.orderForSource(['10.1.1.5', '192.168.9.7'], '192.168.9.20');
   ok('同网段地址排到最前', ordered[0] === '192.168.9.7', ordered);
-  const untouched = lanInfo.orderForSource(['10.1.1.5', '192.168.9.7'], '100.75.87.5');
+  const untouched = lanInfo.orderForSource(['10.1.1.5', '192.168.9.7'], '100.64.7.5');
   ok('组网来源时不乱排（没有同段就不动）', untouched[0] === '10.1.1.5', untouched);
-  ok('来源分类：内网 → lan', lanInfo.preferredForSource('192.168.1.9') === 'lan');
-  ok('来源分类：组网 → tailnet', lanInfo.preferredForSource('100.75.87.5') === 'tailnet');
+  ok('来源分类：内网 → lan', lanInfo.preferredForSource('192.168.1.190') === 'lan');
+  ok('来源分类：组网 → tailnet', lanInfo.preferredForSource('100.64.7.5') === 'tailnet');
   ok('来源分类：公网 → null', lanInfo.preferredForSource('125.84.148.81') === null);
   ok('来源分类：169.254 自编地址不给默认路线（null）', lanInfo.preferredForSource('169.254.3.3') === null);
   const snap = lanInfo.snapshot();
@@ -348,17 +348,17 @@ async function waitUp(base) {
     try {
       const u = withIfaces({
         lo: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
-        eth0: [{ address: '192.168.1.13', family: 'IPv4', internal: false }],
+        eth0: [{ address: '192.168.1.131', family: 'IPv4', internal: false }],
         docker0: [{ address: '172.17.0.1', family: 'IPv4', internal: false }],
         'VMware Network Adapter VMnet8': [{ address: '192.168.116.1', family: 'IPv4', internal: false }],
-        tailscale0: [{ address: '100.95.88.91', family: 'IPv4', internal: false }],
-      }, (m) => m.urls(7801, '192.168.1.9'));
+        tailscale0: [{ address: '100.64.9.91', family: 'IPv4', internal: false }],
+      }, (m) => m.urls(7801, '192.168.1.190'));
       ok('组网地址进 tailnet（Linux tailscale0 不被网卡名过滤掉）',
-        u.tailnet.includes('http://100.95.88.91:7801'), u);
+        u.tailnet.includes('http://100.64.9.91:7801'), u);
       ok('tailnet 里没有局域网/虚拟网卡地址',
         !u.tailnet.some((x) => /192\.168\.|172\.17\./.test(x)), u.tailnet);
       ok('lan 仍排除容器/虚拟网卡，只留真实内网',
-        u.lan.length === 1 && u.lan[0] === 'http://192.168.1.13:7801', u.lan);
+        u.lan.length === 1 && u.lan[0] === 'http://192.168.1.131:7801', u.lan);
 
       // P3-109：VIRTUAL_NAME 里 `\bcni\b` / `\bzt\b` 的单词边界匹配不到真实网卡名 ——
       // CNI 网桥叫 cni0，ZeroTier 在 Linux 上叫 zt+8 位（ztabcdef12 / zthnhhqofq）、Windows 上叫
@@ -366,33 +366,33 @@ async function waitUp(base) {
       // UDP 发现），手机不在那个网络里，连过去只能白等超时（蜂窝下就是多出来的 3~8s 尾巴）。
       const uv = withIfaces({
         lo: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
-        'ens33-ovs': [{ address: '192.168.1.13', family: 'IPv4', internal: false }],
+        'ens33-ovs': [{ address: '192.168.1.131', family: 'IPv4', internal: false }],
         ztabcdef12: [{ address: '10.147.17.21', family: 'IPv4', internal: false }],
         cni0: [{ address: '10.88.0.1', family: 'IPv4', internal: false }],
         'ZeroTier One [8056c2e21c000001]': [{ address: '10.147.17.22', family: 'IPv4', internal: false }],
-        tailscale0: [{ address: '100.95.88.91', family: 'IPv4', internal: false }],
-      }, (m) => m.urls(7801, '192.168.1.9'));
+        tailscale0: [{ address: '100.64.9.91', family: 'IPv4', internal: false }],
+      }, (m) => m.urls(7801, '192.168.1.190'));
       ok('lan 不混入 ZeroTier 网卡（Linux zt+8 位 / Windows「ZeroTier One […]」）',
         !uv.lan.some((x) => /10\.147\.17\./.test(x)), uv.lan);
       ok('lan 不混入 CNI 网桥 cni0（旧 \\bcni\\b 匹配不到）',
         !uv.lan.some((x) => /10\.88\.0\./.test(x)), uv.lan);
       ok('虚拟网卡过滤不误伤真实网卡与组网地址（ens33-ovs 仍在 lan，tailscale0 仍在 tailnet）',
-        uv.lan.length === 1 && uv.lan[0] === 'http://192.168.1.13:7801'
-          && uv.tailnet.length === 1 && uv.tailnet[0] === 'http://100.95.88.91:7801', uv);
+        uv.lan.length === 1 && uv.lan[0] === 'http://192.168.1.131:7801'
+          && uv.tailnet.length === 1 && uv.tailnet[0] === 'http://100.64.9.91:7801', uv);
 
       const uw = withIfaces({
-        'Tailscale': [{ address: '100.75.87.5', family: 'IPv4', internal: false }],
+        'Tailscale': [{ address: '100.64.7.5', family: 'IPv4', internal: false }],
         '以太网': [{ address: '192.168.9.7', family: 'IPv4', internal: false }],
       }, (m) => m.urls(7801, '192.168.9.20'));
       ok('组网地址进 tailnet（Windows 网卡名 Tailscale 同样不被过滤）',
-        uw.tailnet.includes('http://100.75.87.5:7801'), uw);
+        uw.tailnet.includes('http://100.64.7.5:7801'), uw);
 
       // P3-50：本机回环来源（127.0.0.1 / ::1）没有"来源网段"可判，preferred 必须指向**真有地址的那条路**。
       // 以前固定回 'lan'：本机一个局域网地址都没有（只装了组网 / 网卡全被 VIRTUAL_NAME 滤掉）时
       // preferred=lan 而 lan 清单为空 —— 客户端照 preferred 选路只能拿到空清单、得自己兜底。
       const uOnlyTailnet = withIfaces({
         lo: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
-        tailscale0: [{ address: '100.95.88.91', family: 'IPv4', internal: false }],
+        tailscale0: [{ address: '100.64.9.91', family: 'IPv4', internal: false }],
       }, (m) => ({
         pref4: m.preferredForSource('127.0.0.1'),
         pref6: m.preferredForSource('::1'),
@@ -416,7 +416,7 @@ async function waitUp(base) {
           && uNoAddr.urls.lan.length === 0 && uNoAddr.urls.tailnet.length === 0, uNoAddr);
       const uLan = withIfaces({
         lo: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
-        eth0: [{ address: '192.168.1.13', family: 'IPv4', internal: false }],
+        eth0: [{ address: '192.168.1.131', family: 'IPv4', internal: false }],
       }, (m) => ({ pref4: m.preferredForSource('127.0.0.1'), pref6: m.preferredForSource('::1') }));
       ok('有局域网地址时：本机回环来源仍 preferred=lan（常态不变）',
         uLan.pref4 === 'lan' && uLan.pref6 === 'lan', uLan);
@@ -757,19 +757,19 @@ async function waitUp(base) {
     // fnOS 网关反代用 Host $host（剥端口）转发，浏览器 Origin 仍带访问端口（控制台 :5666 内嵌应用）。
     // 这三条都不带同意，过了闸门会落到业务层 1003，落不到闸门才是 403。
     const crossSite = await gw(BASE, 'POST', '/api/v1/devices/channel', { enabled: true }, {
-      headers: { origin: 'http://192.168.1.13:5666', host: '192.168.1.13', 'sec-fetch-site': 'cross-site' },
+      headers: { origin: 'http://192.168.1.131:5666', host: '192.168.1.131', 'sec-fetch-site': 'cross-site' },
     });
     ok('Sec-Fetch-Site: cross-site → 403 拒绝跨站',
       crossSite.status === 403 && crossSite.body && crossSite.body.code === 403, crossSite.body);
 
     const crossHost = await gw(BASE, 'POST', '/api/v1/devices/channel', { enabled: true }, {
-      headers: { origin: 'http://evil.example.com:5666', host: '192.168.1.13' },
+      headers: { origin: 'http://evil.example.com:5666', host: '192.168.1.131' },
     });
     ok('跨主机 Origin → 403 拒绝异源',
       crossHost.status === 403 && crossHost.body && crossHost.body.code === 403, crossHost.body);
 
     const sameHostDiffPort = await gw(BASE, 'POST', '/api/v1/devices/channel', { enabled: true }, {
-      headers: { origin: 'http://192.168.1.13:5666', host: '192.168.1.13' },
+      headers: { origin: 'http://192.168.1.131:5666', host: '192.168.1.131' },
     });
     ok('同主机不同端口（网关嵌套）放行，落到业务层 1003 而非 403',
       sameHostDiffPort.body && sameHostDiffPort.body.code === 1003, sameHostDiffPort.body);
@@ -1427,7 +1427,7 @@ async function waitUp(base) {
     }
 
     // ---------- 分块 fs 异常归一：会话被并发清掉 → 404，存储写失败 → 500 人话 + retryable，不透 DATA_DIR 路径（P3-42） ----------
-    // 旧实现里 fs 报错原文（`ENOENT: ... rename 'D:\...\.upload-sessions\<id>\part' -> ...`）从服务层裸冒到
+    // 旧实现里 fs 报错原文（`ENOENT: ... rename '<repo>\.upload-sessions\<id>\part' -> ...`）从服务层裸冒到
     // routes/uploads.js 的 _fail → 400 + e.message：fnos 模式被出口脱敏整句换成通用「操作失败，请稍后重试」，
     // 客户端分不清「会话没了、重新 init」与「NAS 暂时写不进、字节先留着」；dev 模式还会把 DATA_DIR 绝对路径吐出去。
     {

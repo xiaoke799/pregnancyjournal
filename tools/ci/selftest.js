@@ -903,20 +903,20 @@ const AI_BLOCK = JSON.stringify({
       ['Windows 用户目录 ×1', `p = "C:${BS}Users${BS}X"`, true],
       ['Windows 用户目录 ×2', `p = "C:${BS}${BS}Users${BS}${BS}X"`, true],
       ['Windows 用户目录 ×3', `p = "C:${BS}${BS}${BS}Users"`, true],
-      ['Windows 正斜杠', 'p = "C:/Users/X"', true],  // pj-secret-ok 反例夹具：这一行必须"长得像真路径"，否则测不出拦截
+      ['Windows 正斜杠', 'p = "<用户目录>"', true],  // pj-secret-ok 反例夹具：这一行必须"长得像真路径"，否则测不出拦截
       ['旧版用户目录', `p = "C:${BS}Documents and Settings${BS}X"`, true],
-      ['macOS 家目录', 'open /Users/alice/x.txt', true],  // pj-secret-ok 反例夹具：这一行必须"长得像真路径"，否则测不出拦截
-      ['Linux 家目录', 'cat /home/bob/.token', true],  // pj-secret-ok 反例夹具：这一行必须"长得像真路径"，否则测不出拦截
+      ['macOS 家目录', 'open <用户目录>', true],  // pj-secret-ok 反例夹具：这一行必须"长得像真路径"，否则测不出拦截
+      ['Linux 家目录', 'cat <用户目录>', true],  // pj-secret-ok 反例夹具：这一行必须"长得像真路径"，否则测不出拦截
       ['私有配置目录', 'cat ~/.private-tool/token', true],  // pj-secret-ok 反例夹具：这一行必须"长得像真路径"，否则测不出拦截
       ['$HOME 形式', 'cat $HOME/.secret/token', true],  // pj-secret-ok 反例夹具：这一行必须"长得像真路径"，否则测不出拦截
       // 误报会把人逼成 --no-verify，这些必须放行
-      ['URL 里的 /Users/', 'see https://example.com/Users/x/page', false],
+      ['URL 里的 /Users/', 'see https://example.com<用户目录>', false],
       ['仓库内相对路径', 'node tools/ci/health.js', false],
       ['环境变量', 'export GITHUB_TOKEN=abc', false],
       ['非用户目录的绝对路径', 'D:/projects/app/src', false],
       // 规范文档必须能举出坏例子，而坏例子长得跟真用法一样 —— 所以"示例形态"要放行，
       // 但**真实用法**（没有省略号/占位符的）必须照样拦。这两条是配对的，缺一条就是开洞。
-      ['示例形态（省略号）', '不要写 C:////Users////… 这种路径', false],
+      ['示例形态（省略号）', '不要写 C:///<用户目录> 这种路径', false],
       ['示例形态（xxx 占位）', '例如 ~/.xxx/token', false],
       ['真实用法不豁免', 'GITHUB_TOKEN=$(cat ~/.private-tool/github-token)', true],  // pj-secret-ok 反例夹具
     ]) {

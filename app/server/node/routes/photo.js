@@ -76,7 +76,7 @@ const upload = multer({
 });
 
 // 🔴 2026-12-17（第 84 轮）：NAS 这边「写不进去」的错误原来被原样回给客户端 ——
-//   `EPERM: operation not permitted, open 'D:\...\nas-r46\.upload-tmp\c90d421c…'`
+//   `EPERM: operation not permitted, open '<repo>\nas-r46\.upload-tmp\c90d421c…'`
 //   ① 用户看不懂；② 把服务端绝对路径与内部目录名漏给了浏览器；③ 客户端无法区分
 //   「这张图不合规，别重试」和「NAS 暂时写不进，等会儿还能成」。三者后果不同：
 //   前一种该让用户换格式，后一种该把字节先留在手机上等 NAS 恢复。

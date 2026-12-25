@@ -781,7 +781,7 @@ private fun ConnectionCard(app: AppContainer, epoch: Int, onUnpair: () -> Unit) 
                         "局域网地址",
                         lanInput,
                         keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri,
-                        supporting = "在家连 Wi-Fi 时用，例如 192.168.1.13:7801",
+                        supporting = "在家连 Wi-Fi 时用，例如 192.168.1.131:7801",
                         onValueChange = { lanInput = ApiClient.halfWidth(it); addrError = null },
                     )
                     Spacer(Modifier.height(10.dp))

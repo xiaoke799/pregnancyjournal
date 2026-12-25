@@ -197,17 +197,7 @@
 
         <!-- 症状 -->
         <template v-if="selectedType === 'symptoms'">
-          <div class="symptom-tags">
-            <span
-              v-for="s in symptomOptions"
-              :key="s"
-              class="symptom-tag"
-              :class="{ selected: formData.symptoms.includes(s) }"
-              @click="toggleSymptom(s)"
-            >
-              {{ s }}
-            </span>
-          </div>
+          <SymptomPicker v-model="formData.symptoms" />
           <div class="form-hint">如出现剧烈腹痛、阴道出血、持续头痛或视物模糊、胎动明显减少等情况，请立即就医；记录可带给产检医生参考</div>
         </template>
 
@@ -751,9 +741,10 @@ import { getApiBase } from '@/utils/api-base'
 import { sanitizeDiaryHtml } from '@/utils/diary-html'
 import { prepareDiaryImage } from '@/utils/image-compress'
 import { isRecordTypeVisible } from '@/utils/record-visibility'
-import { MOOD_OPTIONS as moodOptions, SLEEP_QUALITY_OPTIONS as sleepQualityOptions, normalizeSleepQuality, EXERCISE_INTENSITY_OPTIONS as exerciseIntensityOptions, SYMPTOM_OPTIONS, type SleepQuality, type ExerciseIntensity, isValidDateStr, normalizeContractionPain } from '@/utils/format'
+import { MOOD_OPTIONS as moodOptions, SLEEP_QUALITY_OPTIONS as sleepQualityOptions, normalizeSleepQuality, EXERCISE_INTENSITY_OPTIONS as exerciseIntensityOptions, type SleepQuality, type ExerciseIntensity, isValidDateStr, normalizeContractionPain } from '@/utils/format'
 import dayjs from 'dayjs'
 import AppIcon from '@/components/common/AppIcon.vue'
+import SymptomPicker from '@/components/record/SymptomPicker.vue'
 import { usePregnancyStore } from '@/stores/pregnancy'
 import { gestationalAgeForPregnancyOn } from '@/utils/gestational'
 import {
@@ -848,9 +839,6 @@ const recordTypes = [
 const visibleRecordTypes = computed(() => recordTypes.filter(t => isRecordTypeVisible(t.value)))
 
 // 心情选项统一取自 utils/format 的共享常量（此前记录弹窗/记录页/日记页各抄了一份）
-
-// 症状标签统一取自 utils/format 的唯一真源（2026-12-22 补：腹痛 / 阴道出血 / 皮肤瘙痒）
-const symptomOptions = SYMPTOM_OPTIONS
 
 const supplementOptions = [
   '叶酸', '铁剂', '钙片', 'DHA', '复合维生素',
@@ -1429,15 +1417,6 @@ async function onImageSelected(event: Event) {
     loadingMsg.destroy()
     imageUploading.value = false
     input.value = ''
-  }
-}
-
-function toggleSymptom(symptom: string) {
-  const idx = formData.value.symptoms.indexOf(symptom)
-  if (idx >= 0) {
-    formData.value.symptoms.splice(idx, 1)
-  } else {
-    formData.value.symptoms.push(symptom)
   }
 }
 

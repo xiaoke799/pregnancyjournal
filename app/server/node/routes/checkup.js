@@ -440,7 +440,7 @@ function _ensureDir(dir) {
 
 // NAS 路径白名单（P3-54）：先字面前缀、再 realpath 复判。
 // 为什么必须解析软链：软链只要放在白名单目录里，字面路径就完全「合法」——
-//   `/home/u/share/link -> /etc` 或 `.../link/secret.jpg -> 应用私有目录里的文件`，
+//   `<用户目录> -> /etc` 或 `.../link/secret.jpg -> 应用私有目录里的文件`，
 //   /files/browse 会跟着它把目录外的东西列出来，from-nas 会顺着它把目录外的 jpg/pdf
 //   拷进产检报告（随后可经下载接口取走）。口径与 services/path-guard.js 一致：按真实路径判。
 // 两侧都取 realpath：fnOS 的 /home、/share 本身就可能是指向 /vol1/... 的软链，只解析请求侧会误伤。

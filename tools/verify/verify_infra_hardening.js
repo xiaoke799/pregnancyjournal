@@ -207,7 +207,7 @@ const BAD = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\
   console.log('\nB. lan-info 地址分类/排序/缓存隔离');
   {
     ok('B1 _classify 拒绝前导零/空白/非字符串/越界段',
-      callOr(lanInfo, '_classify', '192.168.1.13') === 'lan'
+      callOr(lanInfo, '_classify', '192.168.1.131') === 'lan'
       && callOr(lanInfo, '_classify', '100.64.1.2') === 'tailnet'
       && callOr(lanInfo, '_classify', '010.0.0.1') === null
       && callOr(lanInfo, '_classify', '192.168.01.1') === null
@@ -232,11 +232,11 @@ const BAD = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\
     const prefObj = callOr(lanInfo, 'preferredForSource', {});
     ok('B5 preferredForSource 数组/对象来源不再被 String() 当 IP', prefArr === null && prefObj === null, { prefArr, prefObj });
     ok('B6 preferredForSource 既有口径：lan/tailnet/公网/169.254',
-      lanInfo.preferredForSource('192.168.1.9') === 'lan'
-      && lanInfo.preferredForSource('100.75.87.5') === 'tailnet'
+      lanInfo.preferredForSource('192.168.1.190') === 'lan'
+      && lanInfo.preferredForSource('100.64.7.5') === 'tailnet'
       && lanInfo.preferredForSource('125.84.148.81') === null
       && lanInfo.preferredForSource('169.254.3.3') === null,
-      lanInfo.preferredForSource('192.168.1.9'));
+      lanInfo.preferredForSource('192.168.1.190'));
 
     ok('B7 urls 端口只认 1..65535 整数：true/"7801"/浮点/0/65536 返回空清单',
       Array.isArray(callOr(lanInfo, 'urls', true).lan) && callOr(lanInfo, 'urls', true).lan.length === 0
@@ -263,7 +263,7 @@ const BAD = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\
     try {
       os.hostname = () => 'nas\u0000名\u202e' + 'x'.repeat(80);
       os.networkInterfaces = () => ({
-        eth0: [{ address: '192.168.1.13', family: 'IPv4', internal: false }],
+        eth0: [{ address: '192.168.1.131', family: 'IPv4', internal: false }],
         bad0: [null, { address: '010.0.0.1', family: 4, internal: false }, { address: 123, family: 4, internal: false }],
         tailscale0: [{ address: '100.64.1.2', family: 'IPv4', internal: false }],
       });
@@ -275,7 +275,7 @@ const BAD = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\
       callOr(lanInfo, '_resetCache');
     }
     ok('B9 snapshot 对畸形网卡项/主机名兜底：null 项不抛、前导零地址不进清单、主机名去控制且 ≤64 码点',
-      !!fakeSnap && Array.isArray(fakeSnap.lan) && fakeSnap.lan.length === 1 && fakeSnap.lan[0] === '192.168.1.13'
+      !!fakeSnap && Array.isArray(fakeSnap.lan) && fakeSnap.lan.length === 1 && fakeSnap.lan[0] === '192.168.1.131'
       && Array.isArray(fakeSnap.tailnet) && fakeSnap.tailnet.includes('100.64.1.2')
       && typeof fakeSnap.hostname === 'string' && fakeSnap.hostname.length > 0
       && !BAD.test(fakeSnap.hostname) && Array.from(fakeSnap.hostname).length <= 64,
@@ -306,7 +306,7 @@ const BAD = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\
     const mapSize = lanDev && lanDev._lastReplyByIp && typeof lanDev._lastReplyByIp.size === 'number' ? lanDev._lastReplyByIp.size : -1;
     ok('C3 _rateOk 来源表硬上限 256（300 个不同来源在 60 秒内打完也不膨胀）', allTrue && mapSize <= 256 && mapSize === 256, { allTrue, mapSize });
 
-    const payload = callOr(lanDev, '_payload', '192.168.1.9');
+    const payload = callOr(lanDev, '_payload', '192.168.1.190');
     let pj = null;
     try { pj = JSON.parse(Buffer.isBuffer(payload) ? payload.toString('utf8') : '{}'); } catch (e) { pj = null; }
     ok('C4 _payload 回包字段完整、无秘密字段、preferred 只可能是 lan/tailnet/null',

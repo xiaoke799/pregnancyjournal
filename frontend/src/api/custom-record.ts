@@ -15,3 +15,13 @@ export const customRecordApi = {
     return client.delete(`/custom-record-types/${id}`)
   },
 }
+
+/** 自定义症状（症状多选里的自建标签）：定义存 app_config，取值仍走 daily_record.symptoms。 */
+export const customSymptomApi = {
+  list: () => client.get('/custom-symptoms'),
+  create: (name: string) => client.post('/custom-symptoms', { name }),
+  remove: (name: string) => {
+    const seg = encodeApiPathSegment(name)
+    return client.delete(`/custom-symptoms/${seg}`)
+  },
+}

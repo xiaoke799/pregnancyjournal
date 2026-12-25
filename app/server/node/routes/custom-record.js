@@ -11,6 +11,9 @@ const {
   normalizeStoredTypes,
   sameName,
   generateTypeId,
+  MAX_SYMPTOMS,
+  validateSymptomPayload,
+  normalizeStoredSymptoms,
 } = require('../services/custom-record-rules');
 
 /**
@@ -34,6 +37,9 @@ const {
  */
 
 const CONFIG_KEY = 'custom_record_types';
+// 自定义症状（2026-12-25 用户需求）：存 app_config 的字符串数组，随 app_config 一起进备份/恢复；
+// 每天的取值仍走 daily_record.symptoms（字符串数组），删除自定义症状不清理历史记录。
+const CONFIG_KEY_SYMPTOMS = 'custom_symptoms';
 
 /** 读定义（坏数据一律归一/丢弃，不让一份脏 JSON 把接口打挂） */
 function loadTypes() {
@@ -54,6 +60,29 @@ function saveTypes(list) {
     db.run(
       'INSERT INTO app_config (id, key, value, description, created_at, updated_at) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
       [db.generateId(), CONFIG_KEY, value, '自定义记录条目定义']
+    );
+  }
+}
+
+/** 读自定义症状（坏数据同样归一/丢弃，不让脏 JSON 把接口打挂） */
+function loadSymptoms() {
+  const row = db.queryOne('SELECT value FROM app_config WHERE key = ?', [CONFIG_KEY_SYMPTOMS]);
+  if (!row || !row.value) return [];
+  let parsed;
+  try { parsed = JSON.parse(row.value); } catch (e) { return []; }
+  return normalizeStoredSymptoms(parsed);
+}
+
+/** 写自定义症状（调用方必须已包在 serialize 里） */
+function saveSymptoms(list) {
+  const value = JSON.stringify(list);
+  const existing = db.queryOne('SELECT id FROM app_config WHERE key = ?', [CONFIG_KEY_SYMPTOMS]);
+  if (existing) {
+    db.run('UPDATE app_config SET value = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?', [value, existing.id]);
+  } else {
+    db.run(
+      'INSERT INTO app_config (id, key, value, description, created_at, updated_at) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+      [db.generateId(), CONFIG_KEY_SYMPTOMS, value, '自定义症状定义']
     );
   }
 }
@@ -151,6 +180,66 @@ router.delete('/custom-record-types/:id', (req, res) => serialize(async () => {
     res.json({ code: 0, data: { id, name: removed.name }, message: '已删除' });
   } catch (e) {
     logger.error('custom-record', `DELETE /custom-record-types/${req.params.id} error: ${e.message}`);
+    res.json({ code: 1001, data: null, message: '删除失败，请稍后重试' });
+  }
+}));
+
+// ===== 自定义症状（2026-12-25 用户需求）=====
+// 症状本身仍存 daily_record.symptoms（字符串数组），这里只存「可选标签清单」。
+// 删除一个自定义症状 = 只是不再出现在可选列表里，已记录的历史症状原样保留。
+
+// 列表
+router.get('/custom-symptoms', (req, res) => {
+  try {
+    const items = loadSymptoms();
+    res.json({ code: 0, data: { items, total: items.length }, message: 'success' });
+  } catch (e) {
+    logger.error('custom-record', `GET /custom-symptoms error: ${e.message}`);
+    res.json({ code: 1001, data: null, message: '获取自定义症状失败，请稍后重试' });
+  }
+});
+
+// 新增（重名忽略首尾空白与英文大小写）
+router.post('/custom-symptoms', (req, res) => serialize(async () => {
+  try {
+    const v = validateSymptomPayload(req.body);
+    if (v.error) return res.json({ code: 1001, data: null, message: v.error });
+
+    const list = loadSymptoms();
+    if (list.length >= MAX_SYMPTOMS) {
+      return res.json({ code: 1001, data: null, message: `自定义症状最多 ${MAX_SYMPTOMS} 个` });
+    }
+    if (list.some((s) => sameName(s, v.value.name))) {
+      return res.json({ code: 1001, data: null, message: `已经有同名症状「${v.value.name}」了` });
+    }
+
+    list.push(v.value.name);
+    saveSymptoms(list);
+    logger.info('custom-record', `POST /custom-symptoms 新增「${v.value.name}」`);
+    res.json({ code: 0, data: { name: v.value.name }, message: '保存成功' });
+  } catch (e) {
+    logger.error('custom-record', `POST /custom-symptoms error: ${e.message}`);
+    res.json({ code: 1001, data: null, message: '保存失败，请稍后重试' });
+  }
+}));
+
+// 删除（按名称；只删可选清单，不动 daily_record.symptoms 里的历史值）
+router.delete('/custom-symptoms/:name', (req, res) => serialize(async () => {
+  try {
+    const raw = req.params.name;
+    const name = typeof raw === 'string' ? raw.trim() : '';
+    if (!name) return res.json({ code: 1001, data: null, message: '自定义症状名称不能为空' });
+
+    const list = loadSymptoms();
+    const idx = list.findIndex((s) => sameName(s, name));
+    if (idx < 0) return res.json({ code: 1001, data: null, message: '自定义症状不存在' });
+
+    const [removed] = list.splice(idx, 1);
+    saveSymptoms(list);
+    logger.info('custom-record', `DELETE /custom-symptoms 删除「${removed}」`);
+    res.json({ code: 0, data: { name: removed }, message: '已删除' });
+  } catch (e) {
+    logger.error('custom-record', `DELETE /custom-symptoms error: ${e.message}`);
     res.json({ code: 1001, data: null, message: '删除失败，请稍后重试' });
   }
 }));

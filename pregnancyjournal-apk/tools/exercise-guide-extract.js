@@ -13,7 +13,7 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..');
-const SRC = 'D:/pregnancy-journal/frontend/src/views/ExerciseGuideView.vue';
+const SRC = path.resolve(ROOT, '..', 'frontend/src/views/ExerciseGuideView.vue');
 const OUT = path.join(ROOT, 'app/src/main/assets/exercise_guide.json');
 
 const src = fs.readFileSync(SRC, 'utf8');

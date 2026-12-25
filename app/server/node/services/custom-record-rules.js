@@ -22,6 +22,10 @@ const MAX_OPTIONS = 12;
 const MAX_ICON_POINTS = 4;
 const DEFAULT_ICON = '📝';
 const KINDS = ['number', 'text', 'option'];
+// 自定义症状（2026-12-25 用户需求）：只是贴在症状数组里的一个标签，没有 id / 类型。
+// 上限与前端 utils/custom-symptom.ts 保持同口径。
+const MAX_SYMPTOMS = 30;
+const MAX_SYMPTOM_LEN = 16;
 // 与前端自定义条目卡片的 --item-color 同一组色
 const COLORS = ['#0ea5e9', '#8b5cf6', '#14b8a6', '#f59e0b', '#ec4899', '#6366f1', '#22c55e', '#f97316'];
 const ID_RE = /^cr_[a-z0-9]+$/i;
@@ -183,6 +187,43 @@ function generateTypeId(list) {
   return null;
 }
 
+/**
+ * 自定义症状名称校验（POST /custom-symptoms 与前端 utils/custom-symptom.ts 同口径）。
+ * 与自定义记录项一致：严格字符串、按 Unicode 码点计数、拒绝控制/零宽字符；
+ * 另外不允许 `/` 与 `\` —— 名称会进 DELETE 路径段，也避免把标签拼进别处时产生歧义。
+ */
+function validateSymptomPayload(body) {
+  if (!isPlainObject(body)) return { error: '请求内容格式不正确' };
+  if (body.name !== undefined && body.name !== null && typeof body.name !== 'string') {
+    return { error: '症状名称格式不正确' };
+  }
+  const name = typeof body.name === 'string' ? body.name.trim() : '';
+  if (!name) return { error: '请填写症状名称' };
+  if (BAD_CHAR_RE.test(name)) return { error: '症状名称不能包含换行或特殊控制字符' };
+  if (/[\/\\]/.test(name)) return { error: '症状名称不能包含斜杠' };
+  if (codePointLength(name) > MAX_SYMPTOM_LEN) return { error: `症状名称最多 ${MAX_SYMPTOM_LEN} 个字` };
+  return { value: { name } };
+}
+
+/** 读库的自定义症状：只收字符串、去重（忽略大小写与首尾空白）、过滤脏值并截断到上限。 */
+function normalizeStoredSymptoms(parsed) {
+  if (!Array.isArray(parsed)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const raw of parsed) {
+    if (out.length >= MAX_SYMPTOMS) break;
+    if (typeof raw !== 'string') continue;
+    let name = raw.replace(BAD_CHAR_RE, '').trim();
+    if (!name || /[\/\\]/.test(name)) continue;
+    name = truncateCodePoints(name, MAX_SYMPTOM_LEN);
+    const key = nameKey(name);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(name);
+  }
+  return out;
+}
+
 module.exports = {
   MAX_TYPES,
   MAX_NAME_LEN,
@@ -193,8 +234,12 @@ module.exports = {
   DEFAULT_ICON,
   KINDS,
   COLORS,
+  MAX_SYMPTOMS,
+  MAX_SYMPTOM_LEN,
   validatePayload,
   normalizeStoredTypes,
+  validateSymptomPayload,
+  normalizeStoredSymptoms,
   nameKey,
   sameName,
   generateTypeId,

@@ -241,7 +241,7 @@
 - 地址输入**全角折半角**：中文输入法会把 `.` 打成 `。`、`:` 打成 `：`、数字打成全角，
   界面上看起来一模一样却永远连不上（真机复现过 `192。168。1。9：7801`）。
   配对码同理，`Char.isDigit()` 认全角数字但服务端不认，现在先折半角再筛数字。
-- 地址非法时给一句人话（"只要填 `192.168.1.9:7801` 这样的一个地址"），
+- 地址非法时给一句人话（"只要填 `192.168.1.190:7801` 这样的一个地址"），
   不再把 `NumberFormatException` 的原文（`For input string: "7801http:"`）甩到界面上。
 
 ### 文档 / Docs
@@ -281,7 +281,7 @@
   恒为 `[]`：配对响应、`/sync/state` 的 `endpoints.tailnet`、UDP 发现都不带组网地址，安卓
   `Endpoints.absorb` 永远学不到 `tailnetBase`（"出门走组网"自愈断链）。现在名字过滤只作用于 `lan`，
   `tailnet` 不看网卡名；`verify_sync_merge.js` 加两组网卡桩断言（Linux `tailscale0` / Windows
-  `Tailscale`）钉死，本机实测修复前 `tailnet: []` → 修复后 `["100.75.87.5"]`。
+  `Tailscale`）钉死，本机实测修复前 `tailnet: []` → 修复后 `["100.64.7.5"]`。
 - **分块上传清理补两处漏**（`services/chunked-upload.js`）：① 24 小时 TTL 原来按会话目录 mtime 算
   （= 建会话时刻），每追加一块只更新 `part` 文件的 mtime ⇒ 传了 23 小时、刚续上一块的会话会被当成
   过期删掉；现在按「最后活动」= `max(目录 mtime, part mtime)` 算。② 清理原来只在 `server.js`

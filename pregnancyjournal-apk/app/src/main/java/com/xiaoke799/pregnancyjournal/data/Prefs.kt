@@ -89,7 +89,7 @@ class Prefs(context: Context) {
     // 地址清单来自配对响应里的 `server.lan` / `server.tailnet`（服务端 `services/lan-info.js`），
     // 也可能由人在设置里手改（DHCP 换租约、家里多了个网段）。
 
-    /** NAS 的局域网基地址，例如 http://192.168.1.13:7801 */
+    /** NAS 的局域网基地址，例如 http://192.168.1.131:7801 */
     var lanBase: String
         get() = sp.getString(KEY_LAN, "") ?: ""
         set(value) = sp.edit().putString(KEY_LAN, value).apply()

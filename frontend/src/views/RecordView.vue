@@ -368,13 +368,7 @@
         </div>
         <div class="qf-group">
           <label>选择症状（可多选）</label>
-          <div class="symptom-tag-grid">
-            <span
-              v-for="s in symptomOptions" :key="s"
-              class="symptom-chip" :class="{ selected: symptomForm.items.includes(s) }"
-              @click="toggleSymptomItem(s)"
-            >{{ s }}</span>
-          </div>
+          <SymptomPicker v-model="symptomForm.items" />
         </div>
       </div>
       <template #action>
@@ -1040,6 +1034,7 @@ import RecordList from '@/components/record/RecordList.vue'
 import AddRecordDialog from '@/components/record/AddRecordDialog.vue'
 import QuickLogDialog from '@/components/record/QuickLogDialog.vue'
 import RecordVisibilityDialog from '@/components/record/RecordVisibilityDialog.vue'
+import SymptomPicker from '@/components/record/SymptomPicker.vue'
 import RecordSectionTabs from '@/components/record/RecordSectionTabs.vue'
 import { isRecordTypeVisible, visibleRecordTypeCount, totalRecordTypeCount } from '@/utils/record-visibility'
 // 自定义记录条目（用户自建）：定义 reactive 共享，取值在 daily_record.custom_records
@@ -1054,7 +1049,7 @@ import {
   type CustomRecordType,
 } from '@/utils/custom-record'
 import SessionDetailDialog from '@/components/record/SessionDetailDialog.vue'
-import { getMoodEmoji as moodEmojiOf, MOOD_OPTIONS as moodOptions, SLEEP_QUALITY_OPTIONS as sleepQualityOptions, EXERCISE_INTENSITY_OPTIONS as exerciseIntensityOptions, SYMPTOM_OPTIONS, type SleepQuality, type ExerciseIntensity, isValidDateStr } from '@/utils/format'
+import { getMoodEmoji as moodEmojiOf, MOOD_OPTIONS as moodOptions, SLEEP_QUALITY_OPTIONS as sleepQualityOptions, EXERCISE_INTENSITY_OPTIONS as exerciseIntensityOptions, type SleepQuality, type ExerciseIntensity, isValidDateStr } from '@/utils/format'
 import { scrollPageToTop } from '@/utils/scroll'
 import { gestationalAgeForPregnancyOn } from '@/utils/gestational'
 import { sacMeanFromDims, sacSizeFromDims, sacDisplay, sacDimsCount } from '@/utils/gestational-sac'
@@ -1226,8 +1221,6 @@ const stoolForm = ref({ date: '', count: null as number | null, consistency: 'no
 // 心情选项统一取自 utils/format 的共享常量
 const moodForm = ref({ date: dayjs().format('YYYY-MM-DD'), value: 3, note: '' })
 // 症状
-// 症状标签统一取自 utils/format 的唯一真源（2026-12-22 补：腹痛 / 阴道出血 / 皮肤瘙痒）
-const symptomOptions = SYMPTOM_OPTIONS
 const symptomForm = ref({ date: '', items: [] as string[] })
 // 补充剂
 const supplementOptions = ['叶酸', '铁剂', '钙片', 'DHA', '复合维生素', '维生素D', '维生素B6', '益生菌']
@@ -1681,6 +1674,17 @@ function openQuickAdd(type: string) {
   // 否则用户只想换个心情、保存时就会把之前写的心情备注清成空串（现在 note 是显式写入）。
   if (type === 'mood') {
     moodForm.value.note = (currentRecords.value[0] && currentRecords.value[0].mood_note) || ''
+  }
+  // 症状多选同样预填当天已记的值：从「＋」快捷入口补记症状时，不会把当天原有症状
+  // （含自定义症状）悄悄覆盖成只剩这次点的几项。
+  if (type === 'symptoms') {
+    let prev: unknown = []
+    try { prev = JSON.parse((currentRecords.value[0] && currentRecords.value[0].symptoms) || '[]') } catch { prev = [] }
+    if (Array.isArray(prev)) {
+      symptomForm.value.items = prev
+        .filter((s): s is string => typeof s === 'string' && !!s.trim())
+        .map((s) => s.trim())
+    }
   }
 }
 
@@ -2403,11 +2407,6 @@ async function saveUrination() {
 }
 
 // ====== 多选切换辅助 ======
-function toggleSymptomItem(s: string) {
-  const idx = symptomForm.value.items.indexOf(s)
-  if (idx >= 0) symptomForm.value.items.splice(idx, 1)
-  else symptomForm.value.items.push(s)
-}
 function toggleSuppItem(s: string) {
   const idx = supplementForm.value.items.indexOf(s)
   if (idx >= 0) supplementForm.value.items.splice(idx, 1)

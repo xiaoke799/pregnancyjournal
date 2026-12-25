@@ -582,7 +582,7 @@
   把逐次读数打进日志，再决定改产品还是改护栏
 - **症状**: 飞书推送套件 `EXIT1` 且无汇总行；「胎动/宫缩计时点击」稳定半红
   「点 3 次计数=2」，一度被当成后端并发 bug 着手修
-- **根因**: ① 固定端口 39140 被本机 WorkBuddy 守护进程长期占用，Node 抛
+- **根因**: ① 固定端口 39140 被本机 本地助手 守护进程长期占用，Node 抛
   `Unhandled 'error' event` 直接退出；② 探针固定 3s 唤起、点击后 400ms 读 DOM，
   请求还在路上就采样（逐次诊断：0 → 2 → 3 → 1s 后仍 3，一次没丢）
 - **证据**: 2026-12-06 五个推送套件改 `listen(0)`、探针改轮询采样；
@@ -1825,7 +1825,7 @@
   的启动时刻一直停在 15:49:55、pid 不变 —— 改完代码「重启验证」其实验的是旧进程，白排查一轮。
 - **根因**: 
 estart 的实现只在实例处于 stopped 时才真正拉起新进程；对运行中实例只做状态确认
-- **证据**: 停+起后 pid 377076→377811、lstart 更新，行为随即改变（L-099 那条封顶行由此出现）。
+- **证据**: 停+起后 pid <pid>→377811、lstart 更新，行为随即改变（L-099 那条封顶行由此出现）。
 
 ## L-101 本地假 API 的链路瞬断，会被渲染成「业务断言红」
 
@@ -1982,11 +1982,11 @@ estart 的实现只在实例处于 stopped 时才真正拉起新进程；对运�
 
 ## L-116 判「同步丢数据」前先怀疑读取脚本：快照脚本写死路径会打印旧库
 
-- **Seen**: 1×（2026-12-17 第 75 轮查产后分娩日期：`.verify\r75-inspect.py` 每次都在打印 null，于是差点定性成「push 只写了服务端、本地 pregnancy 行没回写」的同步 bug）
+- **Seen**: 1×（2026-12-17 第 75 轮查产后分娩日期：`.verify/<round>-inspect.py` 每次都在打印 null，于是差点定性成「push 只写了服务端、本地 pregnancy 行没回写」的同步 bug）
 - **状态**: ACTIVE → 查设备本地库一律「argv 传路径 + `row_id` 精确 `select`」，且下结论前用第二条独立查询（或 `md5sum` 比对设备库与本机拷贝）交叉验证
 - **判据**: ①读库脚本必须 `connect(sys.argv[1])`，输出里带上文件名；②同一结论至少两个来源对齐（例：`run-as md5sum` 与 `Get-FileHash` 同哈希 `379d6a99…`，再用 `select … where row_id like '698ba9f4%'` 精确查）；③设备日期与宿主机不一致时，天数差（App 第 3 天 vs 服务端 `day_index 4`）先归因到「设备本地日期」，不是同步 bug。
 - **症状**: 新拷的 `.db` 明明时间戳更新，脚本输出的 `delivery_date` 还是 null、`server_updated_at` 还是两小时前的值；但 App 冷启动后首页照常显示「产后第 3 天」，UI 与「库」互相打脸。
-- **根因**: 脚本第 2 行 `sqlite3.connect(r"D:\…\.verify\r75-5556.db")` 把库路径写死，`sys.argv[1]` 完全没被使用 —— 传 `r75-5556h.db` 进去，读的还是第一份老快照，于是每次都复现同一份「旧数据」。
+- **根因**: 脚本第 2 行 `sqlite3.connect(r"D:\…\.verify/<round>-5556.db")` 把库路径写死，`sys.argv[1]` 完全没被使用 —— 传 `r75-5556h.db` 进去，读的还是第一份老快照，于是每次都复现同一份「旧数据」。
 - **证据**: 2026-12-17 17:5x：`r75-inspect.py r75-5556h.db` 打印 `delivery_date null`；改成 `where table_name='pregnancy'` 逐行 print 后同文件得 `698ba9f4… active=1 dd=2026-12-14 dt=顺产 server_updated_at=2026-12-16 17:49:02`，md5 与设备一致，`outbox 0 / conflict 0`。
 
 ## L-117 数「删干净没有」别按字段名猜结构：`/postpartum/records` 不带 date 只回单条
@@ -2012,7 +2012,7 @@ estart 的实现只在实例处于 stopped 时才真正拉起新进程；对运�
 - **Seen**: 1×（2026-12-17 第 78 轮日记插图断网队列：第一版把 `pj-pending://<id>` 写进 `image_urls`，`POST /sync/push` 回 error、同步卡长期「失败 1 条」）
 - **状态**: ACTIVE → 带占位的内容进同步前，先查服务端对每个字段有没有格式/白名单校验；只把占位留在「不校验」的字段（如富文本 `content`），其余字段保存时只放合法值，补传成功后再回填
 - **判据**: ①占位/临时串只放「服务端不校验」的字段，有校验的字段（URL、时间、枚举、外键）保存时必须只放合法值，补传成功后再由 repo 回填；②`dropPendingOps` 要清 `state IN ('pending','error')`（`conflict` 必须留——那是要用户做决定）；③判「同步健康」不能只看界面，要读设备库 `outbox.state`；④补传改写正文后必须重新 `enqueueUpsert`（带 `base_updated_at`），否则网页端永远看不到回填。
-- **症状**: 断网保存日记（正文 `<img src="pj-pending://490f3766-…">`、`image_urls=["pj-pending://490f3766-…"]`）后界面一切正常，但设置页同步卡一直挂「失败 1 条」；设备库快照 `.verify\r78-5556.db` 里 `outbox: ('diary_entry','dy-f255993e-…','upsert','error')`，`error='第 1 条 image_urls 里有非本应用上传的地址（请先上传再用返回值）：pj-pending://…'`。点「立即同步」也不消。
+- **症状**: 断网保存日记（正文 `<img src="pj-pending://490f3766-…">`、`image_urls=["pj-pending://490f3766-…"]`）后界面一切正常，但设置页同步卡一直挂「失败 1 条」；设备库快照 `.verify/<round>-5556.db` 里 `outbox: ('diary_entry','dy-f255993e-…','upsert','error')`，`error='第 1 条 image_urls 里有非本应用上传的地址（请先上传再用返回值）：pj-pending://…'`。点「立即同步」也不消。
 - **根因**: 两个叠加。①`routes/sync.js` 的 push 对 `image_urls` 做白名单校验（必须是本应用上传返回的 `/api/v1/daily-records/diary/<uuid>.<ext>`），`content` 不做校验——占位串只该留在 content；②`SyncStore.dropPendingOps` 只删 `state='pending'`，那条 `state='error'` 的 op 于是一直计入「失败」。
 - **证据**: 2026-12-17 20:47 修好后重跑 clean 路径：断网写「r78diary-clean」+ 插图 → 恢复网络 35 秒自动补传 → 服务端 `GET /diaries` 回读 `content` 带真 img、`image_urls` 一条真地址、`updated_at 20:53:27`，设备库该行 `server_updated_at` 同值且**无 error op**；`dropPendingOps` 修好后连旧 error op 也随删除被清掉（收尾 `outbox 0 / conflict 0`）。
 
@@ -2023,16 +2023,16 @@ estart 的实现只在实例处于 stopped 时才真正拉起新进程；对运�
 - **判据**: ①展示名一律走 `DISPLAY_NAME`，查询失败再退 `lastPathSegment` 再退 `image`；②上传名与展示名分开存（上传名要符合服务端扩展名口径，展示名给用户看）；③同一套文件选择逻辑写第二遍时，先看第一遍的教训条目，别照抄旧代码。
 - **症状**: 「待补传插图 1 张」卡上写着 `image:28`，用户完全不知道是哪张图；同一份代码在相册（第 77 轮）已经踩过，改成 `display_name` 后正常，日记这边第一版又照抄了 `lastPathSegment`。
 - **根因**: `GetContent` / `OpenDocument` 返回的是 `content://media/.../image:28` 这类 provider 内部 id，`lastPathSegment` 是内部 id 而不是文件名；真名要通过 `OpenableColumns.DISPLAY_NAME` 查询（不保证有，需兜底）。
-- **证据**: 2026-12-17 第 78 轮修复后队列卡显示 `r78-diary.png · 290 KB`（`.verify\r78-11-card-origname.png`），第 77 轮相册为 `r77-album-test.png · 196 KB`（`r77-12-banner-origname.png`）。
+- **证据**: 2026-12-17 第 78 轮修复后队列卡显示 `r78-diary.png · 290 KB`（`.verify/<round>-11-card-origname.png`），第 77 轮相册为 `r77-album-test.png · 196 KB`（`r77-12-banner-origname.png`）。
 
 ## L-121 4xx 拒收的文件没落盘，失败文案不能说「已留在待传列表」
 
 - **Seen**: 1×（2026-12-17 第 79 轮相册队列 4xx 分支：旧文案让用户反复点一个不存在的重试）
 - **状态**: ACTIVE → 上传失败文案必须区分「字节已入队（网络类失败，可重试）」与「字节没落盘（服务端明确拒收，只能换文件/移除）」，判据是本次 `queued` 计数，不是「有没有失败项」
 - **判据**: ①失败文案按 `queued > 0` 分叉：有入队才说「已留在待传列表，再点一次只重试它们」，纯 4xx 要说「这些文件没有被存到手机上（服务端明确拒收），换成 JPEG / PNG 或从列表里去掉」；②测试 4xx 分支时，必须同时看**服务端日志**（有没有拒绝记录）与**队列目录**（是不是空的），两边对不上就说明文案或逻辑在说谎；③文案改动也算缺陷修复，改完要重装复跑同一输入、把旧文案截图和新文案截图都留档。
-- **症状**: 上传 `.tiff` 被服务端按 mime 拒收，toast 写「有 1 个没传上去：r79-test.tiff（暂不支持 TIFF 格式…）。这几个已留在待传列表，再点一次「上传」只重试它们」，而 `files/pending-photos` 是空目录（`.verify\r79-07-reject-toast.png` 与空目录自相矛盾）。用户照做会一直点一个永远为空的队列。
+- **症状**: 上传 `.tiff` 被服务端按 mime 拒收，toast 写「有 1 个没传上去：r79-test.tiff（暂不支持 TIFF 格式…）。这几个已留在待传列表，再点一次「上传」只重试它们」，而 `files/pending-photos` 是空目录（`.verify/<round>-07-reject-toast.png` 与空目录自相矛盾）。用户照做会一直点一个永远为空的队列。
 - **根因**: 文案写在一个统一分支里，无论 `queued`（真正入队的条数）是 0 还是 >0 都用同一句「已留在待传列表」；4xx 分支的字节既不落盘也不入队，把它和「断网入队」混为一谈，等于承诺了一个不存在的功能。
-- **证据**: 修复前 `.verify\r79-07-reject-toast.png`（旧文案 + 空队列）、修复后 `.verify\r79-13-toast-fixed.png`（新文案）；服务端 `r74-srv.err.log` 两次 `[photo] 拒绝上传: photo.jpg (image/tiff)`。
+- **证据**: 修复前 `.verify/<round>-07-reject-toast.png`（旧文案 + 空队列）、修复后 `.verify/<round>-13-toast-fixed.png`（新文案）；服务端 `r74-srv.err.log` 两次 `[photo] 拒绝上传: photo.jpg (image/tiff)`。
 
 ## L-122 Android 8 媒体库不索引 `.tiff`，要造「选图器能选到但服务端会拒」的文件得手工插媒体行
 
@@ -2095,7 +2095,7 @@ estart 的实现只在实例处于 stopped 时才真正拉起新进程；对运�
 
 - **Seen**: 1×（2026-12-17 第 84 轮：NAS 写盘失败 + 网关 502 都被当成「明确拒收」）
 - **状态**: ACTIVE → 判据：客户端判断「这一趟能不能重试」只看**语义**，不看「是不是 IOException」。`IOException`、`httpCode == 0`、`httpCode >= 500`、服务端 `retryable: true` 四者同等对待；只要可重试，文件字节必须落队列
-- **判据**: ①判据只允许存在一份（`Throwable.isRetryableTransport()`），所有调用点引用它，新增队列时直接复用；②`ApiException` 要把 `retryable` 从响应体解析出来（`callOnce` 的 `status >= 500 || optBoolean("retryable")`、`uploadFile` 的 `code != 0` 分支都要），否则服务端给了信号客户端也收不到；③文案按「谁的问题」分叉：服务端 `retryable` → 「NAS 恢复写入后自动补传」，纯通道问题 → 「联网后自动补传」，4xx 明确拒收 → 「没有被存到手机上」；④服务端侧凡「暂时性失败」必须给人话 + `retryable`，且**不能把绝对路径 / 内部临时目录名**写进 message（`EPERM: ... open 'D:\...\nas\..upload-tmp\...'` 这种既吓人又泄漏）
+- **判据**: ①判据只允许存在一份（`Throwable.isRetryableTransport()`），所有调用点引用它，新增队列时直接复用；②`ApiException` 要把 `retryable` 从响应体解析出来（`callOnce` 的 `status >= 500 || optBoolean("retryable")`、`uploadFile` 的 `code != 0` 分支都要），否则服务端给了信号客户端也收不到；③文案按「谁的问题」分叉：服务端 `retryable` → 「NAS 恢复写入后自动补传」，纯通道问题 → 「联网后自动补传」，4xx 明确拒收 → 「没有被存到手机上」；④服务端侧凡「暂时性失败」必须给人话 + `retryable`，且**不能把绝对路径 / 内部临时目录名**写进 message（`EPERM: ... open '<repo>\nas\..upload-tmp\...'` 这种既吓人又泄漏）
 - **症状**: 对 NAS 照片目录 `icacls /deny` 或把地址指向一个永远回 502 的 stub 后，App 上传照片 toast 说「已先存在手机上，联网后自动补传」，但 `files/pending-photos` 是空目录，相册里也没有那张图；用户回系统相册重挑才发现字节早没了
 - **根因**: `AlbumScreen` / `PendingPhotos` / `PendingDiaryImages` / `PendingReports` / `DiaryEditor` / `CheckupPlan` / `SyncEngine` 各抄了一份 `e is IOException || (e as? ApiException)?.httpCode == 0`。服务端把写盘失败归一成 `code 1001 + retryable:true`、网关挂掉回 HTTP 502 时，两种都不满足这两个条件 → 走「明确拒收」分支 → 不落盘、不入队
 - **证据**: 2026-12-17 第 84 轮：写盘失败 toast「1 个已先存在手机上，NAS 恢复写入后自动补传」（`r84-23-f2.png`）→ 恢复权限补传 `id=5e4c3085-…`；502 stub「联网后自动补传」+ 待上传卡（`r84-34-502-f2.png`）→ 还原地址后自动补传 `id=a40588d3-…`、网关回读 `gestational_week=25/day=5`、`DELETE` 回 6 张（`r84-38-album-6.png`）
@@ -2142,7 +2142,7 @@ estart 的实现只在实例处于 stopped 时才真正拉起新进程；对运�
 - **判据**: ①`_allowedBlobPath()`（相册/媒体目录）与 `_allowedThumbPath()`（再加缩略图目录）双锚定；命中越界 → 删索引行 + `warn` 记明「数据目录搬迁后的陈旧索引」→ 返回 null 按新文件入库；`findThumbOf` 也要 `existsSync && _allowedThumbPath`；②App 侧 `sharedRefCount(row, others)` 与服务端 `otherRefCount` 同判据（`file_path` / `thumbnail_path` **交叉相等**即算共用，视频封面也算），>0 时文案换成「与你另外 N 条记录共用，删除后文件会保留在 NAS 上」，批量删除只统计「与未选中记录」共用的项
 - **症状**: ①隔离实例上传同一张图两次，记录落点是 `…\.verify\nas-stats\…`（另一个 STORAGE_DIR），页面裂图、删除时又因「越界路径」只删记录不删文件，日志「内容去重：复用 …nas-stats…」。②相册里删共享记录之一，确认框说「文件会一起从 NAS 上删除，无法恢复」、toast 说「已删除」，但服务端其实保留了文件（还有 1 条记录在用）
 - **根因**: ①`media_blob` 是内容索引表，拷库 / 搬迁数据目录后行里仍是**旧绝对路径**；`findExistingBlob` 只判 `existsSync`，于是把别的实例目录里的文件当成本实例的 blob 复用 → 后续 `pathGuard` 拒 `/file`。②服务端 `DELETE /photos/:id` 早就先 `otherRefCount` 再决定删不删文件（且先删记录再删文件防 TOCTOU），App 侧文案是**写死的单一路径**，完全没读共享状态
-- **证据**: 2026-12-17 第 88 轮：`.verify\r88-srv.log` 修前「复用 …nas-stats…」；`.verify/r88-dedup-guard-test.js` 5/5（越界索引返回 null 且索引行已清、允许目录内照常复用）；`.verify/r88-test.ps1` 20 项全绿（删 A 后 B 的 `/file` 与 `/thumbnail` 仍 200、日志「文件仍被其它 1 条记录引用，只删记录不删文件」、删最后一条才真删）；仓库 `e2e_media_dedup.js` 26/26；App 实拍 `r88-04`（共用文案）/`r88-05`（toast）/`r88-06`（另一条仍有图）/`r88-07`（最后一条回旧文案）/`r88-11`（批量共用文案）/`r88-12`（批量删后另一条仍有图）
+- **证据**: 2026-12-17 第 88 轮：`.verify/<round>-srv.log` 修前「复用 …nas-stats…」；`.verify/<round>-dedup-guard-test.js` 5/5（越界索引返回 null 且索引行已清、允许目录内照常复用）；`.verify/<round>-test.ps1` 20 项全绿（删 A 后 B 的 `/file` 与 `/thumbnail` 仍 200、日志「文件仍被其它 1 条记录引用，只删记录不删文件」、删最后一条才真删）；仓库 `e2e_media_dedup.js` 26/26；App 实拍 `r88-04`（共用文案）/`r88-05`（toast）/`r88-06`（另一条仍有图）/`r88-07`（最后一条回旧文案）/`r88-11`（批量共用文案）/`r88-12`（批量删后另一条仍有图）
 - **方法论**: 一个「会不会毁数据」的问题，先读服务端删除链确认语义，再回头审**客户端承诺** —— 用户感知的真相在文案里，服务端正确但文案撒谎，等于让用户以为删干净了。判「共享」的键必须是**文件路径**而不是内容 hash（同内容不同路径的两个副本互不影响）
 - **踩坑**: ①`pwsh` 里 `adb=…; & $adb` 不是合法赋值（要 `$adb=…`）；②`curl -w '%{http_code}'` 在 PowerShell 下被拆成多行 → `Out-String` 再取末 3 位；③服务端 sql.js 落盘有延迟，`Stop-Process -Force` 会丢掉刚写的 `media_blob` 行（造「搬迁场景」的陈旧索引时预置数据没被读到）→ 改直接改 `.db` 文件（python sqlite3）再起实例；④测试脚本的 `require('./…')` 按**运行时 cwd** 解析，脚本要放在 `app\server\node` 下跑
 
@@ -2165,7 +2165,7 @@ estart 的实现只在实例处于 stopped 时才真正拉起新进程；对运�
 - **判据**: ①凡是「按时间戳分页、时间戳精度比写入并发粗」的增量接口（这里 `updated_at` 只到秒），页边界必须**对齐到整秒**（同一秒的行要么全在这一页、要么全在下一页）；②下一页起点由**服务端**在响应里给出（`next_since` = 截断那一秒 +1 秒），不要让客户端用「本页最后一行的时间戳」推到；③客户端收到「下一页起点 ≤ 当前游标」必须停轮，不能把游标硬推到 `server_time`（那会静默漏行）
 - **症状**: 断网很久攒了 450 条日记，恢复后 push 三批全部 applied，服务端 `total=476` 正确；但 App 本地只有 226 条（26 + 200），同步卡「上传 450 条」看着成功。日志里 107 次 `GET /sync/pull` —— 客户端白转满 60 轮守卫，游标一直停在 `08:51:38`，剩下 250 条永远不出现
 - **根因**: 服务端 `pull` 是 `WHERE updated_at >= since ORDER BY updated_at LIMIT 200`，客户端把 `since` 设成「本页最后一条的 `updated_at`」。450 行在同一个事务里写入，`datetime('now')` 全是同一秒 → 下一页 `>= 这一秒` 原样重取同一批 200 行；守卫跑完 60 轮就退出，游标根本没前进。删除留痕（`deleted_at` 同样只到秒、上限 500）有完全一样的坑
-- **证据**: 2026-12-17 第 90 轮：修前服务端 `total=476` / 本地 226 / 日志 107 次 pull；修后同机重装 → 本地 476、`r90 batch` 450、游标到 `09:02:41`；`.verify/r90-pull-ties.js` 11/11（含「按最后一行时间戳推进会重取同一页」的对照用例、同秒删 600 条一次全给）；网关删 450 条 → 服务端 26、App 回 26；实拍 `r90-01`/`r90-02`/`r90-04`/`r90-05`/`r90-06`
+- **证据**: 2026-12-17 第 90 轮：修前服务端 `total=476` / 本地 226 / 日志 107 次 pull；修后同机重装 → 本地 476、`r90 batch` 450、游标到 `09:02:41`；`.verify/<round>-pull-ties.js` 11/11（含「按最后一行时间戳推进会重取同一页」的对照用例、同秒删 600 条一次全给）；网关删 450 条 → 服务端 26、App 回 26；实拍 `r90-01`/`r90-02`/`r90-04`/`r90-05`/`r90-06`
 - **判据落地**: 服务端取满 `limit` 后继续取「同一秒剩下的行」（`updated_at = 边界 AND id > 最后一条`，单秒预算 2000），有后续才 `truncated` + `next_since = 边界+1s`（多表/删除取最早）；客户端优先用 `next_since`，老服务端没有这个字段才退回旧算法，并加「`next_since <= since` 就停」的守卫
 - **方法论**: 「多批提交」这种测试不要只数服务端 `applied` —— 那条链路只能证明**写得进去**。要同时数**本地表**（`sync_row`）和游标（`meta.since`），两边不等就是拉取侧的问题。我一开始以为是 push 分批丢了 op，实际 push 完美、坏在 pull
 - **踩坑**: ①`adb shell run-as … sqlite3 "…"` 里嵌引号会被 PowerShell 与 shell 两层吃掉 → 把 SQL 写成文件 push 到 `/data/local/tmp`，用 `sh -c "sqlite3 db < file"`；②App 开着时直接 `sqlite3` 查库会 `database is locked`（rollback journal 被占）→ `cat db > files/copy.db` 拷一份再查；③`api26x86` AVD 是 **32 位 x86**，`app-x86_64-debug.apk` 会 `INSTALL_FAILED_NO_MATCHING_ABIS`，要装 `app-x86-debug.apk`；④本轮中途三台模拟器进程集体消失（不是被 kill），重启 AVD 后数据仍在，但别把「重启后还在」当成 outbox 完整性证据
@@ -2189,7 +2189,7 @@ estart 的实现只在实例处于 stopped 时才真正拉起新进程；对运�
 - **判据**: ①`sync_receipt` 里 result=applied 只能证明**当初**写过，重放前必须复查行是否仍在；②行不在时看 `sync_tombstone` 有无留痕：有留痕=别人正常删的（转冲突让人选，绝不硬插复活），无留痕=服务器侧异常丢行（按原数据补回）；③补回时必须同时进 `applied` 与 `repaired`，只报 `repaired` 客户端不会删 op、会一直重试
 - **症状**: 服务端已 applied、响应丢了（502/断网），期间网页端删了这条；手机重试同一条 op 拿到 `duplicates` → 客户端删 op → 两端都没有这条数据，用户界面上什么都没发生
 - **根因**: 幂等判断只用 `op_id` 收据，不看落库结果。「重复提交」与「重复提交但目标已消失」被当成同一种情况，而后者恰恰是最需要人决策的那一种
-- **证据**: 2026-12-17 第 92 轮：`.verify/r92-dup-recheck.js` 16/16（A 行在→duplicates；B 有痕删除→冲突+`applied-then-deleted`+删除时间+落 sync_conflict+再重放仍冲突；C 无痕丢行→补回且 title/content/mood 一致；D delete op 重放→duplicates；E append 表被删→duplicates 不误判冲突）；端到端用代理新增 `dropResponse`（先转发让服务端落库、再丢响应回 502）造真半途：分支①恢复手机版本 → 服务端回读 `title=第92轮 手机上写的那版 / mood=3 / week=25`；分支②保留 NAS 版本 → 服务端无此行、`sync_conflict.resolution=server`、本机该行已删；清理后两端回 26；`verify_sync_merge.js` 126/126
+- **证据**: 2026-12-17 第 92 轮：`.verify/<round>-dup-recheck.js` 16/16（A 行在→duplicates；B 有痕删除→冲突+`applied-then-deleted`+删除时间+落 sync_conflict+再重放仍冲突；C 无痕丢行→补回且 title/content/mood 一致；D delete op 重放→duplicates；E append 表被删→duplicates 不误判冲突）；端到端用代理新增 `dropResponse`（先转发让服务端落库、再丢响应回 502）造真半途：分支①恢复手机版本 → 服务端回读 `title=第92轮 手机上写的那版 / mood=3 / week=25`；分支②保留 NAS 版本 → 服务端无此行、`sync_conflict.resolution=server`、本机该行已删；清理后两端回 26；`verify_sync_merge.js` 126/126
 - **反直觉点**: 见行不在就重插是错的（会把别人的删除复活）。所以判据必须是「有没有删除留痕」，而不是「行在不在」
 - **客户端配套**: 这种冲突在 NAS 侧没有可拉的版本（`server_exists=false`），选「保留 NAS 版本」时**必须直接删本机这一行** —— 退游标没用，留痕早被游标越过，不退这一步手机上会永远留着一条已被对方删掉的记录
 - **方法论**: 给「# 幂等」写代码时，把「收据存在」与「结果仍成立」分开验；对每条重放路径问一句「如果这一行已经不存在了，我的返回值会让客户端做什么」
@@ -2884,13 +2884,13 @@ estart 的实现只在实例处于 stopped 时才真正拉起新进程；对运�
 - **症状**: 本地 `sync_row` 有 170 行，服务端 DB 里 diary_entry 却是 0 篇；手机端 27 篇日记、17 条日报、
   6 条产检、15 份检查报告、1 个用药方案、1 条月子记录、1 个自定义产检、2 条提醒**只存在于手机**。
 - **根因**: 排除三种假设：①不是通过 API 删的——sync_tombstone 只有 4 条（diary 1/postpartum 1/dose_plan 2），与 27 篇对不上；②不是 restore——epoch 仍是 1，export.js 三处 db.bumpSyncEpoch() 从未触发；③不会因「服务端没有」被拉取删掉——SyncEngine.pullAll() 只照 deletions 单子删，reconcileFullList 只对 pregnancy 一张表做集合差。最可能是 DB 文件级替换/覆盖（.verify/nas-data 历史上被多个验证实例共用过）。
-- **证据**: 第 120 轮：设备令牌把 11 张表逐 id 拉一遍与本地 sync_row 按 id 求差集（.verify/r120_diff2.py）；手机 27 篇日记、17 条日报、6 条产检、15 份检查报告、1 个用药方案、1 条月子记录、1 个自定义产检、2 条提醒只存在于手机；对账结果落文字进 README Not run，不动数据；本轮未附截图编号。
+- **证据**: 第 120 轮：设备令牌把 11 张表逐 id 拉一遍与本地 sync_row 按 id 求差集（.verify/<round>_diff2.py）；手机 27 篇日记、17 条日报、6 条产检、15 份检查报告、1 个用药方案、1 条月子记录、1 个自定义产检、2 条提醒只存在于手机；对账结果落文字进 README Not run，不动数据；本轮未附截图编号。
 - **根因（排除了三种假设）**: ①不是通过 API 删的 —— `sync_tombstone` 只有 4 条（diary 1 / postpartum 1 /
   dose_plan 2），与 27 篇对不上；②不是 restore —— `epoch` 仍是 1，`export.js` 三处 `db.bumpSyncEpoch()`
   从未触发；③不会因「服务端没有」而被拉取删掉 —— `SyncEngine.pullAll()` 只照 `deletions` 单子删，
   `reconcileFullList` 只对 `pregnancy` 一张表做集合差。最可能是 **DB 文件级替换/覆盖**（`.verify\nas-data`
   历史上被多个验证实例共用过）。
-- **做法**: 用设备令牌把 11 张表逐 id 拉一遍，与本地 `sync_row` 按 id 求差集（脚本 `.verify\r120_diff2.py`），
+- **做法**: 用设备令牌把 11 张表逐 id 拉一遍，与本地 `sync_row` 按 id 求差集（脚本 `.verify/<round>_diff2.py`），
   把「只在手机」与「只在服务端」两张单子落成文字，写进 README 的 Not run，不动数据。
 
 ## L-183 对账要分口径，别把「排队中」「按档案裁剪」都算成丢数据（第 121 轮）
@@ -3233,7 +3233,7 @@ estart 的实现只在实例处于 stopped 时才真正拉起新进程；对运�
 - **判据**: ① 凡是要压在 `Pj.c(<固定淡色>)` 上的字，都该像 `CkAttnInk` / `bannerInk` 这样给一个专用色，不要复用 `primary`；② 深色验收要落到数字：截图裁到元素区域 → 取众数当底色 → 取「与底色差异最大」那一簇当字色 → 算比值；③ 想验证「服务端时钟导致的跨零点」这类场景，改设备时钟是无效的（偏移量由同一台设备钟校准出来，改完一起漂），加上 append 表无删除接口，只能做代码级双向核验并明确记 Not run；④ 为测「老服务端没有某字段」而临时改服务端，必须用环境变量开关（`PJ_LEGACY_NO_LOCAL_TIME`）+ 验完立刻还原并重启，还原后对一遍源码与返回体；⑤ `.ps1` 里不要写中文参数默认值（PowerShell 5.1 按 ANSI 读 UTF-8 会把中文读成乱码，`Select-String -Pattern $pattern` 永远匹配不到）。
 - **症状**: 补拍深色主题下的「网络已恢复」横幅：肉眼看截图觉得「粉字压在暗粉底上还行」，按 WCAG 取样一算——底色 `#FFF5F7` 被 `Pj.c()` 折成 `#2A1E2D`（L≈0.017），文字用 `MaterialTheme.colorScheme.primary`（深色档 `#C9567E`），对比度只有 4.03:1；浅色那侧同样不达标（4.32:1），12sp 小字要求 4.5:1。这条横幅恰恰是「网断了、数据只在手机上」的提示，全页最该被看见。
 - **根因**: 「固定浅底 + 主题色文字」最容易掉对比度：底被换算层压暗一次、文字色本身又是深色档的暗色，两头一起变暗。
-- **证据**: 第 144 轮：`Palette.kt` 加 `Pj.bannerInk`——亮 `#B23C72`（实测 5.20:1）、深 `#F0A6C8`（实测 8.23:1），两处离线横幅（胎动 / 宫缩）改用它；脚本 `.verify/r144contrast2.py`（先 `Counter` 找底色，再按距离筛前景）。本轮未附截图编号。
+- **证据**: 第 144 轮：`Palette.kt` 加 `Pj.bannerInk`——亮 `#B23C72`（实测 5.20:1）、深 `#F0A6C8`（实测 8.23:1），两处离线横幅（胎动 / 宫缩）改用它；脚本 `.verify/<round>contrast2.py`（先 `Counter` 找底色，再按距离筛前景）。本轮未附截图编号。
 - **做法**: `Palette.kt` 加 `Pj.bannerInk` —— 亮 `#B23C72`（实测 5.20:1）、深 `#F0A6C8`（实测 8.23:1），
   两处离线横幅（胎动 / 宫缩）改用它。给「固定底色块里的文字」单独一档 ink，不要去复用 `primary`。
 

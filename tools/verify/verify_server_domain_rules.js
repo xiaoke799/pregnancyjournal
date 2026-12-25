@@ -374,6 +374,33 @@ if (custom.__loadError) {
     customRouteSrc.includes("message: '删除失败，请稍后重试'"));
   ok('C28 路由不再用 String(src.*) 做宽松 coercion（校验逻辑全在服务里）',
     !/String\(src\.(name|kind|unit|icon|options)/.test(customRouteSrc) && !/function validatePayload/.test(customRouteSrc));
+
+  // 自定义症状（2026-12-25 用户需求）：复用 custom-record-rules 服务，校验/归一/路由逐一钉住
+  const vs = custom.validateSymptomPayload;
+  const nss = custom.normalizeStoredSymptoms;
+  ok('C29 自定义症状校验/归一函数已导出（与自定义记录项同服务）',
+    typeof vs === 'function' && typeof nss === 'function' && custom.MAX_SYMPTOMS === 30 && custom.MAX_SYMPTOM_LEN === 16);
+  ok('C30 症状名：空/全空白/非字符串/数组/超长(17 码点)/斜杠/控制符拒绝，正常名 trim 放行，16 码点 emoji 可过',
+    !!vs(null).error && !!vs([]).error && !!vs({ name: '   ' }).error && !!vs({ name: 123 }).error
+    && !!vs({ name: 'a/b' }).error && !!vs({ name: 'a\\b' }).error && !!vs({ name: '恶\u0000心' }).error
+    && !!vs({ name: '😀'.repeat(17) }).error
+    && !vs({ name: '😀'.repeat(16) }).error
+    && vs({ name: ' 孕吐 ' }).value.name === '孕吐');
+  const nsyms = nss([' 孕吐 ', '孕吐', 123, '', 'a/b', null, '腰酸', 'YunTie', 'yuntie', '头晕']);
+  ok('C31 落库症状归一：只收字符串、trim、去重（忽略大小写）、丢弃空值/非字符串/带斜杠',
+    JSON.stringify(nsyms) === JSON.stringify(['孕吐', '腰酸', 'YunTie', '头晕']), JSON.stringify(nsyms));
+  ok('C32 症状归一超 30 个只留前 30；超长单个截断到 16 码点；非数组落库 JSON 归一为空数组',
+    nss(Array.from({ length: 35 }, (_, i) => 's' + i)).length === 30
+    && Array.from(nss(['x'.repeat(25)])[0]).length === 16
+    && nss(null).length === 0 && nss({}).length === 0 && nss('x').length === 0);
+  ok('C33 custom-record.js 挂 /custom-symptoms GET/POST/DELETE，存 custom_symptoms，读写走校验/归一/serialize',
+    /CONFIG_KEY_SYMPTOMS = 'custom_symptoms'/.test(customRouteSrc)
+    && /router\.get\('\/custom-symptoms'/.test(customRouteSrc)
+    && /router\.post\('\/custom-symptoms'/.test(customRouteSrc)
+    && /router\.delete\('\/custom-symptoms\/:name'/.test(customRouteSrc)
+    && /validateSymptomPayload\(req\.body\)/.test(customRouteSrc)
+    && /normalizeStoredSymptoms\(parsed\)/.test(customRouteSrc)
+    && (customRouteSrc.match(/serialize\(/g) || []).length >= 3);
 }
 
 // ================= D. 文档与台账 =================

@@ -115,16 +115,16 @@ sha256），服务端落盘后会重算复核。
 
 **组网（Tailscale）实测（第 62 轮）**：设备端口带 HMAC 签名，组网只是换一条 IP 通路，协议不变。本轮验证结论：
 
-1. 用户提供的 auth key `tskey-auth-…kergPaQK…` **有效但单次**：成功注册节点 `pj-android-test`（100.107.76.55）后，
+1. 用户提供的 auth key `tskey-auth-…kergPaQK…` **有效但单次**：成功注册节点 `pj-android-test`（100.64.7.55）后，
    同一把 key 再登录被控制面拒绝（`invalid key: API key kergPaQKc921CNTRL not valid`）。再测需新 key，建议勾选 reusable。
 2. App 侧「组网」这条线路本身可用：设置页把局域网填成不可达地址、只留组网地址后，
    `测试两条线路` 得到「局域网 · 超时 / 组网 · 26ms」，且此时在记录页写体重 59.0 → `POST /sync/push → 200`
    （`applied:1, conflicts:0`）→ 服务端回读 `weight:59`，说明 100.x 地址上的同步链路完整。
-3. 真 NAS（`ceshi` / 100.95.88.91）**组网可达但孕程记设备端口没开**：PC 侧 `tailscale ping` 1ms、HTTP 302，
-   端口 5667/80/443 开，`7801`、`38471` 关；App 两条线路均指向真 NAS 后测得「局域网 192.168.1.13:7801 · 超时 /
-   组网 100.95.88.91:7801 · 超时」。端到端同步要等 NAS 上孕程记服务启动并监听 7801。
-   验收后 App 里两条地址已改回验证环境（`10.0.2.2:7802` / `100.75.87.5:7802`）；真 NAS 起服务后应改为
-   `192.168.1.13:7801` / `100.95.88.91:7801`。
+3. 真 NAS（`ceshi` / 100.64.9.91）**组网可达但孕程记设备端口没开**：PC 侧 `tailscale ping` 1ms、HTTP 302，
+   端口 5667/80/443 开，`7801`、`38471` 关；App 两条线路均指向真 NAS 后测得「局域网 192.168.1.131:7801 · 超时 /
+   组网 100.64.9.91:7801 · 超时」。端到端同步要等 NAS 上孕程记服务启动并监听 7801。
+   验收后 App 里两条地址已改回验证环境（`10.0.2.2:7802` / `100.64.7.5:7802`）；真 NAS 起服务后应改为
+   `192.168.1.131:7801` / `100.64.9.91:7801`。
 4. **手机侧前提**：App 内置的是 tsnet（userspace），`build.gradle.kts` 只保留 `arm64-v8a`，x86_64 模拟器无法加载
    `libgojni.so`；本轮的 100.x 可达性来自「模拟器经宿主机 NAT 走宿主机已有 tailnet」，真手机出门要靠 App 内组网
    登录成功（需要 arm64 真机 + 有效 key），或在手机上另装 Tailscale。此项 Not run。
@@ -229,7 +229,7 @@ sha256），服务端落盘后会重算复核。
    这条链路**只验过兜底，没验过正路**。`video-poster.js` 支持 `PJ_FFMPEG` 指定二进制，本轮用
    imageio-ffmpeg 自带的 `ffmpeg-win-x86_64-v9.0.2.exe` 把它接上。
 2. **起服务端**：设备口 `7802`、网关 `38471`，`STORAGE_DIR=.verify\nas-r46`（与上一轮同一份库），额外
-   `$env:PJ_FFMPEG=<ffmpeg 绝对路径>`；日志 `.verify\r58-out.log`。
+   `$env:PJ_FFMPEG=<ffmpeg 绝对路径>`；日志 `.verify/<round>-out.log`。
 3. **真写 + 真封面**：App「相册 → 上传 → 选视频」选中 148 KB 的 `.webm` → 服务端
    `file=photo.webm, size=152021`、`id=282be96b…`、落盘 `81136c55….webm`，紧接着
    **`[视频封面] 生成 poster_81136c55….jpg (16KB)`**（177 ms 内完成上传+抽帧）。
@@ -287,7 +287,7 @@ sha256），服务端落盘后会重算复核。
      把 `D:\…` 折成 4 行、按钮被夹在路径中间；「上一级」那行 22 字说明把两个按钮顶歪。改法：引导整段独占
      一行、路径进等宽底纹块（网页 `.db-path` 那种，最多 3 行 + 省略号）、操作说明挪到按钮下一行。
 5. **真写验证（全部打到服务端）**：
-   - 手填 `D:/…/.verify/r59-export-dir` → `POST /trust-dir` 200，`/storage-info.trusted_dirs` 出现该目录，
+   - 手填 `D:/…/.verify/<round>-export-dir` → `POST /trust-dir` 200，`/storage-info.trusted_dirs` 出现该目录，
      `/browse-dir` 的推荐位置多出「自选-r59-export-dir」；不存在的路径回 `code=1001`，App 原样显示服务端文案。
    - 推荐位置 → 进入目录（列表回 `backup_…` 子目录 + `可写` 标记）→ 用这个目录 → 导出备份：
      `POST /backup` 200（94 ms），落盘 `backup_2026-12-16T11-56-17/data.json`（2 012 …B）+
@@ -433,10 +433,10 @@ sha256），服务端落盘后会重算复核。
 ## 第 63 轮（2026-12-16）：真 NAS 组网同步端到端实测（拉 108 行 / 推体重 60.5）
 
 用户手动在 NAS 的「手机客户端」页勾同意、开外网访问通道（端口 7801 监听、给出一次性配对码）之后，这一轮把
-「安卓端 ↔ 真机 NAS」的同步真跑了一遍。链路走的是组网地址 `100.95.88.91:7801`（真 NAS `ceshi`）。
+「安卓端 ↔ 真机 NAS」的同步真跑了一遍。链路走的是组网地址 `100.64.9.91:7801`（真 NAS `ceshi`）。
 
-1. **配对**：设置页 → 连接 → 两条地址改成真 NAS（`192.168.1.13:7801` / `100.95.88.91:7801`）→ 配对页填
-   `http://100.95.88.91:7801` + 6 位配对码 `754327` → 配对成功回首页，App 拿到 NAS 签发的设备令牌（`r64-01-pair.png`）。
+1. **配对**：设置页 → 连接 → 两条地址改成真 NAS（`192.168.1.131:7801` / `100.64.9.91:7801`）→ 配对页填
+   `http://100.64.9.91:7801` + 6 位配对码 `754327` → 配对成功回首页，App 拿到 NAS 签发的设备令牌（`r64-01-pair.png`）。
 2. **拉（NAS → 手机）**：先删 App 私有库（保留令牌）造「全新客户端」，再同步一次：
    `sync_row` 落地 **108 行** —— `checklist_item` 89、`pregnancy_photo` 7、`prenatal_checkup` 5、`daily_record` 3、
    `checkup_report` 1、`diary_entry` 1、`dose_plan` 1、`pregnancy` 1；`meta.server_time = 2026-12-16 08:09:15`。
@@ -446,7 +446,7 @@ sha256），服务端落盘后会重算复核。
 3. **推（手机 → NAS）**：记录页给 2026-12-16 写体重 `60.5` → 自动同步「上传 1 条 · 拉取 1 条」（`r64-09-synced.png`）→
    服务端落 `daily_record dr-531cfd78-5cd7-45e2-87a9-6aaba63d6bb3`，`server_updated_at = 2026-12-16 08:10:12`、
    `weight: 60.5`，本地 `outbox` 归 0、冲突不新增。回读记录页仍是 `60.5 kg`（`r64-11-records.png`）。
-4. **路径澄清**：这一轮的 100.x 可达是「模拟器经宿主机 NAT 复用宿主机已入网的 `P16Pro`（100.75.87.5）」，
+4. **路径澄清**：这一轮的 100.x 可达是「模拟器经宿主机 NAT 复用宿主机已入网的 `P16Pro`（100.64.7.5）」，
    App 内置 tsnet 仍未参与（`pjts.aar` 只有 `arm64-v8a`）。真手机出门仍需 arm64 真机或手机另装 Tailscale。
 5. **遗留缺陷（下一轮修）**：NAS 上挂着一条幽灵冲突 `9478cc21-85f7-…`（`server_exists=false`、`server_payload=null`、
    `changed_fields=[]`，行属于旧 dev 数据集 `698ba9f4…`），设置页点「用手机版本」没有任何反应；
@@ -481,7 +481,7 @@ sha256），服务端落盘后会重算复核。
 2. **失败原因留在卡片上**（`MeScreen.ConflictItem`）：两个按钮的失败文案改成红色 `bodySmall`
    「没处理成功：<原因>」就地挂在卡片下方，不再只靠一闪而过的 Toast；成功仍走原来的 `refreshConflicts + runSync`。
 
-真机验证（`emulator-5554` + 真 NAS 组网地址 `100.95.88.91:7801`）：
+真机验证（`emulator-5554` + 真 NAS 组网地址 `100.64.9.91:7801`）：
 
 - 装新包冷启动自动同步后，本地 `conflict` 表**0 行**，设置页「待上传 0 / 冲突 0 / 失败 0」（`r66-01-sync-zero.png`）。
 - 再点一次「立即同步」仍是 0（`r66-02-sync-again.png`）——说明是 NAS 上那条被标成已处理，不是本地把数字藏起来。
@@ -534,7 +534,7 @@ outbox 0、conflict 0；**但这一次记录页仍是 64**——`refreshConflict
 **再点一次同步**「拉取 1 条」→ 记录页 `65 kg`（同步卡「上传 0 / 拉取 1 / 冲突 0 / 失败 0」，`r67-14-pulled-65.png`），
 本地库 `sync_row 154 / outbox 0 / conflict 0`。两端一致。
 
-**真 NAS 回归**：新包装 `emulator-5554`（组网地址 `100.95.88.91:7801`），冷启动后 `sync_row 109 / outbox 0 / conflict 0`，
+**真 NAS 回归**：新包装 `emulator-5554`（组网地址 `100.64.9.91:7801`），冷启动后 `sync_row 109 / outbox 0 / conflict 0`，
 首页/记录页数据正常，无回归。
 
 **遗留**：①「保留 NAS 版本」这个按钮本轮没在 App 上点过（第 65 轮的成功链路只点了「用手机版本」）；
@@ -570,7 +570,7 @@ outbox 0、conflict 0；**但这一次记录页仍是 64**——`refreshConflict
 - **「保留 NAS 版本」首次点通**：再造一轮（手机 65 / NAS 69，`r68-05-conflict-card.png`）→ 点「保留 NAS 版本」→
   冲突卡消失、服务端 `weight` 保持 `69.0`（`updated_at 09:46:54` 未被改写）、`sync_conflict` 已 `resolved`；
   手机记录页变成 `69 kg`（`r68-06-kept-nas.png`），`outbox 0 / conflict 0`。改前点完按钮手机仍是 65。
-- **真 NAS 回归**：新包装 `emulator-5554`（组网 `100.95.88.91:7801`），冷启动后 `sync_row 109 / outbox 0 / conflict 0`，无回归。
+- **真 NAS 回归**：新包装 `emulator-5554`（组网 `100.64.9.91:7801`），冷启动后 `sync_row 109 / outbox 0 / conflict 0`，无回归。
 - 编译 `BUILD SUCCESSFUL`（8s）；8.0 用剥库重签包 `r65-noabi.apk` 安装。
 
 **遗留**：自动补拉只做一轮（若那一轮里又冒出新的「网页端已处理」，要等下次同步）；`resolveConflict` 里退游标是按
@@ -596,17 +596,17 @@ outbox 0、conflict 0；**但这一次记录页仍是 64**——`refreshConflict
 
 ### 补充：组网（Tailscale）线路复测（2026-12-16 上行 10:0x）
 
-5554（`Pixel_10_Pro_XL`）一直配对的是真 NAS 的组网地址 `http://100.95.88.91:7801`（局域网备用
-`http://192.168.1.13:7801`）。这次在模拟器上直接看线路与真跑一轮：
+5554（`Pixel_10_Pro_XL`）一直配对的是真 NAS 的组网地址 `http://100.64.9.91:7801`（局域网备用
+`http://192.168.1.131:7801`）。这次在模拟器上直接看线路与真跑一轮：
 
-- 设置页「当前线路」显示 **组网 · 100.95.88.91:7801**，「现在这条网」是 `蜂窝数据 · 直接走组网`；
-- 「测试两条线路」：局域网 `192.168.1.13:7801 · 66ms`、组网 `100.95.88.91:7801 · 29ms`，两条都通；
+- 设置页「当前线路」显示 **组网 · 100.64.9.91:7801**，「现在这条网」是 `蜂窝数据 · 直接走组网`；
+- 「测试两条线路」：局域网 `192.168.1.131:7801 · 66ms`、组网 `100.64.9.91:7801 · 29ms`，两条都通；
 - 「立即同步」返回 `上传 0 条 · 拉取 0 条`，无失败、无冲突（上次同步时间正常刷新）；
 - 真写一条走组网：记录页今日体重 60.5 → **60.6**，同步卡变 `上传 1 条 · 拉取 1 条`、`待上传 0 / 冲突 0 / 失败 0`，
   本地 `sync_row 109 / outbox 0`；测完再把体重**改回 60.5**（同样 `上传 1 条`，outbox 归零），数据恢复原值。
 
 **说明**：这条通道不是 App 内置 tsnet（x86_64 模拟器加载不了 arm64 的 `.so`，卡片也写「当前设备不支持」），
-而是模拟器复用宿主机已入网的 Tailscale 节点 `P16Pro`（100.75.87.5）走 100.x 网段，所以「组网线路可用」在模拟器上能真验。
+而是模拟器复用宿主机已入网的 Tailscale 节点 `P16Pro`（100.64.7.5）走 100.x 网段，所以「组网线路可用」在模拟器上能真验。
 
 ## 第 67 轮（2026-12-16）：内置 tsnet 在 arm64 真机上真正入网（不装外部 Tailscale）
 
@@ -622,11 +622,11 @@ outbox 0、conflict 0；**但这一次记录页仍是 64**——`refreshConflict
    `link state: interfaces.State{ifs={} v4=false}`。Kotlin 侧用 `ConnectivityManager.allNetworks` +
    `getLinkProperties` 收集网卡与地址（过滤 `100.*` / `fe80` / `::1`），序列化后调新导出的
    `pjts.Pjts.setInterfaces(json)`；Go 侧 `android_ifaces.go` 解析成 `netmon.Interface{Interface, AltAddrs}`。
-   装后日志立即出现 `wlan0 / 192.168.1.27/24`、`magicsock: home is now derp-17 (lax)`、`up ok: status connected`。
+   装后日志立即出现 `wlan0 / 192.168.1.127/24`、`magicsock: home is now derp-17 (lax)`、`up ok: status connected`。
 3. **`srv.Listen("127.0.0.1:0")` 不是本地 SOCKS**（那是 tailnet 上的监听，端口恒为 0）；官方
    `srv.Loopback()` 的 SOCKS 要用户名密码，`java.net.Proxy` 带不了认证。于是 Go 侧自写一个无认证
    SOCKS5（`net.Listen("tcp","127.0.0.1:0")` + 手工握手 + `srv.Dial` + 双向 `io.Copy`），
-   `SocksAddr()` 返回真实端口，并加 `probe()` 启动即打 `100.95.88.91:7801` 自检。
+   `SocksAddr()` 返回真实端口，并加 `probe()` 启动即打 `100.64.9.91:7801` 自检。
 
 顺带修掉 `panic: no safe place found to store log state`（Android 无 `/tmp`、无 `$HOME/.cache`）：
 `pjts.Start()` 里先建 `logs/`、`tmp/` 并设 `TS_LOGS_DIR` / `TMPDIR`，同时把 tsnet 内部日志落到
@@ -641,8 +641,8 @@ outbox 0、conflict 0；**但这一次记录页仍是 64**——`refreshConflict
 
 - `files/tailnet/tsnet.log`：`up ok: status connected`、`magicsock: home is now derp-17 (lax)`、
   持续 `netcheck report udp=true … derp=10`、`socks probe to NAS ok via 127.0.0.1:<port>`；
-- 设置页「测试两条线路」：**组网 100.95.88.91:7801 · 644ms**、局域网 · 2548ms；
-- 关闭直连条件确认：手机 `ping 100.95.88.91` 仍是 **100% 丢包**，但 `POST /sync/push` 能过，
+- 设置页「测试两条线路」：**组网 100.64.9.91:7801 · 644ms**、局域网 · 2548ms；
+- 关闭直连条件确认：手机 `ping 100.64.9.91` 仍是 **100% 丢包**，但 `POST /sync/push` 能过，
   说明请求只能从内置 SOCKS 出去；
 - **真写回读**：记录页今日体重 `60.5 → 60.7` → 本地 `sync_row` 的 `server_updated_at` 变成
   `2026-12-16 13:55:22`（服务端返回的更新时间），`outbox 0 / conflict 0`，记录页显示 `60.7 kg`；
@@ -651,8 +651,8 @@ outbox 0、conflict 0；**但这一次记录页仍是 64**——`refreshConflict
 
 **已知限制**
 
-- 真机 prefs 的 `base_url / lan_base / tailnet_base` 目前都是 `http://100.95.88.91:7801`（测试态），
-  回家的正常态应改回 `192.168.1.13:7801` + `100.95.88.91:7801` 双地址；
+- 真机 prefs 的 `base_url / lan_base / tailnet_base` 目前都是 `http://100.64.9.91:7801`（测试态），
+  回家的正常态应改回 `192.168.1.131:7801` + `100.64.9.91:7801` 双地址；
 - `libgojni.so` 只打进 `arm64-v8a`（`.aar` 也含 x86_64），Android 8/9 与 32 位机型未验；
 - tsnet 在 Wi-Fi 换网后会重跑 `netcheck`（日志里成片的 report 属正常现象），换网瞬间的同步会慢几秒。
 
@@ -664,7 +664,7 @@ outbox 0、conflict 0；**但这一次记录页仍是 64**——`refreshConflict
 上一轮 tsnet 通了，但真机设置页露了两个「看起来像 bug」的现象，这轮都收掉：
 
 1. **线路名会叫错**。`Endpoints.describe()` 原来先看槽位：地址填在 `lan_base` 槽位就叫「局域网」。
-   真机上 `lan_base` 被填成 `100.95.88.91`（组网地址），于是设置页「当前线路 · 局域网」、
+   真机上 `lan_base` 被填成 `100.64.9.91`（组网地址），于是设置页「当前线路 · 局域网」、
    logcat 里也全是 `线路慢 局域网 1040ms` —— 实际走的是内置组网 SOCKS。
    改成**地址形态优先**：`100.64/10` 与 `*.ts.net` 一律判「组网」；组网槽位里放私有地址（出口 NAT 的部署）
    仍按槽位判「组网」，不会两条都叫局域网。
@@ -678,7 +678,7 @@ outbox 0、conflict 0；**但这一次记录页仍是 64**——`refreshConflict
 
 **真机验证（Mi 11 `c21ca956`，Android 14，无外部 Tailscale 客户端）**
 
-- 设置页「当前线路」：`局域网 · 100.95.88.91:7801` → **`组网 · 100.95.88.91:7801`**；
+- 设置页「当前线路」：`局域网 · 100.64.9.91:7801` → **`组网 · 100.64.9.91:7801`**；
   「局域网」行下新增一句提示「局域网那条填的是组网地址（100.x），连不上时会自动退回组网」。
 - 冷启动（`am force-stop` → 启动 → 50 秒不碰手机）logcat：
   `tsnet connected, 补一次同步`（启动后 8 秒）→ 首次仍 `SocketTimeoutException`（DERP 还在建）
@@ -704,7 +704,7 @@ tsnet 不会自己跟着变，只能重启 App。这轮按源码事实重做了�
    `ConnectivityManager` 的网络回调里现在会重推网卡（`Tailnet.refreshInterfaces`）并调
    `netmon.UpdateLastKnownDefaultRouteInterface(ifName)` 告诉它默认路由走谁；5 秒节流，断网/连上也各推一次。
 2. **自己探自己**。tsnet 连上不等于「能到 NAS」——DERP 刚连上时数据面还在建，第一批请求必定超时。
-   新增 `pjts` 内的健康巡检：直接走自己的无认证 SOCKS 端口去连 `100.95.88.91:7801`（`probeOnce`），
+   新增 `pjts` 内的健康巡检：直接走自己的无认证 SOCKS 端口去连 `100.64.9.91:7801`（`probeOnce`），
    正常时 30 秒一次，已经探不通就 5 秒一次。
 3. **状态机显式化**：`idle / starting / running / needs_login / connected / degraded / error`。
    连续 2 次探不通 → `degraded`（设置页文案变「网络抖动：探不通 NAS，正在自动重连」），
@@ -719,7 +719,7 @@ tsnet 不会自己跟着变，只能重启 App。这轮按源码事实重做了�
 
 | 时刻（设备本地） | 动作 / 现象 |
 | --- | --- |
-| 22:30:08 | 冷启动：`socks listener ready at 127.0.0.1:37111`、`ifaces refreshed (count=2)`（`wlan0 192.168.1.27/24` + `rmnet_data1` IPv6） |
+| 22:30:08 | 冷启动：`socks listener ready at 127.0.0.1:37111`、`ifaces refreshed (count=2)`（`wlan0 192.168.1.127/24` + `rmnet_data1` IPv6） |
 | 22:30:16 / 22:30:23 | `up ok: status connected` / `magicsock: home is now derp-17 (lax)` |
 | 22:30:17–22:30:37 | 首探失败（握手太早，预期）→ 同步走组网成功：`线路慢 组网 3799ms / 1023ms / 7218ms` |
 | 22:31:48 | `svc wifi disable` → `ifaces refreshed (count=2)`（网卡快照重推） |
@@ -764,7 +764,7 @@ tsnet 不会自己跟着变，只能重启 App。这轮按源码事实重做了�
    `检查单 · 子项 · 上次失败原因` / 「丢弃」），插在离线条之后、当天卡之前，不混进报告瓦片区；
    离线条文案补「在线挑的文件会先存在手机，连上 NAS 自动补传」。
 
-**真机验证（Mi 11 `c21ca956`，Android 14，蜂窝数据关闭 = 断 Wi-Fi 即彻底断网，NAS 走内置组网 `100.95.88.91:7801`）**
+**真机验证（Mi 11 `c21ca956`，Android 14，蜂窝数据关闭 = 断 Wi-Fi 即彻底断网，NAS 走内置组网 `100.64.9.91:7801`）**
 
 | 步骤 | 结果 |
 | --- | --- |
@@ -799,7 +799,7 @@ tsnet 不会自己跟着变，只能重启 App。这轮按源码事实重做了�
    `LaunchedEffect(status.retryAt)` 每秒刷新倒计时。SOCKS 代理的原始报错（`SOCKS server general failure`）
    换成「组网通道还没建好（本地代理没通），正在自动重试」——这条是第 72 轮顺手补的。
 
-**真机验证（Mi 11 `c21ca956` / Android 14 / NAS 走内置组网 `100.95.88.91:7801`）**
+**真机验证（Mi 11 `c21ca956` / Android 14 / NAS 走内置组网 `100.64.9.91:7801`）**
 
 | 步骤 | 结果 |
 | --- | --- |
@@ -857,7 +857,7 @@ tsnet 不会自己跟着变，只能重启 App。这轮按源码事实重做了�
 1. **装了 32 位系统镜像**：`sdkmanager --install system-images;android-26;default;x86`，
    建 AVD `api26x86`（Android 8.0 / x86 32 位），`adb -s emulator-5570` 启动，`primaryCpuAbi=x86`
    —— 是货真价实的 32 位进程，不是 64 位系统跑 32 位库。
-2. **静态核对四 ABI 的 ELF 头**（`.verify/r73-elf.py`）：`armeabi-v7a` machine=40、`arm64-v8a` 183、
+2. **静态核对四 ABI 的 ELF 头**（`.verify/<round>-elf.py`）：`armeabi-v7a` machine=40、`arm64-v8a` 183、
    `x86` 3、`x86_64` 62；四个分包各自只带自己那一份 `libgojni.so`（x86 包 19.3MB 压缩前 38.7MB）。
 3. **32 位机型上组网库能起来**：装 `app-x86-debug.apk` 后打开组网开关，日志
    `I/Tailnet: tsnet starting, socks=127.0.0.1:57702` → `I/GoLog: tsnet starting with hostname "孕程记-Android SDK built for x86"`
@@ -881,8 +881,8 @@ tsnet 不会自己跟着变，只能重启 App。这轮按源码事实重做了�
    出门记的一条不会揣在兜里等十分钟。
 7. **缺库文案带机型信息**（`net/Tailnet.kt` + `abiHint()`）：读 `Build.SUPPORTED_ABIS` 显示成
    「这个 CPU 架构（arm64-v8a/armeabi-v7a）没有内置组网库…」，32 位系统上 arm64 机型也不会误判。
-8. **真机地址回到生产口径**：`c21ca956` 的 `lan_base` 从测试时留下的 `100.95.88.91` 改回 `192.168.1.13:7801`，
-   `last_good_base` 清空；重启后 `线路切换 → 局域网 http://192.168.1.13:7801`，设置页
+8. **真机地址回到生产口径**：`c21ca956` 的 `lan_base` 从测试时留下的 `100.64.9.91` 改回 `192.168.1.131:7801`，
+   `last_good_base` 清空；重启后 `线路切换 → 局域网 http://192.168.1.131:7801`，设置页
    「上次同步 12-17 00:30 / 上传 0 条 · 拉取 0 条 / 待上传 0 / 冲突 0 / 失败 0」，
    组网卡「已连接（本地代理 127.0.0.1:41803）」（截图 `r73-04-real-sync-ok.png`）。
 
@@ -892,7 +892,7 @@ tsnet 不会自己跟着变，只能重启 App。这轮按源码事实重做了�
 | --- | --- |
 | `emulator-5570`（API 26 / Android 8.0 / **x86 32 位**）装 `app-x86-debug.apk` | 首页正常渲染（截图 `r73-01-x86-home.png`）；组网库 `tsnet starting` → `NeedsLogin`，无 `UnsatisfiedLinkError` |
 | 同上，配对 dev 服务端后 | 首拉 155 行 `sync_row`；清单加 `x86Check73` → `outbox 0` → 服务端库同 id 同行同时间戳（截图 `r73-02-x86-checklist.png`） |
-| Mi 11 `c21ca956`（arm64 / Android 14），局域网线路 | `线路切换 → 局域网 192.168.1.13:7801`；设置页同步卡全 0、组网「已连接」 |
+| Mi 11 `c21ca956`（arm64 / Android 14），局域网线路 | `线路切换 → 局域网 192.168.1.131:7801`；设置页同步卡全 0、组网「已连接」 |
 | 同上，关 Wi-Fi 冷启动 | `I/Sync: 网络还没通，10000 ms 后自动重试（第 1/3 次）`，10 秒后 `30000`，再后 `75000` —— 自适应节奏生效；并发失败没再出现第二档跳级 |
 | 同上，恢复 Wi-Fi | `ifaces refreshed` → `tsnet connected (was 'running')` → 补一次同步，无红字残留 |
 
@@ -925,7 +925,7 @@ tsnet 不会自己跟着变，只能重启 App。这轮按源码事实重做了�
 
 ```
 16:43:59 I/Sync  网络还没通，5000 ms 后自动重试（第 1/3 次）
-16:44:04 I/PjApi 线路失败 局域网 http://192.168.1.9:7802 · ConnectException
+16:44:04 I/PjApi 线路失败 局域网 http://192.168.1.190:7802 · ConnectException
 16:44:32 I/Sync  网络还没通，15000 ms 后自动重试（第 2/3 次）
 16:44:47 I/PjApi 当前走蜂窝数据，局域网排到最后（先试组网）
 16:44:50 I/PjApi 回到 Wi-Fi/以太网，下次请求优先试局域网
@@ -1028,7 +1028,7 @@ API 26+ 只发 `arm64-v8a`；本工程 `minSdk 26`，装不进 Android 7.1 的�
 **4. 一条脚本教训（本轮踩到，已写进 LESSONS）**
 
 本轮一度以为「分娩日期只写到了服务端、本地 `pregnancy.delivery_date` 还是 null，同步丢了」——
-真相是**自写的 `.verify\r75-inspect.py` 里把库路径写死成了第一份快照 `r75-5556.db`**，argv 传进去的新快照
+真相是**自写的 `.verify/<round>-inspect.py` 里把库路径写死成了第一份快照 `r75-5556.db`**，argv 传进去的新快照
 根本没被读，于是每次都在打印旧数据。用 `row_id` 精确查 + `md5sum` 比对设备库与本机拷贝（`379d6a99…` 一致）后，
 本地行其实是 `delivery_date 2026-12-14 / server_updated_at 2026-12-16 17:49:02`，App 冷启动后首页
 「月子 · 产后第 3 天 · 还有 39 天」和 5554/真机上的分娩信息也都对得上。**结论：判「同步丢数据」之前，
@@ -1222,7 +1222,7 @@ id dp-51b0e398-0152-439f-8c2c-13cc29f6ea87`；「我的方案」卡片显示「�
 
 **三套真跑证据**（`emulator-5556`，连 dev 服务端 7802 / `.verify/nas-r46`；断网 = `adb root` +
 `svc wifi disable; svc data disable`，`ip route` 空、`ping 10.0.2.2` unreachable；
-测试图 `.verify\r78-diary-src.png`，296,805 B，sha256 `D4020A23…FDA94A47`）：
+测试图 `.verify/<round>-diary-src.png`，296,805 B，sha256 `D4020A23…FDA94A47`）：
 
 | 分支 | 过程 → 结论 |
 | --- | --- |
@@ -1231,7 +1231,7 @@ id dp-51b0e398-0152-439f-8c2c-13cc29f6ea87`；「我的方案」卡片显示「�
 | C：修复后 clean 路径 | 断网写「r78diary-clean」+ 插图 → 保存 → 恢复网络 35 秒内自动补传 → 回读 `content` 带真 img、`image_urls` 一条真地址、`updated_at 20:53:27`；设备库该行 `server_updated_at` 同值、**无 error op** |
 | 收尾 | 用 App 日记页「删除」逐篇删掉三篇（确认框「删除这篇日记？…取消 / 删除」）→ 服务端回到 20 篇、无 r78 残留；设备库 `outbox 0 / conflict 0 / 无 r78 行`（旧 error op 随删除被 `dropPendingOps` 清掉）；两个落盘测试图与 `/sdcard/Pictures/r78-diary.png` 已手动删除 |
 
-修复前的现场快照留在 `.verify\r78-5556.db`：`outbox: ('diary_entry','dy-f255993e-…','upsert','error')`，
+修复前的现场快照留在 `.verify/<round>-5556.db`：`outbox: ('diary_entry','dy-f255993e-…','upsert','error')`，
 `error` 就是那条 `pj-pending://490f3766-…`（这张快照是本轮「error op 会粘住」的直接证据）。
 
 **回归**（本轮最后一批：装最新包后逐台看）
@@ -1271,7 +1271,7 @@ content insert --uri content://media/external/images/media \
 ```
 
 之后系统选图器就能看到 `r79-test.tiff`（显示 `556 B`）。TIFF 源文件用 PowerShell `System.Drawing` 生成
-（`.verify\r79-tiff-source.tiff`，556 B，sha256 `A7AAF1A7…29D2D31`）。
+（`.verify/<round>-tiff-source.tiff`，556 B，sha256 `A7AAF1A7…29D2D31`）。
 服务端两条拒收口径（已核代码，都在 **mime** 这关命中，与扩展名无关——App 侧 `uploadExt` 把 `image/tiff`
 归到 `jpg`，上传名是 `photo.jpg` / `r79-test.jpg`）：
 `routes/photo.js` 的 `_isAllowedMedia` 对 `image/tiff` 直接 false（「TIFF 暂不支持…请先转成 JPEG 或 PNG 再上传」）；
@@ -1620,4 +1620,4 @@ app/libs/pjts.aar  gomobile 产物：pjts.Pjts + arm64 原生库
 `.verify/` 下是验证用的脚手架（mock NAS、请求日志、截图、造数据脚本），不属于 App 代码，可整目录删掉。
 
 > 说明：第 57 轮末尾把 README 重排成结构化版本（模块状态表 + 57 轮索引 + 剩余差异 / 未决 / Not run）。
-> 重排前的逐轮长文原文留在 `.verify\r57-readme-flat-20261216.txt`（纯文本、无换行，内容完整、可检索）。
+> 重排前的逐轮长文原文留在 `.verify/<round>-readme-flat-20261216.txt`（纯文本、无换行，内容完整、可检索）。

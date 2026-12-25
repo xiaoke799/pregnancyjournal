@@ -163,7 +163,7 @@ function fakeRes() {
 
     ok('A9 verifyToken 拒绝非字符串 / 超长串（不进 DB 查询）',
       auth.verifyToken(null) === null && auth.verifyToken(123) === null && auth.verifyToken('x'.repeat(201)) === null);
-    const created = auth.createDevice({ name: '茶几\r\n伪造\u200b', ip: '192.168.1.9\r\nX', createdBy: 'unit' });
+    const created = auth.createDevice({ name: '茶几\r\n伪造\u200b', ip: '192.168.1.190\r\nX', createdBy: 'unit' });
     const row = auth.verifyToken(created.token);
     ok('A10 createDevice 净化名称并落库，verifyToken 可查回',
       created.name === '茶几 伪造' && row && row.id === created.id && row.sign_key === created.signKey,
@@ -540,7 +540,7 @@ function fakeRes() {
     ok('G5 isDirectLocal 严格四段校验：拒绝伪造前缀',
       authMw.isDirectLocal({ ip: '192.168.evil' }) === false
       && authMw.isDirectLocal({ ip: '10.evil' }) === false
-      && authMw.isDirectLocal({ ip: '192.168.1.9' }) === true
+      && authMw.isDirectLocal({ ip: '192.168.1.190' }) === true
       && authMw.isDirectLocal({ ip: '::ffff:10.1.2.3' }) === true
       && authMw.isDirectLocal({ ip: '172.31.255.1' }) === true
       && authMw.isDirectLocal({ ip: '172.32.0.1' }) === false

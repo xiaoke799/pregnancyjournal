@@ -464,13 +464,18 @@ check('孕囊大小：列表/当天预览/首页摘要都认 gestational_sac_siz
   && has('view', 'sacDisplay(r.gestational_sac_size, r.gestational_sac)')
   && has('dash', 'r.gestational_sac_size'));
 
-// 症状标签：补 3 项 + 收口唯一真源（此前 RecordView / AddRecordDialog 两处各抄一份，补标签要改两处）
-check('症状标签收口到 utils/format 的 SYMPTOM_OPTIONS（两处弹窗引用同一份）',
+// 症状标签：补 3 项 + 收口唯一真源（2026-12-22）；2026-12-25 加入自定义症状后，
+// 内置清单仍在 utils/format.ts，合并清单/自定义增删在 utils/custom-symptom.ts，
+// 两处症状弹窗都改用共享 SymptomPicker（不再各抄一份 symptomOptions）。
+check('症状标签收口：内置清单在 utils/format 的 SYMPTOM_OPTIONS（含腹痛/阴道出血/皮肤瘙痒），合并真源在 custom-symptom.ts',
   has('fmt', 'export const SYMPTOM_OPTIONS') && has('fmt', "'腹痛'") && has('fmt', "'阴道出血'") && has('fmt', "'皮肤瘙痒'")
-  && /import \{[^}]*SYMPTOM_OPTIONS[^}]*\} from '@\/utils\/format'/.test(src.view)
-  && /import \{[^}]*SYMPTOM_OPTIONS[^}]*\} from '@\/utils\/format'/.test(src.dialog)
-  && has('view', 'const symptomOptions = SYMPTOM_OPTIONS')
-  && has('dialog', 'const symptomOptions = SYMPTOM_OPTIONS'));
+  && /import \{[^}]*SYMPTOM_OPTIONS[^}]*\} from '\.\/format'/.test(fs.readFileSync(`${ROOT}/frontend/src/utils/custom-symptom.ts`, 'utf-8'))
+  && has('view', "import SymptomPicker from '@/components/record/SymptomPicker.vue'")
+  && has('dialog', "import SymptomPicker from '@/components/record/SymptomPicker.vue'")
+  && has('view', '<SymptomPicker v-model="symptomForm.items" />')
+  && has('dialog', '<SymptomPicker v-model="formData.symptoms" />')
+  && !has('view', 'const symptomOptions = SYMPTOM_OPTIONS')
+  && !has('dialog', 'const symptomOptions = SYMPTOM_OPTIONS'));
 
 // ============ 记录项显示管理：选择展示哪些记录项（隐藏的项统计里也不显示）============
 // 2026-12-22 用户反馈：记录项太多看不过来，每个人关心的不一样 ⇒ 允许按设备勾选要显示的项目。
@@ -1461,6 +1466,74 @@ out.push('【自定义记录条目】');
     && /sanitizeCustomRecords\(req\.body\.custom_records\),/.test(dailyRecSrc)
     && !/req\.body\.custom_records \|\| null/.test(dailyRecSrc));
 
+  // ============ 自定义症状（2026-12-25 用户需求）============
+  // 【背景】用户提出「记录里面症状增加自定义症状添加」：在症状多选弹窗里可以自己添加
+  // 标签（如：孕吐、腰酸），保存到 NAS 的 app_config（custom_symptoms），两台设备共用；
+  // 取值仍走 daily_record.symptoms（字符串数组），删除自定义症状只从可选列表移除、不动历史记录。
+  // 两个弹窗（记录页快捷症状弹窗 + 添加/编辑记录大弹窗）统一用 SymptomPicker，避免两份 UI 长歪。
+  out.push('');
+  out.push('【自定义症状（症状多选里自己添加标签）】');
+  {
+    const symptomUtil = fs.readFileSync(`${ROOT}/frontend/src/utils/custom-symptom.ts`, 'utf-8');
+    const symptomApi = fs.readFileSync(`${ROOT}/frontend/src/api/custom-record.ts`, 'utf-8');
+    const symptomRoute = fs.readFileSync(`${ROOT}/app/server/node/routes/custom-record.js`, 'utf-8');
+    const symptomPicker = fs.readFileSync(`${ROOT}/frontend/src/components/record/SymptomPicker.vue`, 'utf-8');
+    check('自定义症状：前端真源 utils/custom-symptom.ts 导出清单/合并/加载/新增/删除',
+      /export const customSymptoms = ref/.test(symptomUtil)
+      && /export const allSymptomOptions = computed/.test(symptomUtil)
+      && /export function loadCustomSymptoms/.test(symptomUtil)
+      && /export async function addCustomSymptom/.test(symptomUtil)
+      && /export async function removeCustomSymptom/.test(symptomUtil)
+      && /export function isCustomSymptom/.test(symptomUtil)
+      && /CUSTOM_SYMPTOM_MAX = 30/.test(symptomUtil) && /CUSTOM_SYMPTOM_LEN_MAX = 16/.test(symptomUtil));
+    check('自定义症状：前端本地先拦空名/超长/斜杠/控制符/重名内置/重名自定义/超上限（不白跑接口）',
+      symptomUtil.includes("「${name}」已经是内置症状，直接点选就行")
+      && symptomUtil.includes("已经有同名症状「${name}」了")
+      && symptomUtil.includes('自定义症状最多 ${CUSTOM_SYMPTOM_MAX} 个')
+      && symptomUtil.includes("if (/[\\/\\\\]/.test(name))")
+      && symptomUtil.includes('BAD_CHAR_RE.test(name)'));
+    check('自定义症状：API 走 /custom-symptoms 三个动作（list/create/remove，删除用 encodeApiPathSegment）',
+      /export const customSymptomApi = \{/.test(symptomApi)
+      && /list: \(\) => client\.get\('\/custom-symptoms'\)/.test(symptomApi)
+      && /create: \(name: string\) => client\.post\('\/custom-symptoms', \{ name \}\)/.test(symptomApi)
+      && /const seg = encodeApiPathSegment\(name\)/.test(symptomApi)
+      && /client\.delete\(`\/custom-symptoms\/\$\{seg\}`\)/.test(symptomApi)
+      && /customSymptomApi\.list\(\)/.test(symptomUtil) && /customSymptomApi\.create\(/.test(symptomUtil)
+      && /customSymptomApi\.remove\(/.test(symptomUtil));
+    check('自定义症状：后端 GET/POST/DELETE /custom-symptoms 存 app_config（custom_symptoms），写操作走 serialize，重名/上限/校验齐全',
+      /router\.get\('\/custom-symptoms'/.test(symptomRoute)
+      && /router\.post\('\/custom-symptoms'/.test(symptomRoute)
+      && /router\.delete\('\/custom-symptoms\/:name'/.test(symptomRoute)
+      && /CONFIG_KEY_SYMPTOMS = 'custom_symptoms'/.test(symptomRoute)
+      && /list\.length >= MAX_SYMPTOMS/.test(symptomRoute)
+      && /sameName\(s, v\.value\.name\)/.test(symptomRoute)
+      && /validateSymptomPayload\(req\.body\)/.test(symptomRoute)
+      && /normalizeStoredSymptoms\(parsed\)/.test(symptomRoute)
+      && (symptomRoute.match(/serialize\(/g) || []).length >= 3
+      && /'custom_symptoms'/.test(symptomRoute) && /app_config/.test(symptomRoute));
+    check('自定义症状：共享 SymptomPicker 合并内置+自定义（allSymptomOptions），带添加表单 + 已选旧值补回展示',
+      /from '@\/utils\/custom-symptom'/.test(symptomPicker)
+      && symptomPicker.includes('allSymptomOptions')
+      && symptomPicker.includes('displayOptions')
+      && symptomPicker.includes('isLegacy(s)')
+      && symptomPicker.includes('v-model="draft"')
+      && symptomPicker.includes('@submit.prevent="onAdd"')
+      && symptomPicker.includes('addCustomSymptom(raw)')
+      && symptomPicker.includes('removeCustomSymptom(pendingRemove.value)')
+      && symptomPicker.includes('loadCustomSymptoms(true)')
+      && symptomPicker.includes('symptom-chip-x'));
+    check('自定义症状：记录页快捷症状弹窗 & 添加/编辑记录大弹窗都用同一个 SymptomPicker，旧清单变量已清掉',
+      has('view', '<SymptomPicker v-model="symptomForm.items" />')
+      && has('dialog', '<SymptomPicker v-model="formData.symptoms" />')
+      && !has('view', 'function toggleSymptomItem')
+      && !has('dialog', 'function toggleSymptom(')
+      && !has('dialog', 'const symptomOptions'));
+    check('自定义症状：从「＋」快捷入口补记症状时预填当天已有症状（含自定义，不把原有症状覆盖没）',
+      has('view', "if (type === 'symptoms')")
+      && has('view', 'symptomForm.value.items = prev')
+      && has('view', 'currentRecords.value[0].symptoms'));
+  }
+
   // ---- 第五轮（2026-12-23 用户反馈 1~4）：体重单位 / HCG 自动孕周 / 添加记录项入口 / 产检检查结果 ----
   const addDlgSrc = fs.readFileSync(`${ROOT}/frontend/src/components/record/AddRecordDialog.vue`, 'utf-8');
   const weightUtilSrc = fs.readFileSync(`${ROOT}/frontend/src/utils/weight-unit.ts`, 'utf-8');
@@ -1657,6 +1730,115 @@ out.push('【自定义记录条目】');
       crResults = [{ name: 'custom-record.ts 运行时断言子进程正常退出', ok: false, extra: e.message }];
     }
     for (const r of crResults) check(r.name, r.ok, r.extra);
+  }
+
+  // ---- 运行时：把 utils/custom-symptom.ts 打成 CJS，用假 API 真跑一遍 ----
+  // （合并内置+自定义 / 脏数据归一 / 重名与超长拦截 / 新增成功 / 后端拒绝 / 删除 / 网络异常保留原清单）
+  let csPack = null, csErr = '';
+  try {
+    const esbuild = require(path.join(ROOT, 'frontend', 'node_modules', 'esbuild'));
+    const built = esbuild.buildSync({
+      entryPoints: [`${ROOT}/frontend/src/utils/custom-symptom.ts`],
+      bundle: true, format: 'cjs', platform: 'node', write: false, logLevel: 'silent',
+      external: ['vue', '@/api/custom-record'],
+    });
+    csPack = built.outputFiles[0].text;
+  } catch (e) { csErr = e.message; }
+  check('custom-symptom.ts 能用 esbuild 打成 CJS 在 node 里执行（运行时断言的前提，假 API 替身）', !!csPack, csErr);
+  if (csPack) {
+    const csHarnessSrc = [
+      "const Module = require('module');",
+      "const origLoad = Module._load;",
+      "Module._load = function (request) {",
+      "  if (request === 'vue') return { ref: (v) => ({ value: v }), computed: (fn) => ({ get value() { return fn() } }) };",
+      "  if (request === '@/api/custom-record') return { customSymptomApi: {",
+      "    list: (...a) => global.__CS_API__.list(...a),",
+      "    create: (...a) => global.__CS_API__.create(...a),",
+      "    remove: (...a) => global.__CS_API__.remove(...a),",
+      "  } };",
+      "  return origLoad.apply(this, arguments);",
+      "};",
+      "const m = require(process.argv[2]);",
+      "const results = [];",
+      "const ck = (name, cond, extra) => results.push({ name, ok: !!cond, extra: extra || '' });",
+      "const stub = global.__CS_API__ = { listCalls: 0, createCalls: [], removeCalls: [] };",
+      "stub.list = async () => { stub.listCalls++; return { code: 0, data: { items: [' 孕吐 ', '孕吐', 123, '', 'a/b', null, '腰酸', 'YunTie', 'yuntie', '胸胀'] } }; };",
+      "stub.create = async () => ({ code: 1001, message: '不应调用' });",
+      "stub.remove = async () => ({ code: 1001, message: '不应调用' });",
+      "(async () => {",
+      "  await m.loadCustomSymptoms();",
+      "  ck('loadCustomSymptoms：脏项归一（trim/去重忽略大小写/丢非字符串与空值/丢带斜杠）',",
+      "    JSON.stringify(m.customSymptoms.value) === JSON.stringify(['孕吐', '腰酸', 'YunTie', '胸胀']), JSON.stringify(m.customSymptoms.value));",
+      "  ck('allSymptomOptions：内置 + 自定义合并去重，自定义可识别、内置不算自定义',",
+      "    m.allSymptomOptions.value.includes('恶心') && m.allSymptomOptions.value.includes('孕吐')",
+      "    && m.allSymptomOptions.value.filter((x) => x === '孕吐').length === 1",
+      "    && m.allSymptomOptions.value.length === 20 + 4",
+      "    && m.isCustomSymptom('孕吐') === true && m.isCustomSymptom('恶心') === false);",
+      "  const calls0 = stub.createCalls.length;",
+      "  const rEmpty = await m.addCustomSymptom('  ');",
+      "  const rBuiltin = await m.addCustomSymptom('恶心');",
+      "  const rDup = await m.addCustomSymptom(' 孕吐 ');",
+      "  const rLong = await m.addCustomSymptom('😀'.repeat(17));",
+      "  const rSlash = await m.addCustomSymptom('腰/酸');",
+      "  const rCtrl = await m.addCustomSymptom('腰\\u0000酸');",
+      "  ck('addCustomSymptom：空名/重名内置/重名自定义/超 16 码点/斜杠/控制符都在前端拦下（不调接口、清单不变）',",
+      "    !rEmpty.ok && !rBuiltin.ok && /内置症状/.test(rBuiltin.message) && !rDup.ok && /同名/.test(rDup.message)",
+      "    && !rLong.ok && /最多 16/.test(rLong.message) && !rSlash.ok && /斜杠/.test(rSlash.message)",
+      "    && !rCtrl.ok && stub.createCalls.length === calls0 && m.customSymptoms.value.length === 4);",
+      "  stub.create = async (name) => { stub.createCalls.push(name); return { code: 0, data: { name } }; };",
+      "  const rOk = await m.addCustomSymptom(' 腿麻 ');",
+      "  ck('addCustomSymptom：成功后按 trim 后名字追加进响应式清单，并传给后端',",
+      "    rOk.ok === true && rOk.name === '腿麻' && stub.createCalls.join(',') === '腿麻'",
+      "    && m.customSymptoms.value.includes('腿麻') && m.allSymptomOptions.value.includes('腿麻'));",
+      "  stub.create = async () => ({ code: 1001, message: '已经有同名症状「手麻」了' });",
+      "  const rReject = await m.addCustomSymptom('手麻');",
+      "  ck('addCustomSymptom：后端拒绝时 ok=false 带回原因、清单不追加',",
+      "    rReject.ok === false && rReject.message === '已经有同名症状「手麻」了'",
+      "    && !m.customSymptoms.value.includes('手麻') && m.customSymptoms.value.length === 5);",
+      "  stub.create = async () => { throw new Error('网络挂了'); };",
+      "  const rNet = await m.addCustomSymptom('手麻');",
+      "  ck('addCustomSymptom：网络异常返回 ok=false 文案，不抛异常',",
+      "    rNet.ok === false && /网络挂了/.test(rNet.message || '') && m.customSymptoms.value.length === 5);",
+      "  stub.remove = async (name) => { stub.removeCalls.push(name); return { code: 0, data: { name } }; };",
+      "  const rDel = await m.removeCustomSymptom(' 腰酸 ');",
+      "  ck('removeCustomSymptom：成功后从清单与合并选项里移除（历史记录里的值不归这里管）',",
+      "    rDel.ok === true && stub.removeCalls.join(',') === '腰酸'",
+      "    && !m.customSymptoms.value.includes('腰酸') && !m.allSymptomOptions.value.includes('腰酸'));",
+      "  stub.remove = async () => ({ code: 1001, message: '自定义症状不存在' });",
+      "  const rDelBad = await m.removeCustomSymptom('不存在');",
+      "  ck('removeCustomSymptom：后端拒绝时 ok=false 带回原因、清单不变',",
+      "    rDelBad.ok === false && rDelBad.message === '自定义症状不存在' && m.customSymptoms.value.length === 4);",
+      "  const keep = [...m.customSymptoms.value];",
+      "  m.customSymptoms.value = Array.from({ length: 30 }, (_, i) => '自定义症状' + i);",
+      "  const callsBeforeMax = stub.createCalls.length;",
+      "  const rMax = await m.addCustomSymptom('超上限新症状');",
+      "  ck('超上限保护：清单满 30 个后前端直接拒绝新增（不调接口）',",
+      "    rMax.ok === false && /最多 30/.test(rMax.message || '') && stub.createCalls.length === callsBeforeMax);",
+      "  m.customSymptoms.value = keep;",
+      "  const lc = stub.listCalls;",
+      "  await m.loadCustomSymptoms();",
+      "  ck('loadCustomSymptoms 幂等：已加载过不重复请求', stub.listCalls === lc);",
+      "  stub.list = async () => { stub.listCalls++; throw new Error('列表接口挂了'); };",
+      "  await m.loadCustomSymptoms(true);",
+      "  ck('loadCustomSymptoms 失败（网络异常）保留原清单、记录错误且不抛异常',",
+      "    m.customSymptoms.value.length === 4 && /列表接口挂了/.test(m.customSymptomsError.value));",
+      "  console.log('__CS_RESULTS__' + JSON.stringify(results));",
+      "})().catch((e) => { console.log('__CS_RESULTS__' + JSON.stringify([{ name: 'custom-symptom.ts 运行时断言执行完成', ok: false, extra: String(e && e.message || e) }])); });",
+    ].join('\n');
+    const os3 = require('os');
+    const csBundlePath = path.join(os3.tmpdir(), 'pj-custom-symptom-bundle.cjs');
+    const csHarnessPath = path.join(os3.tmpdir(), 'pj-custom-symptom-harness.cjs');
+    fs.writeFileSync(csBundlePath, csPack);
+    fs.writeFileSync(csHarnessPath, csHarnessSrc);
+    let csResults = [];
+    try {
+      const outp = require('child_process').execFileSync(process.execPath, [csHarnessPath, csBundlePath], { encoding: 'utf8', timeout: 60000 });
+      const line = outp.split('\n').find((l) => l.startsWith('__CS_RESULTS__'));
+      csResults = line ? JSON.parse(line.slice('__CS_RESULTS__'.length)) : [{ name: 'custom-symptom.ts 运行时断言输出可解析', ok: false, extra: outp.slice(0, 200) }];
+    } catch (e) {
+      csResults = [{ name: 'custom-symptom.ts 运行时断言子进程正常退出', ok: false, extra: e.message }];
+    }
+    for (const r of csResults) check(r.name, r.ok, r.extra);
   }
 
   // ---- 运行时：体重单位换算 + HCG 自动孕周（纯函数，用 esbuild 打 CJS 子进程真跑） ----
