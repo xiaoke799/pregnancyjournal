@@ -6,6 +6,31 @@
 
   function $(id) { return document.getElementById(id); }
 
+  // 带超时的 fetch：在飞牛 App 远程 WebView 里偶发请求挂住不回（NAS 应用日志里看不到请求），
+  // 页面就会永远停在「检查中… / 正在读取状态…」。10 秒拿不到响应主动 abort，给出错误和「重新读取」按钮。
+  var FETCH_TIMEOUT_MS = 10000;
+  function fetchWithTimeout(url, opts, ms) {
+    var ctl = typeof AbortController === 'function' ? new AbortController() : null;
+    var t = null;
+    var o = opts || {};
+    if (ctl) {
+      t = setTimeout(function () { ctl.abort(); }, ms || FETCH_TIMEOUT_MS);
+      o.signal = ctl.signal;
+    }
+    return fetch(url, o).then(function (r) {
+      if (t) clearTimeout(t);
+      return r;
+    }, function (err) {
+      if (t) clearTimeout(t);
+      if (err && err.name === 'AbortError') throw new Error('读取超时（10 秒无响应），请检查网络后点下方「重新读取」');
+      throw err;
+    });
+  }
+  function showChannelRetry(on) {
+    var box = $('chRetryBox');
+    if (box) box.style.display = on ? '' : 'none';
+  }
+
   function el(tag, cls, text) {
     var n = document.createElement(tag);
     if (cls) n.className = cls;
@@ -33,21 +58,35 @@
 
   // ---------- 通道开关 ----------
   function loadChannel() {
-    return fetch(API + '/channel', { credentials: 'same-origin' })
+    return fetchWithTimeout(API + '/channel', { credentials: 'same-origin' })
       .then(function (r) { return r.json(); })
       .then(function (j) {
         if (j.code !== 0) {
+          $('chPill').className = 'pill err';
           $('chPill').textContent = '读取失败';
           $('chDesc').textContent = j.message || '';
+          showChannelRetry(true);
           return;
         }
+        showChannelRetry(false);
         renderChannel(j.data);
       })
       .catch(function (e) {
+        $('chPill').className = 'pill err';
         $('chPill').textContent = '读取失败';
         $('chDesc').textContent = e.message;
+        showChannelRetry(true);
       });
   }
+
+  $('chRetry').onclick = function () {
+    showChannelRetry(false);
+    $('chPill').className = 'pill';
+    $('chPill').textContent = '检查中…';
+    $('chDesc').textContent = '正在读取状态…';
+    loadChannel();
+    loadDevices();
+  };
 
   function renderChannel(st) {
     channelOn = !!st.enabled;
@@ -250,7 +289,7 @@
 
   // ---------- 设备列表 ----------
   function loadDevices() {
-    fetch(API, { credentials: 'same-origin' })
+    fetchWithTimeout(API, { credentials: 'same-origin' })
       .then(function (r) { return r.json(); })
       .then(function (j) {
         var box = $('list');

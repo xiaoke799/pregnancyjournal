@@ -93,6 +93,10 @@ ok('pair.html 含「NAS 未加入组网」提示（无组网地址时明说只�
   /id=["']addrNoTail["']/.test(pairHtmlSrc) && /还没有加入组网/.test(pairHtmlSrc) && /只能在同一 Wi-Fi 下使用/.test(pairHtmlSrc));
 ok('pair.js 按 tailnet[] 有无切换 addrTail / addrNoTail 提示',
   /\$\('addrNoTail'\)\.style\.display\s*=\s*''/.test(pairJsSrc) && /\$\('addrNoTail'\)\.style\.display\s*=\s*'none'/.test(pairJsSrc));
+ok('pair.html 含「重新读取」按钮（请求挂住时不至于永远停在读取中）',
+  /id=["']chRetryBox["']/.test(pairHtmlSrc) && /id=["']chRetry["']/.test(pairHtmlSrc) && /重新读取/.test(pairHtmlSrc));
+ok('pair.js 读取通道/设备带 10s 超时（AbortController）并可重试',
+  /AbortController/.test(pairJsSrc) && /FETCH_TIMEOUT_MS\s*=\s*10000/.test(pairJsSrc) && /fetchWithTimeout/.test(pairJsSrc) && /读取超时/.test(pairJsSrc));
 
 console.log('\n[3. main.ts 保留 8 秒启动提示]');
 ok('main.ts 含 8000ms setTimeout 提示', /setTimeout\s*\(/.test(mainSrc) && /8000/.test(mainSrc));
