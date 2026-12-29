@@ -157,12 +157,17 @@ function makeDraft(r: any, type: string, opts: TodayFormOptions, p: number): Dra
       if (!sys && !dia) return draft('')
       const vs: RefVerdict = judgeValue(REF_RANGES.systolic, r.blood_pressure_systolic)
       const vd: RefVerdict = judgeValue(REF_RANGES.diastolic, r.blood_pressure_diastolic)
+      const flags: string[] = []
+      if (vs === 'high') flags.push('收缩压偏高')
+      else if (vs === 'low') flags.push('收缩压偏低')
+      if (vd === 'high') flags.push('舒张压偏高')
+      else if (vd === 'low') flags.push('舒张压偏低')
       let flag: TodayFormFlag | undefined
       if (vs === 'high' || vd === 'high') flag = 'high'
       else if (vs === 'low' || vd === 'low') flag = 'low'
       return draft(`${sys || '--'}/${dia || '--'} mmHg`, {
         flag,
-        flagText: flag ? (flag === 'high' ? '偏高' : '偏低') : undefined,
+        flagText: flags.length ? flags.join('、') : undefined,
       })
     }
     case 'blood_glucose': {

@@ -82,9 +82,13 @@
       <router-link v-else-if="size === 'page' && allRecords.length === 0" to="/record" class="empty-link">去记录今天</router-link>
     </div>
 
-    <!-- 今日孕程表：上面一张表汇总今天的所有数据，下面才是趋势曲线 -->
+    <!-- 今日孕程表：上面一张表汇总当天记录，下面才是趋势曲线；点「查看」可跳到对应图表 -->
     <div v-if="!loadError && records.length > 0" class="today-form-wrap">
-      <TodayFormCard :record="todayRecord" :today="todayKey" @open-day="openDay" />
+      <TodayFormCard
+        :record="formRecord" :date="formDate" :today="todayKey" :min-date="formMinDate"
+        :linkable-types="linkableTypes"
+        @open-day="openDay" @change-date="changeFormDate" @focus-type="focusTodayType"
+      />
     </div>
 
     <!-- 图表区域 -->
@@ -94,7 +98,7 @@
         <span class="stats-section-sub">按指标查看所选时段的变化</span>
       </div>
       <!-- 体重（多一格「孕期增重」：从孕期第一条记录算起，与所选时段无关） -->
-      <MetricCard v-if="hasData('weight')" title="体重变化" :unit="weightUnitLabel" color="#a78bfa"
+      <MetricCard data-metric="weight" v-if="hasData('weight')" title="体重变化" :unit="weightUnitLabel" color="#a78bfa"
         hint="孕期增重按孕期第一条体重记录起算，不受所选时段影响（单位可在记录页体重弹窗切换 kg / 斤）"
         :dates="chartDates" :full-dates="chartFullDates" :values="weightChartValues" :extra-stats="weightExtraStats"
         :table-data="weightTableData" />
@@ -132,54 +136,54 @@
         })" />
 
       <!-- HCG -->
-      <MetricCard v-if="hasData('hcg')" title="HCG变化" unit="mIU/mL" color="#ec4899"
+      <MetricCard data-metric="hcg" v-if="hasData('hcg')" title="HCG变化" unit="mIU/mL" color="#ec4899"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('hcg_value')"
         :table-data="tableData('hcg', 'hcg_value', { extra: 'hcg_weeks', extraLabel: '孕周' })" />
 
       <!-- 早孕激素化验（2026-12-22 新增）：孕酮 / 雌二醇 / 促黄体生成素。配色取 record-types 唯一真源 -->
-      <MetricCard v-if="hasData('progesterone')" title="孕酮变化" unit="ng/mL" :color="categoryColor('progesterone')"
+      <MetricCard data-metric="progesterone" v-if="hasData('progesterone')" title="孕酮变化" unit="ng/mL" :color="categoryColor('progesterone')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('progesterone')"
         :table-data="tableData('progesterone', 'progesterone')" />
-      <MetricCard v-if="hasData('estradiol')" title="雌二醇变化" unit="pg/mL" :color="categoryColor('estradiol')"
+      <MetricCard data-metric="estradiol" v-if="hasData('estradiol')" title="雌二醇变化" unit="pg/mL" :color="categoryColor('estradiol')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('estradiol')"
         :table-data="tableData('estradiol', 'estradiol')" />
-      <MetricCard v-if="hasData('lh')" title="促黄体生成素变化" unit="mIU/mL" :color="categoryColor('lh')"
+      <MetricCard data-metric="lh" v-if="hasData('lh')" title="促黄体生成素变化" unit="mIU/mL" :color="categoryColor('lh')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('lh')"
         :table-data="tableData('lh', 'lh')" />
 
       <!-- 孕期常见化验（2026-12-22 补全遗漏的记录字段）：血红蛋白 / 促甲状腺激素 / 铁蛋白 / 维生素D / 糖化血红蛋白 / 总胆汁酸 -->
-      <MetricCard v-if="hasData('hemoglobin')" title="血红蛋白变化" unit="g/L" :color="categoryColor('hemoglobin')"
+      <MetricCard data-metric="hemoglobin" v-if="hasData('hemoglobin')" title="血红蛋白变化" unit="g/L" :color="categoryColor('hemoglobin')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('hemoglobin')"
         :table-data="tableData('hemoglobin', 'hemoglobin')" />
-      <MetricCard v-if="hasData('tsh')" title="促甲状腺激素变化" unit="mIU/L" :color="categoryColor('tsh')"
+      <MetricCard data-metric="tsh" v-if="hasData('tsh')" title="促甲状腺激素变化" unit="mIU/L" :color="categoryColor('tsh')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('tsh')"
         :table-data="tableData('tsh', 'tsh')" />
-      <MetricCard v-if="hasData('ferritin')" title="铁蛋白变化" unit="ng/mL" :color="categoryColor('ferritin')"
+      <MetricCard data-metric="ferritin" v-if="hasData('ferritin')" title="铁蛋白变化" unit="ng/mL" :color="categoryColor('ferritin')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('ferritin')"
         :table-data="tableData('ferritin', 'ferritin')" />
-      <MetricCard v-if="hasData('vitamin_d')" title="维生素D变化" unit="ng/mL" :color="categoryColor('vitamin_d')"
+      <MetricCard data-metric="vitamin_d" v-if="hasData('vitamin_d')" title="维生素D变化" unit="ng/mL" :color="categoryColor('vitamin_d')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('vitamin_d')"
         :table-data="tableData('vitamin_d', 'vitamin_d')" />
-      <MetricCard v-if="hasData('hba1c')" title="糖化血红蛋白变化" unit="%" :color="categoryColor('hba1c')"
+      <MetricCard data-metric="hba1c" v-if="hasData('hba1c')" title="糖化血红蛋白变化" unit="%" :color="categoryColor('hba1c')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('hba1c')"
         :table-data="tableData('hba1c', 'hba1c')" />
-      <MetricCard v-if="hasData('bile_acid')" title="总胆汁酸变化" unit="μmol/L" :color="categoryColor('bile_acid')"
+      <MetricCard data-metric="bile_acid" v-if="hasData('bile_acid')" title="总胆汁酸变化" unit="μmol/L" :color="categoryColor('bile_acid')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('bile_acid')"
         :table-data="tableData('bile_acid', 'bile_acid')" />
 
       <!-- 尿酸 -->
-      <MetricCard v-if="hasData('uric_acid')" title="尿酸变化" unit="μmol/L" color="#06b6d4"
+      <MetricCard data-metric="uric_acid" v-if="hasData('uric_acid')" title="尿酸变化" unit="μmol/L" color="#06b6d4"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('uric_acid')"
         :table-data="tableData('uric_acid', 'uric_acid', { extra: 'uric_acid_period', extraLabel: '时段' })" />
 
       <!-- 体温：参考区间不在 stats 里给 —— 记录列表的「偏高」从 37.3 起算，
            而这里只画"发热"级别的阈值会让同一笔 37.4℃ 在两处得到两种说法。 -->
-      <MetricCard v-if="hasData('temp')" title="体温变化" :unit="tempUnitLabel" color="#f97316"
+      <MetricCard data-metric="temp" v-if="hasData('temp')" title="体温变化" :unit="tempUnitLabel" color="#f97316"
         :dates="chartDates" :full-dates="chartFullDates" :values="tempChartValues"
         :table-data="tempTableData" />
 
       <!-- 三围：胸围 / 腰围 / 臀围 三条曲线同图对比（此前是三张独立卡片，看不出相互走势） -->
-      <MetricCard v-if="hasData('girth')" title="三围变化" unit="cm" color="#0d9488"
+      <MetricCard data-metric="girth" v-if="hasData('girth')" title="三围变化" unit="cm" color="#0d9488"
         :dates="chartDates" :full-dates="chartFullDates"
         :values="chartValues('bust')"
         :values2="chartValues('waist')"
@@ -195,42 +199,42 @@
         })" />
 
       <!-- 产检 / B超测量（2026-12-22 补全；2026-12-23 增孕囊）：孕囊平均直径 / 宫高 / 腹围 / 宫颈长度 / 羊水指数 / 脐动脉S/D / 胎儿估重 -->
-      <MetricCard v-if="hasData('gestational_sac')" title="孕囊变化" unit="mm" :color="categoryColor('gestational_sac')"
+      <MetricCard data-metric="gestational_sac" v-if="hasData('gestational_sac')" title="孕囊变化" unit="mm" :color="categoryColor('gestational_sac')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('gestational_sac')"
         :table-data="tableData('gestational_sac', 'gestational_sac')" />
-      <MetricCard v-if="hasData('fundal_height')" title="宫高变化" unit="cm" :color="categoryColor('fundal_height')"
+      <MetricCard data-metric="fundal_height" v-if="hasData('fundal_height')" title="宫高变化" unit="cm" :color="categoryColor('fundal_height')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('fundal_height')"
         :table-data="tableData('fundal_height', 'fundal_height')" />
-      <MetricCard v-if="hasData('abdominal_girth')" title="腹围变化" unit="cm" :color="categoryColor('abdominal_girth')"
+      <MetricCard data-metric="abdominal_girth" v-if="hasData('abdominal_girth')" title="腹围变化" unit="cm" :color="categoryColor('abdominal_girth')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('abdominal_girth')"
         :table-data="tableData('abdominal_girth', 'abdominal_girth')" />
-      <MetricCard v-if="hasData('cervical_length')" title="宫颈长度变化" unit="mm" :color="categoryColor('cervical_length')"
+      <MetricCard data-metric="cervical_length" v-if="hasData('cervical_length')" title="宫颈长度变化" unit="mm" :color="categoryColor('cervical_length')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('cervical_length')"
         :table-data="tableData('cervical_length', 'cervical_length')" />
-      <MetricCard v-if="hasData('amniotic_fluid_index')" title="羊水指数变化" unit="cm" :color="categoryColor('amniotic_fluid_index')"
+      <MetricCard data-metric="amniotic_fluid_index" v-if="hasData('amniotic_fluid_index')" title="羊水指数变化" unit="cm" :color="categoryColor('amniotic_fluid_index')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('amniotic_fluid_index')"
         :table-data="tableData('amniotic_fluid_index', 'amniotic_fluid_index')" />
-      <MetricCard v-if="hasData('umbilical_sd')" title="脐动脉S/D变化" unit="比值" :color="categoryColor('umbilical_sd')"
+      <MetricCard data-metric="umbilical_sd" v-if="hasData('umbilical_sd')" title="脐动脉S/D变化" unit="比值" :color="categoryColor('umbilical_sd')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('umbilical_sd')"
         :table-data="tableData('umbilical_sd', 'umbilical_sd')" />
-      <MetricCard v-if="hasData('fetal_weight_est')" title="胎儿估重变化" unit="g" :color="categoryColor('fetal_weight_est')"
+      <MetricCard data-metric="fetal_weight_est" v-if="hasData('fetal_weight_est')" title="胎儿估重变化" unit="g" :color="categoryColor('fetal_weight_est')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('fetal_weight_est')"
         :table-data="tableData('fetal_weight_est', 'fetal_weight_est')" />
 
       <!-- 睡眠 -->
-      <MetricCard v-if="hasData('sleep')" title="睡眠时长" unit="小时" color="#8b5cf6"
+      <MetricCard data-metric="sleep" v-if="hasData('sleep')" title="睡眠时长" unit="小时" color="#8b5cf6"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('sleep_hours')"
         :table-data="tableData('sleep', 'sleep_hours', { extra: 'sleep_quality', extraLabel: '质量', extraFormat: (r: any) => sleepQualityLabel(r.sleep_quality) })" />
 
       <!-- 饮水 -->
-      <MetricCard v-if="hasData('water')" title="饮水量" :unit="waterUnitLabel" color="#3b82f6"
+      <MetricCard data-metric="water" v-if="hasData('water')" title="饮水量" :unit="waterUnitLabel" color="#3b82f6"
         :dates="chartDates" :full-dates="chartFullDates" :values="waterChartValues"
         :table-data="waterTableData" />
 
       <!-- 运动时长（记录页/快捷弹窗都能录入，此前统计里一直缺这一项） -->
       <!-- ⚠️ 配色从 utils/record-types.ts 取（类目色唯一真源），不要再写字面量：
            此前这里手写 #22c55e「沿用记录列表的运动色」，改一处忘一处两页就漂。 -->
-      <MetricCard v-if="hasData('exercise')" title="运动时长" unit="分钟" :color="categoryColor('exercise')"
+      <MetricCard data-metric="exercise" v-if="hasData('exercise')" title="运动时长" unit="分钟" :color="categoryColor('exercise')"
         hint="曲线按每次运动时长绘制；只填类型或强度的记录见下方数据列表"
         no-chart-text="只填了运动类型或强度，没有时长可画曲线；记录见下方数据列表"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('exercise_duration')"
@@ -251,14 +255,14 @@
       <!-- ⚠️ 口径：一天可能记好几次会话（记录页会把每一次都列出来、可以往回翻），
            但曲线一天只画**一个点** —— 取当天**次数最高的那一次会话**。
            把一天几次相加会抬高曲线、也没有临床意义（胎动看的是单次计数）。 -->
-      <MetricCard v-if="hasData('fm')" title="胎动次数" unit="次" color="#10b981"
+      <MetricCard data-metric="fm" v-if="hasData('fm')" title="胎动次数" unit="次" color="#10b981"
         hint="每天一个点：取当天次数最高的那一次会话（当天只用表格手填的日子，用手填值）"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('fetal_movement_count')"
         :table-data="tableData('fm', 'fetal_movement_count', { extra: 'fetal_movement_duration', extraLabel: '用时(分)' })" />
 
       <!-- 宫缩：主曲线用「持续时间(秒)」；间隔与疼痛放在表格里（单位不同，不共用一条 Y 轴） -->
       <!-- 口径同胎动：每天一个点，取当天**条数最多的那一次会话**，持续/间隔都取同一次 -->
-      <MetricCard v-if="hasData('contraction')" title="宫缩持续时间" unit="秒" color="#dc2626"
+      <MetricCard data-metric="contraction" v-if="hasData('contraction')" title="宫缩持续时间" unit="秒" color="#dc2626"
         hint="每天一个点：取当天条数最多的那一次会话（持续与间隔都来自同一次，不会前后不一致）"
         no-chart-text="只记录了宫缩次数，没有持续时间可画曲线；次数见下方数据列表"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('contraction_duration')"
@@ -284,38 +288,38 @@
            这些类没有数值可画趋势，价值在「频次与分布」，所以用 SummaryCard：
            统一口径 = 有记录的天数 +（能枚举的）取值频次 Top5。
            颜色统一取 record-types 的类目色，与记录列表同一份真源。 -->
-      <SummaryCard v-if="hasSummary('edema')" title="水肿" :color="categoryColor('edema')"
+      <SummaryCard data-metric="edema" v-if="hasSummary('edema')" title="水肿" :color="categoryColor('edema')"
         :days="daysWith('edema')" :rows="rowsOf('edema_level')" />
-      <SummaryCard v-if="hasSummary('symptoms')" title="症状" :color="categoryColor('symptoms')"
+      <SummaryCard data-metric="symptoms" v-if="hasSummary('symptoms')" title="症状" :color="categoryColor('symptoms')"
         :days="daysWith('symptoms')" :rows="rowsOfJson('symptoms')" />
-      <SummaryCard v-if="hasSummary('discharge')" title="分泌物" :color="categoryColor('discharge')"
+      <SummaryCard data-metric="discharge" v-if="hasSummary('discharge')" title="分泌物" :color="categoryColor('discharge')"
         :days="daysWith('discharge')" :rows="rowsOf('vaginal_discharge')" />
-      <SummaryCard v-if="hasSummary('skin')" title="皮肤状况" :color="categoryColor('skin')"
+      <SummaryCard data-metric="skin" v-if="hasSummary('skin')" title="皮肤状况" :color="categoryColor('skin')"
         :days="daysWith('skin')" :rows="rowsOf('skin_condition')" />
-      <SummaryCard v-if="hasSummary('urination')" title="排尿情况" :color="categoryColor('urination')"
+      <SummaryCard data-metric="urination" v-if="hasSummary('urination')" title="排尿情况" :color="categoryColor('urination')"
         :days="daysWith('urination')" :rows="rowsOf('urination_frequency')" />
-      <SummaryCard v-if="hasSummary('stool')" title="便便" :color="categoryColor('stool')"
+      <SummaryCard data-metric="stool" v-if="hasSummary('stool')" title="便便" :color="categoryColor('stool')"
         :days="daysWith('stool')" :rows="rowsOf('stool')" />
-      <SummaryCard v-if="hasSummary('diet')" title="饮食备注" :color="categoryColor('diet')"
+      <SummaryCard data-metric="diet" v-if="hasSummary('diet')" title="饮食备注" :color="categoryColor('diet')"
         :days="daysWith('diet')" :rows="[]" />
-      <SummaryCard v-if="hasSummary('supplement')" title="营养补充" :color="categoryColor('supplement')"
+      <SummaryCard data-metric="supplement" v-if="hasSummary('supplement')" title="营养补充" :color="categoryColor('supplement')"
         :days="daysWith('supplement')" :rows="rowsOfJson('supplement_record', 'name')" />
-      <SummaryCard v-if="hasSummary('medication')" title="用药" :color="categoryColor('medication')"
+      <SummaryCard data-metric="medication" v-if="hasSummary('medication')" title="用药" :color="categoryColor('medication')"
         :days="daysWith('medication')" :rows="[]" />
-      <SummaryCard v-if="hasSummary('habit')" title="好习惯" :color="categoryColor('habit')"
+      <SummaryCard data-metric="habit" v-if="hasSummary('habit')" title="好习惯" :color="categoryColor('habit')"
         :days="daysWith('habit')" :rows="[]" />
-      <SummaryCard v-if="hasSummary('mood')" title="心情" :color="categoryColor('mood')"
+      <SummaryCard data-metric="mood" v-if="hasSummary('mood')" title="心情" :color="categoryColor('mood')"
         :days="daysWith('mood')" :rows="rowsOfMood()" />
-      <SummaryCard v-if="hasSummary('plan')" title="计划" :color="categoryColor('plan')"
+      <SummaryCard data-metric="plan" v-if="hasSummary('plan')" title="计划" :color="categoryColor('plan')"
         :days="daysWith('plan')" :rows="[]" />
-      <SummaryCard v-if="hasSummary('intimacy')" title="爱爱" :color="categoryColor('intimacy')"
+      <SummaryCard data-metric="intimacy" v-if="hasSummary('intimacy')" title="爱爱" :color="categoryColor('intimacy')"
         :days="daysWith('intimacy')" :rows="[]" />
       <!-- 胎位（选项型，2026-12-22 补）：有记录的天数 + 头位/臀位/横位/斜位 分布 -->
-      <SummaryCard v-if="hasSummary('fetal_position')" title="胎位" :color="categoryColor('fetal_position')"
+      <SummaryCard data-metric="fetal_position" v-if="hasSummary('fetal_position')" title="胎位" :color="categoryColor('fetal_position')"
         :days="daysWith('fetal_position')" :rows="rowsOf('fetal_position')" />
 
       <!-- 自定义记录条目（用户自建，2026-12-22）：文本 / 选项型给取值分布（数值型在上面出趋势曲线卡） -->
-      <SummaryCard v-for="cs in customStats" :key="cs.id" :title="cs.name" :color="cs.color"
+      <SummaryCard :data-metric="'custom-' + cs.id" v-for="cs in customStats" :key="cs.id" :title="cs.name" :color="cs.color"
         :days="cs.days" :rows="cs.rows" :hint="cs.hint" />
 
       <!-- 有记录、但一张卡都出不来（隐藏了记录项 / 所选时段只有被隐藏的项）：
@@ -397,8 +401,10 @@ const allRecords = ref<any[]>([])
 const sessionDaily = ref<Record<string, any>>({})
 const period = ref<Period>('30d')
 const periodOptions = PERIODS
-/** 「今天」的日期键：打开统计 / 切时段时刷新一次，供顶部「今日孕程表」定位当天记录 */
+/** 「今天」的日期键：打开统计 / 切时段时刷新一次，供顶部「孕程表单」日期切换上限 */
 const todayKey = ref(dayjs().format('YYYY-MM-DD'))
+/** 顶部「孕程表单」当前查看的日期：默认今天；可前后翻天 / 选日期 */
+const formDate = ref(dayjs().format('YYYY-MM-DD'))
 
 /**
  * 判断一条记录的日期是否落在「近 N 天」内。
@@ -438,33 +444,50 @@ const records = computed(() => {
  *   · 当天没会话（用户只手填）⇒ 原样沿用 daily_record 里的手填值，不会漏点。
  * 其它指标（体重 / 血压 / …）字段完全没动，曲线不受影响。
  */
-const chartRecords = computed(() => {
+/** 给单条 daily_record 套上「当天次数最高的那一次会话」的胎动/宫缩覆盖（两个表单/曲线共用同源口径） */
+function applySessionDaily(r: any): any {
   const daily = sessionDaily.value || {}
-  return records.value.map((r: any) => {
-    const rep = daily[String(r.record_date || '')]
-    if (!rep) return r
-    const out: any = { ...r }
-    const fm = rep.fetal_movement
-    if (fm) {
-      out.fetal_movement_count = fm.count
-      // 三项同源：该次会话没记时长时把日记录里的旧值清掉，避免"次数来自这次会话、时长来自旧值"
-      out.fetal_movement_duration = fm.duration_minutes != null ? fm.duration_minutes : null
-    }
-    const ct = rep.contraction
-    if (ct) {
-      out.contraction_count = ct.count
-      out.contraction_duration = ct.duration_seconds != null ? ct.duration_seconds : null
-      out.contraction_interval = ct.interval_minutes != null ? ct.interval_minutes : null
-    }
-    return out
-  })
+  const rep = daily[String(r.record_date || '')]
+  if (!rep) return r
+  const out: any = { ...r }
+  const fm = rep.fetal_movement
+  if (fm) {
+    out.fetal_movement_count = fm.count
+    // 三项同源：该次会话没记时长时把日记录里的旧值清掉，避免"次数来自这次会话、时长来自旧值"
+    out.fetal_movement_duration = fm.duration_minutes != null ? fm.duration_minutes : null
+  }
+  const ct = rep.contraction
+  if (ct) {
+    out.contraction_count = ct.count
+    out.contraction_duration = ct.duration_seconds != null ? ct.duration_seconds : null
+    out.contraction_interval = ct.interval_minutes != null ? ct.interval_minutes : null
+  }
+  return out
+}
+
+const chartRecords = computed(() => records.value.map(applySessionDaily))
+
+/** 表单当前查看日期的那一条记录（从全部记录里找，不受时段过滤临时影响；胎动/宫缩口径与曲线一致）；没记则为 null */
+const formRecord = computed(() => {
+  const d = formDate.value
+  const raw = allRecords.value.find((r: any) => String(r.record_date || '') === d)
+  return raw ? applySessionDaily(raw) : null
 })
 
-/** 今天这一条记录（走 chartRecords，胎动/宫缩口径与下方曲线一致）；今天没记则为 null */
-const todayRecord = computed(() => {
-  const d = todayKey.value
-  return chartRecords.value.find((r: any) => String(r.record_date || '') === d) || null
+/** 表单可选的最早日期：与当前统计时段下界对齐（孕期全部 = 不设下限） */
+const formMinDate = computed(() => {
+  const p = PERIODS.find((x) => x.value === period.value)
+  if (!p || p.days == null) return ''
+  const span = Math.max(1, Math.floor(p.days))
+  return dayjs(todayKey.value).subtract(span - 1, 'day').format('YYYY-MM-DD')
 })
+
+function changeFormDate(date: string): void {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return
+  if (date > todayKey.value) return
+  if (formMinDate.value && date < formMinDate.value) return
+  formDate.value = date
+}
 
 const periodLabel = computed(() => {
   if (profileMissing.value) return '还没有孕期档案'
@@ -575,6 +598,7 @@ async function loadData() {
   loading.value = true
   loadError.value = ''
   todayKey.value = dayjs().format('YYYY-MM-DD')
+  formDate.value = todayKey.value
   try {
     const pid = await ensurePregnancyId()
     if (seq !== requestSeq) return
@@ -628,6 +652,8 @@ function switchPeriod(p: Period) {
   if (period.value === p) return
   period.value = p
   todayKey.value = dayjs().format('YYYY-MM-DD')
+  // 切时段后表单回到今天：不同时段的日期下界不同，避免停留在一个已被新时段排除的历史日期
+  formDate.value = todayKey.value
   showAlertList.value = false
   showAllAlerts.value = false
 }
@@ -778,6 +804,20 @@ function focusMetric(key: string) {
   // 键盘/读屏用户点完提醒胶囊后，把焦点一并带到目标卡片（卡片根节点 tabindex=-1）
   el.focus?.({ preventScroll: true })
   flashKey.value = key
+  // 旧卡片只有 bp/glucose/fhr 绑定了 card-flash class；其余卡片用 WAAPI 轻脉冲，避免为 30 张卡重复绑 class
+  const hasCssFlash = key === 'bp' || key === 'glucose' || key === 'fhr'
+  if (!hasCssFlash && !reduceMotion && typeof el.animate === 'function') {
+    try {
+      el.animate(
+        [
+          { boxShadow: '0 0 0 0 rgba(196, 70, 128, 0)' },
+          { boxShadow: '0 0 0 3px rgba(196, 70, 128, 0.35)' },
+          { boxShadow: '0 0 0 0 rgba(196, 70, 128, 0)' },
+        ],
+        { duration: 1400, easing: 'ease-out' },
+      )
+    } catch { /* 旧 WebView 不支持 WAAPI 时忽略，滚动/聚焦仍然生效 */ }
+  }
   if (flashTimer) clearTimeout(flashTimer)
   flashTimer = setTimeout(() => { flashKey.value = '' }, 1800)
 }
@@ -1090,6 +1130,85 @@ const customStats = computed(() => {
   }
   return out
 })
+
+/**
+ * 顶部孕程表记录项 type → 下方统计卡 data-metric 键。
+ * 43 个内置记录项一个不落；自定义记录项另走 `custom-<id>`。
+ * 两边必须一起改：verify_stats_view 会核对映射里的每个键都能在模板里找到 data-metric。
+ */
+const FORM_TYPE_METRIC: Record<string, string> = {
+  weight: 'weight',
+  blood_pressure: 'bp',
+  blood_glucose: 'glucose',
+  fetal_movement: 'fm',
+  contraction: 'contraction',
+  fetal_heart_rate: 'fhr',
+  temperature: 'temp',
+  waist: 'girth',
+  gestational_sac: 'gestational_sac',
+  fundal_height: 'fundal_height',
+  abdominal_girth: 'abdominal_girth',
+  fetal_position: 'fetal_position',
+  cervical_length: 'cervical_length',
+  amniotic_fluid_index: 'amniotic_fluid_index',
+  umbilical_sd: 'umbilical_sd',
+  fetal_weight_est: 'fetal_weight_est',
+  edema: 'edema',
+  symptoms: 'symptoms',
+  discharge: 'discharge',
+  skin: 'skin',
+  urination: 'urination',
+  stool: 'stool',
+  sleep: 'sleep',
+  water: 'water',
+  diet: 'diet',
+  exercise: 'exercise',
+  supplement: 'supplement',
+  medication: 'medication',
+  habit: 'habit',
+  hcg: 'hcg',
+  progesterone: 'progesterone',
+  estradiol: 'estradiol',
+  lh: 'lh',
+  hemoglobin: 'hemoglobin',
+  tsh: 'tsh',
+  ferritin: 'ferritin',
+  vitamin_d: 'vitamin_d',
+  hba1c: 'hba1c',
+  bile_acid: 'bile_acid',
+  uric_acid: 'uric_acid',
+  mood: 'mood',
+  plan: 'plan',
+  intimacy: 'intimacy',
+}
+const SUMMARY_KIND_SET = new Set(SUMMARY_KINDS)
+
+/** 下方当前真的有卡片的记录项（表单行据此显示「查看 ↓」；没有卡的项保持只读） */
+const linkableTypes = computed(() => {
+  const out: string[] = []
+  for (const [type, key] of Object.entries(FORM_TYPE_METRIC)) {
+    if (!isRecordTypeVisible(type)) continue
+    const ok = SUMMARY_KIND_SET.has(key) ? hasSummary(key) : hasData(key)
+    if (ok) out.push(type)
+  }
+  const customIds = new Set<string>()
+  for (const cc of customCharts.value) customIds.add(cc.id)
+  for (const cs of customStats.value) customIds.add(cs.id)
+  for (const t of customRecordTypes.value) {
+    if (customIds.has(t.id) && isRecordTypeVisible(t.id)) out.push(t.id)
+  }
+  return out
+})
+
+/** 表单行「查看 ↓」→ 滚动/聚焦到下方对应统计卡（复用提醒胶囊的 focusMetric） */
+function focusTodayType(type: string): void {
+  let key = FORM_TYPE_METRIC[type]
+  if (!key) {
+    const isCustom = customCharts.value.some((c) => c.id === type) || customStats.value.some((s) => s.id === type)
+    if (isCustom) key = `custom-${type}`
+  }
+  if (key) focusMetric(key)
+}
 
 /** 分区标题显隐：只有真的有卡片时才出现标题，避免「趋势曲线」下面一张卡都没有 */
 const hasTrendCards = computed(() =>

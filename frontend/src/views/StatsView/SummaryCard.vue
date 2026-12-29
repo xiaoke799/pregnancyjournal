@@ -1,5 +1,5 @@
 <template>
-  <div class="summary-card" role="group" :aria-labelledby="titleId">
+  <div class="summary-card" role="group" :aria-labelledby="titleId" tabindex="-1">
     <div class="sm-head">
       <h3 :id="titleId" class="sm-title">
         <span class="sm-dot" :style="{ background: color }" aria-hidden="true"></span>{{ title }}

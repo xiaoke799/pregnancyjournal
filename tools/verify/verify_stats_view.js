@@ -37,6 +37,7 @@ const CARD = pick('PJ_STATS_CARD', 'frontend', 'src', 'views', 'StatsView', 'Met
 const SUMMARY = pick('PJ_STATS_SUMMARY', 'frontend', 'src', 'views', 'StatsView', 'SummaryCard.vue')
 const TODAY_FORM = pick('PJ_STATS_TODAY_FORM', 'frontend', 'src', 'views', 'StatsView', 'TodayFormCard.vue')
 const TODAY_UTIL = pick('PJ_STATS_TODAY_FORM_UTIL', 'frontend', 'src', 'utils', 'today-form.ts')
+const RECORD_TYPES = pick('PJ_STATS_RECORD_TYPES', 'frontend', 'src', 'utils', 'record-types.ts')
 const CHART = pick('PJ_STATS_CHART', 'frontend', 'src', 'components', 'common', 'ChartContainer.vue')
 
 function read(file) {
@@ -333,10 +334,14 @@ const PRECISION_STUB = `function formatRecordNumber(v){
   const n = Number(v);
   if (!Number.isFinite(n)) return '';
   return String(Math.round((n + Number.EPSILON) * 100) / 100);
+}
+function fmtOptional(v){
+  const s = formatRecordNumber(v);
+  return s == null ? '' : s;
 }\n`;
 const pfn = buildFns(
   panel,
-  ['finiteNumber', 'fmtOptional', 'contractionText', 'isRecordDateInPeriod'],
+  ['finiteNumber', 'contractionText', 'isRecordDateInPeriod'],
   PRECISION_STUB,
 )
 if (pfn && pfn.__error) console.log('  ⚠ panel helper 编译失败: ' + pfn.__error)
@@ -368,38 +373,100 @@ check('行为：escapeHtml 转义 HTML 标签与引号', esc1 === '&lt;img src=x
 check('行为：escapeHtml 转义 & 与单引号', !!(cfn && cfn.escapeHtml && cfn.escapeHtml("A&B 'C'") === 'A&amp;B &#39;C&#39;'))
 check('行为：escapeHtml 处理 null 为空串', !!(cfn && cfn.escapeHtml && cfn.escapeHtml(null) === ''))
 
-console.log('\n【J】今日孕程表（统计页顶部表单 + 下方趋势曲线）')
+console.log('\n【J】孕程表单（统计页顶部表单 + 日期切换 + 跳转下方图表）')
 check('TodayFormCard 读取成功', todayForm.length > 0, TODAY_FORM)
 check('today-form.ts 纯函数模块读取成功', todayUtil.length > 0, TODAY_UTIL)
 has(panel, "import TodayFormCard from './TodayFormCard.vue'", 'StatsPanel 引入 TodayFormCard')
-has(panel, 'class="today-form-wrap"', 'StatsPanel 有今日孕程表容器')
-has(panel, '<TodayFormCard :record="todayRecord" :today="todayKey" @open-day="openDay" />', '今日孕程表传当天记录并复用 open-day 事件')
-check('今日孕程表渲染在趋势曲线区域之前（上面表单、下面曲线）',
+has(panel, 'class="today-form-wrap"', 'StatsPanel 有孕程表单容器')
+has(panel, ':record="formRecord" :date="formDate" :today="todayKey" :min-date="formMinDate"', '表单传当前查看日期、今天与时段下界')
+has(panel, ':linkable-types="linkableTypes"', '表单接收下方可跳转图表记录项')
+has(panel, '@open-day="openDay" @change-date="changeFormDate" @focus-type="focusTodayType"', '表单复用 open-day 并新增日期切换/图表跳转事件')
+check('孕程表单渲染在趋势曲线区域之前（上面表单、下面曲线）',
   panel.indexOf('class="today-form-wrap"') >= 0
   && panel.indexOf('class="today-form-wrap"') < panel.indexOf('class="charts-section"'))
-has(panel, 'const todayRecord = computed', '存在当天记录 computed')
-has(panel, "return chartRecords.value.find((r: any) => String(r.record_date || '') === d) || null", '今日表单走 chartRecords 定位今天（胎动/宫缩口径与曲线一致）')
+has(panel, 'function applySessionDaily', '存在会话覆盖公共函数（表单/曲线同源）')
+has(panel, 'const chartRecords = computed(() => records.value.map(applySessionDaily))', '曲线走 applySessionDaily')
+has(panel, 'return raw ? applySessionDaily(raw) : null', '表单记录走同一个 applySessionDaily')
+has(panel, 'const formRecord = computed', '存在 formRecord computed')
+has(panel, 'const formMinDate = computed', '存在表单最早可选日期 computed（与时段下界对齐）')
+has(panel, 'function changeFormDate(date: string)', '存在表单日期切换处理')
+has(panel, "if (date > todayKey.value) return", '表单不允许切到未来日期')
+has(panel, 'if (formMinDate.value && date < formMinDate.value) return', '表单不允许切到时段下界之前')
+has(panel, 'const todayKey = ref', '保留今天日期键')
+has(panel, 'const formDate = ref', '新增表单查看日期 ref')
+has(panel, "formDate.value = todayKey.value", '加载/切时段时表单回到今天')
 has(panel, 'const hasTrendCards = computed', '趋势曲线分区按是否有卡片显隐')
 has(panel, 'const hasSummaryCards = computed', '分布汇总分区按是否有卡片显隐')
 has(panel, '趋势曲线', '下方图表区有「趋势曲线」分区标题')
 has(panel, '分布汇总', '文字/选项型卡有「分布汇总」分区标题')
-has(panel, 'todayKey.value = dayjs().format(\'YYYY-MM-DD\')', '加载/切时段时刷新今天日期键')
 
-has(todayForm, '<h3 :id="titleId" class="today-title">今日孕程表</h3>', '表单标题为「今日孕程表」且是 h3')
+// 43 类记录项 → 下方图表 data-metric 键：防漏配/错配，且每个键都能在模板里找到锚点
+const recTypesBuilt = buildCjs(RECORD_TYPES)
+const allRecordTypes = recTypesBuilt.allCategories.map((c) => c.type)
+const mapBlockMatch = panel.match(/const FORM_TYPE_METRIC: Record<string, string> = \{([\s\S]*?)\n\}/)
+const mapEntries = mapBlockMatch
+  ? [...mapBlockMatch[1].matchAll(/^\s*([a-z0-9_]+):\s*'([a-z0-9_]+)',?$/gm)].map((m) => [m[1], m[2]])
+  : []
+const mapObj = Object.fromEntries(mapEntries)
+const anchorKeys = new Set([...panel.matchAll(/data-metric="([a-z0-9_]+)"/g)].map((m) => m[1]))
+check('J-M1 表单→图表映射覆盖 43/43 记录项', allRecordTypes.length === 43
+  && allRecordTypes.every((t) => !!mapObj[t]), allRecordTypes.filter((t) => !mapObj[t]).join(','))
+check('J-M2 映射条目无重复 type / 无重复 key（每个指标只对应一张卡）',
+  mapEntries.length === new Set(mapEntries.map((e) => e[0])).size
+  && mapEntries.length === new Set(mapEntries.map((e) => e[1])).size,
+  `entries=${mapEntries.length}`)
+const missingAnchors = mapEntries.filter((e) => !anchorKeys.has(e[1])).map((e) => `${e[0]}->${e[1]}`)
+check('J-M3 映射里的每个 data-metric 键都在模板有对应卡片锚点', mapEntries.length === 43 && missingAnchors.length === 0,
+  missingAnchors.join(' | '))
+check('J-M4 自定义数值型/文本型卡都有 custom-<id> 锚点',
+  panel.includes(`:data-metric="'custom-' + cc.id"`) && panel.includes(`:data-metric="'custom-' + cs.id"`))
+check('J-M5 所有内置 MetricCard/SummaryCard 都带 data-metric（除已带锚点的旧卡）',
+  [...panel.matchAll(/<(MetricCard|SummaryCard)\b[^>]*>/gs)].every((m) => /data-metric=/.test(m[0])),
+  [...panel.matchAll(/<(MetricCard|SummaryCard)\b[^>]*>/gs)].filter((m) => !/data-metric=/.test(m[0])).map((m) => m[0].slice(0, 50)).join(' | '))
+has(panel, 'const linkableTypes = computed', 'linkableTypes 按下方实际存在的卡片计算')
+has(panel, 'const ok = SUMMARY_KIND_SET.has(key) ? hasSummary(key) : hasData(key)', 'linkableTypes 正确区分曲线卡与汇总卡')
+has(panel, 'function focusTodayType(type: string)', '表单行跳转函数存在')
+has(panel, 'if (isCustom) key = `custom-${type}`', '自定义项跳转走 custom-<id>')
+has(panel, 'focusMetric(key)', '表单行跳转复用 focusMetric')
+has(panel, "const hasCssFlash = key === 'bp' || key === 'glucose' || key === 'fhr'", '新卡用 WAAPI 脉冲，不重复绑 30 份 card-flash')
+has(panel, 'el.animate(', '跳转后非旧卡用 el.animate 轻脉冲')
+check('SummaryCard 根节点可被 focusMetric 聚焦', summary.includes('tabindex="-1"'))
+
+has(todayForm, '<h3 :id="titleId" class="today-title">{{ isToday ? \'今日孕程表\' : \'当日孕程表\' }}</h3>', '表单标题按今天/历史动态显示且是 h3')
 has(todayForm, ':aria-labelledby="titleId"', '表单根有唯一可读标题关联')
 has(todayForm, 'const titleId = `today-form-title-${uid}`', '表单标题 id 按实例唯一生成')
 has(todayForm, '<dl class="today-list">', '表单行使用 dl 语义')
 has(todayForm, '<dt class="today-label">', '记录项名称用 dt')
 has(todayForm, '<dd class="today-val">', '记录项取值用 dd')
-has(todayForm, "emit('open-day', props.today)", '表单入口复用 open-day 事件，不直接写路由')
+has(todayForm, "emit('open-day', props.date)", '表单入口复用 open-day 事件并打开当前查看日期')
+has(todayForm, "emit('change-date', value)", '日期切换发 change-date 事件')
+has(todayForm, "emit('focus-type', r.type)", '行内「查看」发 focus-type 事件')
+has(todayForm, 'aria-label="前一天"', '前一天按钮有读屏名称')
+has(todayForm, 'aria-label="后一天"', '后一天按钮有读屏名称')
+has(todayForm, ':disabled="!canPrev"', '前一天按钮受时段下界约束')
+has(todayForm, ':disabled="!canNext"', '后一天按钮到今天就禁用')
+has(todayForm, 'type="date"', '日期选择用原生 date 控件（手机可弹系统日期选择）')
+has(todayForm, ':max="today"', '日期控件上限今天')
+has(todayForm, ':min="minDate || undefined"', '日期控件下限与时段下界对齐')
+has(todayForm, '@change="onDatePick"', '日期控件选择后切换表单日期')
+has(todayForm, '回到今天', '非今天时有一键回到今天')
+has(todayForm, '点「查看」可跳到下方对应图表', '有可跳转行时提示可跳到下方图表')
+has(todayForm, 'v-if="isLinkable(r.type)"', '只有下方真有卡片时才显示「查看 ↓」')
+has(todayForm, '@click.stop="focusRow(r)"', '行内「查看」不重复冒泡触发')
+has(todayForm, 'aria-label="`查看${r.label}下方图表`"', '行内「查看」有读屏名称')
 has(todayForm, '今天还没有记录', '无当天记录时给明确空态')
+const dynamicEmptyText = todayForm.includes('`${shortDate.value} 还没有记录`')
+check('历史日期空态按具体日期提示', dynamicEmptyText)
 has(todayForm, '去记录今天', '空态有去记录今天的入口')
+has(todayForm, '去记录这一天', '历史日期空态有去记录这一天的入口')
+has(todayForm, '编辑这天', '历史日期有编辑这天入口')
 has(todayForm, '参考区间提示仅作记录参考，不替代医生判断。', '有越界提示时给非诊断声明')
 has(todayForm, 'buildTodayFormSections', '组件复用纯函数 buildTodayFormSections')
 has(todayForm, 'isRecordTypeVisible', '组件尊重记录项隐藏偏好')
 has(todayForm, 'box-shadow: var(--shadow-sm)', '表单卡阴影走令牌')
 has(todayForm, 'min-height: 44px;', '按钮有 44px 触控高度')
 has(todayForm, ':focus-visible', '按钮有焦点环')
+has(todayForm, '.today-date-field:focus-within', '日期选择器有焦点环')
 has(todayForm, '@media (prefers-reduced-motion: reduce)', '尊重减少动态效果')
 has(todayForm, '@media (max-width: 900px)', '窄屏表单收成单列')
 lacks(todayForm, 'color: white', '不硬写 white')
@@ -457,8 +524,17 @@ if (utilMod && typeof utilMod.buildTodayFormSections === 'function') {
     const s = build({ weight: 60.5 }, { precision: 0, weightUnit: 'jin' })
     return s.length === 1 && s[0].rows[0].value === '121 斤'
   })())
-  check('J5 血压拼接 + 偏高提示', row('blood_pressure') && row('blood_pressure').value === '145/85 mmHg'
-    && row('blood_pressure').flag === 'high' && row('blood_pressure').flagText === '偏高')
+  check('J5 血压拼接 + 指明偏高的是收缩压', row('blood_pressure') && row('blood_pressure').value === '145/85 mmHg'
+    && row('blood_pressure').flag === 'high' && row('blood_pressure').flagText === '收缩压偏高',
+    JSON.stringify(row('blood_pressure')))
+  check('J5b 血压收缩高/舒张低同时标出（高危项优先红，正常不贴标）', (() => {
+    const mixed = build({ blood_pressure_systolic: 145, blood_pressure_diastolic: 55 }, { precision: 2 })
+    const m = mixed[0] && mixed[0].rows[0]
+    const ok = build({ blood_pressure_systolic: 120, blood_pressure_diastolic: 80 }, { precision: 2 })
+    const n = ok[0] && ok[0].rows[0]
+    return m && m.flag === 'high' && m.flagText === '收缩压偏高、舒张压偏低'
+      && n && !n.flag && !n.flagText
+  })())
   check('J6 血糖多值拼接 + 指明哪一项偏高', row('blood_glucose')
     && row('blood_glucose').value === '空腹 5.2 · 餐后1h 7.9 mmol/L'
     && row('blood_glucose').flag === 'high' && row('blood_glucose').flagText === '餐后1h偏高',
