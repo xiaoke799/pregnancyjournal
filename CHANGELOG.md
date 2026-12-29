@@ -8,6 +8,7 @@
 
 ### 新增 / Added
 
+- **统计页「今日孕程表」**：统计页头下方新增只读表单卡，按基础体征 / 产检·B超 / 化验指标 / 日常记录 + 自定义记录分组，汇总今天已记录的全部数据（值、该项独立备注、血压/血糖/胎心参考区间提示），今天没记录时给空态与「去记录今天」入口；下方图表区补「趋势曲线」「分布汇总」分区标题（按真实卡片显隐）。新增 `utils/today-form.ts` 纯函数与 `views/StatsView/TodayFormCard.vue`，`verify_stats_view` 扩到 260 项。
 - **独立 Web 访问（默认关闭）**：仅飞牛网关管理员可在「设置 → Web 访问」开启；独立端口默认 `7803`（`PJ_WEB_PORT`/`PJ_WEB_HOST` 可配），复用同一套后端与前端，固定前缀 `/app/pregnancyjournal/`。支持局域网 HTTP 直连或自配 HTTPS 反向代理公网访问（公网地址归一为 `https://.../app/pregnancyjournal/`）。
 - **家庭访问密码与会话**：全家共用一个访问密码（不做多账号）；密码仅存 `scrypt` 加盐哈希；随机会话令牌写入 HttpOnly + SameSite=Lax Cookie（HTTPS 下使用 `__Host-` + Secure），30 天闲置 + 90 天绝对过期；服务端只存令牌 SHA-256；登录轮换、退出/踢出/改密/关闭开关/切换模式/恢复数据库均使旧会话失效。
 - **公网反代与软件内安全**：公网模式强制强密码（≥10 位且非弱口令）、HTTPS（非 HTTPS API 403 / 页面 302，仅留最小 health）、Secure Cookie、HSTS 与配置的 Origin 校验；会话级 CSRF 头 `X-PJ-CSRF` + `Sec-Fetch-Site`/Origin 同源校验；只信 `PJ_WEB_TRUSTED_PROXIES` 的 `X-Forwarded-For`/`X-Forwarded-Proto`；单 IP 5 次与全局 30 次失败双重限流（429 + Retry-After）；Web 入口删除 `X-Trim-*`、不认设备令牌、不挂 WebSocket，屏蔽 `/docs`、`/openapi.json`、`/redoc`、`/pair*`、`/ws`；匿名面只留登录页/静态资源/登录/status/disclaimer/最小 health；请求体前置限额（登录 4KB、匿名 16KB、仅有效会话 10MB）；审计 `<DATA_DIR>/audit-web-access.log`（0600、2MB 轮转），凭据不落日志/响应。

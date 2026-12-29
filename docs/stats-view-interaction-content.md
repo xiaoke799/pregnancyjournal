@@ -96,3 +96,40 @@
 
 - **Not run**：`npm run build` / 全量回归 / 打包部署（并行在途期禁构建；阶段 B 统一验收）；真机与手机 WebView 实测（阶段 B）；`verify_record_page_functions`（会起真实后端服务，当前工作区并行脏后端文件多，不在本轮扰动，已有静态断言由 `verify_stats_view` 覆盖；gate 已用 `shot_record_stats_async` 跑真实记录页统计异步加载）。补验条件：下次构建后打开 `#/stats` 与记录页「统计」标签，核对：① >200 条记录时「孕期全部」数据完整与孕期增重基线正确；② 无档案 / 加载失败 / 空时段三态与入口；③ 胎心越界措辞、明细展开全部、切时段收起；④ 运动/宫缩只填类型或次数时图表说明与表格行；⑤ 提醒胶囊滚动落点/焦点、44px 触控、reduced-motion；⑥ 自定义记录名含 `<>&"` 时 tooltip 不破版；⑦ 图表显示态读屏描述与失败后原地重试。
 - **遗留**：① 新套件 `verify_stats_view.js` 尚未登记进 `tools/verify/rules.js` / `run_all_suites.js`（两文件并行在途，待收束后补登记）；② `verify_render` 使用既有 `app/ui` 构建产物，不含本轮源码改动；③ `tools/verify/verify_record_page_functions.js` 的 StatsPanel 相关断言未实跑（见 Not run）；④ `pregnancyjournal-apk` 的统计页副本属 :40 任务范围未改。
+
+---
+
+## 四、2026-12-29 增补：今日孕程表（上方表单 + 下方曲线）
+
+> 用户反馈：统计页应「上面一部分是孕程表单，显示各种数据；下面才是曲线图」，例如今天记录的所有数据都集中在一张表单里。
+> 新增：`frontend/src/utils/today-form.ts`（纯函数组装器）、`frontend/src/views/StatsView/TodayFormCard.vue`（只读表单卡）；`StatsPanel.vue` 接入、`tools/verify/verify_stats_view.js` 扩到 260 项。不改后端、不改导出/备份、不改既有 43 类记录字段。
+
+### A. 设计取舍
+
+| 决策点 | 方案 | 理由 |
+|---|---|---|
+| 表单锚定哪一天 | 固定「今天」（`todayKey`，打开统计/切时段刷新） | 用户举例「今天记录的所有数据」；不引入日期选择器，避免与上方统计时段 tabs 混淆；表单标题和副标题明确写「今日孕程表 · 12月29日 周二 · 已记录 N 项」 |
+| 显示哪些行 | 只显示今天有内容（值或该项 `record_notes[type]` 备注）的行，按 `recordTypeGroups` 四组（基础体征 / 产检 · B超 / 化验指标 / 日常记录）+ 自定义记录分区 | 43 个内置记录项全摊开会是一张很长的空表；只展示实际记录的数据既符合「表单」直觉，也让用户一眼看到今天补了什么。分组直接复用管理记录项的唯一真源 `recordTypeGroups`，组内顺序与记录入口一致 |
+| 空态怎么表达 | 今天没记录：说明「今天还没有记录」+「去记录今天」主按钮；有记录但记录项全被隐藏：说明去上方「＋ 添加记录项」恢复，并保留「去记录页」入口 | 空态不等于「一切正常」，也不把用户挡在死胡同；不显示任何「正常」占位标签 |
+| 值的口径 | 复用本机小数位偏好、体重/饮水/体温单位偏好、睡眠质量/心情/宫缩疼痛唯一映射、自定义记录格式化口径；胎动/宫缩取 `chartRecords`（当天次数最高的那次会话） | 与下方曲线、记录列表、今日预览同源，避免同一项在表单与曲线显示两个值（尤其胎动次数/宫缩持续/间隔三项同源）；库内原值不变 |
+| 备注怎么显示 | 每行只取 `noteForType(record, type)`（`record_notes[type]`），不回退共享 `note` 列；值下面单独一行折行展示 | 延续 2026-12-29 备注隔离修复，避免「分泌物」的备注串到「皮肤状况」等行；有独立备注入口的饮食/心情/爱爱等也按各自字段拼接 |
+| 参考区间提示 | 只对血压、血糖（空腹/餐后1h/餐后2h）、胎心三项，复用 `REF_RANGES` + `judgeValue`；越界时值变红/蓝并给「偏高 / 偏低」「餐后1h偏高」「偏快 / 偏慢」小徽标；有徽标时表单底部出「参考区间提示仅作记录参考，不替代医生判断」 | 与统计页提醒卡同一套临床参考口径；其它指标没有公认孕期参考区间，不强行贴「正常」；胎心不用「异常」等诊断化词；未测 ≠ 正常 |
+| 放在哪、和曲线的关系 | 在头部/空态之后、`.charts-section` 之前渲染；曲线区顶部加「趋势曲线」标题，文字/选项型汇总卡前加「分布汇总」标题（都只在真的有卡片时显示） | 明确「上面表单、下面曲线」的信息层级；分区标题按真实卡片显隐，避免只有汇总卡时出现空的「趋势曲线」标题 |
+| 只读还是可编辑 | 只读表单；入口按钮发 `open-day(today)`，由父级 `StatsView` 跳 `/record?date=` | 遵守 `StatsPanel` 不直接写路由 path 的既有约束，独立统计页与将来记录页内嵌复用都能接；表单本身保持轻量、无输入控件 |
+| 隐藏记录项 | 走 `isRecordTypeVisible`，隐藏的内置项/自定义项不进表单 | 与统计卡、记录列表、管理记录项保持同一套显示偏好；隐藏只影响展示，不删数据 |
+| 响应式 | 宽度 > 900px 时每组两列网格，≤ 900px 单列；≤ 768px 收紧内边距与标签列宽 | 桌面减少纵向滚动；手机保持单列大字号与可读行高；行内长文本/备注 `overflow-wrap:anywhere`，不撑破卡片 |
+
+### B. 实现结构
+
+- **纯函数层** `frontend/src/utils/today-form.ts`：`buildTodayFormSections(record, opts)` 把一条 `daily_record` 变成 `TodayFormSection[]`；`countTodayFormRows(sections)` 算总行数。模块只依赖纯工具（`record-types` / `format` / `metric-ranges` / `record-precision-core` / `record-notes` / `units`），不依赖 Vue、localStorage 或 API，可在 node 里 esbuild 转译后直接单测。
+- **展示层** `frontend/src/views/StatsView/TodayFormCard.vue`：接收 `record` 与 `today`，内部 computed 读取 `recordPrecision`、`weightUnit`、`loadUnitPrefs()`、`customRecordTypes`、`isRecordTypeVisible` 组装分区。语义用 `<section aria-labelledby>` + `<dl>/<div>/<dt>/<dd>`；标题 id 按组件实例 uid 唯一生成；无内联 HTML，值和备注走文本插值避免注入。
+- **父级接入** `StatsPanel.vue`：`todayKey` 在挂载初始、`loadData` 开头与 `switchPeriod` 时刷新成当前本地日期；`todayRecord` 从 `chartRecords` 找 `record_date === todayKey` 的那条（走会话覆盖后的口径）；模板放在空态之后、图表区之前，`@open-day="openDay"` 复用既有跳转；分区标题由 `hasTrendCards` / `hasSummaryCards` 控制。
+- **边界**：坏 JSON 不抛错（解析失败按原始文本兜底，空数组/空对象不占一行）；`0` 是有意义的值（宫缩 0 次、自定义数值 0 均保留）；只有备注没有值的记录项显示为「已记录」+ 备注；`plan` 只展示 `plan_text` 历史字段（与既有统计 `hasSummary('plan')` 口径一致，新计划表不在 daily_record 里）；不新增历史日期切换、不改后端与 `pregnancyjournal-apk` 统计副本。
+
+### C. 本轮验证
+
+- `node tools/verify/verify_stats_view.js`：**260 通过 / 0 失败**（原 196 项 + 今日孕程表 64 项：静态契约 + `today-form.ts` esbuild 后 17 组行为断言，覆盖分组顺序、四类特殊口径、备注隔离、隐藏项、自定义 0 值、坏 JSON 兜底、仅备注行等）。
+- `@vue/compiler-sfc`：`TodayFormCard.vue`、`StatsPanel.vue` 的 `parse + compileScript + compileTemplate` 均 OK；43 个 `allCategories` 与 `recordTypeGroups` 对账无缺漏。
+- `vue-tsc --noEmit`：exit 0（本轮新增/修改文件无类型错误）。
+- 相关静态套件：`verify_record_entrypoints` 342 通过 / 0 失败、`verify_template_vars` 43 组件 / 4150 表达式全过、`verify_stable_list_keys` 3 通过 / 0 失败、`verify_dark_mode` 13 通过 / 0 失败。
+- **Not run**：`npm run build` / 全量回归 / fpk 打包（并行会话在途期按仓库纪律不构建共享 `app/ui/`）；真机与手机 WebView 实测；`verify_render`（读旧 `app/ui` 不含本轮源码）。补验条件：下次统一构建后打开 `#/stats`，核对：① 今天有记录时表单在头部下方、趋势曲线在上方表单下面，且分组与字段值正确；② 今天没记录/记录项全隐藏时两种空态与入口可用；③ 血压/血糖/胎心越界徽标与底部声明；④ 手机单列布局、长备注换行、44px 触控与读屏 `dl` 语义；⑤ 隐藏记录项后表单对应行消失。

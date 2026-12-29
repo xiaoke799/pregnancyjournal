@@ -35,6 +35,8 @@ const VIEW = pick('PJ_STATS_VIEW', 'frontend', 'src', 'views', 'StatsView.vue')
 const PANEL = pick('PJ_STATS_PANEL', 'frontend', 'src', 'views', 'StatsView', 'StatsPanel.vue')
 const CARD = pick('PJ_STATS_CARD', 'frontend', 'src', 'views', 'StatsView', 'MetricCard.vue')
 const SUMMARY = pick('PJ_STATS_SUMMARY', 'frontend', 'src', 'views', 'StatsView', 'SummaryCard.vue')
+const TODAY_FORM = pick('PJ_STATS_TODAY_FORM', 'frontend', 'src', 'views', 'StatsView', 'TodayFormCard.vue')
+const TODAY_UTIL = pick('PJ_STATS_TODAY_FORM_UTIL', 'frontend', 'src', 'utils', 'today-form.ts')
 const CHART = pick('PJ_STATS_CHART', 'frontend', 'src', 'components', 'common', 'ChartContainer.vue')
 
 function read(file) {
@@ -48,7 +50,24 @@ const view = read(VIEW)
 const panel = read(PANEL)
 const card = read(CARD)
 const summary = read(SUMMARY)
+const todayForm = read(TODAY_FORM)
+const todayUtil = read(TODAY_UTIL)
 const chart = read(CHART)
+
+/** 用 esbuild 把纯函数 TS 模块打成 CJS 后在 node 里直接跑行为断言（同 verify_calendar_dialogs） */
+function buildCjs(entry) {
+  const esbuild = require(path.join(env.REPO, 'frontend', 'node_modules', 'esbuild'))
+  const built = esbuild.buildSync({
+    entryPoints: [entry],
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    write: false,
+  })
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', built.outputFiles[0].text)(mod, mod.exports, require)
+  return mod.exports
+}
 
 let pass = 0
 let fail = 0
@@ -94,7 +113,7 @@ function stripTs(raw) {
     .replace(/\)\s*:\s*(?:string|boolean|number)\s*\{/g, ') {')
 }
 
-function buildFns(src, names) {
+function buildFns(src, names, prelude = '') {
   const chunks = []
   for (const name of names) {
     const raw = extractFunction(src, name)
@@ -103,7 +122,7 @@ function buildFns(src, names) {
   }
   try {
     // eslint-disable-next-line no-new-func
-    return new Function(`${chunks.join('\n')}; return { ${names.join(', ')} }`)()
+    return new Function(`${prelude}${chunks.join('\n')}; return { ${names.join(', ')} }`)()
   } catch (e) {
     return { __error: String(e && e.message ? e.message : e) }
   }
@@ -114,6 +133,10 @@ check('StatsView 读取成功', view.length > 0, VIEW)
 has(view, '<h1 class="sr-only">数据统计</h1>', '独立统计页有页面级 h1（sr-only）')
 has(view, '<RecordSectionTabs />', '独立统计页顶部挂载手机端「记录 / 统计」切换条')
 has(view, 'class="stats-body"', '顶部切换条通栏贴边，统计内容收进 .stats-body 内边距')
+check('手机端统计页是固定高度 flex 壳（切换条不参与滚动），.stats-body 独立滚动且不吃滚动链',
+  /\.stats-view\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;/s.test(view)
+  && /height:\s*calc\(100dvh - var\(--safe-top, 0px\) - var\(--tabbar-height, 60px\) - var\(--safe-bottom, 0px\)\)/.test(view)
+  && /\.stats-body\s*\{[^}]*flex:\s*1;[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto;[^}]*overscroll-behavior:\s*contain;/s.test(view))
 has(view, 'import StatsPanel from \'./StatsView/StatsPanel.vue\'', '仍复用 StatsPanel')
 has(view, '<StatsPanel size="page" @open-day="openDay"', 'StatsPanel 仍以 page 版式挂载')
 has(view, 'query: { date }', 'openDay 仍带 date 跳记录页')
@@ -303,7 +326,19 @@ check('不引入静态 echarts', !/^\s*import\s+.*from\s+['"]echarts[^'"]*['"]/m
 check('不引入静态 vue-echarts', !/^\s*import\s+.*from\s+['"]vue-echarts['"]/m.test(chart))
 
 console.log('\n【I】纯函数行为抽测（Red / Break 时旧文件缺函数会按预期红）')
-const pfn = buildFns(panel, ['finiteNumber', 'contractionText', 'isRecordDateInPeriod'])
+// fmtOptional / fmt 依赖的 formatRecordNumber 从 @/utils/record-precision 导入（纯函数真源由精度套件守），
+// 抽测这里给一个「最多 2 位、去尾零」的桩，验证拼接与回落行为不被空值/文本吞掉。
+const PRECISION_STUB = `function formatRecordNumber(v){
+  if (v == null || v === '') return '';
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '';
+  return String(Math.round((n + Number.EPSILON) * 100) / 100);
+}\n`;
+const pfn = buildFns(
+  panel,
+  ['finiteNumber', 'fmtOptional', 'contractionText', 'isRecordDateInPeriod'],
+  PRECISION_STUB,
+)
 if (pfn && pfn.__error) console.log('  ⚠ panel helper 编译失败: ' + pfn.__error)
 const inPeriod = (d, days, today) => !!(pfn && pfn.isRecordDateInPeriod && pfn.isRecordDateInPeriod(d, days, today))
 check('行为：近 7 天含起始日 2026-12-17', inPeriod('2026-12-17', 7, '2026-12-23') === true)
@@ -319,7 +354,7 @@ check('行为：contractionText 空对象返回 --', !!(pfn && pfn.contractionTe
 check('行为：finiteNumber 接受 0 与数值字符串', !!(pfn && pfn.finiteNumber && pfn.finiteNumber(0) === 0 && pfn.finiteNumber(' 12.5 ') === 12.5))
 check('行为：finiteNumber 拒绝空串/空白/Infinity/NaN', !!(pfn && pfn.finiteNumber && pfn.finiteNumber('') === null && pfn.finiteNumber('  ') === null && pfn.finiteNumber(Infinity) === null && pfn.finiteNumber('abc') === null))
 
-const cfn = buildFns(card, ['isFiniteNumber', 'statsOf', 'fmt', 'escapeHtml'])
+const cfn = buildFns(card, ['isFiniteNumber', 'statsOf', 'fmt', 'escapeHtml'], PRECISION_STUB)
 if (cfn && cfn.__error) console.log('  ⚠ card helper 编译失败: ' + cfn.__error)
 const st1 = cfn && cfn.statsOf ? cfn.statsOf([1, null, '', NaN, '3']) : null
 check('行为：statsOf 忽略 null/空串/NaN 并保留首末', !!st1 && st1.first === 1 && st1.last === 3 && st1.avg === 2 && st1.delta === 2)
@@ -332,6 +367,142 @@ const esc1 = cfn && cfn.escapeHtml ? cfn.escapeHtml('<img src=x onerror="1">') :
 check('行为：escapeHtml 转义 HTML 标签与引号', esc1 === '&lt;img src=x onerror=&quot;1&quot;&gt;')
 check('行为：escapeHtml 转义 & 与单引号', !!(cfn && cfn.escapeHtml && cfn.escapeHtml("A&B 'C'") === 'A&amp;B &#39;C&#39;'))
 check('行为：escapeHtml 处理 null 为空串', !!(cfn && cfn.escapeHtml && cfn.escapeHtml(null) === ''))
+
+console.log('\n【J】今日孕程表（统计页顶部表单 + 下方趋势曲线）')
+check('TodayFormCard 读取成功', todayForm.length > 0, TODAY_FORM)
+check('today-form.ts 纯函数模块读取成功', todayUtil.length > 0, TODAY_UTIL)
+has(panel, "import TodayFormCard from './TodayFormCard.vue'", 'StatsPanel 引入 TodayFormCard')
+has(panel, 'class="today-form-wrap"', 'StatsPanel 有今日孕程表容器')
+has(panel, '<TodayFormCard :record="todayRecord" :today="todayKey" @open-day="openDay" />', '今日孕程表传当天记录并复用 open-day 事件')
+check('今日孕程表渲染在趋势曲线区域之前（上面表单、下面曲线）',
+  panel.indexOf('class="today-form-wrap"') >= 0
+  && panel.indexOf('class="today-form-wrap"') < panel.indexOf('class="charts-section"'))
+has(panel, 'const todayRecord = computed', '存在当天记录 computed')
+has(panel, "return chartRecords.value.find((r: any) => String(r.record_date || '') === d) || null", '今日表单走 chartRecords 定位今天（胎动/宫缩口径与曲线一致）')
+has(panel, 'const hasTrendCards = computed', '趋势曲线分区按是否有卡片显隐')
+has(panel, 'const hasSummaryCards = computed', '分布汇总分区按是否有卡片显隐')
+has(panel, '趋势曲线', '下方图表区有「趋势曲线」分区标题')
+has(panel, '分布汇总', '文字/选项型卡有「分布汇总」分区标题')
+has(panel, 'todayKey.value = dayjs().format(\'YYYY-MM-DD\')', '加载/切时段时刷新今天日期键')
+
+has(todayForm, '<h3 :id="titleId" class="today-title">今日孕程表</h3>', '表单标题为「今日孕程表」且是 h3')
+has(todayForm, ':aria-labelledby="titleId"', '表单根有唯一可读标题关联')
+has(todayForm, 'const titleId = `today-form-title-${uid}`', '表单标题 id 按实例唯一生成')
+has(todayForm, '<dl class="today-list">', '表单行使用 dl 语义')
+has(todayForm, '<dt class="today-label">', '记录项名称用 dt')
+has(todayForm, '<dd class="today-val">', '记录项取值用 dd')
+has(todayForm, "emit('open-day', props.today)", '表单入口复用 open-day 事件，不直接写路由')
+has(todayForm, '今天还没有记录', '无当天记录时给明确空态')
+has(todayForm, '去记录今天', '空态有去记录今天的入口')
+has(todayForm, '参考区间提示仅作记录参考，不替代医生判断。', '有越界提示时给非诊断声明')
+has(todayForm, 'buildTodayFormSections', '组件复用纯函数 buildTodayFormSections')
+has(todayForm, 'isRecordTypeVisible', '组件尊重记录项隐藏偏好')
+has(todayForm, 'box-shadow: var(--shadow-sm)', '表单卡阴影走令牌')
+has(todayForm, 'min-height: 44px;', '按钮有 44px 触控高度')
+has(todayForm, ':focus-visible', '按钮有焦点环')
+has(todayForm, '@media (prefers-reduced-motion: reduce)', '尊重减少动态效果')
+has(todayForm, '@media (max-width: 900px)', '窄屏表单收成单列')
+lacks(todayForm, 'color: white', '不硬写 white')
+lacks(todayForm, '胎心异常', '越界提示不使用诊断化「胎心异常」')
+
+has(todayUtil, 'recordTypeGroups', '表单分组复用 recordTypeGroups 唯一真源')
+has(todayUtil, 'noteForType', '备注只取 noteForType(record, type)')
+has(todayUtil, 'judgeValue', '参考区间复用 judgeValue')
+has(todayUtil, 'REF_RANGES', '参考区间复用 REF_RANGES')
+has(todayUtil, 'formatRecordNumberWithPrecision', '数值跟随小数位偏好')
+has(todayUtil, 'formatWeightDisplay', '体重跟随单位偏好')
+has(todayUtil, 'custom_records', '自定义记录读取 custom_records（不截断，0 值保留）')
+has(todayUtil, 't.unit', '自定义数值项按小数位偏好 + 单位展示')
+has(todayUtil, '自定义记录', '自定义记录有独立分区')
+lacks(todayUtil, 'r.note', '不回退共享 note 列，避免跨记录项串台')
+
+let utilMod = null
+let utilErr = ''
+try {
+  utilMod = buildCjs(TODAY_UTIL)
+} catch (e) {
+  utilErr = e && e.message ? e.message : String(e)
+}
+check('J 行为：today-form.ts 能用 esbuild 打包为 CJS 在 node 执行', !!utilMod && typeof utilMod.buildTodayFormSections === 'function', utilErr || '缺少 buildTodayFormSections')
+if (utilMod && typeof utilMod.buildTodayFormSections === 'function') {
+  const build = utilMod.buildTodayFormSections
+  const sample = {
+    weight: 60.5,
+    blood_pressure_systolic: 145,
+    blood_pressure_diastolic: 85,
+    fetal_heart_rate: 105,
+    blood_glucose_fasting: 5.2,
+    blood_glucose_1h: 7.9,
+    contraction_duration: 40,
+    contraction_count: 0,
+    contraction_pain: '中度',
+    symptoms: JSON.stringify(['恶心', '头痛']),
+    diet_note: JSON.stringify([{ type: '早餐', content: '牛奶' }]),
+    stool_record: JSON.stringify({ count: 1, consistency: '软', color: '黄色' }),
+    custom_records: JSON.stringify({ cr_1: 0, cr_2: '胎教故事' }),
+    record_notes: { symptoms: '饭后明显', skin: '仅皮肤自己的备注' },
+  }
+  const customTypes = [
+    { id: 'cr_1', name: '自测评分', kind: 'number', unit: '分', color: '#123456' },
+    { id: 'cr_2', name: '胎教故事', kind: 'text', color: '#654321' },
+  ]
+  const secs = build(sample, { precision: 2, weightUnit: 'kg', waterUnit: 'ml', tempUnit: 'c', customTypes })
+  const allRows = secs.reduce((arr, s) => arr.concat(s.rows), [])
+  const row = (type) => allRows.find((r) => r.type === type)
+  check('J1 空记录/非对象返回空数组', build(null).length === 0 && build({}).length === 0 && build({ unknownField: 1 }).length === 0)
+  check('J2 分组与顺序沿用 recordTypeGroups + 自定义分区',
+    secs.map((s) => s.label).join('|') === '基础体征|化验指标|日常记录|自定义记录', secs.map((s) => s.label).join('|'))
+  check('J3 体重按小数位偏好展示', row('weight') && row('weight').value === '60.5 kg', row('weight') && row('weight').value)
+  check('J4 体重按斤换算 + 0 位小数', (() => {
+    const s = build({ weight: 60.5 }, { precision: 0, weightUnit: 'jin' })
+    return s.length === 1 && s[0].rows[0].value === '121 斤'
+  })())
+  check('J5 血压拼接 + 偏高提示', row('blood_pressure') && row('blood_pressure').value === '145/85 mmHg'
+    && row('blood_pressure').flag === 'high' && row('blood_pressure').flagText === '偏高')
+  check('J6 血糖多值拼接 + 指明哪一项偏高', row('blood_glucose')
+    && row('blood_glucose').value === '空腹 5.2 · 餐后1h 7.9 mmol/L'
+    && row('blood_glucose').flag === 'high' && row('blood_glucose').flagText === '餐后1h偏高',
+    JSON.stringify(row('blood_glucose')))
+  check('J7 胎心偏低用「偏慢」而非诊断词', row('fetal_heart_rate')
+    && row('fetal_heart_rate').flag === 'low' && row('fetal_heart_rate').flagText === '偏慢')
+  check('J8 症状 JSON 展开 + 只带自己的备注', row('symptoms')
+    && row('symptoms').value === '恶心、头痛' && row('symptoms').note === '饭后明显')
+  check('J9 其它记录项的备注不会串到症状上',
+    row('skin') && row('skin').note === '仅皮肤自己的备注' && !row('symptoms').note.includes('皮肤'))
+  check('J10 宫缩只记次数 0 也保留 + 历史「中度」归一为「明显」', row('contraction')
+    && row('contraction').value.includes('共 0 次') && row('contraction').value.includes('疼痛 明显'),
+    row('contraction') && row('contraction').value)
+  check('J11 饮食 JSON 展开为餐次：内容', row('diet') && row('diet').value === '早餐：牛奶')
+  check('J12 便便 JSON 展开次数/性状/颜色', row('stool') && row('stool').value === '1 次 · 软 · 黄色')
+  check('J13 自定义数值 0 保留并带单位、文本原样', row('cr_1') && row('cr_1').value === '0 分'
+    && row('cr_2') && row('cr_2').value === '胎教故事')
+  check('J14 隐藏记录项不进入表单', (() => {
+    const s = build(sample, {
+      precision: 2, customTypes,
+      isVisible: (t) => t !== 'weight' && !t.startsWith('cr_'),
+    })
+    const rows = s.reduce((arr, x) => arr.concat(x.rows), [])
+    return !rows.some((r) => r.type === 'weight' || r.type.startsWith('cr_'))
+  })())
+  check('J15 坏 JSON 容错：不抛错且脏值原样兜底不吞数据', (() => {
+    const s = build({ symptoms: '{bad', stool_record: 'not-json', diet_note: '[oops' }, { precision: 2 })
+    return Array.isArray(s)
+      && s.every((x) => Array.isArray(x.rows) && x.rows.every((r) => typeof r.value === 'string' && typeof r.note === 'string'))
+  })())
+  check('J15b 空 JSON 数组/对象不凭空占一行', (() => {
+    const s = build({ symptoms: '[]', medication: '[]', supplement_record: '[]', diet_note: '[]', stool_record: '{}' }, { precision: 2 })
+    return s.length === 0
+  })())
+  check('J16 只记备注的记录项也显示为「已记录」',
+    (() => {
+      const s = build({ record_notes: { weight: '晨起空腹' } }, { precision: 2 })
+      return s.length === 1 && s[0].rows[0].value === '已记录' && s[0].rows[0].note === '晨起空腹'
+    })())
+  check('J17 countTodayFormRows 统计所有分组行数',
+    utilMod.countTodayFormRows(secs) === allRows.length && utilMod.countTodayFormRows([]) === 0)
+} else {
+  check('J1-J17 today-form 行为断言可执行', false, utilErr || '缺少 buildTodayFormSections')
+}
 
 console.log('\n============================================================')
 console.log(`统计页组件族核查：${pass} 通过 / ${fail} 失败`)

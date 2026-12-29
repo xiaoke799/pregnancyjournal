@@ -82,8 +82,17 @@
       <router-link v-else-if="size === 'page' && allRecords.length === 0" to="/record" class="empty-link">去记录今天</router-link>
     </div>
 
+    <!-- 今日孕程表：上面一张表汇总今天的所有数据，下面才是趋势曲线 -->
+    <div v-if="!loadError && records.length > 0" class="today-form-wrap">
+      <TodayFormCard :record="todayRecord" :today="todayKey" @open-day="openDay" />
+    </div>
+
     <!-- 图表区域 -->
     <div v-if="!loadError && records.length > 0" class="charts-section">
+      <div v-if="hasTrendCards" class="stats-section-head">
+        <h3 class="stats-section-title">趋势曲线</h3>
+        <span class="stats-section-sub">按指标查看所选时段的变化</span>
+      </div>
       <!-- 体重（多一格「孕期增重」：从孕期第一条记录算起，与所选时段无关） -->
       <MetricCard v-if="hasData('weight')" title="体重变化" :unit="weightUnitLabel" color="#a78bfa"
         hint="孕期增重按孕期第一条体重记录起算，不受所选时段影响（单位可在记录页体重弹窗切换 kg / 斤）"
@@ -264,6 +273,10 @@
         :title="cc.name" :unit="cc.unit" :color="cc.color"
         :dates="chartDates" :full-dates="chartFullDates" :values="cc.values" :table-data="cc.table" />
 
+      <div v-if="hasSummaryCards" class="stats-section-head stats-section-head--spaced">
+        <h3 class="stats-section-title">分布汇总</h3>
+        <span class="stats-section-sub">文字与选项型记录的频次</span>
+      </div>
       <!-- ============ 文字 / 选项型记录的汇总卡 ============
            此前统计页只有 13 张「数值 + 曲线」卡，水肿 / 症状 / 分泌物 / 皮肤 / 排尿 / 便便 /
            饮食备注 / 营养补充 / 用药 / 好习惯 / 心情 / 计划 / 爱爱 这 13 类**在统计里完全不可见**
@@ -332,6 +345,7 @@ import { weightUnitLabel, weightDisplay, formatWeightDisplay } from '@/utils/wei
 import { loadUnitPrefs, toDisplayWater, toDisplayTemp, formatWaterDisplay, formatTempDisplay, unitLabel as unitLabelOf } from '@/utils/units'
 import MetricCard from './MetricCard.vue'
 import SummaryCard from './SummaryCard.vue'
+import TodayFormCard from './TodayFormCard.vue'
 import RecordVisibilityDialog from '@/components/record/RecordVisibilityDialog.vue'
 
 /**
@@ -383,6 +397,8 @@ const allRecords = ref<any[]>([])
 const sessionDaily = ref<Record<string, any>>({})
 const period = ref<Period>('30d')
 const periodOptions = PERIODS
+/** 「今天」的日期键：打开统计 / 切时段时刷新一次，供顶部「今日孕程表」定位当天记录 */
+const todayKey = ref(dayjs().format('YYYY-MM-DD'))
 
 /**
  * 判断一条记录的日期是否落在「近 N 天」内。
@@ -442,6 +458,12 @@ const chartRecords = computed(() => {
     }
     return out
   })
+})
+
+/** 今天这一条记录（走 chartRecords，胎动/宫缩口径与下方曲线一致）；今天没记则为 null */
+const todayRecord = computed(() => {
+  const d = todayKey.value
+  return chartRecords.value.find((r: any) => String(r.record_date || '') === d) || null
 })
 
 const periodLabel = computed(() => {
@@ -552,6 +574,7 @@ async function loadData() {
   const seq = ++requestSeq
   loading.value = true
   loadError.value = ''
+  todayKey.value = dayjs().format('YYYY-MM-DD')
   try {
     const pid = await ensurePregnancyId()
     if (seq !== requestSeq) return
@@ -604,6 +627,7 @@ async function loadData() {
 function switchPeriod(p: Period) {
   if (period.value === p) return
   period.value = p
+  todayKey.value = dayjs().format('YYYY-MM-DD')
   showAlertList.value = false
   showAllAlerts.value = false
 }
@@ -1067,6 +1091,14 @@ const customStats = computed(() => {
   return out
 })
 
+/** 分区标题显隐：只有真的有卡片时才出现标题，避免「趋势曲线」下面一张卡都没有 */
+const hasTrendCards = computed(() =>
+  CARD_METRICS.some((m) => hasData(m)) || customCharts.value.length > 0
+)
+const hasSummaryCards = computed(() =>
+  SUMMARY_KINDS.some((k) => hasSummary(k)) || customStats.value.length > 0
+)
+
 const hasAnyCard = computed(() =>
   CARD_METRICS.some((m) => hasData(m)) || SUMMARY_KINDS.some((k) => hasSummary(k))
   || customCharts.value.length > 0 || customStats.value.length > 0,
@@ -1487,6 +1519,30 @@ button.alert-chip:focus-visible,
   color: var(--text-secondary, #64748b);
 }
 
+.today-form-wrap {
+  margin-bottom: 12px;
+}
+.stats-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin: 0 2px -4px;
+}
+.stats-section-head--spaced {
+  margin-top: 6px;
+}
+.stats-section-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-color, #1e293b);
+}
+.stats-section-sub {
+  font-size: 12px;
+  color: var(--text-secondary, #64748b);
+}
+
 .charts-section {
   display: flex;
   flex-direction: column;
@@ -1607,6 +1663,8 @@ button.alert-chip:focus-visible,
   padding: 16px 20px;
   margin-bottom: 16px;
 }
+.stats-panel--page .today-form-wrap { margin-bottom: 16px; }
+.stats-panel--page .stats-section-title { font-size: 15px; }
 .stats-panel--page .stats-title {
   font-size: 18px;
   margin: 0 0 12px;
