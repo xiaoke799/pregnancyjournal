@@ -98,6 +98,10 @@ function req(method, urlPath, body = null) {
       blood_pressure_systolic: 120,
       blood_pressure_diastolic: 80,
       symptoms: JSON.stringify(['孕吐', '腰酸']),
+      sleep_hours: 7.5,
+      sleep_quality: 'good',
+      sleep_start: '22:30',
+      sleep_end: '06:40',
       custom_records: JSON.stringify({ [cid]: 8 }),
       record_notes: JSON.stringify({ weight: '早上空腹' }),
     });
@@ -113,6 +117,9 @@ function req(method, urlPath, body = null) {
       custom_records: JSON.stringify({ [cid]: 9 }),
       exercise_type: '散步',
       exercise_duration: 30,
+      plan_text: '补铁',
+      plan_date: '2026-12-24',
+      is_plan_done: 1,
     });
     check('创建两天每日记录', r1.json?.code === 0 && r2.json?.code === 0, `${JSON.stringify(r1.json).slice(0, 120)} / ${JSON.stringify(r2.json).slice(0, 120)}`);
 
@@ -122,7 +129,8 @@ function req(method, urlPath, body = null) {
     check('创建日记', diary.json?.code === 0, JSON.stringify(diary.json).slice(0, 160));
 
     const checkup = await req('POST', '/api/v1/checkups', {
-      pregnancy_id: pid, checkup_date: '2026-12-22', gestational_week: 6, gestational_day: 0, checkup_type: '常规产检', hospital: '市妇幼',
+      pregnancy_id: pid, checkup_date: '2026-12-22', gestational_week: 6, gestational_day: 0, checkup_type: 'standard', hospital: '市妇幼',
+      weight: 61.5, blood_pressure: '118/76', fetal_heart_rate: 150, fundal_height: 18, abdominal_circumference: 85, notes: '胎心正常，注意补铁',
     });
     check('创建产检记录', checkup.json?.code === 0, JSON.stringify(checkup.json).slice(0, 160));
 
@@ -135,10 +143,11 @@ function req(method, urlPath, body = null) {
     const csv = dl.buf.toString('utf8');
     check('下载响应为 200 text/csv + UTF-8 BOM', dl.status === 200 && /text\/csv/i.test(String(dl.headers['content-type'])) && csv.charCodeAt(0) === 0xFEFF, `status=${dl.status} ct=${dl.headers['content-type']}`);
     check('响应头带 attachment 与 RFC5987 中文文件名', /attachment/i.test(String(dl.headers['content-disposition'])) && String(dl.headers['content-disposition']).includes("filename*=UTF-8''") && decodeURIComponent(String(dl.headers['content-disposition'])).includes('孕程记_统计与每日清单'), String(dl.headers['content-disposition']).slice(0, 200));
-    check('CSV 含统计汇总与每日记录清单两段', csv.includes('【一、统计汇总】') && csv.includes('【二、每日记录清单】') && csv.includes('孕期,e2e统计,末次月经,2026-11-10'));
-    check('隐藏项体重不在导出中', !csv.includes('体重 60.5') && !csv.includes('体重 61.2') && !csv.includes('首次 60.5'));
+    check('CSV 含统计汇总、每日记录清单与产检记录三段', csv.includes('【一、统计汇总】') && csv.includes('【二、每日记录清单】') && csv.includes('【三、产检记录】') && csv.includes('孕期,e2e统计,末次月经,2026-11-10'));
+    check('隐藏项体重（含产检里的体重字段）与 lh 不在导出中', !csv.includes('体重') && !csv.includes('61.5') && !csv.includes('首次 60.5'), csv.split('\n').filter((l) => l.includes('体重') || l.includes('61.5')).slice(0, 3).join(' | '));
     check('血压/症状/自定义条目进入汇总', csv.includes('血压,最近 126/82 mmHg；平均 123/81 mmHg') && csv.includes('症状,记录 2 天；孕吐 2 次、腰酸 1 次') && csv.includes('喝水,最新 9 杯；平均 8.5 杯；范围 8~9 杯'));
-    check('每日清单含孕周、按项备注、产检、日记', csv.includes('2026-12-20,孕5周+5天,') && csv.includes('症状 孕吐、腰酸') && csv.includes('喝水 8 杯') && csv.includes('产检（常规产检 · 市妇幼）') && csv.includes('日记《第一次产检》'));
+    check('每日清单含孕周、按项备注、睡眠、计划、产检、日记', csv.includes('2026-12-20,孕5周+5天,') && csv.includes('症状 孕吐、腰酸') && csv.includes('喝水 8 杯') && csv.includes('睡眠 22:30~06:40，7.5 小时（好）') && csv.includes('计划 补铁（计划日期 2026-12-24，已完成）') && csv.includes('产检（常规产检 · 市妇幼）') && csv.includes('日记《第一次产检》'));
+    check('产检记录段含孕周、检查数值与备注', csv.includes('2026-12-22,孕6周+0天,常规产检 · 市妇幼,血压 118/76；胎心 150 bpm；宫高 18 cm；腹围 85 cm；备注 胎心正常，注意补铁'), csv.split('\n').filter((l) => l.startsWith('2026-12-22,孕6周')).join(' | '));
 
     // 3) 日期过滤
     const pre2 = await req('GET', `/api/v1/export/stats-csv?pregnancy_id=${encodeURIComponent(pid)}&check=1&date_from=2026-12-21&date_to=2026-12-22`);
@@ -146,6 +155,14 @@ function req(method, urlPath, body = null) {
     const dl2 = await req('GET', `/api/v1/export/stats-csv?pregnancy_id=${encodeURIComponent(pid)}&date_from=2026-12-21&date_to=2026-12-22`);
     const csv2 = dl2.buf.toString('utf8');
     check('过滤后的下载只含 12-22', csv2.includes('2026-12-22') && !csv2.includes('2026-12-20') && csv2.includes('统计范围,2026-12-21 ~ 2026-12-22'));
+    check('按范围导出时体重仍带全孕期首条基准', csv2.includes('体重,首次 61.2 kg；最新 61.2 kg；变化 +0 kg；平均 61.2 kg；范围 61.2 kg；较孕期首条 +0.7 kg'), csv2.split('\n').find((l) => l.startsWith('体重,')));
+    check('过滤后的产检记录段含完整检查数值', csv2.includes('2026-12-22,孕6周+0天,常规产检 · 市妇幼,体重 61.5 kg；血压 118/76；胎心 150 bpm；宫高 18 cm；腹围 85 cm；备注 胎心正常，注意补铁'));
+
+    // 3b) 非法日期参数 fail-closed
+    const badDate = await req('GET', `/api/v1/export/stats-csv?pregnancy_id=${encodeURIComponent(pid)}&date_from=2026-13-99&check=1`);
+    check('非法日期格式返回 1001 提示而不是导出', badDate.json?.code === 1001 && String(badDate.json?.message || '').includes('日期格式不正确'), JSON.stringify(badDate.json).slice(0, 160));
+    const reverseDate = await req('GET', `/api/v1/export/stats-csv?pregnancy_id=${encodeURIComponent(pid)}&date_from=2026-12-22&date_to=2026-12-21&check=1`);
+    check('开始日期晚于结束日期返回 1001 提示', reverseDate.json?.code === 1001 && String(reverseDate.json?.message || '').includes('开始日期不能晚于结束日期'), JSON.stringify(reverseDate.json).slice(0, 160));
 
     // 4) 空范围预检 count=0
     const pre3 = await req('GET', `/api/v1/export/stats-csv?pregnancy_id=${encodeURIComponent(pid)}&check=1&date_from=2026-01-01&date_to=2026-01-02`);

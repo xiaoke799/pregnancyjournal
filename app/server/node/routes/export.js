@@ -2482,28 +2482,37 @@ router.get('/export/csv', verifyAuth, async (req, res) => {
  */
 router.get('/export/stats-csv', verifyAuth, async (req, res) => {
   try {
-    const pregnancyId = req.query.pregnancy_id || '';
-    const dateFrom = req.query.date_from || '';
-    const dateTo = req.query.date_to || '';
+    const pregnancyId = String(req.query.pregnancy_id || '').trim().slice(0, 128);
+    const dateFrom = String(req.query.date_from || '').trim();
+    const dateTo = String(req.query.date_to || '').trim();
+    if ((dateFrom && !config.isValidDate(dateFrom)) || (dateTo && !config.isValidDate(dateTo))) {
+      return res.json({ code: 1001, data: null, message: '日期格式不正确，应为 YYYY-MM-DD' });
+    }
+    if (dateFrom && dateTo && dateFrom > dateTo) {
+      return res.json({ code: 1001, data: null, message: '开始日期不能晚于结束日期' });
+    }
     const hiddenTypes = String(req.query.hidden_types || '')
       .split(',')
       .map((s) => s.trim())
       .filter((s) => s && s.length <= 64)
       .slice(0, 300);
 
-    let sql = 'SELECT * FROM daily_record WHERE 1=1';
-    const params = [];
-    if (pregnancyId) { sql += ' AND pregnancy_id = ?'; params.push(pregnancyId); }
-    if (dateFrom) { sql += ' AND record_date >= ?'; params.push(dateFrom); }
-    if (dateTo) { sql += ' AND record_date <= ?'; params.push(dateTo); }
-    sql += ' ORDER BY record_date ASC';
-    const rows = db.queryAll(sql, params);
-
+    // 先解析孕期档案：未传 pregnancy_id 时回落到当前孕期，后续所有查询都用同一个 id，
+    // 避免「档案取了最新孕期、记录却把其它孕期混进来」。
     let pregnancy = null;
     try {
       if (pregnancyId) pregnancy = db.queryOne('SELECT * FROM pregnancy WHERE id = ?', [pregnancyId]);
       else pregnancy = db.queryOne('SELECT * FROM pregnancy ORDER BY is_active DESC, created_at DESC LIMIT 1');
     } catch (e) { /* 没建档也能导出：孕周留空 */ }
+    const effectivePid = pregnancyId || (pregnancy && pregnancy.id ? String(pregnancy.id) : '');
+
+    // 一次取该孕期全部每日记录，由 buildStatsExport 按 date_from/date_to 过滤：
+    // 这样「体重较孕期首条」在选近 7/30/90 天导出时仍以全孕期第一条体重为基准（与统计页一致）。
+    let sql = 'SELECT * FROM daily_record WHERE 1=1';
+    const params = [];
+    if (effectivePid) { sql += ' AND pregnancy_id = ?'; params.push(effectivePid); }
+    sql += ' ORDER BY record_date ASC';
+    const rows = db.queryAll(sql, params);
 
     // 自定义记录条目定义（名称 / 类型 / 单位），与 /export/csv 同一来源
     let customTypes = [];
@@ -2520,9 +2529,10 @@ router.get('/export/stats-csv', verifyAuth, async (req, res) => {
     let checkups = [];
     let diaries = [];
     try {
-      let csql = 'SELECT checkup_date, checkup_type, hospital FROM prenatal_checkup WHERE 1=1';
+      // 取全部字段，供「三、产检记录」输出体重/血压/胎心/宫高/腹围与备注
+      let csql = 'SELECT * FROM prenatal_checkup WHERE 1=1';
       const cparams = [];
-      if (pregnancyId) { csql += ' AND pregnancy_id = ?'; cparams.push(pregnancyId); }
+      if (effectivePid) { csql += ' AND pregnancy_id = ?'; cparams.push(effectivePid); }
       if (dateFrom) { csql += ' AND checkup_date >= ?'; cparams.push(dateFrom); }
       if (dateTo) { csql += ' AND checkup_date <= ?'; cparams.push(dateTo); }
       csql += ' ORDER BY checkup_date ASC';
@@ -2531,7 +2541,7 @@ router.get('/export/stats-csv', verifyAuth, async (req, res) => {
     try {
       let dsql = 'SELECT entry_date, title FROM diary_entry WHERE 1=1';
       const dparams = [];
-      if (pregnancyId) { dsql += ' AND pregnancy_id = ?'; dparams.push(pregnancyId); }
+      if (effectivePid) { dsql += ' AND pregnancy_id = ?'; dparams.push(effectivePid); }
       if (dateFrom) { dsql += ' AND entry_date >= ?'; dparams.push(dateFrom); }
       if (dateTo) { dsql += ' AND entry_date <= ?'; dparams.push(dateTo); }
       dsql += ' ORDER BY entry_date ASC';

@@ -8,6 +8,9 @@
  *     选项/多选项给记录天数 + 频次分布；隐藏的记录项（hiddenTypes）整项跳过，每日清单也不列；
  *   · 「每日记录清单」按日期升序，一条日期一行：日期、孕周、记录项数、当天记录了哪些（中文可读）；
  *     除 daily_record 的各类记录项外，当天的产检与日记也作为独立条目列出（对应记录页日历的红/绿点）；
+ *   · 「产检记录」单独一段：每次产检的日期、孕周、类型/医院与体重/血压/胎心/宫高/腹围/备注；
+ *   · 选定日期范围导出时，统计汇总只算范围内记录，体重额外给出「较孕期首条」（以全孕期第一条体重为基准，
+ *     与 App 统计页「孕期增重不受所选时段影响」同口径）；
  *   · 输出统一 4 列（用不到的行补空列），Excel 打开列对齐；所有单元格走 services/csv.js 的 escapeCsv
  *     （含公式注入防护）。
  */
@@ -66,7 +69,7 @@ const ITEMS = [
   { type: 'fetal_heart_rate', label: '测胎心', kind: 'numeric', fields: ['fetal_heart_rate'], unit: 'bpm' },
   { type: 'fetal_movement', label: '胎动', kind: 'fm', fields: ['fetal_movement_count', 'fetal_movement_duration'] },
   { type: 'contraction', label: '宫缩', kind: 'contraction', fields: ['contraction_count', 'contraction_duration', 'contraction_interval', 'contraction_pain'] },
-  { type: 'sleep', label: '睡眠', kind: 'sleep', fields: ['sleep_hours', 'sleep_quality'] },
+  { type: 'sleep', label: '睡眠', kind: 'sleep', fields: ['sleep_hours', 'sleep_quality', 'sleep_start', 'sleep_end'] },
   { type: 'water', label: '饮水', kind: 'numeric', fields: ['water_intake'], unit: 'ml' },
   { type: 'exercise', label: '运动', kind: 'exercise', fields: ['exercise_type', 'exercise_duration', 'exercise_intensity'] },
   { type: 'edema', label: '水肿', kind: 'enum', fields: ['edema_level'], map: ENUM_LABELS.edema_level },
@@ -80,7 +83,7 @@ const ITEMS = [
   { type: 'medication', label: '用药', kind: 'plain_text', fields: ['medication'] },
   { type: 'habit', label: '好习惯', kind: 'plain_text', fields: ['habit_text'] },
   { type: 'mood', label: '心情', kind: 'mood', fields: ['mood', 'mood_note'] },
-  { type: 'plan', label: '计划', kind: 'plain_text', fields: ['plan_text'] },
+  { type: 'plan', label: '计划', kind: 'plan', fields: ['plan_text', 'plan_date', 'is_plan_done'] },
   { type: 'intimacy', label: '爱爱', kind: 'intimacy', fields: ['intimacy_record', 'intimacy_note'] },
   // daily_record.note 是记录页的「日记/备注」；与日记页的 diary_entry 不是同一张表
   { type: 'note', label: '日记/备注', kind: 'note', fields: ['note'] },
@@ -176,6 +179,28 @@ function customValueOf(row, id) {
   return v;
 }
 
+/** 旧版睡眠时段写在 note 的 "22:00~07:00" 里（与 RecordList 的历史兼容口径一致） */
+function legacySleepRange(raw) {
+  if (!hasValue(raw)) return '';
+  const m = String(raw).match(/(\d{1,2}:\d{2})\s*[~\-～]\s*(\d{1,2}:\d{2})/);
+  return m ? `${m[1]}~${m[2]}` : '';
+}
+
+/** 睡眠起止时段：优先独立列 sleep_start / sleep_end，旧数据回退解析 note */
+function sleepRangeOf(row) {
+  const r = row || {};
+  const start = hasValue(r.sleep_start) ? String(r.sleep_start).trim() : '';
+  const end = hasValue(r.sleep_end) ? String(r.sleep_end).trim() : '';
+  if (start && end) return `${start}~${end}`;
+  if (start) return `入睡 ${start}`;
+  if (end) return `起床 ${end}`;
+  return legacySleepRange(r.note);
+}
+
+function isDoneFlag(v) {
+  return v === 1 || v === '1' || v === true || v === 'true';
+}
+
 function itemHasData(item, row, notes) {
   if (item.kind === 'custom') {
     return customValueOf(row, item.type) !== undefined || !!(notes && notes[item.type]);
@@ -184,6 +209,13 @@ function itemHasData(item, row, notes) {
     if (hasValue(row.stool_record)) return true;
     return hasValue(row.stool);
   }
+  // 计划：is_plan_done 默认值是 0，不能按「有值」算记录；至少要有内容/计划日期/已完成标记
+  if (item.kind === 'plan') {
+    if (hasValue(row.plan_text) || hasValue(row.plan_date) || isDoneFlag(row.is_plan_done)) return true;
+    return !!(notes && notes[item.type]);
+  }
+  // 旧版睡眠只写了 note 里的 "22:00~07:00"，也算有睡眠记录
+  if (item.kind === 'sleep' && legacySleepRange(row.note)) return true;
   for (const f of item.fields) {
     if (hasValue(row[f])) return true;
   }
@@ -321,10 +353,13 @@ function formatDailyItem(item, row, notes) {
     case 'sleep': {
       const hours = numOf(r.sleep_hours);
       const q = hasValue(r.sleep_quality) ? (SLEEP_QUALITY[String(r.sleep_quality).trim()] || String(r.sleep_quality).trim()) : '';
-      if (hours === null && !q) return '';
-      if (hours !== null && q) text = `睡眠 ${fmtNum(hours)} 小时（${q}）`;
-      else if (hours !== null) text = `睡眠 ${fmtNum(hours)} 小时`;
-      else text = `睡眠 ${q}`;
+      const range = sleepRangeOf(r);
+      if (hours === null && !q && !range) return '';
+      const parts = [];
+      if (range) parts.push(range);
+      if (hours !== null) parts.push(`${fmtNum(hours)} 小时`);
+      text = `睡眠 ${parts.join('，') || q}`;
+      if (q && parts.length) text += `（${q}）`;
       break;
     }
     case 'exercise': {
@@ -356,6 +391,19 @@ function formatDailyItem(item, row, notes) {
       if (!rec && !oldNote && !note) return '';
       const extra = oldNote || (rec && rec !== '已记录' ? rec : '');
       text = extra ? `爱爱（${extra}）` : '爱爱';
+      break;
+    }
+    case 'plan': {
+      const content = hasValue(r.plan_text) ? plainText(r.plan_text, 40) : '';
+      const planDate = hasValue(r.plan_date) ? String(r.plan_date).slice(0, 10) : '';
+      const done = isDoneFlag(r.is_plan_done);
+      if (!content && !planDate && !done) return '';
+      let s = `计划 ${content || '已记录'}`;
+      const meta = [];
+      if (planDate) meta.push(`计划日期 ${planDate}`);
+      if (done) meta.push('已完成');
+      if (meta.length) s += `（${meta.join('，')}）`;
+      text = s;
       break;
     }
     case 'plain_text': {
@@ -397,7 +445,7 @@ function numericSummary(vals, unit) {
 }
 
 /** 数值项汇总行（纯文本 + 记录天数）；无数据返回 null。 */
-function buildSummaryForItem(item, rows, customType) {
+function buildSummaryForItem(item, rows, customType, ctx = {}) {
   if (item.kind === 'note') return null;
   const relevant = rows.filter((r) => itemHasData(item, r, recordNotesOf(r)));
   if (!relevant.length) return null;
@@ -417,6 +465,12 @@ function buildSummaryForItem(item, rows, customType) {
       const min = Math.min(...vals.map((x) => x.n));
       const max = Math.max(...vals.map((x) => x.n));
       result = `首次 ${withUnit(first, unit)}；最新 ${withUnit(last, unit)}；变化 ${diff >= 0 ? '+' : ''}${fmtNum(diff)} ${unit}；平均 ${withUnit(avg, unit)}；范围 ${rangeText(min, max, unit)}`;
+      // 体重基准与 App 统计页「孕期增重」一致：取全孕期第一条体重，不受所选导出时段影响
+      const baselineKg = ctx && ctx.weightBaseline ? Number(ctx.weightBaseline.kg) : NaN;
+      if (Number.isFinite(baselineKg)) {
+        const gain = last - baselineKg;
+        result += `；较孕期首条 ${gain >= 0 ? '+' : ''}${withUnit(gain, unit)}`;
+      }
       break;
     }
     case 'numeric': {
@@ -602,6 +656,8 @@ function buildSummaryForItem(item, rows, customType) {
       const parts = [];
       if (vals.length) parts.push(numericSummary(vals, '小时'));
       if (Object.keys(qCounts).length) parts.push(`质量：${countMapToText(qCounts)}`);
+      const lastRangeRow = [...relevant].reverse().find((r) => sleepRangeOf(r));
+      if (lastRangeRow) parts.push(`最近时段 ${sleepRangeOf(lastRangeRow)}`);
       if (!parts.length) return null;
       result = parts.join('；');
       break;
@@ -643,6 +699,17 @@ function buildSummaryForItem(item, rows, customType) {
       } else {
         result = `记录 ${days} 天；${countMapToText(counts)}`;
       }
+      break;
+    }
+    case 'plan': {
+      const latestRow = [...relevant].reverse().find((r) => hasValue(r.plan_text) || hasValue(r.plan_date));
+      let latest = '';
+      if (latestRow) {
+        if (hasValue(latestRow.plan_text)) latest = plainText(latestRow.plan_text, 30);
+        else if (hasValue(latestRow.plan_date)) latest = `计划日期 ${String(latestRow.plan_date).slice(0, 10)}`;
+      }
+      const doneDays = relevant.filter((r) => isDoneFlag(r.is_plan_done)).length;
+      result = `记录 ${days} 天${latest ? `；最近：${latest}` : ''}${doneDays ? `；已完成 ${doneDays} 天` : ''}`;
       break;
     }
     case 'plain_text':
@@ -707,6 +774,36 @@ function gestationalText(pregnancy, date) {
   return `孕${age.weeks}周+${age.days}天`;
 }
 
+/** 产检孕周：优先按末次月经/预产期重算，算不出来（或日期早于 LMP）时回退产检行自带的周/天 */
+function checkupGestationalText(pregnancy, checkup) {
+  const d = String((checkup && checkup.checkup_date) || '').slice(0, 10);
+  const calc = gestationalText(pregnancy, d);
+  if (calc && calc !== '—' && calc !== '未孕') return calc;
+  const w = numOf(checkup && checkup.gestational_week);
+  // 日期早于末次月经且产检行没填有效孕周（0/空）时保持「未孕」，不冒充孕0周
+  if (calc === '未孕' && (w === null || w <= 0)) return '未孕';
+  if (w !== null && w >= 0) {
+    const day = numOf(checkup && checkup.gestational_day);
+    return `孕${fmtNum(w)}周${day !== null && day > 0 ? `+${fmtNum(day)}天` : '+0天'}`;
+  }
+  return calc || '—';
+}
+
+/** 「三、产检记录」的检查记录与备注列：把产检表的可读字段拼成一段，没填任何项返回占位。
+ *  hidden 为当前设备隐藏的记录项：产检里同名字段（体重/血压/胎心/宫高/腹围）也一并不导出。 */
+function formatCheckupDetails(c, hidden) {
+  const row = c || {};
+  const h = hidden instanceof Set ? hidden : new Set(Array.isArray(hidden) ? hidden : []);
+  const parts = [];
+  if (!h.has('weight') && numOf(row.weight) !== null) parts.push(`体重 ${withUnit(numOf(row.weight), 'kg')}`);
+  if (!h.has('blood_pressure') && hasValue(row.blood_pressure)) parts.push(`血压 ${plainText(row.blood_pressure, 24)}`);
+  if (!h.has('fetal_heart_rate') && numOf(row.fetal_heart_rate) !== null) parts.push(`胎心 ${withUnit(numOf(row.fetal_heart_rate), 'bpm')}`);
+  if (!h.has('fundal_height') && numOf(row.fundal_height) !== null) parts.push(`宫高 ${withUnit(numOf(row.fundal_height), 'cm')}`);
+  if (!h.has('abdominal_girth') && numOf(row.abdominal_circumference) !== null) parts.push(`腹围 ${withUnit(numOf(row.abdominal_circumference), 'cm')}`);
+  if (hasValue(row.notes)) parts.push(`备注 ${plainText(row.notes, 120)}`);
+  return parts.join('；') || '—';
+}
+
 function rowLine(cells) {
   const arr = Array.isArray(cells) ? cells.slice(0, 4) : [cells];
   while (arr.length < 4) arr.push('');
@@ -739,10 +836,17 @@ function buildStatsExport(input = {}) {
     if (dateTo && d > dateTo) return false;
     return true;
   };
-  const rows = rowsAll
-    .filter((r) => r && inRange(String(r.record_date || '').slice(0, 10)))
+  // 全孕期行：先排序但不按日期过滤，用于计算「较孕期首条」体重基准与跨时段统计；
+  // 统计汇总与每日清单再只取所选日期范围内的记录。
+  const allRows = rowsAll
+    .filter((r) => r && String(r.record_date || '').slice(0, 10))
     .slice()
     .sort((a, b) => String(a.record_date).localeCompare(String(b.record_date)));
+  const rows = allRows.filter((r) => inRange(String(r.record_date || '').slice(0, 10)));
+  const firstWeightRow = allRows.find((r) => numOf(r.weight) !== null);
+  const weightBaseline = firstWeightRow
+    ? { kg: numOf(firstWeightRow.weight), date: String(firstWeightRow.record_date || '').slice(0, 10) }
+    : null;
 
   const visibleItems = ITEMS.filter((it) => !hidden.has(it.type));
   const customTypes = (Array.isArray(input.customTypes) ? input.customTypes : [])
@@ -758,7 +862,7 @@ function buildStatsExport(input = {}) {
   // ── 一、统计汇总 ──────────────────────────────────────────────
   const summaryRows = [];
   for (const item of visibleItems) {
-    const s = buildSummaryForItem(item, rows, null);
+    const s = buildSummaryForItem(item, rows, null, { weightBaseline });
     if (s) summaryRows.push(s);
   }
   for (const item of customItems) {
@@ -869,10 +973,30 @@ function buildStatsExport(input = {}) {
   }
   lines.push(rowLine(['', '', '', '']));
 
+  lines.push(rowLine(['【三、产检记录】', '', '', '']));
+  lines.push(rowLine(['日期', '孕周', '产检类型 / 医院', '检查记录与备注']));
+  if (checkups.length) {
+    for (const c of checkups) {
+      const d = String(c.checkup_date || '').slice(0, 10);
+      const rawType = hasValue(c.checkup_type) ? plainText(c.checkup_type, 30) : '常规产检';
+      const type = CHECKUP_TYPE_LABELS[rawType] || rawType;
+      const hospital = hasValue(c.hospital) ? plainText(c.hospital, 30) : '';
+      lines.push(rowLine([
+        d,
+        checkupGestationalText(pregnancy, c),
+        `${type}${hospital ? ' · ' + hospital : ''}`,
+        formatCheckupDetails(c, hidden),
+      ]));
+    }
+  } else {
+    lines.push(rowLine(['（暂无产检记录）', '', '', '']));
+  }
+  lines.push(rowLine(['', '', '', '']));
+
   const hiddenCount = hidden.size;
   const note = hiddenCount > 0
-    ? '按当前设备的记录项显示设置导出：已隐藏的记录项不包含在统计汇总与每日记录清单中；如需导出请先在记录页重新显示。统计口径与 App「统计」页一致；每日清单含当天有记录的全部项目（每日记录、自定义条目、产检、日记）。本文件仅作记录整理，不替代医生判断。'
-    : '统计口径与 App「统计」页一致；每日清单含当天有记录的全部项目（每日记录、自定义条目、产检、日记）。本文件仅作记录整理，不替代医生判断。';
+    ? '按当前设备的记录项显示设置导出：已隐藏的记录项不包含在统计汇总与每日记录清单中；如需导出请先在记录页重新显示。统计口径与 App「统计」页一致；每日清单含当天有记录的全部项目（每日记录、自定义条目、产检、日记）；产检记录单独一段列出当次产检的检查数值与备注；数值汇总里的「较孕期首条」以全孕期第一条记录为基准，不受所选时段影响。本文件仅作记录整理，不替代医生判断。'
+    : '统计口径与 App「统计」页一致；每日清单含当天有记录的全部项目（每日记录、自定义条目、产检、日记）；产检记录单独一段列出当次产检的检查数值与备注；数值汇总里的「较孕期首条」以全孕期第一条记录为基准，不受所选时段影响。本文件仅作记录整理，不替代医生判断。';
   lines.push(rowLine(['说明', note, '', '']));
 
   return {
@@ -895,5 +1019,8 @@ module.exports = {
     buildSummaryForItem,
     gestationalText,
     recordNotesOf,
+    sleepRangeOf,
+    checkupGestationalText,
+    formatCheckupDetails,
   },
 };

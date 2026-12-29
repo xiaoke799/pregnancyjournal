@@ -1,23 +1,36 @@
 <template>
-  <!-- panel：统计页顶部的说明条 + 按钮；inline：设置页「数据导出」区只出一颗按钮 -->
+  <!-- panel：统计页顶部的说明条 + 范围 + 按钮；inline：设置页「数据导出」区只出一颗按钮 -->
   <div v-if="variant === 'panel'" class="stats-export">
-    <div class="stats-export-info">
-      <div class="stats-export-title">导出统计与每日清单</div>
-      <div class="stats-export-desc">
-        一份 CSV（孕期全部记录）：前半是统计汇总，后半按日期列出当天记录了哪些项{{ hiddenHint }}
+    <div class="stats-export-head">
+      <div class="stats-export-info">
+        <div class="stats-export-title">导出统计与每日清单</div>
+        <div class="stats-export-desc">
+          一份 CSV（{{ rangeDesc }}）：前半是统计汇总，后半按日期列出当天记录了哪些项{{ hiddenHint }}
+        </div>
       </div>
+      <n-button
+        class="stats-export-btn"
+        size="small"
+        type="primary"
+        secondary
+        :loading="exporting"
+        :disabled="exporting"
+        @click="handleExport"
+      >
+        <AppIcon name="clipboard" :size="15" /> 导出 CSV
+      </n-button>
     </div>
-    <n-button
-      class="stats-export-btn"
-      size="small"
-      type="primary"
-      secondary
-      :loading="exporting"
-      :disabled="exporting"
-      @click="handleExport"
-    >
-      <AppIcon name="clipboard" :size="15" /> 导出 CSV
-    </n-button>
+    <div class="stats-export-ranges" role="group" aria-label="导出范围">
+      <button
+        v-for="opt in RANGE_OPTIONS"
+        :key="opt.value"
+        type="button"
+        class="stats-export-range"
+        :class="{ active: range === opt.value }"
+        :aria-pressed="range === opt.value"
+        @click="range = opt.value"
+      >{{ opt.label }}</button>
+    </div>
   </div>
   <n-button
     v-else
@@ -36,9 +49,13 @@
  *
  * 与「健康记录 CSV」的原始宽表互补：这里导出一份人能直接读的 CSV ——
  *   ① 统计汇总：数值项最新/平均/范围（体重含首次与变化），选项/多选项记录天数 + 频次；
- *   ② 每日记录清单：每天一行，写清孕周、记录项数和当天记录了哪些（含自定义条目、产检、日记）。
+ *   ② 每日记录清单：每天一行，写清孕周、记录项数和当天记录了哪些（含自定义条目、产检、日记）；
+ *   ③ 产检记录：每次产检的类型/医院、体重/血压/胎心/宫高/腹围与备注。
  *
- * 复用在两处：统计页顶部（variant="panel"，带说明）与设置页「数据导出」区（variant="inline"，只出按钮）。
+ * 复用在两处：统计页顶部（variant="panel"，带范围切换与说明）与设置页「数据导出」区
+ * （variant="inline"，只出按钮，固定导出孕期全部）。
+ * 统计页的面板可选导出范围（孕期全部 / 近7天 / 近30天 / 近90天），口径与统计页一致：
+ * 含今天在内往前数 N 天、上界为今天；设置页没有时段上下文，保持孕期全部。
  * 隐藏的记录项通过 hidden_types 传给后端，保证导出内容与当前设备统计页看到的范围一致。
  * 下载走隐藏 <a> 直链（与 SettingsView.exportViaDownload 同一套手机 WebView 友好做法），不用 blob。
  */
@@ -50,11 +67,50 @@ import { usePregnancyStore } from '@/stores/pregnancy'
 import { hiddenRecordTypes, hiddenRecordTypeCount } from '@/utils/record-visibility'
 import AppIcon from '@/components/common/AppIcon.vue'
 
-withDefaults(defineProps<{ variant?: 'panel' | 'inline' }>(), { variant: 'panel' })
+const props = withDefaults(defineProps<{ variant?: 'panel' | 'inline' }>(), { variant: 'panel' })
+
+type ExportRange = 'all' | '7d' | '30d' | '90d'
+const RANGE_OPTIONS: Array<{ value: ExportRange; label: string; days: number | null }> = [
+  { value: 'all', label: '孕期全部', days: null },
+  { value: '7d', label: '近7天', days: 7 },
+  { value: '30d', label: '近30天', days: 30 },
+  { value: '90d', label: '近90天', days: 90 },
+]
 
 const message = useMessage()
 const pregnancyStore = usePregnancyStore()
 const exporting = ref(false)
+const range = ref<ExportRange>('all')
+
+/** 本地时区的 YYYY-MM-DD（不用 toISOString，避免东八区凌晨被换算成前一天） */
+function formatLocalDate(d: Date): string {
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+/** 与统计页「近 N 天」同口径：含今天在内往前数 N 天，上界是今天 */
+function rangeQuery(r: ExportRange): { date_from?: string; date_to?: string } {
+  const opt = RANGE_OPTIONS.find((x) => x.value === r)
+  if (!opt || opt.days == null) return {}
+  const to = new Date()
+  const from = new Date(to.getFullYear(), to.getMonth(), to.getDate())
+  from.setDate(from.getDate() - (opt.days - 1))
+  return { date_from: formatLocalDate(from), date_to: formatLocalDate(to) }
+}
+
+const activeRangeInfo = computed(() => {
+  const opt = RANGE_OPTIONS.find((x) => x.value === range.value) || RANGE_OPTIONS[0]
+  if (opt.days == null) return { label: '孕期全部记录', from: '', to: '' }
+  const q = rangeQuery(opt.value)
+  return { label: opt.label, from: q.date_from || '', to: q.date_to || '' }
+})
+
+const rangeDesc = computed(() => {
+  const info = activeRangeInfo.value
+  return info.from && info.to ? `${info.label}（${info.from} ~ ${info.to}）` : info.label
+})
 
 const hiddenHint = computed(() => {
   const n = hiddenRecordTypeCount.value
@@ -70,6 +126,8 @@ async function handleExport(): Promise<void> {
   const params: Record<string, string> = {
     pregnancy_id: pregnancyId,
     hidden_types: hiddenRecordTypes.value.join(','),
+    // 设置页 inline 按钮没有时段上下文：固定导出孕期全部
+    ...(props.variant === 'panel' ? rangeQuery(range.value) : {}),
   }
   exporting.value = true
   try {
@@ -82,7 +140,7 @@ async function handleExport(): Promise<void> {
       message.warning(
         hiddenRecordTypeCount.value > 0
           ? '当前没有可导出的记录（已隐藏的记录项不会导出，可在记录页重新显示）'
-          : '还没有可导出的记录，先在记录页记几笔再试'
+          : '所选范围还没有可导出的记录，换个范围或先在记录页记几笔再试'
       )
       return
     }
@@ -108,15 +166,18 @@ async function handleExport(): Promise<void> {
 
 <style scoped>
 .stats-export {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
   margin-bottom: 12px;
   padding: 12px 14px;
   border: 1px solid var(--border-color, #f0e4ec);
   border-radius: 14px;
   background: var(--bg-card, #fff);
+}
+
+.stats-export-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 .stats-export-info {
@@ -141,8 +202,33 @@ async function handleExport(): Promise<void> {
   flex-shrink: 0;
 }
 
+.stats-export-ranges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.stats-export-range {
+  padding: 3px 10px;
+  border: 1px solid var(--border-color, #f0e4ec);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary, #666);
+  font-size: 11px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.stats-export-range.active {
+  border-color: var(--primary-color, #d94680);
+  background: var(--primary-color, #d94680);
+  color: #fff;
+  font-weight: 600;
+}
+
 @media (max-width: 420px) {
-  .stats-export {
+  .stats-export-head {
     flex-direction: column;
     align-items: stretch;
     gap: 8px;
