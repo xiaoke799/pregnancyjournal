@@ -4,6 +4,7 @@
     <RecordSectionTabs />
     <h1 class="sr-only">数据统计</h1>
     <div class="stats-body">
+      <StatsExportButton />
       <StatsPanel size="page" @open-day="openDay" />
     </div>
   </div>
@@ -20,6 +21,7 @@
  */
 import { useRouter } from 'vue-router'
 import StatsPanel from './StatsView/StatsPanel.vue'
+import StatsExportButton from './StatsView/StatsExportButton.vue'
 import RecordSectionTabs from '@/components/record/RecordSectionTabs.vue'
 
 /** 独立页里点「提醒明细」的某一行：直接去记录页看那天（记录页会读 ?date= 并切到该日） */

@@ -477,6 +477,15 @@ const RULES = [
     why: 'CSV 导出（公式注入前置单引号）、日记插图、日汇总、静态资源压缩、时分秒口径（分 vs 秒差 60 倍）',
   },
   {
+    id: 'stats-export',
+    // 2026-12-29：统计汇总 + 每日记录清单 CSV（services/stats-export.js + /export/stats-csv + StatsExportButton）。
+    // 纯函数单测 + 真后端 e2e 是独立脚本（不占运行器套件数），由 gate 的 scripts 通道直接跑。
+    match: /^(app\/server\/node\/services\/stats-export\.js|frontend\/src\/views\/StatsView\/StatsExportButton\.vue|tools\/verify\/(verify|e2e)_stats_export\.js)$/i,
+    scripts: ['tools/verify/verify_stats_export.js', 'tools/verify/e2e_stats_export.js'],
+    suites: ['e2e_export_mobile'],
+    why: '统计汇总与每日清单：隐藏记录项过滤、日期过滤、自定义条目/产检/日记入清单、孕周与公式安全；预检 count 与下载头错一处就会导出空文件或露出隐藏项',
+  },
+  {
     id: 'server-lib-path',
     match: /^app\/server\/node\/services\/path-guard\.js$/i,
     suites: ['verify_path_guard', 'verify_path_traversal', 'probe_boundary_conditions'],

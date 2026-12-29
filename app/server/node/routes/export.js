@@ -7,6 +7,7 @@ const path = require('path');
 const os = require('os');
 const log = require('../logger');
 const { escapeCsv } = require('../services/csv.js');
+const { buildStatsExport } = require('../services/stats-export.js');
 // ── 重依赖「用到才加载」──────────────────────────────────────────────────────
 // 2026-12-12 实测（node v22.23.2，本模块顶层 require 逐个加载）：
 //   start 36MB → express 47 → sql.js 48 → pdfkit 57(+9) → pdf-lib 66(+9) → archiver 72(+6)
@@ -2469,6 +2470,96 @@ router.get('/export/csv', verifyAuth, async (req, res) => {
     log.api('CSV导出', '成功', { count: rows.length });
   } catch (error) {
     log.error('CSV导出', '失败', { error: error.message });
+    res.json({ code: 1001, data: null, message: error.message });
+  }
+});
+
+/**
+ * 统计汇总 + 每日记录清单导出（2026-12-29 用户需求）。
+ * 与 /export/csv 的「宽表原始数据」互补：这里直接给可读结论（统计汇总）和
+ * 「哪天记录了哪些」（每日清单，含自定义条目 / 当天产检 / 当天日记）。
+ * hidden_types 由前端传入当前设备的隐藏记录项，保证导出与统计页看到的一致。
+ */
+router.get('/export/stats-csv', verifyAuth, async (req, res) => {
+  try {
+    const pregnancyId = req.query.pregnancy_id || '';
+    const dateFrom = req.query.date_from || '';
+    const dateTo = req.query.date_to || '';
+    const hiddenTypes = String(req.query.hidden_types || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s && s.length <= 64)
+      .slice(0, 300);
+
+    let sql = 'SELECT * FROM daily_record WHERE 1=1';
+    const params = [];
+    if (pregnancyId) { sql += ' AND pregnancy_id = ?'; params.push(pregnancyId); }
+    if (dateFrom) { sql += ' AND record_date >= ?'; params.push(dateFrom); }
+    if (dateTo) { sql += ' AND record_date <= ?'; params.push(dateTo); }
+    sql += ' ORDER BY record_date ASC';
+    const rows = db.queryAll(sql, params);
+
+    let pregnancy = null;
+    try {
+      if (pregnancyId) pregnancy = db.queryOne('SELECT * FROM pregnancy WHERE id = ?', [pregnancyId]);
+      else pregnancy = db.queryOne('SELECT * FROM pregnancy ORDER BY is_active DESC, created_at DESC LIMIT 1');
+    } catch (e) { /* 没建档也能导出：孕周留空 */ }
+
+    // 自定义记录条目定义（名称 / 类型 / 单位），与 /export/csv 同一来源
+    let customTypes = [];
+    try {
+      const cfgRow = db.queryOne('SELECT value FROM app_config WHERE key = ?', ['custom_record_types']);
+      const arr = cfgRow && cfgRow.value ? JSON.parse(cfgRow.value) : [];
+      if (Array.isArray(arr)) {
+        customTypes = arr.filter((t) => t && typeof t === 'object' && t.id && t.name
+          && ['number', 'text', 'option'].includes(t.kind));
+      }
+    } catch (e) { /* 坏配置按无自定义项处理 */ }
+
+    // 当天的产检 / 日记也进每日清单（对应记录页日历的红/绿点）；表缺失或查询失败不拖垮导出
+    let checkups = [];
+    let diaries = [];
+    try {
+      let csql = 'SELECT checkup_date, checkup_type, hospital FROM prenatal_checkup WHERE 1=1';
+      const cparams = [];
+      if (pregnancyId) { csql += ' AND pregnancy_id = ?'; cparams.push(pregnancyId); }
+      if (dateFrom) { csql += ' AND checkup_date >= ?'; cparams.push(dateFrom); }
+      if (dateTo) { csql += ' AND checkup_date <= ?'; cparams.push(dateTo); }
+      csql += ' ORDER BY checkup_date ASC';
+      checkups = db.queryAll(csql, cparams);
+    } catch (e) { checkups = []; }
+    try {
+      let dsql = 'SELECT entry_date, title FROM diary_entry WHERE 1=1';
+      const dparams = [];
+      if (pregnancyId) { dsql += ' AND pregnancy_id = ?'; dparams.push(pregnancyId); }
+      if (dateFrom) { dsql += ' AND entry_date >= ?'; dparams.push(dateFrom); }
+      if (dateTo) { dsql += ' AND entry_date <= ?'; dparams.push(dateTo); }
+      dsql += ' ORDER BY entry_date ASC';
+      diaries = db.queryAll(dsql, dparams);
+    } catch (e) { diaries = []; }
+
+    const today = config.localToday();
+    const out = buildStatsExport({
+      rows, pregnancy, customTypes, hiddenTypes, checkups, diaries, today, dateFrom, dateTo,
+    });
+
+    // 手机端下载前预检：只回报有没有可导出的日期
+    if (req.query.check === '1') {
+      return res.json({ code: 0, data: { count: out.dayCount }, message: 'success' });
+    }
+    if (out.dayCount === 0) {
+      return res.json({ code: 1001, data: null, message: '没有可导出的记录' });
+    }
+
+    const csvContent = '\uFEFF' + out.lines.join('\n');
+    const filename = `孕程记_统计与每日清单_${today}.csv`;
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="pregnancyjournal-stats-${today}.csv"; filename*=UTF-8''${encodeURIComponent(filename)}`);
+    res.send(csvContent);
+
+    log.api('统计导出', '成功', { days: out.dayCount, summary: out.summaryCount });
+  } catch (error) {
+    log.error('统计导出', '失败', { error: error.message });
     res.json({ code: 1001, data: null, message: error.message });
   }
 });

@@ -569,9 +569,10 @@
           <n-button @click="handleExportAlbumWeekly" :loading="exportingAlbumWeekly">
             <AppIcon name="image" :size="15" /> 相册按孕周分册
           </n-button>
+          <StatsExportButton variant="inline" />
         </div>
         <div class="setting-hint">
-          CSV 包含所有健康指标数据，可用 Excel 打开；日记和相册导出为 PDF 文件。<br />
+          CSV 包含所有健康指标数据，可用 Excel 打开；「导出统计与每日清单」按天汇总统计结果与当天记录的项；日记和相册导出为 PDF 文件。<br />
           「相册按孕周分册」按每个孕周各出一本 PDF、每 4 孕周一个文件夹打成一个 ZIP，照片多时会逐本生成。<br />
           手机端点一下就会交给浏览器/系统下载，文件在下载列表或「文件」应用里。
         </div>
@@ -834,6 +835,7 @@ import AuditCard from '@/components/settings/AuditCard.vue'
 import CustomPushCard from '@/components/settings/CustomPushCard.vue'
 import WebAccessCard from '@/components/web/WebAccessCard.vue'
 import DisclaimerContent from '@/components/web/DisclaimerContent.vue'
+import StatsExportButton from '@/views/StatsView/StatsExportButton.vue'
 import { webAuthState, clearWebAuthSession } from '@/utils/web-auth'
 import { fetchDisclaimerDoc, type DisclaimerDoc } from '@/utils/web-disclaimer'
 import { syncApi } from '@/api/sync'
