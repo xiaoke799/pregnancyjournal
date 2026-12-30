@@ -36,6 +36,9 @@ ui/assets/
 ui/index.html
 ui/favicon.png
 ui/images/
+# PWA 产物（源在 frontend/public/icons 与 frontend/public/manifest.webmanifest）
+app/ui/icons/
+app/ui/manifest.webmanifest
 
 # ---- 前端历史重复产物 ----
 app/www/
@@ -139,6 +142,12 @@ vite.config.ts.timestamp-*
 
 # ---- 构建隔离目录（build.ps1 把要剔除的文件移到这里，可回收，不入库）----
 /.trash/
+
+# ---- 根目录回归沙箱（AVD 镜像 / APK 中间产物 / fpk 校验解包，体积数 GB）----
+/.verify/
+
+# ---- 安卓客户端打包产物（APK 与校验和，只留本机；源码与文档入库）----
+/pregnancyjournal-apk/release/
 
 # ---- 回归脚本的运行期产物（脚本本身入库，产物不入库）----
 # tools/verify/ 是回归/核查脚本的真源，**必须入库**；
