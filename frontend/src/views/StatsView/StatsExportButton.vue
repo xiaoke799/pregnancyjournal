@@ -1,58 +1,74 @@
 <template>
-  <!-- panel：统计页顶部的说明条 + 范围 + 按钮；inline：设置页「数据导出」区只出一颗按钮 -->
-  <div v-if="variant === 'panel'" class="stats-export">
+  <!-- panel：统计页顶部的紧凑导出条（默认只一行：标题 + 当前范围开关 + 导出按钮，点范围才展开选时段）；
+       inline：设置页「数据导出」区只出一颗按钮 -->
+  <div v-if="variant === 'panel'" class="stats-export" :class="{ 'stats-export--open': showRanges }">
     <div class="stats-export-head">
       <div class="stats-export-info">
+        <span class="stats-export-icon" aria-hidden="true"><AppIcon name="clipboard" :size="15" /></span>
         <div class="stats-export-title">导出统计与每日清单</div>
-        <div class="stats-export-desc">
-          一份 CSV（{{ rangeDesc }}）：含统计汇总、每日清单、产检记录与参考区间提醒{{ hiddenHint }}
-        </div>
       </div>
-      <n-button
-        class="stats-export-btn"
-        size="small"
-        type="primary"
-        secondary
-        :loading="exporting"
-        :disabled="exporting"
-        @click="handleExport"
-      >
-        <AppIcon name="clipboard" :size="15" /> 导出 CSV
-      </n-button>
+      <div class="stats-export-actions">
+        <button
+          type="button"
+          class="stats-export-toggle"
+          :aria-expanded="showRanges"
+          aria-controls="stats-export-more"
+          @click="showRanges = !showRanges"
+        >
+          <span class="stats-export-toggle-text">{{ activeRangeInfo.label }}</span>
+          <span class="stats-export-caret" :class="{ open: showRanges }" aria-hidden="true">▾</span>
+        </button>
+        <n-button
+          class="stats-export-btn"
+          size="small"
+          type="primary"
+          secondary
+          :loading="exporting"
+          :disabled="exporting"
+          @click="handleExport"
+        >
+          <AppIcon name="clipboard" :size="15" /> 导出 CSV
+        </n-button>
+      </div>
     </div>
-    <div class="stats-export-ranges" role="group" aria-label="导出范围">
-      <button
-        v-for="opt in RANGE_OPTIONS"
-        :key="opt.value"
-        type="button"
-        class="stats-export-range"
-        :class="{ active: range === opt.value }"
-        :aria-pressed="range === opt.value"
-        @click="selectRange(opt.value)"
-      >{{ opt.label }}</button>
-    </div>
-    <div v-if="range === 'custom'" class="stats-export-custom">
-      <label class="stats-export-date-label">
-        <span>从</span>
-        <input
-          v-model="customFrom"
-          class="stats-export-date"
-          type="date"
-          aria-label="导出开始日期"
-          :max="todayKey"
-        />
-      </label>
-      <span class="stats-export-date-sep">至</span>
-      <label class="stats-export-date-label">
-        <span>到</span>
-        <input
-          v-model="customTo"
-          class="stats-export-date"
-          type="date"
-          aria-label="导出结束日期"
-          :max="todayKey"
-        />
-      </label>
+    <div v-show="showRanges" id="stats-export-more" class="stats-export-more">
+      <div class="stats-export-ranges" role="group" aria-label="导出范围">
+        <button
+          v-for="opt in RANGE_OPTIONS"
+          :key="opt.value"
+          type="button"
+          class="stats-export-range"
+          :class="{ active: range === opt.value }"
+          :aria-pressed="range === opt.value"
+          @click="selectRange(opt.value)"
+        >{{ opt.label }}</button>
+      </div>
+      <div v-if="range === 'custom'" class="stats-export-custom">
+        <label class="stats-export-date-label">
+          <span>从</span>
+          <input
+            v-model="customFrom"
+            class="stats-export-date"
+            type="date"
+            aria-label="导出开始日期"
+            :max="todayKey"
+          />
+        </label>
+        <span class="stats-export-date-sep">至</span>
+        <label class="stats-export-date-label">
+          <span>到</span>
+          <input
+            v-model="customTo"
+            class="stats-export-date"
+            type="date"
+            aria-label="导出结束日期"
+            :max="todayKey"
+          />
+        </label>
+      </div>
+      <div class="stats-export-desc">
+        一份 CSV（{{ rangeDesc }}）：含统计汇总、每日清单、产检记录与参考区间提醒{{ hiddenHint }}
+      </div>
     </div>
   </div>
   <n-button
@@ -85,7 +101,7 @@
  * 下载走隐藏 <a> 直链（与 SettingsView.exportViaDownload 同一套手机 WebView 友好做法），不用 blob。
  */
 import { ref, computed } from 'vue'
-import { useMessage } from 'naive-ui'
+import { useMessage, NButton } from 'naive-ui'
 import client from '@/api/client'
 import { getApiBase } from '@/utils/api-base'
 import { usePregnancyStore } from '@/stores/pregnancy'
@@ -106,6 +122,8 @@ const RANGE_OPTIONS: Array<{ value: ExportRange; label: string; days: number | n
 const message = useMessage()
 const pregnancyStore = usePregnancyStore()
 const exporting = ref(false)
+/** 统计页导出条默认收起：只露一行（标题 + 当前范围 + 导出按钮），点范围才展开时段选择与说明 */
+const showRanges = ref(false)
 const range = ref<ExportRange>('all')
 /** 自定义起止日期（YYYY-MM-DD）：只在选择「自定义」时参与导出 */
 const customFrom = ref('')
@@ -147,7 +165,7 @@ function selectRange(value: ExportRange): void {
 const activeRangeInfo = computed(() => {
   if (range.value === 'custom') return { label: '自定义', from: customFrom.value, to: customTo.value }
   const opt = RANGE_OPTIONS.find((x) => x.value === range.value) || RANGE_OPTIONS[0]
-  if (opt.days == null) return { label: '孕期全部记录', from: '', to: '' }
+  if (opt.days == null) return { label: '孕期全部', from: '', to: '' }
   const q = rangeQuery(opt.value)
   return { label: opt.label, from: q.date_from || '', to: q.date_to || '' }
 })
@@ -224,64 +242,147 @@ async function handleExport(): Promise<void> {
 
 <style scoped>
 .stats-export {
-  margin-bottom: 12px;
-  padding: 12px 14px;
-  border: 1px solid var(--border-color, #f0e4ec);
-  border-radius: 14px;
+  margin-bottom: 10px;
+  padding: 8px 10px 8px 12px;
+  border: 1px solid var(--border-color-soft, #f6f0f6);
+  border-radius: 16px;
   background: var(--bg-card, #fff);
+  box-shadow: var(--shadow-sm);
 }
 
 .stats-export-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 6px 10px;
 }
 
 .stats-export-info {
+  display: flex;
+  align-items: center;
+  gap: 7px;
   min-width: 0;
+}
+
+.stats-export-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  background: var(--bg-tint-pink, #fff5fa);
+  color: var(--primary-color, #c44680);
+  flex: none;
 }
 
 .stats-export-title {
   font-size: 13px;
   font-weight: 600;
-  color: var(--text-primary, #333);
+  color: var(--text-color, #333);
   line-height: 1.4;
+  white-space: nowrap;
 }
 
-.stats-export-desc {
-  margin-top: 2px;
-  font-size: 11px;
-  line-height: 1.5;
-  color: var(--text-hint, #999);
+.stats-export-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .stats-export-btn {
   flex-shrink: 0;
 }
 
+/* 范围开关：平时只显示当前范围（孕期全部 / 近30天…），点开才出整排时段胶囊 */
+.stats-export-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border-color-soft, #f6f0f6);
+  border-radius: 999px;
+  background: var(--bg-color-2, #f6f1ee);
+  color: var(--text-secondary, #666);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: border-color 0.18s ease, color 0.18s ease;
+}
+
+.stats-export-toggle:hover {
+  border-color: var(--primary-color, #d94680);
+  color: var(--primary-color, #d94680);
+}
+
+.stats-export-toggle:focus-visible {
+  outline: 2px solid var(--primary-color, #d94680);
+  outline-offset: 2px;
+}
+
+.stats-export-caret {
+  display: inline-block;
+  font-size: 10px;
+  line-height: 1;
+  transition: transform 0.18s ease;
+}
+
+.stats-export-caret.open {
+  transform: rotate(180deg);
+}
+
+.stats-export-more {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-color, #f0e4ec);
+}
+
+.stats-export-desc {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-hint, #999);
+}
+
 .stats-export-ranges {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-top: 8px;
 }
 
 .stats-export-range {
-  padding: 3px 10px;
+  min-height: 36px;
+  padding: 0 12px;
   border: 1px solid var(--border-color, #f0e4ec);
   border-radius: 999px;
   background: transparent;
   color: var(--text-secondary, #666);
-  font-size: 11px;
+  font-family: inherit;
+  font-size: 12px;
   line-height: 1.5;
   cursor: pointer;
+  transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+}
+
+.stats-export-range:hover {
+  border-color: var(--primary-color, #d94680);
+  color: var(--primary-color, #d94680);
+}
+
+.stats-export-range:focus-visible {
+  outline: 2px solid var(--primary-color, #d94680);
+  outline-offset: 2px;
 }
 
 .stats-export-range.active {
   border-color: var(--primary-color, #d94680);
   background: var(--primary-color, #d94680);
-  color: #fff;
+  color: var(--text-inverse, #ffffff);
   font-weight: 600;
 }
 
@@ -297,36 +398,35 @@ async function handleExport(): Promise<void> {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-secondary, #666);
 }
 
 .stats-export-date {
   min-width: 0;
-  padding: 3px 6px;
+  padding: 4px 6px;
   border: 1px solid var(--border-color, #f0e4ec);
   border-radius: 8px;
   background: var(--bg-card, #fff);
-  color: var(--text-primary, #333);
+  color: var(--text-color);
   font-size: 12px;
   line-height: 1.4;
   font-family: inherit;
 }
 
 .stats-export-date-sep {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-hint, #999);
 }
 
-@media (max-width: 420px) {
+@media (max-width: 380px) {
   .stats-export-head {
     flex-direction: column;
     align-items: stretch;
-    gap: 8px;
   }
 
-  .stats-export-btn {
-    width: 100%;
+  .stats-export-actions {
+    justify-content: space-between;
   }
 
   .stats-export-date-label {

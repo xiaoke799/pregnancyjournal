@@ -1,5 +1,5 @@
 <template>
-  <div class="metric-card" role="group" :aria-labelledby="titleId" tabindex="-1">
+  <div class="metric-card" role="group" :aria-labelledby="titleId" tabindex="-1" :style="{ '--mc-accent': color }">
     <div class="card-head">
       <h3 :id="titleId" class="card-title">{{ title }}</h3>
       <div class="head-right">
@@ -86,6 +86,7 @@ import { ref, computed, getCurrentInstance } from 'vue'
 import { useAppStore } from '@/stores/app'
 import { chartPalette } from '@/utils/chart-theme'
 import { judgeValue, type RefRange } from '@/utils/metric-ranges'
+import { formatRecordNumber } from '@/utils/record-precision'
 // ⚠️ 这里**不许**再 import 'vue-echarts' / 'echarts/*'：
 //    静态 import 会把 ECharts + zrender（505 KB raw / 170 KB gzip）拉进统计页首屏，
 //    而且会让每一张 MetricCard 一挂载就立刻建图（用户没滚到的图也建）。
@@ -160,10 +161,10 @@ function statsOf(arr: (number | null)[]) {
   }
 }
 
-/** 整数原样显示，小数保留 1 位（避免 62.300000000000004 这类浮点噪声） */
+/** 按本机「数值小数位」偏好展示：最多 N 位、四舍五入、末尾 0 不补（避免 62.300000000000004 这类浮点噪声） */
 function fmt(n: number): string {
   if (n == null || !Number.isFinite(n)) return '--'
-  return Number.isInteger(n) ? String(n) : (Math.round(n * 10) / 10).toFixed(1)
+  return formatRecordNumber(n) || '--'
 }
 
 /** 提示框内容会拼进 ECharts 的 HTML tooltip：自定义记录名/单位是用户输入，必须转义 */
@@ -238,17 +239,17 @@ const summaryItems = computed(() => {
     // 多曲线时（血压收缩/舒张、血糖三个时点）先标出是哪条线，避免数字张冠李戴
     const pre = multi ? s.name + ' ' : ''
     // 「最新」和「平均」也按同一套区间标红：图上点标红、数字不标，会让人以为只有那天有问题。
-    // ⚠️ 判的是**显示出来的那个数**（先 fmt 再判）：5.25 显示成 5.3，若拿 5.25 去判就会
-    //    出现"写着 5.3 却不红"的诡异组合 —— 用户只会以为阈值坏了。
+    // ⚠️ 警示按**原始值**判，展示才按本机小数位舍入：若先舍入再判，用户把小数位调成 0 位时
+    //    37.4℃ 会显示成 37 而漏掉发热警示（图上原始点却是红的），临床安全优先。
     items.push({
       label: pre + '最新',
       value: fmt(st.last),
-      warn: !!range && bad(judgeValue(range, Number(fmt(st.last)))),
+      warn: !!range && bad(judgeValue(range, st.last)),
     })
     items.push({
       label: pre + '平均',
       value: fmt(st.avg),
-      warn: !!range && bad(judgeValue(range, Number(fmt(st.avg)))),
+      warn: !!range && bad(judgeValue(range, st.avg)),
     })
     if (!multi) {
       items.push({ label: '范围', value: `${fmt(st.min)}~${fmt(st.max)}` })
@@ -622,11 +623,25 @@ function adjustColor(hex: string, amount: number): string {
 
 <style scoped>
 .metric-card {
+  position: relative;
   background: var(--bg-card, #ffffff);
-  border-radius: 14px;
-  padding: 16px;
+  border: 1px solid var(--border-color-soft, #f6f0f6);
+  border-radius: 18px;
+  padding: 16px 16px 8px;
   box-shadow: var(--shadow-sm);
   scroll-margin-top: 16px;
+}
+/* 卡片顶部一小截类目色短条：多张卡连续排下来时，用颜色区分指标大类（颜色来自 MetricCard 的 color 属性） */
+.metric-card::before {
+  content: '';
+  position: absolute;
+  left: 18px;
+  top: 0;
+  width: 34px;
+  height: 3px;
+  border-radius: 0 0 3px 3px;
+  background: var(--mc-accent, var(--primary-color, #c44680));
+  opacity: 0.9;
 }
 .metric-card:focus {
   outline: none;
@@ -639,7 +654,8 @@ function adjustColor(hex: string, amount: number): string {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 12px;
+  gap: 8px;
+  margin-bottom: 10px;
 }
 .card-title {
   font-size: 15px;
@@ -696,10 +712,12 @@ function adjustColor(hex: string, amount: number): string {
 }
 .card-unit {
   font-size: 12px;
-  color: var(--text-hint, #94a3b8);
+  font-weight: 600;
+  color: var(--text-secondary, #64748b);
   background: var(--bg-color-2, #f1f5f9);
-  padding: 2px 8px;
-  border-radius: 8px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
 }
 
 /* 汇总数字条：横向可换行，不挤压图表高度 */
@@ -713,10 +731,10 @@ function adjustColor(hex: string, amount: number): string {
   display: flex;
   align-items: baseline;
   gap: 5px;
-  padding: 4px 10px;
-  border-radius: 8px;
+  padding: 5px 10px;
+  border-radius: 10px;
   background: var(--bg-color-2, #f6f1ee);
-  border: 1px solid var(--divider-color, #f1ebf2);
+  border: 1px solid var(--border-color-soft, #f1ebf2);
 }
 .sum-label {
   font-size: 12px;
@@ -762,7 +780,7 @@ function adjustColor(hex: string, amount: number): string {
 }
 
 /* 表格 */
-.table-section { margin-top: 8px; border-top: 1px solid var(--bg-color-2, #f1f5f9); }
+.table-section { margin-top: 6px; border-top: 1px dashed var(--divider-color, #f1f5f9); }
 .table-toggle {
   display: flex;
   align-items: center;
@@ -821,7 +839,8 @@ function adjustColor(hex: string, amount: number): string {
 .data-table tr:hover td { background: var(--bg-color-2, #f8fafc); }
 
 @media (max-width: 768px) {
-  .metric-card { padding: 12px; border-radius: 12px; }
+  .metric-card { padding: 14px 12px 8px; border-radius: 16px; }
+  .metric-card::before { left: 14px; }
   .chart-wrap { height: 180px; }
   .chart-wrap.has-zoom { height: 226px; }
   .card-title { font-size: 14px; }

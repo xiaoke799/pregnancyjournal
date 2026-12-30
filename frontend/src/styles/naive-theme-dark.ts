@@ -23,6 +23,7 @@ import collapseDark from 'naive-ui/es/collapse/styles/dark'
 import datePickerDark from 'naive-ui/es/date-picker/styles/dark'
 import dialogDark from 'naive-ui/es/dialog/styles/dark'
 import formDark from 'naive-ui/es/form/styles/dark'
+import iconDark from 'naive-ui/es/icon/styles/dark'
 import inputDark from 'naive-ui/es/input/styles/dark'
 import inputNumberDark from 'naive-ui/es/input-number/styles/dark'
 import modalDark from 'naive-ui/es/modal/styles/dark'
@@ -52,6 +53,7 @@ export const darkTheme = {
   DatePicker: datePickerDark,
   Dialog: dialogDark,
   Form: formDark,
+  Icon: iconDark,
   Input: inputDark,
   InputNumber: inputNumberDark,
   Modal: modalDark,

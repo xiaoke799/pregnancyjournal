@@ -480,7 +480,10 @@ html.dark .glass {
   gap: 6px;
 }
 
-.qf-group label {
+/* 只命中表单自己的字段标题（直接子 label）；不能写成后代选择器，
+   否则 naive-ui 的 n-radio-button 根节点 <label class="n-radio-button"> 会被一起改字号/颜色/换行。 */
+.qf-group > label,
+.qf-label-row > label {
   font-size: 13px;
   font-weight: 500;
   color: var(--text-secondary, #64748b);

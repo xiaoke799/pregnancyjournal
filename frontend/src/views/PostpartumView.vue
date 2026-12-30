@@ -345,9 +345,10 @@ import { usePregnancyStore } from '@/stores/pregnancy'
 import { MOOD_OPTIONS, getMoodEmoji, getMoodLabel } from '@/utils/format'
 import { postpartumDayIndex } from '@/utils/postpartum'
 import {
-  loadUnitPrefs, toDisplayTemp, fromDisplayTemp, toDisplayWeight, fromDisplayWeight,
+  loadUnitPrefs, toDisplayTemp, fromDisplayTemp, toInputTemp, toDisplayWeight, fromDisplayWeight, toInputWeight,
   formatTempDisplay, formatWeightDisplay, unitLabel as unitLabelOf,
 } from '@/utils/units'
+import { formatRecordNumber, recordPrecision } from '@/utils/record-precision'
 import { postpartumWeekTip } from '@/data/postpartum-tips'
 import StateBlock from '@/components/common/StateBlock.vue'
 
@@ -418,7 +419,8 @@ const weightUnitLabel = computed(() => unitLabelOf('weight', unitPrefs))
 const tempDisplay = computed<string>({
   get: () => {
     const n = numOrNull(form.body_temperature)
-    const v = toDisplayTemp(n, unitPrefs.temp)
+    // 编辑回显保留原值精度（只换算单位），不按展示小数位偏好取舍
+    const v = toInputTemp(n, unitPrefs.temp)
     return v == null ? '' : String(v)
   },
   set: (s: string) => {
@@ -430,7 +432,7 @@ const tempDisplay = computed<string>({
 const weightDisplayVal = computed<string>({
   get: () => {
     const n = numOrNull(form.weight)
-    const v = toDisplayWeight(n, unitPrefs.weight)
+    const v = toInputWeight(n, unitPrefs.weight)
     return v == null ? '' : String(v)
   },
   set: (s: string) => {
@@ -758,9 +760,9 @@ function chipsOf(r: PostpartumRecord): string[] {
   if (r.lochia_color) arr.push(r.lochia_color)
   if (r.breast_condition) arr.push(`乳房 ${r.breast_condition}`)
   if (r.wound_pain !== null && r.wound_pain !== undefined) arr.push(`疼痛 ${r.wound_pain}/10`)
-  if (r.body_temperature !== null && r.body_temperature !== undefined) arr.push(formatTempDisplay(r.body_temperature, unitPrefs.temp))
-  if (r.weight !== null && r.weight !== undefined) arr.push(formatWeightDisplay(r.weight, unitPrefs.weight))
-  if (r.sleep_hours !== null && r.sleep_hours !== undefined) arr.push(`睡 ${r.sleep_hours}h`)
+  if (r.body_temperature !== null && r.body_temperature !== undefined) arr.push(formatTempDisplay(r.body_temperature, unitPrefs.temp, recordPrecision.value))
+  if (r.weight !== null && r.weight !== undefined) arr.push(formatWeightDisplay(r.weight, unitPrefs.weight, recordPrecision.value))
+  if (r.sleep_hours !== null && r.sleep_hours !== undefined) arr.push(`睡 ${formatRecordNumber(r.sleep_hours) || r.sleep_hours}h`)
   if (r.mood) arr.push(getMoodEmoji(r.mood))
   return arr
 }

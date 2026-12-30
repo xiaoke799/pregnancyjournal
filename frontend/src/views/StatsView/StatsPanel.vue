@@ -1,21 +1,48 @@
 <template>
   <div ref="panelRoot" class="stats-panel" :class="{ 'stats-panel--page': size === 'page' }" role="region" :aria-labelledby="panelTitleId">
+    <!-- 先看一天，再看时段；某天没填时也可以翻日、补记。 -->
+    <div v-if="!loading && !loadError && !profileMissing" class="today-form-wrap">
+      <TodayFormCard
+        :record="formRecord" :date="formDate" :today="todayKey" :min-date="formMinDate"
+        :linkable-types="linkableTypes"
+        @open-day="openDay" @change-date="changeFormDate" @focus-type="focusTodayType"
+      />
+    </div>
     <div class="stats-header">
-      <component :is="titleTag" :id="panelTitleId" class="stats-title">{{ title }}</component>
-      <div class="period-tabs" role="group" aria-label="统计时段">
-        <button
-          v-for="p in periodOptions" :key="p.value"
-          type="button" class="period-tab" :class="{ active: period === p.value }"
-          :aria-pressed="period === p.value"
-          @click="switchPeriod(p.value)"
-        >{{ p.label }}</button>
+      <!-- 时段和导出范围相互独立，导出选项按需展开。 -->
+      <div class="stats-header-top">
+        <div class="stats-title-row">
+          <span class="stats-title-badge" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 19V11" /><path d="M10 19V5" /><path d="M16 19v-8" /><path d="M22 19H2" />
+            </svg>
+          </span>
+          <component :is="titleTag" :id="panelTitleId" class="stats-title">{{ title }}</component>
+        </div>
+        <!-- 记录项显示管理：隐藏的记录项在统计里也不显示（数据不删）。
+             入口放在统计页，用户看到「这项统计怎么没了」时能就地找回。 -->
+        <div class="stats-manage-row">
+          <span v-if="hiddenRecordTypeCount > 0" class="stats-manage-hint">已隐藏 {{ hiddenRecordTypeCount }} 个记录项（统计里不显示）</span>
+          <button type="button" class="stats-manage-link" @click="showVisibilityDialog = true">＋ 添加记录项</button>
+          <button v-if="$slots.export" type="button" class="stats-manage-link stats-export-trigger"
+            :aria-controls="`${panelTitleId}-export`" :aria-expanded="showExport" @click="showExport = !showExport">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" />
+            </svg>导出
+          </button>
+        </div>
       </div>
-      <div class="period-info">{{ periodLabel }}</div>
-      <!-- 记录项显示管理：隐藏的记录项在统计里也不显示（数据不删）。
-           入口放在统计页，用户看到「这项统计怎么没了」时能就地找回。 -->
-      <div class="stats-manage-row">
-        <span v-if="hiddenRecordTypeCount > 0" class="stats-manage-hint">已隐藏 {{ hiddenRecordTypeCount }} 个记录项（统计里不显示）</span>
-        <button type="button" class="stats-manage-link" @click="showVisibilityDialog = true">＋ 添加记录项</button>
+      <div v-if="$slots.export" v-show="showExport" :id="`${panelTitleId}-export`"><slot name="export" /></div>
+      <div class="period-line">
+        <div class="period-tabs" role="group" aria-label="统计时段">
+          <button
+            v-for="p in periodOptions" :key="p.value"
+            type="button" class="period-tab" :class="{ active: period === p.value }"
+            :aria-pressed="period === p.value"
+            @click="switchPeriod(p.value)"
+          >{{ p.label }}</button>
+        </div>
+        <div class="period-info">{{ periodLabel }}</div>
       </div>
 
       <!-- 本期提醒：13 张曲线卡要滚很久才看完，"哪一项越了参考区间"必须在上方就能看到。
@@ -60,7 +87,11 @@
           >{{ showAllAlerts ? '收起明细' : `展开全部 ${alertRows.length} 条` }}</button>
         </div>
       </div>
-      <div v-if="hasRangeData" class="alert-note">参考区间取自妊娠期高血压、高血糖诊治指南与胎心基线；血糖按<b>日常管理目标</b>判读（不是 75g OGTT 的诊断界值）。仅作提示，不替代医生判断。</div>
+      <!-- 口径说明收进可展开的「参考区间说明」：常驻一大段字会把头部撑乱，需要的人点开即可 -->
+      <details v-if="hasRangeData" class="alert-note-box">
+        <summary class="alert-note-summary">参考区间说明</summary>
+        <div class="alert-note">参考区间取自妊娠期高血压、高血糖诊治指南与胎心基线；血糖按<b>日常管理目标</b>判读（不是 75g OGTT 的诊断界值）。仅作提示，不替代医生判断。</div>
+      </details>
     </div>
 
     <!-- 加载中 -->
@@ -82,41 +113,46 @@
       <router-link v-else-if="size === 'page' && allRecords.length === 0" to="/record" class="empty-link">去记录今天</router-link>
     </div>
 
-    <!-- 今日孕程表：上面一张表汇总当天记录，下面才是趋势曲线；点「查看」可跳到对应图表 -->
-    <div v-if="!loadError && records.length > 0" class="today-form-wrap">
-      <TodayFormCard
-        :record="formRecord" :date="formDate" :today="todayKey" :min-date="formMinDate"
-        :linkable-types="linkableTypes"
-        @open-day="openDay" @change-date="changeFormDate" @focus-type="focusTodayType"
-      />
-    </div>
-
     <!-- 图表区域 -->
     <div v-if="!loadError && records.length > 0" class="charts-section">
       <div v-if="hasTrendCards" class="stats-section-head">
         <h3 class="stats-section-title">趋势曲线</h3>
         <span class="stats-section-sub">按指标查看所选时段的变化</span>
       </div>
+      <!-- 指标分类筛选：三十张卡一路平铺太长、找不到想看的那张，先按类别收窄范围；
+           计数只算当前时段真有数据的卡（没有卡的类别不出现）。 -->
+      <div v-if="hasTrendCards && trendCats.length > 1" class="metric-filter" role="group" aria-label="趋势曲线分类筛选">
+        <button
+          v-for="c in trendCats" :key="c.key"
+          type="button" class="metric-filter-chip"
+          :class="{ active: activeTrendCat === c.key }"
+          :aria-pressed="activeTrendCat === c.key"
+          @click="activeTrendCat = c.key"
+        >
+          <span class="metric-filter-label">{{ c.label }}</span>
+          <span class="metric-filter-count">{{ c.count }}</span>
+        </button>
+      </div>
       <!-- 体重（多一格「孕期增重」：从孕期第一条记录算起，与所选时段无关） -->
-      <MetricCard data-metric="weight" v-if="hasData('weight')" title="体重变化" :unit="weightUnitLabel" color="#a78bfa"
+      <MetricCard v-show="inTrendCat('body')" data-metric="weight" v-if="hasData('weight')" title="体重变化" :unit="weightUnitLabel" color="#a78bfa"
         hint="孕期增重按孕期第一条体重记录起算，不受所选时段影响（单位可在记录页体重弹窗切换 kg / 斤）"
         :dates="chartDates" :full-dates="chartFullDates" :values="weightChartValues" :extra-stats="weightExtraStats"
         :table-data="weightTableData" />
 
       <!-- 血压 -->
-      <MetricCard v-if="hasData('bp')" data-metric="bp" :class="{ 'card-flash': flashKey === 'bp' }"
+      <MetricCard v-show="inTrendCat('body')" v-if="hasData('bp')" data-metric="bp" :class="{ 'card-flash': flashKey === 'bp' }"
         title="血压变化" unit="mmHg" color="#ef4444"
         :dates="chartDates" :full-dates="chartFullDates"
         :values="chartValues('blood_pressure_systolic')"
         :values2="chartValues('blood_pressure_diastolic')"
         :ranges="[REF_RANGES.systolic, REF_RANGES.diastolic]"
         :legend="['收缩压', '舒张压']"
-        :table-data="tableData('bp', 'blood_pressure_systolic', { format: (r: any) => `${r.blood_pressure_systolic || '--'}/${r.blood_pressure_diastolic || '--'}`,
+        :table-data="tableData('bp', 'blood_pressure_systolic', { format: bpText,
           warn: (r: any) => judgeValue(REF_RANGES.systolic, r.blood_pressure_systolic) !== 'ok'
             || judgeValue(REF_RANGES.diastolic, r.blood_pressure_diastolic) !== 'ok' })" />
 
       <!-- 血糖 -->
-      <MetricCard v-if="hasData('glucose')" data-metric="glucose" :class="{ 'card-flash': flashKey === 'glucose' }"
+      <MetricCard v-show="inTrendCat('sugar')" v-if="hasData('glucose')" data-metric="glucose" :class="{ 'card-flash': flashKey === 'glucose' }"
         title="血糖变化" unit="mmol/L" color="#f59e0b"
         :dates="chartDates" :full-dates="chartFullDates"
         :values="chartValues('blood_glucose_fasting')"
@@ -136,54 +172,54 @@
         })" />
 
       <!-- HCG -->
-      <MetricCard data-metric="hcg" v-if="hasData('hcg')" title="HCG变化" unit="mIU/mL" color="#ec4899"
+      <MetricCard v-show="inTrendCat('sugar')" data-metric="hcg" v-if="hasData('hcg')" title="HCG变化" unit="mIU/mL" color="#ec4899"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('hcg_value')"
         :table-data="tableData('hcg', 'hcg_value', { extra: 'hcg_weeks', extraLabel: '孕周' })" />
 
       <!-- 早孕激素化验（2026-12-22 新增）：孕酮 / 雌二醇 / 促黄体生成素。配色取 record-types 唯一真源 -->
-      <MetricCard data-metric="progesterone" v-if="hasData('progesterone')" title="孕酮变化" unit="ng/mL" :color="categoryColor('progesterone')"
+      <MetricCard v-show="inTrendCat('sugar')" data-metric="progesterone" v-if="hasData('progesterone')" title="孕酮变化" unit="ng/mL" :color="categoryColor('progesterone')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('progesterone')"
         :table-data="tableData('progesterone', 'progesterone')" />
-      <MetricCard data-metric="estradiol" v-if="hasData('estradiol')" title="雌二醇变化" unit="pg/mL" :color="categoryColor('estradiol')"
+      <MetricCard v-show="inTrendCat('sugar')" data-metric="estradiol" v-if="hasData('estradiol')" title="雌二醇变化" unit="pg/mL" :color="categoryColor('estradiol')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('estradiol')"
         :table-data="tableData('estradiol', 'estradiol')" />
-      <MetricCard data-metric="lh" v-if="hasData('lh')" title="促黄体生成素变化" unit="mIU/mL" :color="categoryColor('lh')"
+      <MetricCard v-show="inTrendCat('sugar')" data-metric="lh" v-if="hasData('lh')" title="促黄体生成素变化" unit="mIU/mL" :color="categoryColor('lh')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('lh')"
         :table-data="tableData('lh', 'lh')" />
 
       <!-- 孕期常见化验（2026-12-22 补全遗漏的记录字段）：血红蛋白 / 促甲状腺激素 / 铁蛋白 / 维生素D / 糖化血红蛋白 / 总胆汁酸 -->
-      <MetricCard data-metric="hemoglobin" v-if="hasData('hemoglobin')" title="血红蛋白变化" unit="g/L" :color="categoryColor('hemoglobin')"
+      <MetricCard v-show="inTrendCat('lab')" data-metric="hemoglobin" v-if="hasData('hemoglobin')" title="血红蛋白变化" unit="g/L" :color="categoryColor('hemoglobin')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('hemoglobin')"
         :table-data="tableData('hemoglobin', 'hemoglobin')" />
-      <MetricCard data-metric="tsh" v-if="hasData('tsh')" title="促甲状腺激素变化" unit="mIU/L" :color="categoryColor('tsh')"
+      <MetricCard v-show="inTrendCat('lab')" data-metric="tsh" v-if="hasData('tsh')" title="促甲状腺激素变化" unit="mIU/L" :color="categoryColor('tsh')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('tsh')"
         :table-data="tableData('tsh', 'tsh')" />
-      <MetricCard data-metric="ferritin" v-if="hasData('ferritin')" title="铁蛋白变化" unit="ng/mL" :color="categoryColor('ferritin')"
+      <MetricCard v-show="inTrendCat('lab')" data-metric="ferritin" v-if="hasData('ferritin')" title="铁蛋白变化" unit="ng/mL" :color="categoryColor('ferritin')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('ferritin')"
         :table-data="tableData('ferritin', 'ferritin')" />
-      <MetricCard data-metric="vitamin_d" v-if="hasData('vitamin_d')" title="维生素D变化" unit="ng/mL" :color="categoryColor('vitamin_d')"
+      <MetricCard v-show="inTrendCat('lab')" data-metric="vitamin_d" v-if="hasData('vitamin_d')" title="维生素D变化" unit="ng/mL" :color="categoryColor('vitamin_d')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('vitamin_d')"
         :table-data="tableData('vitamin_d', 'vitamin_d')" />
-      <MetricCard data-metric="hba1c" v-if="hasData('hba1c')" title="糖化血红蛋白变化" unit="%" :color="categoryColor('hba1c')"
+      <MetricCard v-show="inTrendCat('lab')" data-metric="hba1c" v-if="hasData('hba1c')" title="糖化血红蛋白变化" unit="%" :color="categoryColor('hba1c')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('hba1c')"
         :table-data="tableData('hba1c', 'hba1c')" />
-      <MetricCard data-metric="bile_acid" v-if="hasData('bile_acid')" title="总胆汁酸变化" unit="μmol/L" :color="categoryColor('bile_acid')"
+      <MetricCard v-show="inTrendCat('lab')" data-metric="bile_acid" v-if="hasData('bile_acid')" title="总胆汁酸变化" unit="μmol/L" :color="categoryColor('bile_acid')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('bile_acid')"
         :table-data="tableData('bile_acid', 'bile_acid')" />
 
       <!-- 尿酸 -->
-      <MetricCard data-metric="uric_acid" v-if="hasData('uric_acid')" title="尿酸变化" unit="μmol/L" color="#06b6d4"
+      <MetricCard v-show="inTrendCat('lab')" data-metric="uric_acid" v-if="hasData('uric_acid')" title="尿酸变化" unit="μmol/L" color="#06b6d4"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('uric_acid')"
         :table-data="tableData('uric_acid', 'uric_acid', { extra: 'uric_acid_period', extraLabel: '时段' })" />
 
       <!-- 体温：参考区间不在 stats 里给 —— 记录列表的「偏高」从 37.3 起算，
            而这里只画"发热"级别的阈值会让同一笔 37.4℃ 在两处得到两种说法。 -->
-      <MetricCard data-metric="temp" v-if="hasData('temp')" title="体温变化" :unit="tempUnitLabel" color="#f97316"
+      <MetricCard v-show="inTrendCat('body')" data-metric="temp" v-if="hasData('temp')" title="体温变化" :unit="tempUnitLabel" color="#f97316"
         :dates="chartDates" :full-dates="chartFullDates" :values="tempChartValues"
         :table-data="tempTableData" />
 
       <!-- 三围：胸围 / 腰围 / 臀围 三条曲线同图对比（此前是三张独立卡片，看不出相互走势） -->
-      <MetricCard data-metric="girth" v-if="hasData('girth')" title="三围变化" unit="cm" color="#0d9488"
+      <MetricCard v-show="inTrendCat('body')" data-metric="girth" v-if="hasData('girth')" title="三围变化" unit="cm" color="#0d9488"
         :dates="chartDates" :full-dates="chartFullDates"
         :values="chartValues('bust')"
         :values2="chartValues('waist')"
@@ -199,42 +235,42 @@
         })" />
 
       <!-- 产检 / B超测量（2026-12-22 补全；2026-12-23 增孕囊）：孕囊平均直径 / 宫高 / 腹围 / 宫颈长度 / 羊水指数 / 脐动脉S/D / 胎儿估重 -->
-      <MetricCard data-metric="gestational_sac" v-if="hasData('gestational_sac')" title="孕囊变化" unit="mm" :color="categoryColor('gestational_sac')"
+      <MetricCard v-show="inTrendCat('checkup')" data-metric="gestational_sac" v-if="hasData('gestational_sac')" title="孕囊变化" unit="mm" :color="categoryColor('gestational_sac')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('gestational_sac')"
         :table-data="tableData('gestational_sac', 'gestational_sac')" />
-      <MetricCard data-metric="fundal_height" v-if="hasData('fundal_height')" title="宫高变化" unit="cm" :color="categoryColor('fundal_height')"
+      <MetricCard v-show="inTrendCat('checkup')" data-metric="fundal_height" v-if="hasData('fundal_height')" title="宫高变化" unit="cm" :color="categoryColor('fundal_height')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('fundal_height')"
         :table-data="tableData('fundal_height', 'fundal_height')" />
-      <MetricCard data-metric="abdominal_girth" v-if="hasData('abdominal_girth')" title="腹围变化" unit="cm" :color="categoryColor('abdominal_girth')"
+      <MetricCard v-show="inTrendCat('checkup')" data-metric="abdominal_girth" v-if="hasData('abdominal_girth')" title="腹围变化" unit="cm" :color="categoryColor('abdominal_girth')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('abdominal_girth')"
         :table-data="tableData('abdominal_girth', 'abdominal_girth')" />
-      <MetricCard data-metric="cervical_length" v-if="hasData('cervical_length')" title="宫颈长度变化" unit="mm" :color="categoryColor('cervical_length')"
+      <MetricCard v-show="inTrendCat('checkup')" data-metric="cervical_length" v-if="hasData('cervical_length')" title="宫颈长度变化" unit="mm" :color="categoryColor('cervical_length')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('cervical_length')"
         :table-data="tableData('cervical_length', 'cervical_length')" />
-      <MetricCard data-metric="amniotic_fluid_index" v-if="hasData('amniotic_fluid_index')" title="羊水指数变化" unit="cm" :color="categoryColor('amniotic_fluid_index')"
+      <MetricCard v-show="inTrendCat('checkup')" data-metric="amniotic_fluid_index" v-if="hasData('amniotic_fluid_index')" title="羊水指数变化" unit="cm" :color="categoryColor('amniotic_fluid_index')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('amniotic_fluid_index')"
         :table-data="tableData('amniotic_fluid_index', 'amniotic_fluid_index')" />
-      <MetricCard data-metric="umbilical_sd" v-if="hasData('umbilical_sd')" title="脐动脉S/D变化" unit="比值" :color="categoryColor('umbilical_sd')"
+      <MetricCard v-show="inTrendCat('checkup')" data-metric="umbilical_sd" v-if="hasData('umbilical_sd')" title="脐动脉S/D变化" unit="比值" :color="categoryColor('umbilical_sd')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('umbilical_sd')"
         :table-data="tableData('umbilical_sd', 'umbilical_sd')" />
-      <MetricCard data-metric="fetal_weight_est" v-if="hasData('fetal_weight_est')" title="胎儿估重变化" unit="g" :color="categoryColor('fetal_weight_est')"
+      <MetricCard v-show="inTrendCat('checkup')" data-metric="fetal_weight_est" v-if="hasData('fetal_weight_est')" title="胎儿估重变化" unit="g" :color="categoryColor('fetal_weight_est')"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('fetal_weight_est')"
         :table-data="tableData('fetal_weight_est', 'fetal_weight_est')" />
 
       <!-- 睡眠 -->
-      <MetricCard data-metric="sleep" v-if="hasData('sleep')" title="睡眠时长" unit="小时" color="#8b5cf6"
+      <MetricCard v-show="inTrendCat('life')" data-metric="sleep" v-if="hasData('sleep')" title="睡眠时长" unit="小时" color="#8b5cf6"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('sleep_hours')"
         :table-data="tableData('sleep', 'sleep_hours', { extra: 'sleep_quality', extraLabel: '质量', extraFormat: (r: any) => sleepQualityLabel(r.sleep_quality) })" />
 
       <!-- 饮水 -->
-      <MetricCard data-metric="water" v-if="hasData('water')" title="饮水量" :unit="waterUnitLabel" color="#3b82f6"
+      <MetricCard v-show="inTrendCat('life')" data-metric="water" v-if="hasData('water')" title="饮水量" :unit="waterUnitLabel" color="#3b82f6"
         :dates="chartDates" :full-dates="chartFullDates" :values="waterChartValues"
         :table-data="waterTableData" />
 
       <!-- 运动时长（记录页/快捷弹窗都能录入，此前统计里一直缺这一项） -->
       <!-- ⚠️ 配色从 utils/record-types.ts 取（类目色唯一真源），不要再写字面量：
            此前这里手写 #22c55e「沿用记录列表的运动色」，改一处忘一处两页就漂。 -->
-      <MetricCard data-metric="exercise" v-if="hasData('exercise')" title="运动时长" unit="分钟" :color="categoryColor('exercise')"
+      <MetricCard v-show="inTrendCat('life')" data-metric="exercise" v-if="hasData('exercise')" title="运动时长" unit="分钟" :color="categoryColor('exercise')"
         hint="曲线按每次运动时长绘制；只填类型或强度的记录见下方数据列表"
         no-chart-text="只填了运动类型或强度，没有时长可画曲线；记录见下方数据列表"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('exercise_duration')"
@@ -245,7 +281,7 @@
         })" />
 
       <!-- 胎心率（记录页有录入入口，此前统计里一直缺这一项） -->
-      <MetricCard v-if="hasData('fhr')" data-metric="fhr" :class="{ 'card-flash': flashKey === 'fhr' }"
+      <MetricCard v-show="inTrendCat('body')" v-if="hasData('fhr')" data-metric="fhr" :class="{ 'card-flash': flashKey === 'fhr' }"
         title="胎心率" unit="bpm" color="#f472b6"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('fetal_heart_rate')"
         :ranges="[REF_RANGES.fetalHeartRate]"
@@ -255,14 +291,14 @@
       <!-- ⚠️ 口径：一天可能记好几次会话（记录页会把每一次都列出来、可以往回翻），
            但曲线一天只画**一个点** —— 取当天**次数最高的那一次会话**。
            把一天几次相加会抬高曲线、也没有临床意义（胎动看的是单次计数）。 -->
-      <MetricCard data-metric="fm" v-if="hasData('fm')" title="胎动次数" unit="次" color="#10b981"
+      <MetricCard v-show="inTrendCat('baby')" data-metric="fm" v-if="hasData('fm')" title="胎动次数" unit="次" color="#10b981"
         hint="每天一个点：取当天次数最高的那一次会话（当天只用表格手填的日子，用手填值）"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('fetal_movement_count')"
         :table-data="tableData('fm', 'fetal_movement_count', { extra: 'fetal_movement_duration', extraLabel: '用时(分)' })" />
 
       <!-- 宫缩：主曲线用「持续时间(秒)」；间隔与疼痛放在表格里（单位不同，不共用一条 Y 轴） -->
       <!-- 口径同胎动：每天一个点，取当天**条数最多的那一次会话**，持续/间隔都取同一次 -->
-      <MetricCard data-metric="contraction" v-if="hasData('contraction')" title="宫缩持续时间" unit="秒" color="#dc2626"
+      <MetricCard v-show="inTrendCat('baby')" data-metric="contraction" v-if="hasData('contraction')" title="宫缩持续时间" unit="秒" color="#dc2626"
         hint="每天一个点：取当天条数最多的那一次会话（持续与间隔都来自同一次，不会前后不一致）"
         no-chart-text="只记录了宫缩次数，没有持续时间可画曲线；次数见下方数据列表"
         :dates="chartDates" :full-dates="chartFullDates" :values="chartValues('contraction_duration')"
@@ -273,7 +309,7 @@
         })" />
 
       <!-- 自定义数值型记录条目（用户自建，2026-12-22）：趋势曲线卡（最新/平均/范围/变化 + 数据表） -->
-      <MetricCard v-for="cc in customCharts" :key="'custom-' + cc.id" :data-metric="'custom-' + cc.id"
+      <MetricCard v-for="cc in customCharts" v-show="inTrendCat('custom')" :key="'custom-' + cc.id" :data-metric="'custom-' + cc.id"
         :title="cc.name" :unit="cc.unit" :color="cc.color"
         :dates="chartDates" :full-dates="chartFullDates" :values="cc.values" :table-data="cc.table" />
 
@@ -288,6 +324,7 @@
            这些类没有数值可画趋势，价值在「频次与分布」，所以用 SummaryCard：
            统一口径 = 有记录的天数 +（能枚举的）取值频次 Top5。
            颜色统一取 record-types 的类目色，与记录列表同一份真源。 -->
+      <div v-if="hasSummaryCards" class="summary-grid">
       <SummaryCard data-metric="edema" v-if="hasSummary('edema')" title="水肿" :color="categoryColor('edema')"
         :days="daysWith('edema')" :rows="rowsOf('edema_level')" />
       <SummaryCard data-metric="symptoms" v-if="hasSummary('symptoms')" title="症状" :color="categoryColor('symptoms')"
@@ -321,6 +358,7 @@
       <!-- 自定义记录条目（用户自建，2026-12-22）：文本 / 选项型给取值分布（数值型在上面出趋势曲线卡） -->
       <SummaryCard :data-metric="'custom-' + cs.id" v-for="cs in customStats" :key="cs.id" :title="cs.name" :color="cs.color"
         :days="cs.days" :rows="cs.rows" :hint="cs.hint" />
+      </div>
 
       <!-- 有记录、但一张卡都出不来（隐藏了记录项 / 所选时段只有被隐藏的项）：
            给一句明说 + 管理入口，而不是留一片空白让人以为统计坏了 -->
@@ -335,18 +373,20 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch, getCurrentInstance } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch, nextTick, getCurrentInstance } from 'vue'
 import { usePregnancyStore } from '@/stores/pregnancy'
 import { dailyRecordApi } from '@/api/daily-record'
 import dayjs from 'dayjs'
-import { sleepQualityLabel, MOOD_OPTIONS } from '@/utils/format'
+import { isValidDateStr, sleepQualityLabel, MOOD_OPTIONS } from '@/utils/format'
 import { categoryColor } from '@/utils/record-types'
 import { isRecordTypeVisible, hiddenRecordTypeCount } from '@/utils/record-visibility'
 // 自定义记录条目（用户自建）：按原样读 daily_record.custom_records 里的值出汇总卡
 import { customRecordTypes, customRecordValue, formatCustomRecordValue, loadCustomRecordTypes } from '@/utils/custom-record'
 import { REF_RANGES, judgeValue, type RefRange } from '@/utils/metric-ranges'
-import { weightUnitLabel, weightDisplay, formatWeightDisplay } from '@/utils/weight-unit'
+import { weightUnit, weightUnitLabel, weightDisplay, formatWeightDisplay } from '@/utils/weight-unit'
 import { loadUnitPrefs, toDisplayWater, toDisplayTemp, formatWaterDisplay, formatTempDisplay, unitLabel as unitLabelOf } from '@/utils/units'
+import { formatRecordNumber, recordPrecision } from '@/utils/record-precision'
+import { noteForType } from '@/utils/record-notes'
 import MetricCard from './MetricCard.vue'
 import SummaryCard from './SummaryCard.vue'
 import TodayFormCard from './TodayFormCard.vue'
@@ -362,6 +402,8 @@ const props = defineProps({
   title: { type: String, default: '数据统计' },
   /** 版式：compact = 嵌在记录页里的紧凑版；page = 独立「统计」页的大号版 */
   size: { type: String, default: 'compact' },
+  /** 从记录页进入时沿用选定日期；直达统计页默认为今天。 */
+  initialDate: { type: String, default: '' },
 })
 
 /** 独立页用 h2、内嵌用 h3（视觉相同，语义与页面层级一致） */
@@ -385,7 +427,7 @@ const PERIODS: Array<{ value: Period; label: string; days: number | null; short:
   { value: 'all', label: '孕期全部', days: null, short: '孕期全部' },
 ]
 
-const loading = ref(false)
+const loading = ref(true)
 /** 记录项显示管理弹窗（隐藏的项在统计里也不显示） */
 const showVisibilityDialog = ref(false)
 // 加载失败要说出来；空态与失败态必须分开，否则「没加载出来」会伪装成「没记过」
@@ -405,6 +447,7 @@ const periodOptions = PERIODS
 const todayKey = ref(dayjs().format('YYYY-MM-DD'))
 /** 顶部「孕程表单」当前查看的日期：默认今天；可前后翻天 / 选日期 */
 const formDate = ref(dayjs().format('YYYY-MM-DD'))
+const showExport = ref(false)
 
 /**
  * 判断一条记录的日期是否落在「近 N 天」内。
@@ -426,7 +469,7 @@ function isRecordDateInPeriod(recordDate: unknown, days: number | null, today: s
 const records = computed(() => {
   const p = PERIODS.find((x) => x.value === period.value)
   if (!p || p.days == null) return allRecords.value
-  const today = dayjs().format('YYYY-MM-DD')
+  const today = todayKey.value
   return allRecords.value.filter((r: any) => isRecordDateInPeriod(r.record_date, p.days, today))
 })
 
@@ -483,7 +526,7 @@ const formMinDate = computed(() => {
 })
 
 function changeFormDate(date: string): void {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return
+  if (!isValidDateStr(date)) return
   if (date > todayKey.value) return
   if (formMinDate.value && date < formMinDate.value) return
   formDate.value = date
@@ -593,12 +636,23 @@ function clearStatsData() {
   showAllAlerts.value = false
 }
 
+function applyRouteDate() {
+  if (isValidDateStr(props.initialDate) && props.initialDate <= todayKey.value) {
+    if (formMinDate.value && props.initialDate < formMinDate.value) period.value = 'all'
+    changeFormDate(props.initialDate)
+  } else {
+    formDate.value = todayKey.value
+  }
+}
+watch(() => props.initialDate, applyRouteDate)
+
 async function loadData() {
   const seq = ++requestSeq
   loading.value = true
   loadError.value = ''
   todayKey.value = dayjs().format('YYYY-MM-DD')
-  formDate.value = todayKey.value
+  if (seq === 1) applyRouteDate()
+  if (formMinDate.value && formDate.value < formMinDate.value) formDate.value = todayKey.value
   try {
     const pid = await ensurePregnancyId()
     if (seq !== requestSeq) return
@@ -652,10 +706,12 @@ function switchPeriod(p: Period) {
   if (period.value === p) return
   period.value = p
   todayKey.value = dayjs().format('YYYY-MM-DD')
-  // 切时段后表单回到今天：不同时段的日期下界不同，避免停留在一个已被新时段排除的历史日期
-  formDate.value = todayKey.value
+  // 切换图表范围时保留正在浏览的日期；仅当日期已被新范围排除时才回到今天。
+  if (formMinDate.value && formDate.value < formMinDate.value) formDate.value = todayKey.value
   showAlertList.value = false
   showAllAlerts.value = false
+  // 换了时段，原来选的趋势分类在新时段可能一张卡都没有：回到「全部」
+  activeTrendCat.value = 'all'
 }
 
 // ⚠️ 这里曾经带 `{ immediate: true }`：watcher 在 setup 阶段就跑一次 loadData()，
@@ -776,7 +832,7 @@ const alertRows = computed<AlertRow[]>(() => {
       rows.push({
         date: String(r.record_date || ''),
         label: d.label,
-        value: String(n),
+        value: formatRecordNumber(n) || String(n),
         unit: d.unit,
         verdict,
       })
@@ -794,7 +850,12 @@ const panelRoot = ref<HTMLElement>()
 const flashKey = ref('')
 let flashTimer: ReturnType<typeof setTimeout> | null = null
 
-function focusMetric(key: string) {
+async function focusMetric(key: string) {
+  // 正在按分类筛选时，目标卡可能被 v-show 隐藏掉：先切回「全部」并等 DOM 可见，再滚动/聚焦
+  if (!metricCatVisible(key)) {
+    activeTrendCat.value = 'all'
+    await nextTick()
+  }
   const el = panelRoot.value?.querySelector<HTMLElement>(`[data-metric="${key}"]`)
   if (!el) return
   const reduceMotion = typeof window !== 'undefined'
@@ -830,9 +891,13 @@ onUnmounted(() => { if (flashTimer) clearTimeout(flashTimer) })
  * 嵌着的时候光改 URL 不动子标签，用户会**停在统计标签上看不到任何变化**（静默无效）。
  * 所以这里只发事件，由各自的父级决定"切页"还是"切子标签 + 换日期"。
  */
-const emit = defineEmits<{ (e: 'open-day', date: string): void }>()
+const emit = defineEmits<{
+  (e: 'open-day', date: string): void
+  (e: 'date-change', date: string): void
+}>()
+watch(formDate, date => emit('date-change', date))
 function openDay(date: string) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return
+  if (!isValidDateStr(date)) return
   emit('open-day', date)
 }
 
@@ -1223,6 +1288,57 @@ const hasAnyCard = computed(() =>
   || customCharts.value.length > 0 || customStats.value.length > 0,
 )
 
+/**
+ * 趋势卡分类（只看不改数据）：三十张卡一路平铺很难找，先按类别收窄范围。
+ * ⚠️ 与模板里每张 MetricCard 的 `v-show="inTrendCat('<key>')"` 一一对应，CARD_METRICS 一个不落。
+ */
+const TREND_CATS: Array<{ key: string; label: string; metrics: string[] }> = [
+  { key: 'all', label: '全部', metrics: [] },
+  { key: 'body', label: '身体体征', metrics: ['weight', 'bp', 'fhr', 'temp', 'girth'] },
+  { key: 'sugar', label: '血糖激素', metrics: ['glucose', 'hcg', 'progesterone', 'estradiol', 'lh'] },
+  { key: 'lab', label: '化验指标', metrics: ['hemoglobin', 'tsh', 'ferritin', 'vitamin_d', 'hba1c', 'bile_acid', 'uric_acid'] },
+  { key: 'checkup', label: '产检B超', metrics: ['gestational_sac', 'fundal_height', 'abdominal_girth', 'cervical_length', 'amniotic_fluid_index', 'umbilical_sd', 'fetal_weight_est'] },
+  { key: 'life', label: '生活方式', metrics: ['sleep', 'water', 'exercise'] },
+  { key: 'baby', label: '胎动宫缩', metrics: ['fm', 'contraction'] },
+  { key: 'custom', label: '自定义', metrics: [] },
+]
+const activeTrendCat = ref('all')
+
+/** 分类胶囊：只列当前时段里真有卡的类别；「全部」的计数 = 内置曲线卡数 + 自定义曲线卡数 */
+const trendCats = computed(() =>
+  TREND_CATS
+    .map((c) => ({
+      key: c.key,
+      label: c.label,
+      count: c.key === 'all'
+        ? CARD_METRICS.filter((m) => hasData(m)).length + customCharts.value.length
+        : c.key === 'custom'
+          ? customCharts.value.length
+          : c.metrics.filter((m) => hasData(m)).length,
+    }))
+    .filter((c) => c.count > 0),
+)
+
+/** 当前筛选下这张卡是否显示（catKey 传卡片所属分类键，与模板里的 v-show="inTrendCat('<分类>')" 对应） */
+function inTrendCat(catKey: string): boolean {
+  return activeTrendCat.value === 'all' || activeTrendCat.value === catKey
+}
+
+/** focusMetric 用：按 data-metric 键（含 custom-<id>）判断目标卡在当前筛选下是否可见 */
+function metricCatVisible(key: string): boolean {
+  if (activeTrendCat.value === 'all') return true
+  if (key.startsWith('custom-')) return activeTrendCat.value === 'custom'
+  const cat = TREND_CATS.find((c) => c.key === activeTrendCat.value)
+  return !!cat && cat.metrics.includes(key)
+}
+
+// 时段/档案变化后，若当前选中的分类已经一张卡都没有，自动回落到「全部」（否则会看到空白）
+watch(trendCats, (cats) => {
+  if (activeTrendCat.value !== 'all' && !cats.some((c) => c.key === activeTrendCat.value)) {
+    activeTrendCat.value = 'all'
+  }
+})
+
 /** 体重专属汇总：孕期第一条体重 → 最新一条体重的增减（与所选时段无关，是个孕期级事实） */
 const weightExtraStats = computed(() => {
   const rows = allRecords.value
@@ -1233,23 +1349,23 @@ const weightExtraStats = computed(() => {
   const last = rows[rows.length - 1].w
   const d = last - first
   // 按当前体重单位展示（kg / 斤；库里始终是 kg）
-  const disp = weightDisplay(Math.abs(d)) ?? Math.abs(d)
-  const val = Number.isInteger(disp) ? String(disp) : disp.toFixed(1)
+  const disp = weightDisplay(Math.abs(d), weightUnit.value, recordPrecision.value) ?? Math.abs(d)
+  const val = formatRecordNumber(disp) || String(disp)
   return [{ label: '孕期增重', value: (d > 0 ? '+' : d < 0 ? '−' : '±') + val + ' ' + weightUnitLabel.value }]
 })
 
 // 体重曲线 / 明细表按当前单位换算（用户反馈 1：可切 kg / 斤）
-const weightChartValues = computed(() => chartValues('weight').map(v => weightDisplay(v)))
-const weightTableData = computed(() => tableData('weight', 'weight', { format: (r: any) => formatWeightDisplay(r.weight) || '--' }))
+const weightChartValues = computed(() => chartValues('weight').map(v => weightDisplay(v, weightUnit.value, recordPrecision.value)))
+const weightTableData = computed(() => tableData('weight', 'weight', { format: (r: any) => formatWeightDisplay(r.weight, weightUnit.value, recordPrecision.value) || '--' }))
 
 // P3-74：饮水 / 体温曲线与明细表同样按本机偏好换算（库内仍是规范 ml / ℃）
 const unitPrefs = loadUnitPrefs()
 const waterUnitLabel = unitLabelOf('water', unitPrefs)
 const tempUnitLabel = unitLabelOf('temp', unitPrefs)
-const waterChartValues = computed(() => chartValues('water_intake').map(v => toDisplayWater(v, unitPrefs.water)))
-const waterTableData = computed(() => tableData('water', 'water_intake', { format: (r: any) => formatWaterDisplay(r.water_intake, unitPrefs.water) || '--' }))
-const tempChartValues = computed(() => chartValues('body_temperature').map(v => toDisplayTemp(v, unitPrefs.temp)))
-const tempTableData = computed(() => tableData('temp', 'body_temperature', { format: (r: any) => formatTempDisplay(r.body_temperature, unitPrefs.temp) || '--' }))
+const waterChartValues = computed(() => chartValues('water_intake').map(v => toDisplayWater(v, unitPrefs.water, recordPrecision.value)))
+const waterTableData = computed(() => tableData('water', 'water_intake', { format: (r: any) => formatWaterDisplay(r.water_intake, unitPrefs.water, recordPrecision.value) || '--' }))
+const tempChartValues = computed(() => chartValues('body_temperature').map(v => toDisplayTemp(v, unitPrefs.temp, recordPrecision.value)))
+const tempTableData = computed(() => tableData('temp', 'body_temperature', { format: (r: any) => formatTempDisplay(r.body_temperature, unitPrefs.temp, recordPrecision.value) || '--' }))
 
 interface TableCol {
   date: string
@@ -1266,21 +1382,48 @@ interface TableCol {
   warn?: boolean
 }
 
+/** 可展示数值统一按本机小数位偏好：非法/文本原样回落，不吞用户信息 */
+function fmtOptional(v: any): string {
+  if (v == null || v === '') return v == null ? '' : String(v)
+  const s = formatRecordNumber(v)
+  return s || String(v)
+}
+
+/** 血压明细：收缩/舒张各自按小数位偏好展示 */
+function bpText(r: any): string {
+  const sys = r.blood_pressure_systolic ? fmtOptional(r.blood_pressure_systolic) : '--'
+  const dia = r.blood_pressure_diastolic ? fmtOptional(r.blood_pressure_diastolic) : '--'
+  return `${sys}/${dia}`
+}
+
 /** 三围的「数值」列：三条曲线的值一起列，并带短标签，避免只显示胸围看不出另外两项 */
 function girthText(r: any): string {
   const parts: Array<[string, any]> = [['胸', r.bust], ['腰', r.waist], ['臀', r.hip]]
   const shown = parts.filter(([, v]) => finiteNumber(v) != null)
   if (!shown.length) return '--'
-  return shown.map(([k, v]) => k + v).join(' / ')
+  return shown.map(([k, v]) => k + fmtOptional(v)).join(' / ')
 }
 
 /** 宫缩数值列：持续时间为主，次数附在括号里；只记次数时也要能显示（不能整行丢掉） */
 function contractionText(r: any): string {
   const dur = finiteNumber(r.contraction_duration)
   const cnt = finiteNumber(r.contraction_count)
-  const durPart = dur != null ? `${dur} 秒` : ''
-  const cntPart = cnt != null ? (dur != null ? `（${cnt} 次）` : `${cnt} 次`) : ''
+  const durPart = dur != null ? `${fmtOptional(dur)} 秒` : ''
+  const cntPart = cnt != null ? (dur != null ? `（${fmtOptional(cnt)} 次）` : `${fmtOptional(cnt)} 次`) : ''
   return (durPart + cntPart) || '--'
+}
+
+/** 统计指标 key → daily_record.record_notes 里的记录类型 key（备注列只显示该项自己的备注） */
+const METRIC_NOTE_TYPE: Record<string, string> = {
+  weight: 'weight', bp: 'blood_pressure', glucose: 'blood_glucose', hcg: 'hcg',
+  progesterone: 'progesterone', estradiol: 'estradiol', lh: 'lh',
+  hemoglobin: 'hemoglobin', tsh: 'tsh', ferritin: 'ferritin', vitamin_d: 'vitamin_d',
+  hba1c: 'hba1c', bile_acid: 'bile_acid', uric_acid: 'uric_acid', temp: 'temperature',
+  girth: 'waist', gestational_sac: 'gestational_sac', fundal_height: 'fundal_height',
+  abdominal_girth: 'abdominal_girth', cervical_length: 'cervical_length',
+  amniotic_fluid_index: 'amniotic_fluid_index', umbilical_sd: 'umbilical_sd',
+  fetal_weight_est: 'fetal_weight_est', sleep: 'sleep', water: 'water',
+  exercise: 'exercise', fhr: 'fetal_heart_rate', fm: 'fetal_movement', contraction: 'contraction',
 }
 
 function tableData(
@@ -1322,7 +1465,11 @@ function tableData(
     .map((r: any) => {
       const parts: string[] = []
       if (opts?.noteField && r[opts.noteField] != null && r[opts.noteField] !== '') parts.push(String(r[opts.noteField]))
-      if (r.note) parts.push(String(r.note))
+      // 只显示这一指标自己的备注（record_notes[type]），不回退共享 note 列，
+      // 避免旧版按天共享备注、睡眠时段或日记 HTML 串到别的统计表里
+      const noteType = METRIC_NOTE_TYPE[metric]
+      const ownNote = noteType ? noteForType(r, noteType) : ''
+      if (ownNote) parts.push(ownNote)
       /**
        * 数值列：`format` 优先；没有 format 但给了 `cols` 时，**把多列一起拼出来**。
        * ⚠️ 以前 `cols` 只参与"这行算不算有数据"的过滤、不参与渲染 —— 血糖表只显示空腹，
@@ -1331,13 +1478,13 @@ function tableData(
       const value = opts?.format
         ? opts.format(r)
         : opts?.cols
-          ? (opts.cols.map((c) => (r[c.key] == null || r[c.key] === '' ? null : `${c.label} ${r[c.key]}`)).filter(Boolean).join(' / ') || '--')
-          : (r[mainField] ?? '--')
+          ? (opts.cols.map((c) => (r[c.key] == null || r[c.key] === '' ? null : `${c.label} ${fmtOptional(r[c.key])}`)).filter(Boolean).join(' / ') || '--')
+          : (r[mainField] == null || r[mainField] === '' ? '--' : fmtOptional(r[mainField]))
       return {
         date: dayjs(r.record_date).format('MM-DD'),
         fullDate: String(r.record_date || ''),
         value,
-        extra: opts?.extra ? (opts?.extraFormat ? opts.extraFormat(r) : (r[opts.extra] ?? '')) : undefined,
+        extra: opts?.extra ? (opts?.extraFormat ? opts.extraFormat(r) : (r[opts.extra] == null || r[opts.extra] === '' ? '' : fmtOptional(r[opts.extra]))) : undefined,
         note: parts.length ? parts.join(' · ') : undefined,
         warn: opts?.warn ? opts.warn(r) : undefined,
       }
@@ -1365,42 +1512,91 @@ function tableData(
   padding: 0 2px;
 }
 .stats-header {
+  position: relative;
   background: var(--bg-card, #ffffff);
-  border-radius: 14px;
-  padding: 14px 16px;
+  border: 1px solid var(--border-color-soft, #f6f0f6);
+  border-radius: 18px;
+  padding: 16px 16px 14px;
   margin-bottom: 12px;
   box-shadow: var(--shadow-sm);
 }
+/* 头部顶部一层很淡的主题色晕染（走 --bg-tint-pink 令牌，深色模式自动换成深底），把标题区托起来 */
+.stats-header::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 96px;
+  border-radius: 18px 18px 0 0;
+  background: linear-gradient(180deg, var(--bg-tint-pink, #fff5fa), transparent);
+  pointer-events: none;
+}
+.stats-header > * { position: relative; }
+.stats-header-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-bottom: 12px;
+}
+.stats-title-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.stats-title-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 11px;
+  background: var(--primary-color, #c44680);
+  color: var(--text-inverse, #ffffff);
+  flex: none;
+  box-shadow: var(--shadow-sm);
+}
 .stats-title {
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 700;
-  margin: 0 0 10px;
+  line-height: 1.3;
+  letter-spacing: 0.2px;
+  margin: 0;
   color: var(--text-color, #1e293b);
 }
+/* 时段切换：一条浅底分段条里嵌四颗胶囊，视觉上收成一组，不再是四颗散落的大按钮 */
 .period-tabs {
-  display: flex;
+  display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 6px;
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: 8px;
+  max-width: 100%;
+  box-sizing: border-box;
+  border-radius: 14px;
+  background: var(--bg-color-2, #f6f1ee);
 }
 .period-tab {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   min-height: 44px;
-  padding: 0 16px;
-  border: 1.5px solid var(--border-color, #e2e8f0);
-  border-radius: 20px;
-  background: var(--bg-elev, #ffffff);
+  padding: 0 14px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
   font-family: inherit;
   font-size: 13px;
   font-weight: 600;
   color: var(--text-secondary, #64748b);
   cursor: pointer;
-  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+  transition: background-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
 }
-.period-tab:hover { border-color: var(--primary-color, #c44680); color: var(--primary-color, #c44680); }
+.period-tab:hover { color: var(--primary-color, #c44680); background: var(--tint-hover, rgba(196, 70, 128, 0.06)); }
 .period-tab:focus-visible {
   outline: 2px solid var(--primary-color, #c44680);
   outline-offset: 2px;
@@ -1408,19 +1604,31 @@ function tableData(
 .period-tab.active {
   background: var(--primary-color, #c44680);
   color: var(--text-inverse, #ffffff);
-  border-color: var(--primary-color, #c44680);
+  box-shadow: var(--shadow-sm);
 }
 .period-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 12px;
   color: var(--text-secondary, #64748b);
+}
+.period-info::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--primary-color, #c44680);
+  opacity: 0.7;
+  flex: none;
 }
 .stats-manage-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
-  margin-top: 4px;
+  gap: 4px 8px;
+  margin-top: 0;
 }
 .stats-manage-hint {
   font-size: 12px;
@@ -1430,17 +1638,18 @@ function tableData(
   display: inline-flex;
   align-items: center;
   min-height: 44px;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  padding: 0 8px;
+  border: 1px solid var(--border-color-soft, #f6f0f6);
+  border-radius: 999px;
+  background: var(--bg-card, #ffffff);
+  padding: 0 12px;
   font-family: inherit;
   font-size: 12px;
   font-weight: 600;
   color: var(--primary-color, #c44680);
   cursor: pointer;
+  transition: background-color 0.18s ease, border-color 0.18s ease;
 }
-.stats-manage-link:hover { color: var(--primary-color-hover, #a83b6e); }
+.stats-manage-link:hover { color: var(--primary-color-hover, #a83b6e); border-color: var(--primary-color, #c44680); background: var(--tint-hover, rgba(196, 70, 128, 0.06)); }
 .stats-manage-link:focus-visible {
   outline: 2px solid var(--primary-color, #c44680);
   outline-offset: 2px;
@@ -1483,7 +1692,10 @@ function tableData(
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  margin-top: 8px;
+  margin-top: 10px;
+  padding: 6px 8px 6px 10px;
+  border-radius: 12px;
+  background: var(--bg-color-2, #f6f1ee);
 }
 .alert-label {
   font-size: 12px;
@@ -1631,8 +1843,36 @@ button.alert-chip:focus-visible,
   from { outline-color: rgba(230, 70, 70, 0.7); }
   to { outline-color: rgba(230, 70, 70, 0); }
 }
+/* 参考区间说明：收起成一行可点开的摘要，不再常驻一大段文字把头部撑高 */
+.alert-note-box { margin-top: 4px; }
+.alert-note-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 0 2px;
+  list-style: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary, #64748b);
+  cursor: pointer;
+  user-select: none;
+}
+.alert-note-summary::-webkit-details-marker { display: none; }
+.alert-note-summary::before {
+  content: '▸';
+  font-size: 11px;
+  line-height: 1;
+  transition: transform 0.15s ease;
+}
+.alert-note-box[open] .alert-note-summary::before { transform: rotate(90deg); }
+.alert-note-summary:hover { color: var(--primary-color, #c44680); }
+.alert-note-summary:focus-visible { outline: 2px solid var(--primary-color, #c44680); outline-offset: 2px; border-radius: 6px; }
 .alert-note {
-  margin-top: 6px;
+  margin-top: 4px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg-color-2, #f6f1ee);
   font-size: 12px;
   line-height: 1.6;
   color: var(--text-secondary, #64748b);
@@ -1641,21 +1881,99 @@ button.alert-chip:focus-visible,
 .today-form-wrap {
   margin-bottom: 12px;
 }
+.stats-export-trigger { gap: 5px; }
+.stats-export-trigger[aria-expanded='true'] { color: var(--rose-ink); background: var(--tint-active); }
+
+/* 趋势分类筛选：一条可横滑的胶囊带（窄屏不换行、不挤爆页面） */
+.metric-filter {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 2px 2px 4px;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+.metric-filter::-webkit-scrollbar { display: none; }
+.metric-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--border-color-soft, #f6f0f6);
+  border-radius: 999px;
+  background: var(--bg-card, #ffffff);
+  color: var(--text-secondary, #64748b);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+}
+.metric-filter-chip:hover { border-color: var(--primary-color, #c44680); color: var(--primary-color, #c44680); }
+.metric-filter-chip:focus-visible { outline: 2px solid var(--primary-color, #c44680); outline-offset: 2px; }
+.metric-filter-chip.active {
+  background: var(--primary-color, #c44680);
+  border-color: var(--primary-color, #c44680);
+  color: var(--text-inverse, #ffffff);
+}
+.metric-filter-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  box-sizing: border-box;
+  border-radius: 999px;
+  background: var(--bg-color-2, #f6f1ee);
+  color: var(--text-secondary, #64748b);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.metric-filter-chip.active .metric-filter-count {
+  background: var(--bg-card);
+  color: var(--rose-ink);
+}
+/* 分布汇总：间距收紧成一张网格（窄屏单列，宽屏两列），不再是一摞松散的卡 */
+.summary-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+@media (min-width: 720px) {
+  .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+}
 .stats-section-head {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   gap: 4px 10px;
-  margin: 0 2px -4px;
+  margin: 6px 2px 0;
 }
 .stats-section-head--spaced {
-  margin-top: 6px;
+  margin-top: 12px;
 }
 .stats-section-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   margin: 0;
   font-size: 14px;
   font-weight: 700;
   color: var(--text-color, #1e293b);
+}
+.stats-section-title::before {
+  content: '';
+  width: 4px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--primary-color, #c44680);
+  flex: none;
 }
 .stats-section-sub {
   font-size: 12px;
@@ -1754,6 +2072,7 @@ button.alert-chip:focus-visible,
 
 @media (prefers-reduced-motion: reduce) {
   .period-tab,
+  .metric-filter-chip,
   button.alert-chip,
   .alert-more-btn,
   .alert-item,
@@ -1779,18 +2098,20 @@ button.alert-chip:focus-visible,
   padding: 0;
 }
 .stats-panel--page .stats-header {
-  padding: 16px 20px;
-  margin-bottom: 16px;
+  padding: 18px 18px 14px;
+  margin-bottom: 14px;
+  border-radius: 20px;
 }
-.stats-panel--page .today-form-wrap { margin-bottom: 16px; }
+.stats-panel--page .today-form-wrap { margin-bottom: 14px; }
 .stats-panel--page .stats-section-title { font-size: 15px; }
 .stats-panel--page .stats-title {
   font-size: 18px;
-  margin: 0 0 12px;
+  margin: 0;
 }
+.stats-panel--page .stats-title-badge { width: 34px; height: 34px; border-radius: 12px; }
 .stats-panel--page .period-tabs { margin-bottom: 8px; }
-.stats-panel--page .period-tab { padding: 0 20px; min-height: 44px; }
-.stats-panel--page .charts-section { gap: 16px; }
+.stats-panel--page .period-tab { padding: 0 16px; min-height: 44px; }
+.stats-panel--page .charts-section { gap: 14px; }
 .stats-panel--page .loading-state,
 .stats-panel--page .empty-state {
   padding: 60px 20px;
@@ -1804,13 +2125,19 @@ button.alert-chip:focus-visible,
 }
 
 @media (max-width: 768px) {
-  .stats-header { padding: 12px 14px; border-radius: 12px; }
-  .stats-title { font-size: 14px; }
-  .period-tab { padding: 0 12px; font-size: 12px; min-height: 44px; }
+  .stats-header { padding: 14px 14px 12px; border-radius: 16px; }
+  .stats-header::before { border-radius: 16px 16px 0 0; }
+  .stats-header-top { margin-bottom: 10px; }
+  .stats-title { font-size: 15px; }
+  .stats-title-badge { width: 28px; height: 28px; border-radius: 9px; }
+  .period-tabs { display: flex; width: 100%; }
+  .period-tab { flex: 1 1 auto; padding: 0 10px; font-size: 12px; min-height: 44px; }
 
-  .stats-panel--page .stats-header { padding: 12px 14px; border-radius: 12px; }
-  .stats-panel--page .stats-title { font-size: 16px; }
-  .stats-panel--page .period-tab { padding: 0 16px; font-size: 13px; min-height: 44px; }
+  .stats-panel--page .stats-header { padding: 14px 14px 12px; border-radius: 18px; }
+  .stats-panel--page .stats-header::before { border-radius: 18px 18px 0 0; }
+  .stats-panel--page .stats-title { font-size: 17px; }
+  .stats-panel--page .stats-title-badge { width: 30px; height: 30px; border-radius: 10px; }
+  .stats-panel--page .period-tab { padding: 0 10px; font-size: 13px; min-height: 44px; }
 
   /* 手机上提醒胶囊/明细行都要点：保持 44px 最小触控高度，不因头部密集而缩到难点 */
   button.alert-chip { padding: 0 12px; font-size: 12px; }

@@ -1,57 +1,72 @@
 <template>
   <div class="checkup-schedule-view">
-    <!-- 顶部摘要区 -->
-    <div class="summary-section" :style="summaryStyle">
-      <div class="summary-content">
-        <div class="summary-stats">
-          <div class="stat-item">
-            <div class="stat-value">{{ completedCount }}/{{ totalCount }}</div>
-            <div class="stat-label">已完成产检</div>
-          </div>
-          <div class="stat-progress">
-            <div class="progress-bar-wrapper">
-              <div class="progress-bar-fill" :style="{ width: progressPercent + '%' }"></div>
-            </div>
-            <div class="progress-text">{{ progressPercent }}%</div>
-          </div>
+    <header class="summary-section" :style="summaryStyle">
+      <div class="summary-stats">
+        <div class="visit-ring" role="progressbar" aria-label="产检完成进度" :aria-valuenow="progressPercent" aria-valuemin="0" aria-valuemax="100">
+          <svg viewBox="0 0 80 80" aria-hidden="true">
+            <circle cx="40" cy="40" r="34" />
+            <circle v-if="progressPercent" cx="40" cy="40" r="34" pathLength="100" :stroke-dasharray="`${progressPercent} 100`" />
+          </svg>
+          <strong>{{ progressPercent }}<small>%</small></strong>
         </div>
-        <div v-if="nextCheckup" class="next-checkup">
-          <div class="next-label">下一次产检</div>
-          <!-- ⚠️ F7（2026-12-10）：week_range 本身就写成「15-20周(孕4-5月)」，
-               这里再包一层「孕…周」会渲染成「（孕15-20周(孕4-5月)周）」。直接给本体，不再拼周。 -->
-          <div class="next-name">{{ nextCheckup.name }}（{{ nextCheckup.week_range || '孕周待定' }}）</div>
+        <div>
+          <h1>我的产检</h1>
+          <div class="visit-count">已完成 <strong>{{ completedCount }}</strong> / {{ totalCount }} 项</div>
         </div>
       </div>
-    </div>
+      <div class="visit-jumps">
+        <button v-if="nextCheckup" class="visit-jump" type="button" @click="jumpToVisit(nextCheckup._key)">
+          <CalendarOutline aria-hidden="true" />
+          <span><small>下一次产检</small><b>{{ nextCheckup.name }}</b><span class="jump-week">（{{ nextCheckup.week_range || '孕周待定' }}）</span></span>
+          <ChevronForwardOutline aria-hidden="true" />
+        </button>
+        <span v-else-if="totalCount && !loading && !scheduleError" class="visit-finished">已完成全部产检安排</span>
+        <button v-if="currentCheckup && currentCheckup.id !== nextCheckup?.id" class="visit-jump current-recommend" type="button" @click="jumpToVisit(`std_${currentCheckup.id}`)">
+          <TimeOutline aria-hidden="true" />
+          <span><small>当前孕周对应项目</small><b>{{ currentCheckup.name }}</b><span class="jump-week">（{{ currentCheckup.week_range }}）</span></span>
+          <ChevronForwardOutline aria-hidden="true" />
+        </button>
+      </div>
+    </header>
 
-    <!-- 当前推荐高亮 -->
-    <div v-if="currentCheckup" class="current-recommend" @click="scrollToCurrent">
-      ⭐ 本次推荐: {{ currentCheckup.name }}（{{ currentCheckup.week_range }}）→
-    </div>
-
-    <!-- 操作栏 -->
     <div class="action-bar">
-      <span class="action-bar-title">产检列表</span>
+      <h2 class="action-bar-title">产检列表</h2>
       <div class="action-bar-btns">
-        <n-button size="small" :loading="exportingKeepsake" @click="handleExportKeepsake">
-          生成孕期纪念册
-        </n-button>
-        <n-button size="small" :loading="exportingOriginals" @click="handleExportOriginals">
-          下载原始文件
-        </n-button>
-        <n-button size="small" :loading="exportingWeekly" @click="handleExportWeekly">
-          按孕周分册导出
-        </n-button>
-        <n-button type="primary" size="small" @click="showAddDialog = true">+ 添加自定义</n-button>
+        <button type="button" class="visit-export" :aria-expanded="showExports" aria-controls="checkup-exports" @click="showExports = !showExports">
+          <CloudDownloadOutline aria-hidden="true" />导出
+        </button>
+        <n-button v-if="pregnancyStore.currentPregnancy" type="primary" size="small" @click="showAddDialog = true">+ 添加自定义</n-button>
+        <router-link v-else to="/settings" class="visit-export">设置孕期档案</router-link>
       </div>
     </div>
+    <div id="checkup-exports" v-show="showExports" class="visit-exports">
+      <n-button size="small" :loading="exportingKeepsake" @click="handleExportKeepsake">生成孕期纪念册</n-button>
+      <n-button size="small" :loading="exportingOriginals" @click="handleExportOriginals">下载原始文件</n-button>
+      <n-button size="small" :loading="exportingWeekly" @click="handleExportWeekly">按孕周分册导出</n-button>
+    </div>
+    <div class="visit-filters" role="group" aria-label="筛选产检">
+      <button v-for="tab in visitFilters" :key="tab.key" type="button" :aria-pressed="visitFilter === tab.key" @click="visitFilter = tab.key">
+        {{ tab.label }} <span>{{ tab.count }}</span>
+      </button>
+    </div>
+    <div v-if="scheduleError || summaryError" class="visit-load-error" role="alert">
+      <span>{{ scheduleError || '检查结果摘要未能加载，可单独打开检查结果，或重试。' }}</span>
+      <button type="button" :disabled="loading" @click="loadAll">重试</button>
+    </div>
+    <div v-if="!loading && !scheduleError && !summaryError && totalCount && !visibleVisits.length" class="visit-empty" role="status">
+      {{ visitFilter === 'results' ? '还没有填写检查结果，上传的报告可在对应产检中查看。' : '当前筛选下没有产检项目。' }}
+      <button type="button" @click="visitFilter = 'all'">查看全部</button>
+    </div>
 
+    <p v-if="visitFilter === 'results' && visibleVisits.length" class="result-order">按检查日期从近到远排列 · 点击卡片查看完整结果</p>
+    <div v-if="visitFilter === 'results' && loading && !visibleVisits.length && totalCount" class="visit-empty" role="status">正在整理检查结果…</div>
     <!-- 产检列表 -->
-    <div class="checkup-list">
+    <div class="checkup-list" :class="{ 'result-archive': visitFilter === 'results' }">
       <div
-        v-for="item in mergedList"
+        v-for="item in visibleVisits"
         :key="item._key"
-        :ref="(el) => { if (item.id === currentCheckupId) currentEl = el as HTMLElement }"
+        :id="`visit-${item._key}`"
+        tabindex="-1" role="group" :aria-label="item.name"
         class="checkup-card"
         :class="{
           'is-completed': item.is_completed,
@@ -60,7 +75,7 @@
           'is-custom': item._type === 'custom',
         }"
       >
-        <div class="card-header">
+        <div v-if="visitFilter !== 'results'" class="card-header">
           <div class="card-left">
             <span v-if="item._type === 'standard' && item.week_range" class="week-badge">{{ item.week_range }}</span>
             <span v-else-if="item._type === 'custom' && item.week_start" class="week-badge">孕{{ item.week_start }}周</span>
@@ -100,7 +115,9 @@
                 class="date-input-small"
                 :value="scheduleDates[item.id] || ''"
                 :placeholder="'计划日'"
-                @change="(e) => onDateChange(item, (e.target as HTMLInputElement).value)"
+                :aria-label="`${item.name}计划日期`"
+                :disabled="loading || !!pendingDates[item._key] || !!pendingComplete[item._key] || !pregnancyStore.currentPregnancy"
+                @change="(e) => onDateChange(item, e.target as HTMLInputElement)"
                 @click.stop
               />
             </div>
@@ -112,19 +129,41 @@
               quaternary
               type="error"
               :aria-label="`删除产检 ${item.name || ''}`"
-              @click="deleteCustom(item.id)"
+              @click="confirmDeleteCustom(item)"
             ><AppIcon name="trash" :size="16" /></n-button>
           </div>
         </div>
 
+        <div v-if="reportErrors[item._key]" class="report-read-error" role="alert">
+          报告列表未能刷新，显示内容可能不完整。
+          <button type="button" @click="loadReportsForItem(item)">重试</button>
+        </div>
+        <!-- 结论摘要直接来自批量接口；点击后才读取该次产检的全部数值。 -->
+        <div class="checkup-result-section" v-if="hasResultOf(item)">
+          <button class="visit-result-preview" type="button" @click="openResultDialog(item)" :aria-label="`查看${item.name}的检查结果`">
+            <span v-if="visitFilter === 'results'" class="archive-name">
+              <b>{{ item.name }}</b>
+              <span :class="{ 'archive-done': item.is_completed }">{{ item.is_completed ? '已完成' : '未标记完成' }}</span>
+            </span>
+            <span class="visit-result-meta">
+              <DocumentTextOutline aria-hidden="true" /><span v-if="visitFilter !== 'results'">检查结果</span>
+              <time v-if="cachedResultOf(item)?.checkup_date">{{ cachedResultOf(item)?.checkup_date }}</time>
+              <span v-if="cachedResultOf(item)?.labs_count" class="lab-total">{{ cachedResultOf(item)?.labs_count }} 项指标</span>
+              <span v-if="visitFilter === 'results' && getItemReportCount(item)" class="lab-total">{{ getItemReportCount(item) }} 份报告</span>
+              <span class="result-more">查看详情 <ChevronForwardOutline aria-hidden="true" /></span>
+            </span>
+            <span v-if="cachedResultOf(item)?.result_text" class="result-excerpt">{{ cachedResultOf(item)?.result_text }}</span>
+          </button>
+        </div>
+        <template v-if="visitFilter !== 'results'">
         <!-- 准备事项（仅标准产检显示） -->
         <div v-if="item._type === 'standard' && item.preparation?.length" class="preparation-section">
-          <div class="preparation-toggle" @click="togglePrepCollapse(item.id)">
+          <button type="button" class="preparation-toggle" :aria-expanded="prepCollapsed[item.id] === false" @click="togglePrepCollapse(item.id)">
             <span class="prep-title">检查准备</span>
-            <span class="prep-count">{{ item.preparation.length }}条提示</span>
-            <span class="prep-arrow">{{ prepCollapsed[item.id] ? '▸' : '▾' }}</span>
-          </div>
-          <div v-if="!prepCollapsed[item.id]" class="preparation-list">
+            <span class="prep-count">{{ item.preparation.length }} 条提示</span>
+            <ChevronDownOutline class="fold-icon" aria-hidden="true" />
+          </button>
+          <div v-if="prepCollapsed[item.id] === false" class="preparation-list">
             <div v-for="(tip, ti) in item.preparation" :key="ti" class="prep-item" :class="{ 'is-warning': tip.includes('⚠️') }">
               <span class="prep-bullet">{{ tip.includes('⚠️') ? '!' : '·' }}</span>
               <span class="prep-text">{{ tip }}</span>
@@ -135,16 +174,15 @@
         <!-- 有子项的产检（标准或自定义）：子项可折叠 -->
         <div v-if="item.items?.length" class="sub-items-section">
           <!-- 子项折叠头 -->
-          <div class="sub-items-toggle" @click="toggleSubItemsCollapse(item)">
-            <span class="sub-items-title">检查内容</span>
-            <span class="sub-items-count">{{ item.items.length }}项</span>
-            <span class="sub-items-badge-required">
-              {{ item.items.filter(si => isSubItemRequired(item, si)).length }}必检
-            </span>
-            <span class="sub-items-arrow">{{ subItemsCollapsed[item._key] ? '▸ 展开查看' : '▾ 收起' }}</span>
-          </div>
+          <button type="button" class="sub-items-toggle" :aria-expanded="subItemsCollapsed[item._key] === false" @click="toggleSubItemsCollapse(item)">
+            <span class="sub-items-title">检查内容与报告</span>
+            <span class="sub-items-count">{{ item.items.length }} 项</span>
+            <span v-if="item._type === 'standard'" class="sub-items-badge-required">必检 {{ item.items.filter(si => isSubItemRequired(item, si)).length }}</span>
+            <span v-if="getItemReportCount(item)" class="sub-items-arrow">{{ getItemReportCount(item) }} 份报告</span>
+            <ChevronDownOutline class="fold-icon" aria-hidden="true" />
+          </button>
           <!-- 子项列表（默认折叠） -->
-          <div v-if="!subItemsCollapsed[item._key]" class="sub-items-body">
+          <div v-if="subItemsCollapsed[item._key] === false" class="sub-items-body">
           <div v-for="(subItem, idx) in item.items" :key="idx" class="sub-item-row" :class="{ collapsed: isSubItemCollapsed(item, subItem) }">
             <div class="sub-item-header" @click="toggleSubItemCollapse(item, subItem)">
               <span class="sub-item-name">{{ subItemName(item, subItem) }}</span>
@@ -162,7 +200,7 @@
                 <input type="file" accept="image/*,.pdf" multiple style="display:none" @change="(e) => handleSubItemUpload(e, item, subItemName(item, subItem))" />
                 <span>{{ uploadBtnText(item, subItemName(item, subItem)) }}</span>
               </label>
-              <span class="sub-item-nas-btn" @click.stop="handleSubItemNasSelect(item, subItemName(item, subItem))"><AppIcon name="monitor" :size="16" /></span>
+              <span v-if="!isWebSession" class="sub-item-nas-btn" @click.stop="handleSubItemNasSelect(item, subItemName(item, subItem))"><AppIcon name="monitor" :size="16" /></span>
             </div>
             <div v-if="!isSubItemCollapsed(item, subItem) && getSubItemReports(item, subItemName(item, subItem)).length" class="sub-item-reports">
               <!-- 🔴 2026-12-11 用户反馈：「手机端点开图片很容易误删」。
@@ -197,7 +235,7 @@
               </div>
             </div>
           </div>
-          <div v-if="getItemReportCount(item) === 0" class="sub-items-empty">暂无报告，点击子项旁的📎上传</div>
+          <div v-if="subItemsCollapsed[item._key] === false && !reportErrors[item._key] && getItemReportCount(item) === 0" class="sub-items-empty">{{ loading ? '正在读取报告…' : '可在对应项目旁上传图片或 PDF' }}</div>
         </div>
 
         <!-- 自定义产检 / 无子项的标准产检：保持原有上传方式 -->
@@ -235,28 +273,23 @@
               <div class="report-name">{{ r.filename }}</div>
             </div>
           </div>
-          <div v-else class="report-empty">暂无报告，点击上方上传</div>
+          <div v-else-if="!reportErrors[item._key]" class="report-empty">{{ loading ? '正在读取报告…' : '暂无报告，点击上方上传' }}</div>
         </div>
 
-        <!-- 检查结果（2026-12-23 用户反馈 4）：抽血等检查可以填数值 + 写结论，不再只有「已完成」和报告图片 -->
-        <div class="checkup-result-section">
-          <div class="checkup-result-head">
-            <span class="checkup-result-title">检查结果</span>
-            <span v-if="resultSummaryOf(item)" class="checkup-result-summary">{{ resultSummaryOf(item) }}</span>
-            <button type="button" class="checkup-result-btn" @click="openResultDialog(item)">
-              {{ hasResultOf(item) ? '查看 / 修改' : '填写结果' }}
-            </button>
-          </div>
-        </div>
-
-        <div class="card-footer">
+        <div v-if="pregnancyStore.currentPregnancy" class="card-footer">
+          <button v-if="!hasResultOf(item)" type="button" class="checkup-result-btn" @click="openResultDialog(item)">
+            <CreateOutline aria-hidden="true" />{{ summaryError ? '读取检查结果' : loading ? '检查结果' : '填写结果' }}
+          </button>
+          <button v-else type="button" class="checkup-result-btn" @click="openResultDialog(item, true)">
+            <CreateOutline aria-hidden="true" />编辑结果
+          </button>
           <n-button
             v-if="!item.is_completed"
             size="small"
             type="primary"
             ghost
             :loading="!!pendingComplete[item._key]"
-            :disabled="!!pendingComplete[item._key]"
+            :disabled="!!pendingComplete[item._key] || !!pendingDates[item._key]"
             @click="markComplete(item)"
           >
             标记完成
@@ -268,11 +301,12 @@
               size="tiny"
               quaternary
               :loading="!!pendingComplete[item._key]"
-              :disabled="!!pendingComplete[item._key]"
+              :disabled="!!pendingComplete[item._key] || !!pendingDates[item._key]"
               @click="cancelComplete(item)"
             >取消完成</n-button>
           </template>
         </div>
+        </template>
       </div>
     </div>
 
@@ -287,7 +321,7 @@
       text="正在加载产检安排…"
     />
     <StateBlock
-      v-else-if="mergedList.length === 0"
+      v-else-if="mergedList.length === 0 && !scheduleError"
       state="empty"
       icon="inbox"
       text="暂无产检时间表数据"
@@ -527,81 +561,100 @@
       </template>
     </n-modal>
 
-    <!-- 检查结果弹窗（2026-12-23 用户反馈 4）：文字结论 + 可增删的数值项（如抽血：血红蛋白 125 g/L） -->
-    <n-modal
-      v-model:show="showResultModal"
-      preset="card"
-      :title="resultItem ? `检查结果 · ${resultItem.name}` : '检查结果'"
-      style="max-width: 520px; width: 94vw;"
-      :mask-closable="!resultSaving"
-      @after-leave="resetResultDialog"
-    >
-      <div class="result-dialog">
-        <div class="result-row">
-          <label class="result-label">检查日期</label>
-          <input v-model="resultForm.date" type="date" class="date-input-small result-date-input" />
-        </div>
-        <div class="result-row">
-          <label class="result-label">检查结果 / 医生结论（选填）</label>
-          <n-input
-            v-model:value="resultForm.text"
-            type="textarea"
-            :rows="3"
-            maxlength="1000"
-            show-count
-            placeholder="如：血常规未见明显异常，医生建议补铁…"
-          />
-        </div>
-        <div class="result-row">
-          <div class="result-labs-head">
-            <label class="result-label">数值指标（选填，比如抽血各项）</label>
-            <n-button
-              size="tiny"
-              quaternary
-              type="primary"
-              :disabled="resultLoading || resultSaving || resultForm.labs.length >= 60"
-              @click="addResultLabRow"
-            >＋ 添加数值项</n-button>
-          </div>
-          <div v-if="resultLoading" class="result-state">正在读取已保存的结果…</div>
-          <div v-else-if="resultLoadError" class="result-state result-error" role="alert">
-            <span>{{ resultLoadError }}</span>
-            <button type="button" class="result-retry" @click="reloadResultDialog">重试</button>
-          </div>
-          <template v-else>
-            <div v-if="resultForm.labs.length === 0" class="result-state">
-              还没有数值项，点「＋ 添加数值项」填写（如：血红蛋白 125 g/L）
+    <!-- 先读结果，明确进入编辑后才显示输入控件。 -->
+    <n-modal v-model:show="showResultModal" preset="card" class="visit-sheet"
+      :title="resultEditing ? (savedResult ? '编辑检查结果' : '填写检查结果') : '检查结果'"
+      style="max-width: 620px; width: 94vw;"
+      :mask-closable="!resultSaving && !resultEditing" :close-on-esc="!resultSaving && !resultEditing"
+      :closable="!resultSaving && !resultEditing" @after-leave="resetResultDialog">
+      <div v-if="resultItem" ref="resultBody" class="result-dialog" :aria-busy="resultLoading || resultSaving">
+        <div class="result-identity">
+          <div class="result-emblem"><DocumentTextOutline aria-hidden="true" /></div>
+          <div><h3>{{ resultItem.name }}</h3>
+            <div class="result-identity-meta">
+              <span v-if="resultItem.week_range">{{ resultItem.week_range }}</span>
+              <span v-if="!resultEditing && savedResult?.checkup_date">检查日期 {{ savedResult.checkup_date }}</span>
+              <span v-if="!resultLoading && !resultLoadError">{{ resultItem.is_completed ? '已标记完成' : '尚未标记完成' }}</span>
             </div>
+          </div>
+        </div>
+        <div v-if="resultLoading" class="result-state" role="status">正在读取已保存的结果…</div>
+        <div v-else-if="resultLoadError" class="result-state result-error" role="alert">
+          <span>{{ resultLoadError }}</span>
+          <button type="button" class="result-retry" @click="reloadResultDialog">重试</button>
+        </div>
+        <template v-else-if="!resultEditing && savedResult">
+          <div v-if="savedResult.result_text" class="result-conclusion">
+            <h4>检查结论</h4><p>{{ savedResult.result_text }}</p>
+          </div>
+          <section v-if="savedResult.labs.length" class="lab-readings">
+            <h4>数值指标 <span>{{ savedResult.labs.length }} 项</span></h4>
+            <table aria-label="本次检查数值指标">
+              <thead><tr><th scope="col">项目</th><th scope="col">数值</th><th scope="col">单位</th></tr></thead>
+              <tbody>
+                <tr v-for="(lab, i) in savedResult.labs" :key="i">
+                  <th scope="row">{{ lab.name }}</th><td>{{ lab.value ?? '—' }}</td><td>{{ lab.unit || '—' }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </section>
+          <div v-if="reportErrors[resultItem._key]" class="report-read-error" role="alert">
+            原始报告列表读取失败。<button type="button" @click="loadReportsForItem(resultItem)">重试</button>
+          </div>
+          <div v-else-if="loading && !getItemReportCount(resultItem)" class="result-state" role="status">正在读取原始报告…</div>
+          <div v-if="getItemReportCount(resultItem)" class="visit-files">
+            <h4>原始报告 <span>{{ getItemReportCount(resultItem) }} 份</span></h4>
+            <button v-for="r in getItemReports(resultItem)" :key="r.id" type="button" @click="openReport(r)">
+              <AttachOutline aria-hidden="true" /><span>{{ r.filename }}</span><ChevronForwardOutline aria-hidden="true" />
+            </button>
+          </div>
+          <p class="result-tip">仅展示录入的内容。参考范围和检查结论请以医院报告为准。</p>
+        </template>
+        <template v-else-if="resultEditing">
+          <div class="result-row result-when">
+            <label class="result-label" for="visit-result-date">检查日期</label>
+            <input id="visit-result-date" v-model="resultForm.date" type="date" class="date-input-small result-date-input" :disabled="resultSaving" />
+          </div>
+          <div class="result-row">
+            <label class="result-label" for="visit-result-text">检查结果 / 医生结论</label>
+            <n-input v-model:value="resultForm.text" type="textarea" :rows="3" maxlength="1000" show-count
+              :input-props="{ id: 'visit-result-text' }" :disabled="resultSaving" placeholder="按报告填写检查结论或复查建议（选填）" />
+          </div>
+          <div class="result-row">
+            <div class="result-labs-head">
+              <span class="result-label">数值指标 <small>{{ resultForm.labs.length }} / 60</small></span>
+              <n-button size="small" secondary type="primary" :disabled="resultLoading || resultSaving || resultForm.labs.length >= 60" @click="addResultLabRow">＋ 添加数值项</n-button>
+            </div>
+            <div v-if="!resultForm.labs.length" class="result-state">可只记结论，也可以添加报告里的项目、数值和单位。</div>
             <div v-for="(row, idx) in resultForm.labs" :key="resultLabKeys.keyList[idx]" class="result-lab-row">
-              <n-input v-model:value="row.name" size="small" maxlength="40" placeholder="项目名称（如 血红蛋白）" aria-label="项目名称" />
-              <n-input-number v-model:value="row.value" size="small" :show-button="false" placeholder="数值" aria-label="数值" />
-              <n-input v-model:value="row.unit" size="small" maxlength="20" placeholder="单位（g/L）" aria-label="单位" />
-              <button
-                type="button"
-                class="result-lab-del"
-                :disabled="resultSaving"
-                aria-label="删除这一行"
-                @click="removeResultLabRow(idx)"
-              >×</button>
+              <n-input v-model:value="row.name" :disabled="resultSaving" maxlength="40" placeholder="项目名称" :input-props="{ 'aria-label': `第${idx+1}项名称` }" />
+              <n-input-number v-model:value="row.value" :disabled="resultSaving" :show-button="false" placeholder="数值" :input-props="{ 'aria-label': `第${idx+1}项数值` }" />
+              <n-input v-model:value="row.unit" :disabled="resultSaving" maxlength="20" placeholder="单位" :input-props="{ 'aria-label': `第${idx+1}项单位` }" />
+              <button type="button" class="result-lab-del" :disabled="resultSaving" :aria-label="`删除第${idx+1}行 ${row.name}`" @click="removeResultLabRow(idx)"><AppIcon name="trash" :size="17" /></button>
             </div>
-          </template>
-        </div>
+          </div>
+          <p class="result-tip">保存结果不会自动标记完成。请核对检查日期、数值和单位。</p>
+        </template>
       </div>
       <template #action>
-        <n-button :disabled="resultSaving" @click="showResultModal = false">取消</n-button>
-        <n-button
-          type="primary"
-          :loading="resultSaving"
-          :disabled="resultLoading || !!resultLoadError"
-          @click="saveCheckupResult"
-        >保存结果</n-button>
+        <div class="result-actions">
+          <template v-if="resultEditing">
+            <n-button :disabled="resultSaving" @click="cancelResultEdit">取消</n-button>
+            <n-button type="primary" :loading="resultSaving" :disabled="resultLoading || !!resultLoadError" @click="saveCheckupResult()">保存结果</n-button>
+          </template>
+          <template v-else>
+            <n-button @click="showResultModal = false">关闭</n-button>
+            <n-button v-if="savedResult && !resultLoading && !resultLoadError" type="primary" @click="beginResultEdit">编辑结果</n-button>
+          </template>
+        </div>
       </template>
     </n-modal>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, nextTick, onMounted, watch } from 'vue'
+import { CalendarOutline, TimeOutline, CloudDownloadOutline, DocumentTextOutline, ChevronForwardOutline, ChevronDownOutline, CreateOutline, AttachOutline } from '@vicons/ionicons5'
 import { useStableKeys } from '@/composables/useStableKeys'
 import { NTag, NButton, NModal, NForm, NFormItem, NInput, NInputNumber, NCheckbox, useMessage, useDialog } from 'naive-ui'
 import { usePregnancyStore } from '@/stores/pregnancy'
@@ -678,13 +731,17 @@ interface NasEntry { name: string; path: string; type: 'dir' | 'file'; size: num
 const schedule = ref<any[]>([])  // 数据来自后端 /checkup-schedule（唯一数据源：checkup_schedule.json）
 const customCheckups = ref<any[]>([])
 const reportMap = ref<Record<string, ReportItem[]>>({})
-const loading = ref(false)
+const loading = ref(true)
 
 // 数据版本号（非响应式）：任何「用户操作造成的本地乐观改动」或「新一轮 loadAll」都会把它 +1。
 // loadAll 在把网络结果写回 schedule / customCheckups / scheduleDates 之前，先核对序号：
 // 若期间已被更新的操作/刷新取代，就丢弃本次结果 —— 避免「过期的后台刷新把刚变绿/刚取消的状态覆盖回去」。
 let dataSeq = 0
-const currentEl = ref<HTMLElement | null>(null)
+const showExports = ref(false)
+const scheduleError = ref('')
+const summaryError = ref(false)
+type VisitFilter = 'all' | 'pending' | 'done' | 'results'
+const visitFilter = ref<VisitFilter>('all')
 const showAddDialog = ref(false)
 const customForm = ref({ name: '', items: [] as string[], checkup_date: '', notes: '' })
 
@@ -937,7 +994,8 @@ const summaryStyle = computed(() => {
     mid: 'var(--bg-tint-blue)',
     late: 'var(--bg-tint-pink)',
   }
-  return { background: tintMap[stage] || tintMap.early }
+  const tint = tintMap[stage] || (stage === '孕中期' ? tintMap.mid : stage === '孕晚期' ? tintMap.late : tintMap.early)
+  return { background: `linear-gradient(120deg, var(--bg-tint-pink), ${tint})` }
 })
 
 // ========== 工具函数 ==========
@@ -1058,10 +1116,10 @@ function toggleSubItemCollapse(item: MergedItem, subItem: string | CheckupSubIte
   const key = subItemKey(item, subItem); collapsedItems.value[key] = !collapsedItems.value[key]
 }
 function togglePrepCollapse(itemId: string) {
-  prepCollapsed.value[itemId] = !prepCollapsed.value[itemId]
+  prepCollapsed.value[itemId] = prepCollapsed.value[itemId] === false
 }
 function toggleSubItemsCollapse(item: MergedItem) {
-  subItemsCollapsed.value[item._key] = !subItemsCollapsed.value[item._key]
+  subItemsCollapsed.value[item._key] = subItemsCollapsed.value[item._key] === false
 }
 
 // 子项辅助函数（兼容 string | CheckupSubItem 两种格式）
@@ -1142,18 +1200,56 @@ async function handleSubItemUpload(e: Event, item: MergedItem, subItem: string) 
 }
 
 async function handleSubItemNasSelect(item: MergedItem, subItem: string) {
+  if (isWebSession.value) return // 家庭 Web 会话：NAS 浏览/按路径导入服务端 403，入口与程序化调用均禁用
   nasTargetItem.value = item; nasTargetSubItem.value = subItem; showNasBrowser.value = true; await navigateNas('/')
 }
 
-async function onDateChange(item: MergedItem, dateStr: string) {
-  if (!dateStr || !pregnancyStore.currentPregnancy) return
+const pendingDates = ref<Record<string, boolean>>({})
+async function onDateChange(item: MergedItem, input: HTMLInputElement) {
+  const previous = scheduleDates.value[item.id] || ''
+  const dateStr = input.value
+  const pid = pregnancyStore.currentPregnancy?.id
+  if (!pid || !isValidDateStr(dateStr) || pendingDates.value[item._key]) {
+    input.value = previous
+    if (!dateStr && previous) message.warning('计划日不能直接清空，请选择新的日期')
+    return
+  }
+  const pending = pendingDates.value
+  pending[item._key] = true
   try {
-    await checkupApi.setScheduleDate(pregnancyStore.currentPregnancy.id, item.id, dateStr)
+    const res: any = await checkupApi.setScheduleDate(pid, item.id, dateStr)
+    if (pending !== pendingDates.value || pid !== pregnancyStore.currentPregnancy?.id) return
+    if (res?.code !== 0) throw new Error('保存未确认')
+    planDateRevision++
     scheduleDates.value[item.id] = dateStr
-  } catch { message.error('设置日期失败') }
+  } catch {
+    if (pending !== pendingDates.value) return
+    input.value = previous
+    message.error('计划日未能保存，已恢复原日期')
+  } finally { delete pending[item._key] }
 }
 
-function scrollToCurrent() { if (currentEl.value) currentEl.value.scrollIntoView({ behavior: 'smooth', block: 'center' }) }
+const visitsWithResults = computed(() => mergedList.value.filter(hasResultOf).sort((a, b) =>
+  (cachedResultOf(b)?.checkup_date || '').localeCompare(cachedResultOf(a)?.checkup_date || ''),
+))
+const visitFilters = computed(() => [
+  { key: 'all', label: '全部', count: totalCount.value },
+  { key: 'pending', label: '待完成', count: totalCount.value - completedCount.value },
+  { key: 'done', label: '已完成', count: completedCount.value },
+  { key: 'results', label: '有结果', count: summaryError.value || loading.value ? '—' : visitsWithResults.value.length },
+] as const)
+const visibleVisits = computed(() => {
+  if (visitFilter.value === 'results') return visitsWithResults.value
+  if (visitFilter.value === 'all') return mergedList.value
+  return mergedList.value.filter(item => !!item.is_completed === (visitFilter.value === 'done'))
+})
+async function jumpToVisit(key: string) {
+  if (visitFilter.value === 'results' || !visibleVisits.value.some(item => item._key === key)) visitFilter.value = 'all'
+  await nextTick()
+  const card = document.getElementById(`visit-${key}`)
+  card?.focus({ preventScroll: true })
+  card?.scrollIntoView({ block: 'center', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+}
 
 async function markComplete(item: MergedItem) {
   if (!pregnancyStore.currentPregnancy) { message.warning('请先设置孕期信息'); return }
@@ -1301,6 +1397,7 @@ async function handleAddCustom() {
     message.success('添加成功'); showAddDialog.value = false
     customForm.value = { name: '', items: [], checkup_date: '', notes: '' }
     customItemKeys.reset(0)
+    if (visitFilter.value === 'results' || visitFilter.value === 'done') visitFilter.value = 'all'
     await loadAll()
   } catch (e: any) {
     console.error('[handleAddCustom] error:', e)
@@ -1308,6 +1405,18 @@ async function handleAddCustom() {
   } finally { savingCustom.value = false }
 }
 
+function confirmDeleteCustom(item: MergedItem) {
+  const pid = pregnancyStore.currentPregnancy?.id
+  if (!pid || item._type !== 'custom') return
+  dialog.warning({
+    title: '删除自定义产检？',
+    content: `将删除「${item.name}」及关联的检查结果，无法恢复。`,
+    positiveText: '确认删除', negativeText: '取消',
+    onPositiveClick: () => {
+      if (pid === pregnancyStore.currentPregnancy?.id) return deleteCustom(item.id)
+    },
+  })
+}
 async function deleteCustom(id: string) {
   try { await checkupApi.deleteCustom(id); message.success('已删除'); await loadAll() } catch { message.error('删除失败') }
 }
@@ -1606,17 +1715,37 @@ function confirmDeletePreviewReport() {
   })
 }
 
+const reportErrors = ref<Record<string, boolean>>({})
+const reportRequests = new Map<string, number>()
+let reportSeq = 0
 async function loadReportsForItem(item: MergedItem) {
+  const key = item._key
+  const seq = ++reportSeq
+  reportRequests.set(key, seq)
   try {
     const res: any = await checkupApi.listReports(item.id, getCheckupTypeKey(item))
-    reportMap.value[item._key] = res?.data || []
-  } catch { reportMap.value[item._key] = [] }
+    if (seq !== reportRequests.get(key)) return
+    if (res?.code !== 0 || !Array.isArray(res.data)) throw new Error('报告列表不可用')
+    reportMap.value[key] = res.data
+    delete reportErrors.value[key]
+  } catch {
+    if (seq === reportRequests.get(key)) reportErrors.value[key] = true
+  }
 }
 
 // NAS browser
-async function openNasBrowser(item: MergedItem) { nasTargetItem.value = item; showNasBrowser.value = true; await navigateNas('/') }
+async function openNasBrowser(item: MergedItem) {
+  if (isWebSession.value) return // 同上：Web 会话仅允许本地选择报告上传
+  nasTargetItem.value = item; showNasBrowser.value = true; await navigateNas('/')
+}
 
 async function navigateNas(path: string) {
+  if (isWebSession.value) {
+    nasEntries.value = []
+    nasError.value = '家庭 Web 访问不支持浏览 NAS，请改用本地上传'
+    nasLoading.value = false
+    return
+  }
   nasLoading.value = true
   nasError.value = ''
   try {
@@ -1639,6 +1768,7 @@ async function navigateNas(path: string) {
 function nasGoUp() { if (nasParent.value) navigateNas(nasParent.value) }
 
 async function nasSelectFile(entry: NasEntry) {
+  if (isWebSession.value) return // 服务端 /reports/from-nas 对 Web 会话 403，不发无意义请求
   if (!nasTargetItem.value || !pregnancyStore.currentPregnancy) return
   try {
     const item = nasTargetItem.value; const subItem = nasTargetSubItem.value || undefined
@@ -1648,22 +1778,34 @@ async function nasSelectFile(entry: NasEntry) {
   } catch (e: any) { message.error('添加失败：' + (e?.message || '未知原因')) }
 }
 
+let planDateRevision = 0
 async function loadScheduleDates(seqGuard?: number) {
   if (!pregnancyStore.currentPregnancy) return
+  const revision = planDateRevision
   try {
     const res: any = await checkupApi.getScheduleDates(pregnancyStore.currentPregnancy.id)
+    if (revision !== planDateRevision) return
     // seqGuard 存在时：只有仍是同一轮刷新才写回，避免「过期刷新」覆盖用户最新操作。
-    if ((seqGuard === undefined || seqGuard === dataSeq) && res.code === 0 && res.data) scheduleDates.value = res.data
-  } catch { /* ignore */ }
+    if (seqGuard !== undefined && seqGuard !== dataSeq) return
+    if (res.code !== 0 || !res.data || typeof res.data !== 'object') throw new Error('计划日期不可用')
+    scheduleDates.value = res.data
+  } catch {
+    if (seqGuard === undefined || seqGuard === dataSeq) scheduleError.value = '计划日期读取失败，请重试。'
+  }
 }
 
 // ========== 核心加载逻辑：默认数据始终可用，后端只补充完成状态 ==========
+let activeLoad = 0
+let resultRevision = 0
+const resultVersions = new Map<string, number>()
 async function loadAll() {
   // 记下本轮序号：网络往返期间若用户又做了「标记完成/取消完成」等操作（或触发了更新的刷新），
   // 序号会变，本次结果即视为过期而丢弃 —— 这是「点了没反应 / 状态被刷回去」类问题的根因护栏。
   const mySeq = ++dataSeq
   loading.value = true
-  // 默认数据已经内嵌在 schedule 中了，列表一定有内容
+  scheduleError.value = ''
+  const loadToken = ++activeLoad
+  const summaryVersion = resultRevision
   try {
     const pid = pregnancyStore.currentPregnancy?.id
 
@@ -1676,9 +1818,10 @@ async function loadAll() {
         // 相等才写回；否则本轮结果已过期（期间有更新的操作），丢弃以免覆盖用户最新状态。
         if (mySeq === dataSeq) schedule.value = res.data
       } else {
-        console.warn('[loadAll] getCheckupSchedule unexpected format: code=', res?.code)
+        if (mySeq === dataSeq) scheduleError.value = '产检安排未能加载，请重试。'
       }
     } catch (e) {
+      if (mySeq === dataSeq) scheduleError.value = '产检安排未能加载，请重试。'
       console.warn('获取产检时间表失败:', e)
     }
 
@@ -1689,26 +1832,19 @@ async function loadAll() {
         if (res.code === 0 && Array.isArray(res.data)) {
           if (mySeq === dataSeq) customCheckups.value = res.data
         } else {
-          console.warn('[loadAll] listCustom unexpected format: code=', res?.code, 'dataType=', Array.isArray(res?.data) ? 'array' : typeof res?.data)
+          if (mySeq === dataSeq) scheduleError.value = '部分产检安排未能加载，请重试。'
         }
-      } catch (e) { console.warn('获取自定义产检失败:', e) }
+      } catch (e) {
+        if (mySeq === dataSeq) scheduleError.value = '部分产检安排未能加载，请重试。'
+        console.warn('获取自定义产检失败:', e)
+      }
 
       await loadScheduleDates(mySeq)
     }
 
-    // 加载报告
-    const reportPromises: Promise<void>[] = []
-    const newReportMap: Record<string, ReportItem[]> = {}
-    for (const item of mergedList.value) {
-      reportPromises.push((async () => {
-        try {
-          const res: any = await checkupApi.listReports(item.id, getCheckupTypeKey(item))
-          newReportMap[item._key] = res?.data || []
-        } catch { newReportMap[item._key] = [] }
-      })())
-    }
-    await Promise.all(reportPromises)
-    if (mySeq === dataSeq) reportMap.value = newReportMap
+    if (mySeq !== dataSeq) return
+    // 附件与结果摘要互不依赖。单项重试和上传后的刷新共享同一序号，旧回包不覆盖新列表。
+    const reportsReady = Promise.all(mergedList.value.map(loadReportsForItem))
 
     // 检查结果摘要（一次批量取回）：刷新页面后卡片也能直接显示「查看 / 修改」与结果摘要，
     // 不用等用户点开弹窗才知道填过结果
@@ -1725,19 +1861,22 @@ async function loadAll() {
               labs_count: Number(raw && raw.labs_count) || 0,
             }
           }
-          if (mySeq === dataSeq) resultCache.value = nextCache
-        }
-      } catch (e) { console.warn('获取检查结果摘要失败:', e) }
-    }
-
-    // 默认收起所有检查内容（只在用户没手动展开过时生效 —— 否则每次刷新/标记完成
-    // 都会把用户已展开的「检查内容」重新折叠，界面无故跳动）。
-    mergedList.value.forEach(item => {
-      if (item.items?.length && subItemsCollapsed.value[item._key] === undefined) {
-        subItemsCollapsed.value[item._key] = true
+          if (mySeq === dataSeq) {
+            // 刷新期间刚保存的条目以保存回包为准，其他条目仍采用本轮批量摘要。
+            for (const [key, version] of resultVersions) {
+              if (version > summaryVersion && resultCache.value[key]) nextCache[key] = resultCache.value[key]
+            }
+            resultCache.value = nextCache
+            summaryError.value = false
+          }
+        } else if (mySeq === dataSeq) summaryError.value = true
+      } catch (e) {
+        if (mySeq === dataSeq) summaryError.value = true
+        console.warn('获取检查结果摘要失败:', e)
       }
-    })
-  } finally { loading.value = false }
+    }
+    await reportsReady
+  } finally { if (loadToken === activeLoad) loading.value = false }
 }
 
 onMounted(async () => {
@@ -1754,7 +1893,26 @@ onMounted(async () => {
   await pregnancyStore.fetchActivePregnancy().catch(() => { /* 没有档案就保持空，不影响排期展示 */ })
   if (!pregnancyStore.currentPregnancy?.id) loadAll()
 })
-watch(() => pregnancyStore.currentPregnancy?.id, (pid) => { if (pid) loadAll() })
+watch(() => pregnancyStore.currentPregnancy?.id, () => {
+  dataSeq++
+  showResultModal.value = false
+  resetResultDialog()
+  resultCache.value = {}
+  resultVersions.clear()
+  summaryError.value = false
+  visitFilter.value = 'all'
+  scheduleDates.value = {}
+  customCheckups.value = []
+  reportRequests.clear()
+  reportErrors.value = {}
+  pendingDates.value = {}
+  reportMap.value = {}
+  showReportPreview.value = false
+  showAddDialog.value = false
+  showNasBrowser.value = false
+  schedule.value = []
+  loadAll()
+})
 
 // ========== 检查结果（2026-12-23 用户反馈 4） ==========
 interface ResultLabRow { name: string; value: number | null; unit: string }
@@ -1766,6 +1924,12 @@ const resultItem = ref<MergedItem | null>(null)
 const resultLoading = ref(false)
 const resultLoadError = ref('')
 const resultSaving = ref(false)
+const resultEditing = ref(false)
+const resultBody = ref<HTMLElement | null>(null)
+watch(resultEditing, () => { if (resultBody.value) resultBody.value.scrollTop = 0 }, { flush: 'post' })
+// 列表摘要只有指标数量，不能用作编辑表单或详情的原始值。
+const savedResult = ref<CheckupResultData | null>(null)
+let editOnOpen = false
 const resultForm = ref<{ date: string; text: string; labs: ResultLabRow[] }>({ date: '', text: '', labs: [] })
 /** 数值项每行稳定 key（按行下标当 key 时，删中间一行会让后面输入框的焦点/校验状态错位） */
 const resultLabKeys = useStableKeys(0)
@@ -1783,18 +1947,36 @@ function hasResultOf(item: MergedItem) {
   const labCount = (d.labs || []).length || Number(d.labs_count) || 0
   return !!((d.result_text || '').trim() || labCount > 0)
 }
-function resultSummaryOf(item: MergedItem) {
-  const d = cachedResultOf(item)
-  if (!d) return ''
-  const parts: string[] = []
-  const text = (d.result_text || '').trim()
-  if (text) parts.push(text.length > 18 ? text.slice(0, 18) + '…' : text)
-  const n = (d.labs || []).length || Number(d.labs_count) || 0
-  if (n) parts.push(n + ' 项数值')
-  return parts.join(' · ')
+function setResultDetails(item: MergedItem, data: CheckupResultData) {
+  const key = resultCacheKey(item)
+  const details = { ...data, labs_count: data.labs.length }
+  resultCache.value[key] = details
+  resultVersions.set(key, ++resultRevision)
+  savedResult.value = hasResultOf(item) ? details : null
+}
+function beginResultEdit() {
+  const item = resultItem.value
+  if (!item || resultSaving.value || resultLoading.value || resultLoadError.value) return
+  const data = savedResult.value
+  resultForm.value = {
+    date: data?.checkup_date || actualDateOf(item) || item.checkup_date || scheduleDates.value[item.id] || dayjs().format('YYYY-MM-DD'),
+    text: data?.result_text || '',
+    labs: (data?.labs || []).map(l => ({ name: l.name, value: l.value, unit: l.unit || '' })),
+  }
+  resultLabKeys.reset(resultForm.value.labs.length)
+  resultEditing.value = true
+}
+function cancelResultEdit() {
+  if (resultSaving.value) return
+  if (savedResult.value) resultEditing.value = false
+  else showResultModal.value = false
 }
 function resetResultDialog() {
+  if (showResultModal.value) return
   resultSeq++
+  savedResult.value = null
+  resultEditing.value = false
+  resultSaving.value = false
   resultItem.value = null
   resultLoadError.value = ''
   resultLoading.value = false
@@ -1817,27 +1999,25 @@ async function fetchResultFor(item: MergedItem) {
       resultLoadError.value = (res && res.message) || '读取结果失败，请重试'
       return
     }
-    const d = res.data || { result_text: '', checkup_date: null, labs: [] }
-    const labs = Array.isArray(d.labs) ? d.labs : []
-    resultCache.value[resultCacheKey(item)] = {
-      result_text: d.result_text || '',
-      checkup_date: d.checkup_date || null,
-      labs: labs.map((l: any) => ({ name: l.name || '', value: Number(l.value), unit: l.unit || '' })),
-      labs_count: labs.length,
+    if (!res.data || !Array.isArray(res.data.labs) || typeof res.data.result_text !== 'string'
+      || res.data.labs.some((lab: any) => !lab || typeof lab.name !== 'string' || !lab.name.trim() || !Number.isFinite(lab.value))) {
+      resultLoadError.value = '结果数据不完整，请重试后再编辑'
+      return
     }
-    resultForm.value = {
-      date: d.checkup_date || scheduleDates.value[item.id] || dayjs().format('YYYY-MM-DD'),
-      text: d.result_text || '',
-      labs: labs.map((l: any) => ({ name: l.name || '', value: l.value ?? null, unit: l.unit || '' })),
-    }
-    resultLabKeys.reset(resultForm.value.labs.length)
+    setResultDetails(item, res.data)
+    resultLoading.value = false
+    if (!savedResult.value || editOnOpen) beginResultEdit()
   } catch (e: any) {
     if (mySeq === resultSeq) resultLoadError.value = e?.message || '读取结果失败，请重试'
   } finally {
     if (mySeq === resultSeq) resultLoading.value = false
   }
 }
-function openResultDialog(item: MergedItem) {
+function openResultDialog(item: MergedItem, edit = false) {
+  if (resultSaving.value) return
+  savedResult.value = null
+  editOnOpen = edit
+  resultEditing.value = false
   resultItem.value = item
   resultForm.value = { date: '', text: '', labs: [] }
   resultLabKeys.reset(0)
@@ -1847,10 +2027,12 @@ function openResultDialog(item: MergedItem) {
 function reloadResultDialog() {
   if (resultItem.value) fetchResultFor(resultItem.value)
 }
-function addResultLabRow() {
+async function addResultLabRow() {
   if (resultForm.value.labs.length < 60) {
     resultForm.value.labs.push({ name: '', value: null, unit: '' })
     resultLabKeys.push()
+    await nextTick()
+    resultBody.value?.querySelector<HTMLInputElement>('.result-lab-row:last-child input')?.focus()
   }
 }
 function removeResultLabRow(idx: number) {
@@ -1858,9 +2040,9 @@ function removeResultLabRow(idx: number) {
   resultForm.value.labs.splice(idx, 1)
   resultLabKeys.removeAt(idx)
 }
-async function saveCheckupResult() {
+async function saveCheckupResult(confirmClear = false) {
   const item = resultItem.value
-  if (!item) return
+  if (!item || resultSaving.value || !resultEditing.value) return
   const pid = pregnancyStore.currentPregnancy?.id
   if (!pid) { message.warning('还没有孕期档案'); return }
   // 读取失败 / 读取中一律不许保存：数值项是整组覆盖写，空表单保存会把已存的数值全清掉
@@ -1877,36 +2059,58 @@ async function saveCheckupResult() {
     const name = String(row.name || '').trim()
     const unit = String(row.unit || '').trim()
     if (!name && row.value == null && !unit) continue
-    if (!name) { message.warning(`第 ${i + 1} 行缺少项目名称`); return }
-    if (row.value == null || !isFinite(Number(row.value))) { message.warning(`「${name}」还没填有效数值`); return }
+    if (!name || row.value == null || !isFinite(Number(row.value))) {
+      message.warning(!name ? `第 ${i + 1} 行缺少项目名称` : `「${name}」还没填有效数值`)
+      const invalidRow = resultBody.value?.querySelectorAll('.result-lab-row')[i]
+      invalidRow?.querySelectorAll('input')[name ? 1 : 0]?.focus()
+      return
+    }
     labs.push({ name, value: Number(row.value), unit })
+  }
+  const text = resultForm.value.text.trim()
+  const seq = resultSeq
+  if (!labs.length && !text && !confirmClear) {
+    if (!savedResult.value) { message.warning('请填写检查结论或至少一项数值'); return }
+    dialog.warning({
+      title: '清空本次检查结果？', content: '现有结论和数值将被清空，已上传的报告不受影响。',
+      positiveText: '确认清空', negativeText: '取消',
+      onPositiveClick: () => { if (seq === resultSeq && showResultModal.value) return saveCheckupResult(true) },
+    })
+    return
   }
   resultSaving.value = true
   try {
     const res: any = await checkupApi.saveResult(item.id, {
       pregnancy_id: pid,
       checkup_date: date,
-      result_text: String(resultForm.value.text || '').trim(),
+      result_text: text,
       labs,
     })
+    if (seq !== resultSeq || pregnancyStore.currentPregnancy?.id !== pid) return
     if (!res || res.code !== 0) {
       message.error((res && res.message) || '保存失败，请重试')
       return
     }
-    const d = res.data || { result_text: String(resultForm.value.text || '').trim(), checkup_date: date, labs }
-    const savedLabs = Array.isArray(d.labs) ? d.labs : []
-    resultCache.value[resultCacheKey(item)] = {
-      result_text: d.result_text || '',
-      checkup_date: d.checkup_date || null,
-      labs: savedLabs.map((l: any) => ({ name: l.name || '', value: Number(l.value), unit: l.unit || '' })),
-      labs_count: savedLabs.length,
+    if (!res.data || !Array.isArray(res.data.labs) || typeof res.data.result_text !== 'string') {
+      message.error('未能核对保存结果，请重新打开检查结果确认')
+      return
     }
-    showResultModal.value = false
-    message.success('检查结果已保存')
+    setResultDetails(item, res.data)
+    // 服务端将结果日期同步到自定义项目或已完成记录，不改计划日和完成标记。
+    if (res.data.checkup_date && item._type === 'custom') {
+      const visit = customCheckups.value.find(v => v.id === item.id)
+      if (visit) visit.checkup_date = res.data.checkup_date
+    } else if (res.data.checkup_date && res.data.completed) {
+      const visit = schedule.value.find(v => v.id === item.id)
+      if (visit) visit.completed_at = res.data.checkup_date
+    }
+    resultEditing.value = false
+    if (!savedResult.value) showResultModal.value = false
+    message.success(savedResult.value ? '检查结果已保存' : '检查结果已清空')
   } catch (e: any) {
-    message.error(e?.message || '保存失败，请重试')
+    if (seq === resultSeq) message.error(e?.message || '保存失败，请重试')
   } finally {
-    resultSaving.value = false
+    if (seq === resultSeq) resultSaving.value = false
   }
 }
 </script>
@@ -1958,56 +2162,66 @@ async function saveCheckupResult() {
      #17709b on --ck-info-bg 实测 5.15:1，11px 小字也够。 */
   --ck-info: var(--info-color, #4fb6e8);
   --ck-info-bg: var(--bg-tint-blue, #f4f8ff);
-  --ck-info-ink: #17709b;
-  /* 绿：已完成 */
-  --ck-done: var(--success-color, #4ea750);
-  --ck-done-bg: var(--bg-tint-mint, #f1faf4);
-  --ck-done-ink: #3f7f42;
-  /* 琥珀：待办 / 提醒 / 本次推荐 */
-  --ck-attn: var(--warning-color, #f0a020);
-  --ck-attn-bg: var(--bg-tint-cream, #fff9ec);
-  --ck-attn-line: #f0dfb8;
-  /* ink 在 --ck-attn-line 上原本 4.49（差一点点不达标），压深到 #7d4f0d 后 5.32 */
-  --ck-attn-ink: #7d4f0d;
-  /* 红：危险 / 逾期 / 删除 */
-  --ck-danger: var(--error-color, #e64646);
-  --ck-danger-bg: #fdf2f2;
-  --ck-danger-line: #f3d6d6;
-  --ck-danger-ink: #b32d2d;
+  --ck-info-ink: var(--info-ink);
+  --ck-done: var(--success-color);
+  --ck-done-bg: var(--bg-tint-mint);
+  --ck-done-ink: var(--success-ink);
+  --ck-attn: var(--warning-color);
+  --ck-attn-bg: var(--bg-tint-cream);
+  --ck-attn-line: var(--border-color-strong);
+  --ck-attn-ink: var(--warning-ink);
+  --ck-danger: var(--error-color);
+  --ck-danger-bg: var(--bg-tint-danger);
+  --ck-danger-line: var(--border-color-strong);
+  --ck-danger-ink: var(--error-ink);
 }
 
-.checkup-schedule-view { max-width: 800px; margin: 0 auto; padding: 16px; }
-
-/* ---------- 顶部摘要（底色由 summaryStyle 按孕期阶段给浅色底） ---------- */
+.checkup-schedule-view { max-width: 1040px; margin: 0 auto; padding: 18px 18px 32px; container: visits / inline-size; }
+.checkup-schedule-view button, .result-dialog button { font-family: inherit; cursor: pointer; }
+.checkup-schedule-view :is(button, input, .checkup-card):focus-visible, .result-dialog button:focus-visible {
+  outline: 2px solid var(--primary-color); outline-offset: 2px;
+}
 .summary-section {
-  border-radius: 16px; padding: 24px; margin-bottom: 16px;
-  border: 1px solid var(--ck-line-soft);
-  box-shadow: var(--shadow-sm);
+  display: flex; align-items: center; flex-wrap: wrap; gap: 12px 28px;
+  padding: 20px; margin-bottom: 16px; border-radius: 22px;
+  color: var(--ck-ink); border: 1px solid var(--ck-line); box-shadow: var(--shadow-sm);
 }
-.summary-stats { display: flex; align-items: center; gap: 24px; margin-bottom: 12px; }
-.stat-item { display: flex; flex-direction: column; }
-.stat-value { font-size: 28px; font-weight: 800; color: var(--ck-ink); }
-.stat-label { font-size: 13px; color: var(--ck-ink-3); }
-.stat-progress { flex: 1; display: flex; align-items: center; gap: 12px; }
-.progress-bar-wrapper { flex: 1; height: 10px; background: var(--ck-line); border-radius: 5px; overflow: hidden; }
-/* 进度条用品牌粉的同族渐变（原来是"绿→蓝"两色渐变，跟页面里任何东西都不同族） */
-.progress-bar-fill { height: 100%; background: linear-gradient(90deg, var(--ck-accent-soft), var(--ck-accent)); border-radius: 5px; transition: width .5s; }
-/* 百分比用主文字色而不是品牌粉：粉字在浅底上只有 4.41（< 4.5），而进度条本身就是粉的，
-   不差这一处品牌色，数字清楚更重要。 */
-.progress-text { font-size: 14px; font-weight: 700; min-width: 40px; color: var(--ck-ink); }
-.next-checkup { padding-top: 12px; border-top: 1px solid var(--ck-line); }
-.next-label { font-size: 13px; color: var(--ck-ink-3); margin-bottom: 4px; }
-.next-name { font-size: 16px; font-weight: 600; color: var(--ck-ink); }
-
-/* ---------- 本次推荐 ---------- */
-/* 原来是写死的"孕早期"橙（孕中晚期也是橙的），现在统一成琥珀=提醒，语义一致 */
-.current-recommend {
-  background: var(--ck-attn-bg);
-  border: 1px solid var(--ck-attn-line);
-  border-left: 3px solid var(--ck-attn);
-  border-radius: 12px; padding: 12px 16px; margin-bottom: 16px;
-  cursor: pointer; font-size: 14px; font-weight: 600; color: var(--ck-attn-ink);
+.summary-stats { display: flex; align-items: center; gap: 16px; }
+.summary-stats h1 { margin: 0 0 4px; font-size: 22px; font-weight: 750; }
+.visit-count { color: var(--ck-ink-2); font-size: 14px; }
+.visit-count strong { font-size: 17px; color: var(--rose-ink); }
+.visit-ring { width: 80px; aspect-ratio: 1; position: relative; display: grid; place-items: center; }
+.visit-ring svg { position: absolute; inset: 0; transform: rotate(-90deg); width: 100%; fill: none; stroke: var(--ck-line); stroke-width: 7; }
+.visit-ring circle + circle { stroke: var(--ck-accent); stroke-linecap: round; }
+.visit-ring strong { font-size: 20px; font-variant-numeric: tabular-nums; }
+.visit-ring small { font-size: 12px; }
+.visit-jumps { flex: 1 1 340px; min-width: 0; display: grid; gap: 6px; }
+.visit-jump {
+  display: grid; grid-template-columns: 24px minmax(0,1fr) 16px; align-items: center; gap: 10px;
+  background: var(--ck-surface); color: var(--ck-ink); border: 1px solid var(--ck-line-soft);
+  border-radius: 14px; padding: 10px 14px; text-align: left; font-size: 15px; overflow-wrap: anywhere;
 }
+.visit-jump svg { width: 100%; color: var(--rose-ink); }
+.visit-jump small { display: block; font-size: 12px; color: var(--ck-ink-2); margin-bottom: 2px; }
+.visit-jump:hover { border-color: var(--ck-accent); }
+.jump-week { font-size: 12px; color: var(--ck-ink-2); }
+.current-recommend { background: transparent; border-color: transparent; padding-block: 6px; }
+.current-recommend svg { color: var(--info-ink); }
+.visit-finished { color: var(--success-ink); font-weight: 600; }
+.visit-export, .visit-load-error button, .visit-empty button {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 44px; padding: 0 10px;
+  color: var(--rose-ink); background: transparent; border: none; border-radius: 10px; font-size: 14px;
+}
+.visit-export svg { width: 18px; }
+.visit-export[aria-expanded='true'], .visit-export:hover { background: var(--tint-active); }
+.visit-exports { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-bottom: 12px; }
+.visit-filters { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); padding: 4px; margin-bottom: 14px; background: var(--ck-surface); border: 1px solid var(--ck-line); border-radius: 16px; }
+.visit-filters button { display: flex; align-items: center; flex-wrap: wrap; justify-content: center; gap: 2px 7px; font-size: 14px; color: var(--ck-ink-2); min-height: 44px; background: transparent; border-radius: 12px; border: none; padding: 5px 2px; }
+.visit-filters button[aria-pressed='true'] { background: var(--nav-active-bg); color: var(--rose-ink); font-weight: 700; }
+.visit-filters button:hover { box-shadow: inset 0 0 0 1px var(--ck-line); }
+.visit-filters button span { font-size: 12px; font-variant-numeric: tabular-nums; }
+.visit-load-error, .visit-empty { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: center; padding: 16px; background: var(--ck-surface); color: var(--ck-ink-2); border-radius: 14px; margin-bottom: 12px; }
+.visit-load-error { color: var(--error-ink); background: var(--bg-tint-danger); }
 
 .action-bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; row-gap: 8px; }
 /* 标题永远不折行：2026-12-09 真机 504px 下「产检列表」被四个按钮挤成「产检列 / 表」两行，
@@ -2017,33 +2231,53 @@ async function saveCheckupResult() {
 
 .checkup-list { display: flex; flex-direction: column; gap: 12px; }
 
+.action-bar-title { margin: 0; }
+.action-bar-btns :deep(.n-button), .card-footer :deep(.n-button), .visit-exports :deep(.n-button) { min-height: 40px; border-radius: 11px; }
+
 /* ---------- 卡片 ---------- */
 /* 左竖条只表达状态，颜色全部来自令牌：中性=普通 粉=必检 蓝虚线=自定义 绿=已完成。
    加了一圈 1px 描边：原来只靠 box-shadow 分层，深底上阴影几乎看不见。 */
 .checkup-card {
   background: var(--ck-surface);
-  border-radius: 12px; padding: 16px;
-  border: 1px solid var(--ck-line-soft);
+  border-radius: 18px; padding: 18px;
+  border: 1px solid var(--ck-line);
   border-left: 4px solid var(--ck-line-strong);
-  box-shadow: var(--shadow-xs);
+  box-shadow: var(--shadow-sm);
+  scroll-margin-block: 12px; min-width: 0; overflow-wrap: anywhere;
 }
 .checkup-card.is-mandatory { border-left-color: var(--ck-accent); }
 .checkup-card.is-custom { border-left-color: var(--ck-info); border-left-style: dashed; }
-/* 完成态必须「一眼可辨」（用户反馈：取消完成后看不出和完成有什么区别 ⇒ 说明完成态本身太弱）。
-   三层信号，全部用现有绿系令牌，不引入新色值：
-   ① 整圈绿色描边（原来只有极浅的底色 #f1faf4，和白底几乎无差）；
-   ② 标题删除线并压淡 —— 「这一项已经过去了」；
-   ③ 底部「已完成」做成绿描边徽章（原先是 13px 浅色小字，手机上几乎看不见）。 */
+/* 已完成仍是可回查的检查项目，状态用左侧色条和完成徽标表达，标题保持可读。 */
 .checkup-card.is-completed {
-  background: var(--ck-done-bg);
-  border-color: var(--ck-done);
-  border-left-color: var(--ck-done);
+  background: linear-gradient(115deg, var(--ck-done-bg), var(--ck-surface) 62%);
+  border-left: 4px solid var(--ck-done);
 }
-.is-completed .checkup-name {
-  text-decoration: line-through;
-  color: var(--ck-ink-3);
+.checkup-card.is-current:not(.is-completed) { border-color: var(--ck-attn); }
+.card-left, .card-right { min-width: 0; max-width: 100%; }
+.card-left .checkup-name { font-size: 17px; order: -1; line-height: 1.5; }
+.checkup-card .expected-date-tag { font-size: 12px; margin-left: 0; padding: 4px 9px; }
+.checkup-card .date-input-small { min-height: 38px; width: 166px; }
+.checkup-card .date-label { font-size: 12px; color: var(--ck-ink-2); }
+.checkup-card .preparation-section { background: var(--bg-tint-cream); border-color: var(--ck-line-soft); border-radius: 12px; margin-bottom: 7px; }
+.checkup-card .prep-count { background: transparent; }
+.checkup-card .preparation-toggle, .checkup-card .sub-items-toggle {
+  width: 100%; min-height: 44px; flex-wrap: wrap; text-align: left; border-radius: 11px; font-size: 13px;
 }
-.checkup-card.is-current { box-shadow: 0 0 0 2px var(--ck-attn), var(--shadow-md); }
+.checkup-card .preparation-toggle { border: none; background: transparent; }
+.checkup-card .preparation-toggle:hover { background: var(--bg-hover); }
+.checkup-card .preparation-toggle:focus-visible { outline-offset: -3px; }
+.checkup-card .sub-items-title { flex: 1 1 95px; }
+.fold-icon { width: 16px; height: 16px; color: var(--ck-ink-2); }
+[aria-expanded='true'] .fold-icon { transform: rotate(180deg); }
+.checkup-card .card-footer { flex-wrap: wrap; margin-top: 10px; gap: 6px; }
+@container visits (min-width: 760px) {
+  .checkup-card { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.1fr); align-items: start; gap: 10px; }
+  .checkup-card > * { grid-column: 1 / -1; min-width: 0; }
+  .checkup-card .card-header, .checkup-card .card-footer,
+  .checkup-card .preparation-section, .checkup-card .sub-items-section { margin: 0; }
+  .checkup-card .preparation-section:has(.preparation-toggle[aria-expanded='false']):has(+ .sub-items-section .sub-items-toggle[aria-expanded='false']) { grid-column: 1; }
+  .checkup-card .preparation-section:has(.preparation-toggle[aria-expanded='false']) + .sub-items-section:has(.sub-items-toggle[aria-expanded='false']) { grid-column: 2; }
+}
 
 .card-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px; }
 .card-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -2403,14 +2637,20 @@ async function saveCheckupResult() {
    即本文件这条是死规则。本次审查发现后删除。 */
 
 @media (max-width: 768px) {
-  .checkup-schedule-view { padding: 8px; }
-  .summary-section { padding: 16px; border-radius: 12px; }
-  .summary-stats { flex-direction: column; align-items: flex-start; gap: 10px; }
-  .stat-progress { width: 100%; }
-  .stat-value { font-size: 24px; }
+  .checkup-schedule-view { padding: 10px 10px 24px; }
+  .summary-section { padding: 14px; border-radius: 18px; margin-bottom: 10px; }
+  .summary-stats { gap: 12px; }
+  .summary-stats h1 { font-size: 19px; margin: 0; }
+  .visit-ring { width: 66px; }
+  .visit-ring strong { font-size: 17px; }
+  .visit-jump { padding: 8px; gap: 7px; font-size: 14px; grid-template-columns: 20px minmax(0,1fr) 14px; }
+  .action-bar { margin-bottom: 8px; }
+  .visit-filters button { gap: 3px; font-size: 13px; }
   .card-header { flex-direction: column; align-items: flex-start; }
   .card-left { width: 100%; }
-  .card-right { width: 100%; justify-content: space-between; row-gap: 8px; }
+  .card-right { width: 100%; row-gap: 8px; }
+  .card-left .checkup-name { font-size: 16px; }
+  .visit-filters { margin-bottom: 10px; }
   .report-section { padding: 10px 8px; }
   .report-header { flex-wrap: wrap; gap: 4px; }
 
@@ -2439,7 +2679,7 @@ async function saveCheckupResult() {
     padding: 6px 10px;
   }
   /* 「计划」+ 日期框作为一组独占第二行（order 与输入框一致，避免被拆到两行） */
-  .date-field { order: 9; flex: 1 1 100%; max-width: 300px; width: 100%; }
+  .date-field { order: 9; flex: 1 1 210px; max-width: 280px; width: 100%; }
   /* 组内输入框改为「填满剩下宽度」，否则两条 100% 规则叠起来会把「计划」挤出组外 */
   .date-field .date-input-small { flex: 1 1 auto; width: auto; max-width: none; }
   /* 输入框换到第二行后，把「必检/选检 + ✅」推到右侧，视觉上仍然成组 */
@@ -2460,75 +2700,103 @@ async function saveCheckupResult() {
   .action-bar-btns { gap: 6px; }
 }
 
-/* ====== 检查结果区（2026-12-23） ====== */
-.checkup-result-section {
-  margin-top: 10px;
-  padding: 8px 10px;
-  border-radius: 10px;
-  background: var(--bg-color, #f8fafc);
-  border: 1px solid var(--border-color, #e2e8f0);
+.report-read-error { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 12px; background: var(--bg-tint-cream); border-radius: 12px; color: var(--warning-ink); font-size: 13px; }
+.report-read-error button { min-height: 40px; margin-left: auto; background: transparent; color: var(--rose-ink); border: none; padding-inline: 10px; }
+/* 检查结论预览与排期状态相互独立；完整内容由详情弹窗展示。 */
+.checkup-result-section { margin-bottom: 10px; min-width: 0; }
+.visit-result-preview {
+  display: block; width: 100%; text-align: left; background: var(--bg-tint-blue);
+  padding: 14px; border-radius: 14px; border: 1px solid var(--ck-line-soft);
+  color: var(--ck-ink); font-size: 14px; line-height: 1.6;
 }
-.checkup-result-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+.visit-result-preview:hover { border-color: var(--ck-info); }
+.result-order { margin: 0 2px 12px; font-size: 12px; color: var(--text-secondary); }
+.result-archive .checkup-card { padding: 0; border: 0; background: transparent; border-radius: 16px; }
+.result-archive .checkup-result-section { margin: 0; }
+.result-archive .visit-result-preview { padding: 16px; background: var(--bg-card); border-color: var(--border-color); border-radius: 16px; }
+.result-archive .visit-result-preview:hover { border-color: var(--primary-color); }
+.archive-name { display: flex; justify-content: space-between; gap: 4px 10px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+.archive-name b { font-size: 16px; }
+.archive-name > span { padding: 2px 9px; color: var(--text-secondary); border-radius: 10px; font-size: 12px; background: var(--bg-color-2); }
+.archive-name > .archive-done { background: var(--bg-tint-mint); color: var(--success-ink); }
+.result-archive .lab-total { background: var(--bg-tint-blue); }
+.result-archive .result-excerpt { color: var(--text-secondary); margin-top: 10px; border-top: 1px solid var(--divider-color); padding-top: 8px; }
+.visit-result-meta, .result-more, .checkup-result-btn, .result-identity-meta, .result-actions, .result-labs-head {
+  display: flex; gap: 6px 10px; align-items: center; flex-wrap: wrap;
 }
-.checkup-result-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-color, #1e293b);
-}
-.checkup-result-summary {
-  flex: 1;
-  min-width: 0;
-  font-size: 12px;
-  color: var(--text-secondary, #64748b);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+.visit-result-meta { color: var(--info-ink); font-weight: 650; }
+.visit-result-meta time { font-size: 13px; font-weight: 500; color: var(--ck-ink-2); }
+.visit-result-meta svg, .checkup-result-btn svg, .visit-files svg { width: 18px; height: 18px; flex: none; }
+.lab-total { background: var(--ck-surface); padding: 2px 8px; border-radius: 8px; font-size: 12px; }
+.result-more { gap: 3px; margin-left: auto; font-size: 13px; color: var(--rose-ink); }
+.result-more svg { width: 14px; }
+.result-excerpt { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; white-space: pre-line; margin-top: 7px; }
 .checkup-result-btn {
-  margin-left: auto;
-  border: 1px solid var(--primary-color, #c44680);
-  background: transparent;
-  color: var(--primary-color, #c44680);
-  border-radius: 8px;
-  padding: 3px 10px;
-  font-size: 12px;
-  cursor: pointer;
-  min-height: 30px;
+  margin-right: auto; gap: 6px; border: 0; background: var(--tint-active); color: var(--rose-ink);
+  border-radius: 11px; padding: 4px 14px; min-height: 44px; font-size: 14px; font-weight: 600;
 }
-.result-dialog { display: flex; flex-direction: column; gap: 12px; }
-.result-row { display: flex; flex-direction: column; gap: 6px; }
-.result-label { font-size: 13px; color: var(--text-secondary, #64748b); }
-.result-date-input { width: 170px; max-width: 100%; }
-.result-labs-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.result-state { font-size: 12px; color: var(--text-hint, #94a3b8); padding: 6px 0; line-height: 1.6; }
-.result-error { color: var(--error-color, #e88080); display: flex; align-items: center; gap: 8px; }
-.result-retry {
-  border: none;
-  background: transparent;
-  color: var(--primary-color, #c44680);
-  text-decoration: underline;
-  font-size: 12px;
-  cursor: pointer;
-  min-height: 30px;
+.checkup-result-btn:hover { box-shadow: inset 0 0 0 1px var(--ck-accent); }
+.result-dialog {
+  display: flex; flex-direction: column; gap: 16px; padding: 3px 5px 8px;
+  max-height: 66vh; max-height: min(68dvh, calc(100dvh - 188px)); overflow: auto; overscroll-behavior: contain;
+  color: var(--text-color); overflow-wrap: anywhere; font-variant-numeric: tabular-nums;
 }
-.result-lab-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1.4fr) minmax(0, 0.9fr) minmax(0, 0.9fr) 30px;
-  gap: 6px;
-  align-items: center;
+.result-dialog > * { flex-shrink: 0; min-width: 0; }
+.result-identity { display: flex; align-items: center; gap: 12px; padding: 14px; background: linear-gradient(105deg, var(--bg-tint-pink), var(--bg-tint-blue)); border-radius: 15px; }
+.result-identity h3 { font-size: 17px; margin: 0 0 4px; }
+.result-emblem { width: 42px; height: 42px; padding: 9px; border-radius: 13px; background: var(--bg-card); color: var(--rose-ink); flex: none; }
+.result-identity-meta { color: var(--text-secondary); font-size: 12px; gap: 3px 12px; }
+.result-dialog h4, .result-label { font-size: 14px; font-weight: 650; margin: 0; color: var(--text-color); }
+.result-dialog h4 span, .result-label small { font-size: 12px; margin-left: 5px; font-weight: 500; color: var(--text-secondary); }
+.result-conclusion { border-left: 3px solid var(--primary-soft); padding-left: 12px; }
+.result-conclusion p { white-space: pre-wrap; line-height: 1.8; font-size: 15px; margin: 5px 0 0; }
+.lab-readings table { margin-top: 9px; border: 1px solid var(--border-color); border-spacing: 0; table-layout: fixed; width: 100%; border-radius: 12px; overflow: hidden; }
+.lab-readings :is(th, td) { padding: 11px 12px; font-size: 14px; text-align: left; font-weight: 500; overflow-wrap: anywhere; }
+.lab-readings thead th { color: var(--text-secondary); background: var(--bg-color-2); font-size: 12px; }
+.lab-readings th:first-child { width: 45%; }
+.lab-readings :is(th, td):nth-child(2) { width: 28%; text-align: right; }
+.lab-readings tbody td:nth-child(2) { color: var(--text-color); font-size: 16px; font-weight: 700; }
+.lab-readings tbody td:last-child { color: var(--text-secondary); font-size: 13px; }
+.lab-readings tbody tr + tr > * { border-top: 1px solid var(--divider-color); }
+.lab-readings tbody tr:nth-child(even) { background: var(--bg-color); }
+.visit-files button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 10px; min-height: 44px; background: var(--bg-tint-blue); color: var(--info-ink); border: none; border-radius: 10px; margin-top: 6px; text-align: left; overflow-wrap: anywhere; }
+.visit-files button span { min-width: 0; flex: 1; }
+.result-tip { font-size: 12px; color: var(--text-secondary); line-height: 1.65; margin: 0; }
+.result-row { display: flex; flex-direction: column; gap: 8px; }
+.result-when { flex-flow: row wrap; justify-content: space-between; align-items: center; }
+.result-date-input { width: 172px; max-width: 100%; min-height: 42px; }
+.result-labs-head { justify-content: space-between; }
+.result-state { padding: 15px; font-size: 13px; line-height: 1.6; border-radius: 12px; color: var(--text-secondary); background: var(--bg-color); }
+.result-error { display: flex; align-items: center; justify-content: space-between; gap: 6px; background: var(--bg-tint-danger); color: var(--error-ink); }
+.result-retry { border: none; background: transparent; color: var(--rose-ink); min-height: 44px; flex: none; }
+.result-lab-row { display: grid; grid-template-columns: minmax(0,1.6fr) minmax(0,1fr) minmax(0,1fr) 42px; gap: 8px; align-items: center; }
+.result-lab-row > * { min-width: 0; }
+.result-lab-del { min-height: 44px; border: none; background: transparent; color: var(--error-ink); border-radius: 10px; }
+.result-lab-del:hover { background: var(--bg-tint-danger); }
+.result-lab-del:disabled { opacity: .5; cursor: not-allowed; }
+.result-actions { justify-content: flex-end; }
+.result-actions :deep(.n-button), .result-labs-head :deep(.n-button) { min-height: 42px; border-radius: 10px; }
+@media (max-width: 540px) {
+  .result-lab-row { grid-template-columns: minmax(0,1fr) minmax(0,1fr) 40px; background: var(--bg-color); padding: 9px; border-radius: 12px; gap: 6px; }
+  .result-lab-row > :first-child { grid-column: 1 / 3; }
+  .result-lab-del { grid-column: 3; grid-row: 1; }
+  .result-lab-row > :nth-child(3) { grid-column: 2 / -1; }
+  .result-identity { padding: 10px; gap: 8px; }
+  .result-identity h3 { font-size: 15px; }
+  .lab-readings :is(th,td) { padding: 9px 7px; }
+  .result-actions { display: grid; grid-template-columns: 1fr 1.5fr; }
+  .result-actions > :only-child { grid-column: 1 / -1; }
 }
-.result-lab-del {
-  border: none;
-  background: transparent;
-  color: var(--text-secondary, #64748b);
-  font-size: 18px;
-  line-height: 1;
-  cursor: pointer;
-  min-height: 30px;
+@container visits (max-width: 430px) {
+  .visit-filters button { font-size: 13px; column-gap: 4px; }
+  .visit-jump .jump-week { display: block; margin: 2px 0 0; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+  .visit-jump b { display: block; line-height: 1.45; overflow-wrap: anywhere; }
+  .action-bar-btns :deep(.n-button), .action-bar-btns .visit-export { min-height: 44px; }
+  .visit-result-preview { overflow-wrap: anywhere; }
+  .visit-result-preview { padding: 11px; }
+  .visit-result-meta { gap: 4px 6px; }
+  .checkup-result-btn { padding-inline: 9px; font-size: 13px; }
+  .checkup-card .completed-text { display: none; }
+  .checkup-card .sub-items-toggle { padding: 8px; }
 }
-.result-lab-del:disabled { opacity: 0.5; cursor: not-allowed; }
 </style>

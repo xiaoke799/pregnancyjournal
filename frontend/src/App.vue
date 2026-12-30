@@ -92,7 +92,14 @@ async function checkDbHealth() {
   try {
     // health 挂在 /api/health（不是 /api/v1），从 api base 里去掉版本段
     const base = getApiBase().replace(/\/api\/v1$/, '')
-    const res = await fetch(`${base}/api/health`, { cache: 'no-store', credentials: 'same-origin' })
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+    const timer = controller ? setTimeout(() => controller.abort(), 10000) : null
+    let res: Response
+    try {
+      res = await fetch(`${base}/api/health`, { cache: 'no-store', credentials: 'same-origin', signal: controller?.signal })
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
     if (!res.ok) return
     const data = await res.json()
     // 路由整块没挂上（某个后端模块加载失败）时，功能是「静默消失」：

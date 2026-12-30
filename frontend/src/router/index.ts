@@ -23,6 +23,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'dose-plan', name: 'dose-plan', component: () => import('@/views/DosePlanView.vue'), meta: { title: '用药/补充' } },
       { path: 'reference', redirect: '/diet' },
       { path: 'settings', name: 'settings', component: () => import('@/views/SettingsView.vue'), meta: { title: '设置' } },
+      { path: 'settings/network', name: 'settings-network', component: () => import('@/views/SettingsNetworkView.vue'), meta: { title: '组网与 Web 访问' } },
     ],
   },
   { path: '/contraction-timer', name: 'contraction-timer', component: () => import('@/views/ContractionTimerView.vue'), meta: { title: '宫缩计时', fullscreen: true } },

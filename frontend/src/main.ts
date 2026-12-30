@@ -3,6 +3,7 @@ import { createPinia } from 'pinia'
 import App from './App.vue'
 import router from './router'
 import './styles/global.css'
+import './styles/record-stats.css'
 
 import logger from './utils/logger'
 

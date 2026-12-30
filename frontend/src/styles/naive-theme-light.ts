@@ -23,6 +23,7 @@ import collapseLight from 'naive-ui/es/collapse/styles/light'
 import datePickerLight from 'naive-ui/es/date-picker/styles/light'
 import dialogLight from 'naive-ui/es/dialog/styles/light'
 import formLight from 'naive-ui/es/form/styles/light'
+import iconLight from 'naive-ui/es/icon/styles/light'
 import inputLight from 'naive-ui/es/input/styles/light'
 import inputNumberLight from 'naive-ui/es/input-number/styles/light'
 import modalLight from 'naive-ui/es/modal/styles/light'
@@ -52,6 +53,7 @@ export const lightTheme = {
   DatePicker: datePickerLight,
   Dialog: dialogLight,
   Form: formLight,
+  Icon: iconLight,
   Input: inputLight,
   InputNumber: inputNumberLight,
   Modal: modalLight,

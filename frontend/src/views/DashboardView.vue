@@ -1,28 +1,42 @@
 <template>
   <div class="dashboard-view">
-    <!-- ===== 信息看板（孕期按预产期倒计时；填了分娩日期就切产后口径） ===== -->
+    <div class="home-intro">
     <div class="countdown-card" :class="'stage-' + (isPostpartum ? 'nursing' : realtimeStageKey)">
-      <span class="orb orb-1"></span>
-      <span class="orb orb-2"></span>
-      <span class="orb orb-3"></span>
-      <div class="countdown-top">
-        <div class="countdown-label">{{ heroLabel }}</div>
-        <div class="countdown-row">
-          <span class="countdown-num">{{ heroNumber }}</span>
-          <span class="countdown-unit">天</span>
+      <HomeMoon />
+      <div class="countdown-copy">
+        <div class="home-dateline">
+          <time :datetime="todayStr">{{ todayCaption }}</time>
+          <span v-if="isPostpartum || hasStage" class="home-stage-label">{{ isPostpartum ? '产后恢复' : realtimeTrimesterText }}</span>
         </div>
-      </div>
-      <div class="countdown-meta" v-if="isPostpartum">
-        <span>{{ ppMetaLeft }}</span>
-        <span class="meta-dot">·</span>
-        <span>{{ ppMetaRight }}</span>
-      </div>
-      <div class="countdown-meta" v-else>
-        <span>{{ realtimeAgeDisplay }}</span>
-        <span class="meta-dot">·</span>
-        <span>{{ realtimeTrimesterText }}</span>
-        <span class="meta-dot" v-if="realtimeDueDate">·</span>
-        <span v-if="realtimeDueDate">预产期 {{ realtimeDueDate }}</span>
+        <template v-if="isPostpartum || hasStage">
+          <h1 v-if="isPostpartum || realtimeAge?.isOverdue" class="countdown-row">
+            {{ heroLabel }} <strong>{{ heroNumber }}</strong> 天
+          </h1>
+          <h1 v-else-if="realtimeAge?.isPrePregnancy" class="home-greeting">备孕期</h1>
+          <h1 v-else class="countdown-row">
+            孕 <strong>{{ realtimeAge?.weeks }}</strong> 周 <strong>{{ realtimeAge?.days }}</strong> 天
+          </h1>
+          <div v-if="isPostpartum" class="countdown-meta">
+            <span>{{ ppMetaLeft }}</span><span>{{ ppMetaRight }}</span>
+          </div>
+          <div v-else class="countdown-meta">
+            <span v-if="realtimeAge?.isPrePregnancy">{{ realtimeAgeDisplay }}</span>
+            <span v-else-if="!realtimeAge?.isOverdue">{{ heroLabel }}还有 <b>{{ heroNumber }}</b> 天</span>
+            <time v-if="realtimeDueDate" :datetime="realtimeDueDate">{{ realtimeDueDate }}</time>
+          </div>
+          <div v-if="journeyPercent !== null" class="home-progress" aria-hidden="true">
+            <div :style="{ width: journeyPercent + '%' }"><AppIcon name="heart" :size="14" /></div>
+          </div>
+        </template>
+        <h1 v-else class="home-greeting">{{ pregnancyStore.loading ? '正在读取档案…' : pregnancyStore.loadError ? '档案暂时无法加载' : '从这里开始记录' }}</h1>
+        <div class="home-cta">
+          <router-link v-if="pregnancyStore.currentPregnancy && (hasStage || isPostpartum)" :to="{ path: '/record', query: { date: todayStr } }" class="home-primary">
+            <CreateOutline aria-hidden="true" />去记录
+          </router-link>
+          <button v-else-if="pregnancyStore.loadError" type="button" class="home-primary" @click="pregnancyStore.fetchActivePregnancy()">重新加载</button>
+          <router-link v-else-if="!pregnancyStore.loading" to="/settings" class="home-primary">设置孕期档案</router-link>
+          <router-link v-if="pregnancyStore.currentPregnancy" to="/stats" class="home-secondary"><StatsChartOutline aria-hidden="true" />看统计</router-link>
+        </div>
       </div>
     </div>
 
@@ -32,37 +46,56 @@
         <h3>产后恢复</h3>
         <span class="weekly-entry-week">{{ ppWeekTip.title }}</span>
       </div>
-      <p class="weekly-entry-teaser"><span class="teaser-icon">🌙</span>{{ ppWeekTip.text }}</p>
+      <p class="weekly-entry-teaser"><MoonOutline class="teaser-icon" aria-hidden="true" />{{ ppWeekTip.text }}</p>
       <span class="weekly-entry-more">去月子页记录 ›</span>
     </router-link>
-    <router-link v-else :to="weeklyDetailTarget" class="weekly-entry">
+    <router-link v-else-if="!isPostpartum" :to="weeklyDetailTarget" class="weekly-entry">
       <div class="weekly-entry-head">
         <h3>本周变化</h3>
         <span class="weekly-entry-week" v-if="weeklyCurrentWeek">第 {{ weeklyCurrentWeek }} 周</span>
       </div>
       <template v-if="weeklyCurrentWeek">
-        <p class="weekly-entry-teaser"><span class="teaser-icon">👶</span>宝宝：{{ weeklyBabyTeaser }}</p>
-        <p class="weekly-entry-teaser"><span class="teaser-icon">🤰</span>妈妈：{{ weeklyMomTeaser }}</p>
+        <p class="weekly-entry-teaser"><span class="teaser-label">宝宝</span><span>{{ weeklyBabyTeaser }}</span></p>
+        <p class="weekly-entry-teaser"><span class="teaser-label">妈妈</span><span>{{ weeklyMomTeaser }}</span></p>
       </template>
       <p class="weekly-entry-teaser" v-else>设置孕周后自动定位到当前周 · 点击可浏览各周变化</p>
-      <span class="weekly-entry-more">查看详情 ›</span>
+      <span class="weekly-entry-more">查看本周详情 ›</span>
     </router-link>
+    <router-link v-else class="weekly-entry" to="/postpartum">
+      <div class="weekly-entry-head"><h3>{{ ppEntryTitle }}</h3></div>
+      <p class="weekly-entry-teaser">{{ ppEntrySub }}</p>
+      <span class="weekly-entry-more">查看恢复记录 ›</span>
+    </router-link>
+    </div>
 
-    <!-- ===== 今日用药 / 补充打卡（按医嘱计划提醒，打卡记今天；打完卡当天不再推） ===== -->
+    <div v-if="dashboardError" class="home-error" role="alert">
+      <span>{{ dashboardError }}</span>
+      <button type="button" :disabled="loading" @click="loadDashboard">重试</button>
+    </div>
+    <div class="home-work">
+    <div class="home-agenda">
+    <!-- 今日用药 / 补充：打卡进度与提醒使用同一份计划时段 -->
     <DoseTodayCard />
 
     <!-- ===== 提醒看板（未来一个月） ===== -->
-    <div class="section reminder-board">
+    <div v-if="pregnancyStore.currentPregnancy && (!dashboardError || dashboardData)" class="section reminder-board">
       <div class="section-header">
         <h3>提醒看板</h3>
         <div class="header-actions">
-          <span class="section-hint" v-if="todayTodos.length">
-            <template v-if="todayCount">今日 {{ todayCount }} 项</template>
-            <template v-if="todayCount && upcomingCount"> · </template>
-            <template v-if="upcomingCount">{{ isPostpartum ? '待办' : '孕期计划' }} {{ upcomingCount }} 项</template>
-          </span>
           <n-button v-if="todayTodos.length && webAuthState.channel !== 'web'" size="tiny" :loading="pushing" @click="pushToWecom">推送消息</n-button>
+          <button type="button" class="home-toggle" :aria-expanded="reminderOpen" aria-controls="home-new-reminder" @click="reminderOpen = !reminderOpen">
+            {{ reminderOpen ? '收起' : '＋ 添加提醒' }}
+          </button>
         </div>
+      </div>
+      <div v-show="reminderOpen" id="home-new-reminder" class="quick-add-row" role="group" aria-label="添加提醒">
+        <n-input v-model:value="newTodoTitle" placeholder="提醒内容" :input-props="{ 'aria-label': '提醒内容' }"
+          class="quick-title" @keyup.enter="quickAddReminder" :disabled="adding" />
+        <n-date-picker v-model:formatted-value="newTodoDate" type="date" value-format="yyyy-MM-dd"
+          class="quick-date" :disabled="adding" />
+        <n-select v-model:value="newTodoTime" :options="timeOptions" class="quick-time"
+          placeholder="时间（可选）" clearable :disabled="adding" />
+        <n-button type="primary" :loading="adding" @click="quickAddReminder" :disabled="!newTodoTitle.trim() || adding">添加</n-button>
       </div>
       <!-- 三态而非两态：以前只有「有数据 / 暂无提醒」两种，数据还没回来时
            会先闪一下「暂无提醒，快添加一条吧」，等接口返回才变成真实列表，
@@ -70,11 +103,15 @@
       <div v-if="loading && !dashboardData" class="empty-hint">正在加载…</div>
       <div v-else-if="todayTodos.length === 0" class="empty-hint">暂无提醒，快添加一条吧</div>
       <div v-else class="plan-list">
-        <div v-for="item in todayTodos" :key="item.id" class="plan-item" :class="{ 'is-today': item.days_until === 0, 'is-past': (item.days_until || 0) < 0, 'is-completed': item.is_completed }">
+        <div class="plan-summary">
+          <span>今天 {{ todayCount }} 项</span>
+          <span v-if="upcomingCount">其他安排 {{ upcomingCount }} 项</span>
+        </div>
+        <div v-for="item in visibleTodos" :key="item.id" class="plan-item" :class="{ 'is-today': item.days_until === 0, 'is-past': (item.days_until || 0) < 0, 'is-completed': item.is_completed }">
           <span class="plan-icon">{{ todoIcon(item) }}</span>
           <div class="plan-body">
             <span class="plan-title" :class="{ 'completed-text': item.is_completed }">
-              <span v-if="isPlanItem(item)" class="plan-tag">计划</span>{{ item.name || item.title || '提醒' }}
+              <span v-if="isPlanItem(item)" class="plan-tag">计划</span>{{ reminderTitle(item) }}
             </span>
             <span class="plan-meta" v-if="item.trigger_date || item.days_until != null">
               <template v-if="item.days_until != null">
@@ -85,67 +122,21 @@
               <!-- 执行时间（几点）：计划与带时间的提醒都会显示 -->
               <template v-if="item.trigger_time"> · {{ String(item.trigger_time).slice(0, 5) }}</template>
             </span>
+            <!-- 计划自己的备注（存 reminder.notes；只给计划显示，避免把产检备注等长文本带出来） -->
+            <span v-if="isPlanItem(item) && item.notes" class="plan-note">{{ item.notes }}</span>
           </div>
           <!-- 完成按钮：只对"计划"和"手动提醒"显示，产检去产检页完成 -->
           <n-button v-if="!item.is_completed && canCompleteOnDashboard(item)" size="tiny" quaternary type="primary" @click="completeTodo(item)">完成</n-button>
           <span v-else-if="item.is_completed" class="completed-badge">已完成</span>
         </div>
       </div>
-      <div class="quick-add-row">
-        <n-input
-          v-model:value="newTodoTitle"
-          placeholder="添加提醒..."
-          size="small"
-          class="quick-title"
-          @keyup.enter="quickAddReminder"
-          :disabled="adding"
-        />
-        <!-- 宽度写在 CSS 里（.quick-date/.quick-time），不再用内联 style：
-             内联宽度在 flex 行里会被压缩（2026-12-09 实测 900px 下日期框被挤到 75px，
-             输入区只剩 35px，日期显示成「2026-」），而 CSS 类可以同时给 flex 基数和下限。 -->
-        <n-date-picker
-          v-model:formatted-value="newTodoDate"
-          type="date"
-          value-format="yyyy-MM-dd"
-          size="small"
-          class="quick-date"
-        />
-        <n-select
-          v-model:value="newTodoTime"
-          :options="timeOptions"
-          size="small"
-          class="quick-time"
-          placeholder="时间"
-          clearable
-        />
-        <n-button type="primary" size="small" :loading="adding" @click="quickAddReminder" :disabled="!newTodoTitle.trim()">添加</n-button>
-      </div>
+      <button v-if="todayTodos.length > firstTodos" type="button" class="more-todos" :aria-expanded="todosOpen" @click="todosOpen = !todosOpen">
+        {{ todosOpen ? '收起安排' : `查看其余 ${todayTodos.length - firstTodos} 项` }}
+      </button>
     </div>
 
-    <!-- ===== 运动建议入口 ===== -->
-    <router-link to="/exercise-guide" class="eg-entry-card">
-      <span class="eg-entry-icon">🤸</span>
-      <div class="eg-entry-body">
-        <strong>孕期运动指南</strong>
-        <span>{{ isPostpartum ? '产后先从盆底肌和散步开始 · 别急着恢复孕前强度' : '根据孕周推荐适合的运动 · 科学助力顺产' }}</span>
-      </div>
-      <span class="eg-entry-arrow">→</span>
-    </router-link>
-
-    <!-- ===== 月子入口 =====
-         手机端底部 tab 已到显示极限，不再加第 9 个（2026-12-11 用户反馈）；
-         这里就是进月子页的**唯一入口**（2026-12-12 用户要求别占 tab：桌面侧边栏也不放，
-         页面本身仍可直接访问 /#/postpartum）。
-         卡片上的「产后第 N 天」直接用 utils/postpartum.ts 的口径（与月子页同源），
-         不在首页另写一遍 diff+1（CS-03）；页面内的倒计时仍以后端为准。 -->
-    <router-link to="/postpartum" class="eg-entry-card pp-entry-card">
-      <span class="eg-entry-icon">🌙</span>
-      <div class="eg-entry-body">
-        <strong>{{ ppEntryTitle }}</strong>
-        <span>{{ ppEntrySub }}</span>
-      </div>
-      <span class="eg-entry-arrow">→</span>
-    </router-link>
+    </div>
+    <div v-if="pregnancyStore.currentPregnancy && (!dashboardError || dashboardData)" class="home-checkins">
 
     <!-- ===== 胎动 / 宫缩：展示今日真实数据 + 就地快捷记录 =====
          以前这里两张卡是**纯跳转**（点了直接进计数器全屏页），既看不到今天记了多少、
@@ -154,7 +145,7 @@
          或每记一次都会写回），并提供「记一笔」就地弹出小弹窗；
          整张卡片（除「记一笔」按钮外）点任意位置都能进全屏计数器/计时器页。
          产后把这一排藏掉：已经没有胎动可数，宫缩计时器算的是产程，留着只会误导。 -->
-    <div class="tool-row" v-if="!isPostpartum">
+    <div v-if="!isPostpartum" v-show="!!dashboardData" class="tool-row">
       <div class="tool-card">
         <div class="tool-card-head">
           <span class="tool-card-icon"><AppIcon name="timer" :size="18" /></span>
@@ -168,12 +159,12 @@
         <div v-if="ctJudge.level !== 'unknown'" class="tool-card-level" :style="{ color: LEVEL_TOKEN[ctJudge.level] }">
           {{ ctJudge.text }}
         </div>
-        <n-button size="tiny" type="primary" secondary @click="openQuickLog('contraction')">记一笔</n-button>
+        <n-button size="tiny" type="primary" secondary :disabled="loading || !!dashboardError" @click="openQuickLog('contraction')">记一笔</n-button>
       </div>
 
       <div class="tool-card">
         <div class="tool-card-head">
-          <span class="tool-card-icon">🦶</span>
+          <span class="tool-card-icon"><FootstepsOutline aria-hidden="true" /></span>
           <router-link to="/fetal-movement-counter" class="tool-card-title" aria-label="进入胎动计数器">胎动计数器</router-link>
         </div>
         <div class="tool-card-stat" :class="{ 'is-live': fetalActive, 'is-empty': fetalMovementStatEmpty }">
@@ -182,7 +173,7 @@
         <div v-if="fmJudge.level !== 'unknown'" class="tool-card-level" :style="{ color: LEVEL_TOKEN[fmJudge.level] }">
           {{ fmJudge.text }}
         </div>
-        <n-button size="tiny" type="primary" secondary @click="openQuickLog('fetal_movement')">记一笔</n-button>
+        <n-button size="tiny" type="primary" secondary :disabled="loading || !!dashboardError" @click="openQuickLog('fetal_movement')">记一笔</n-button>
       </div>
     </div>
 
@@ -192,7 +183,7 @@
       type="fetal_movement"
       :pregnancy-id="pregnancyStore.currentPregnancy?.id"
       :date="todayStr"
-      :note="todayRecord?.note || ''"
+      :note="noteForType(todayRecord, 'fetal_movement')"
       :existing="fmExisting"
       lock-date
     />
@@ -201,7 +192,7 @@
       type="contraction"
       :pregnancy-id="pregnancyStore.currentPregnancy?.id"
       :date="todayStr"
-      :note="todayRecord?.note || ''"
+      :note="noteForType(todayRecord, 'contraction')"
       :existing="ctExisting"
       lock-date
     />
@@ -214,7 +205,8 @@
           {{ dashboardData?.has_today_record ? '查看详情 →' : '去记录 →' }}
         </router-link>
       </div>
-      <div v-if="healthCards.length > 0" class="record-content">
+      <div v-if="loading && !dashboardData" class="empty-hint" role="status">正在读取今日记录…</div>
+      <div v-else-if="healthCards.length > 0" class="record-content">
         <!-- 健康数据宫格：只显示健康指标，统一卡片样式。
              ⚠️ 由 healthCards 计算属性数据驱动。这里以前是 9 条并列的 v-if，
                 而外层判据却是 `Object.keys(todayRecord).length > 1`（只看「有没有任意一列」），
@@ -223,10 +215,9 @@
                 于是渲染出一块 **0px 高的空盒子**，连「今天还没有记录」的空态也被 v-else 挡掉。
                 （实测见 tools/verify/probe_dashboard_record_coverage.js） -->
         <div class="health-grid">
-          <div class="hg-card" v-for="c in healthCards" :key="c.key">
-            <span class="hg-icon" v-if="c.icon">{{ c.icon }}</span>
+          <div class="hg-card" v-for="c in healthCards" :key="c.key" :class="{ 'hg-wide': c.key === 'blood_glucose' }">
+            <span class="hg-label"><component :is="readingIcons[c.key] || FlaskOutline" aria-hidden="true" />{{ c.label }}</span>
             <span class="hg-val">{{ c.value }}<small v-if="c.unit">{{ c.unit }}</small></span>
-            <span class="hg-label">{{ c.label }}</span>
           </div>
         </div>
       </div>
@@ -244,18 +235,43 @@
             <span class="or-hint">在记录页右上角「＋ 添加记录项」里可以重新打开</span>
           </template>
           <template v-else>
-            <span class="or-lead">今天已记录</span>
-            <span class="or-hint">健康数据（体重 / 血压 / 胎心…）还没填，点右上角去补 →</span>
+            <!-- 旧记录可能只有共享备注，不把内容当作某个指标，也不在首页暴露原文。 -->
+            <span class="or-chip">今天已记录</span>
+            <span class="or-hint">暂无可展示的健康数值。可在记录页查看或补充今天的内容。</span>
           </template>
         </div>
       </div>
       <router-link v-else :to="{ path: '/record', query: { date: todayStr } }" class="empty-record">
-        <span class="empty-icon">📝</span>
+        <CreateOutline class="empty-icon" aria-hidden="true" />
         <span>今天还没有记录</span>
         <span class="empty-cta">点击去记录 →</span>
       </router-link>
     </div>
 
+    </div>
+    </div>
+
+    <nav class="home-guides" aria-label="运动和恢复">
+      <router-link to="/exercise-guide" class="eg-entry-card">
+        <WalkOutline class="eg-entry-icon" aria-hidden="true" />
+        <div class="eg-entry-body">
+          <strong>运动指南</strong>
+          <span>{{ isPostpartum ? '查看产后恢复期运动建议' : '按孕周查看适合的运动' }}</span>
+        </div>
+        <span class="eg-entry-arrow" aria-hidden="true">›</span>
+      </router-link>
+      <!-- 月子不占用底栏位置，保留首页独立入口。 -->
+      <router-link to="/postpartum" class="eg-entry-card pp-entry-card">
+        <MoonOutline class="eg-entry-icon" aria-hidden="true" />
+        <div class="eg-entry-body">
+          <strong>{{ ppEntryTitle }}</strong>
+          <span>{{ isPostpartum ? ppEntrySub : '填写分娩日期，开启 42 天恢复记录' }}</span>
+        </div>
+        <span class="eg-entry-arrow" aria-hidden="true">›</span>
+      </router-link>
+    </nav>
+
+    <div class="home-insights">
     <!-- ===== 宝宝成长曲线 =====
          产后不再显示：曲线画的是胎儿身长体重，产后看「第 14 周 · 柠檬大小」只会莫名其妙。
          数据仍留在库里（孕期回顾还能用），只是首页不展示。 -->
@@ -318,7 +334,7 @@
         <div class="cl-bar-fill" :style="{ width: (checklistProgress.mandatory_percentage || 0) + '%' }"></div>
       </div>
       <div class="cl-summary">
-        🔥 必备 {{ checklistProgress.mandatory_checked || 0 }}/{{ checklistProgress.mandatory_total || 0 }}
+        必备 {{ checklistProgress.mandatory_checked || 0 }}/{{ checklistProgress.mandatory_total || 0 }}
         <strong>{{ checklistProgress.mandatory_percentage || 0 }}%</strong>
         <span class="cl-sub"> · 全部 {{ checklistProgress.checked }}/{{ checklistProgress.total }}</span>
       </div>
@@ -339,43 +355,18 @@
       </div>
     </div>
 
-    <!-- ===== 核心功能入口（底部） ===== -->
-    <div class="section core-features">
-      <div class="section-header">
-        <h3>核心功能</h3>
-      </div>
-      <div class="core-grid">
-        <router-link to="/record" class="core-card core-record">
-          <span class="core-label">记录</span>
-          <span class="core-desc" v-if="dashboardData?.has_today_record">今日已记录</span>
-          <span class="core-desc" v-else>今日未记录</span>
-        </router-link>
-        <router-link to="/diet" class="core-card core-diet">
-          <span class="core-label">饮食</span>
-          <span class="core-desc">今日吃什么</span>
-        </router-link>
-        <router-link to="/diary" class="core-card core-diary">
-          <span class="core-label">日记</span>
-          <span class="core-desc">记录孕期点滴</span>
-        </router-link>
-        <router-link to="/checkup-schedule" class="core-card core-checkup">
-          <span class="core-label">产检</span>
-          <span class="core-desc" v-if="upcomingCheckupCount">{{ upcomingCheckupCount }}项待完成</span>
-          <span class="core-desc" v-else>查看产检计划</span>
-        </router-link>
-        <router-link to="/settings" class="core-card core-settings">
-          <span class="core-label">设置</span>
-          <span class="core-desc">数据与管理</span>
-        </router-link>
-      </div>
     </div>
-
-    <div style="height: 80px"></div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch, type Component } from 'vue'
+import {
+  CreateOutline, FitnessOutline, FlaskOutline, FootstepsOutline,
+  HappyOutline, HeartOutline, MoonOutline, ScaleOutline,
+  StatsChartOutline, ThermometerOutline, WalkOutline, WaterOutline,
+} from '@vicons/ionicons5'
+import HomeMoon from '@/components/HomeMoon.vue'
 import { NInput, NButton, NTag, NDatePicker, NSelect, useMessage } from 'naive-ui'
 import { usePregnancyStore } from '@/stores/pregnancy'
 import { useAppStore } from '@/stores/app'
@@ -412,9 +403,11 @@ import ChartContainer from '@/components/common/ChartContainer.vue'
 import AppIcon from '@/components/common/AppIcon.vue'
 // 自定义记录条目（用户自建，2026-12-22）：首页「今日记录」兜底里也要报出今天记过的自定义项
 import { customRecordTypes, customRecordValue, loadCustomRecordTypes } from '@/utils/custom-record'
-import { weightDisplay, weightUnitLabel } from '@/utils/weight-unit'
+import { weightDisplay, weightUnit, weightUnitLabel } from '@/utils/weight-unit'
 import { loadUnitPrefs, toDisplayTemp, unitLabel as unitLabelOf } from '@/utils/units'
+import { formatRecordNumber, recordPrecision } from '@/utils/record-precision'
 import { isRecordTypeVisible } from '@/utils/record-visibility'
+import { noteForType } from '@/utils/record-notes'
 import { webAuthState } from '@/utils/web-auth'
 const unitPrefs = loadUnitPrefs()
 const tempUnitLabel = unitLabelOf('temp', unitPrefs)
@@ -432,20 +425,20 @@ const message = useMessage()
 //    手机与 NAS 时区不同就会一边第 12 天、一边第 13 天。这里拉一次 summary 拿 `today`，
 //    拿不到（断网/老库）就退回浏览器日期 —— 但算法本身已和 backend dayDiff 完全一致。
 const serverToday = ref<string | null>(null)
+const todayStr = ref(dayjs().format('YYYY-MM-DD'))
 
 watch(
-  () => pregnancyStore.currentPregnancy?.delivery_date || null,
-  async (d) => {
-    const pid = pregnancyStore.currentPregnancy?.id
-    if (!d || !pid) {
-      serverToday.value = null
-      return
-    }
+  [() => pregnancyStore.currentPregnancy?.delivery_date, () => pregnancyStore.currentPregnancy?.id, todayStr],
+  async ([d, pid], _, onCleanup) => {
+    let stale = false
+    onCleanup(() => { stale = true })
+    serverToday.value = null
+    if (!d || !pid) return
     try {
       const res = await postpartumApi.summary(pid)
-      serverToday.value = res.code === 0 && res.data ? res.data.today : null
+      if (!stale) serverToday.value = res.code === 0 && res.data ? res.data.today : null
     } catch {
-      serverToday.value = null
+      if (!stale) serverToday.value = null
     }
   },
   { immediate: true },
@@ -480,11 +473,28 @@ const {
   stageKey: realtimeStageKey,
 } = useGestationalAge()
 
+const hasStage = computed(() => !!pregnancyStore.currentPregnancy && !!realtimeAge.value && realtimeStageKey.value !== 'unknown')
+// 看板返回按自然日计算的剩余天数；尚未加载、跨日或预产期发生变化时回退到实时值。
+const remainingDays = computed(() => {
+  const data = dashboardData.value
+  const remaining = data?.gestational_age?.days_until_due
+  const live = realtimeDaysUntilDue.value
+  return typeof remaining === 'number' && data?.pregnancy?.due_date === realtimeDueDate.value
+    && dayjs().format('YYYY-MM-DD') === todayStr.value ? remaining : live
+})
+const journeyPercent = computed(() => {
+  if (isPostpartum.value) return Math.min(100, 100 * (ppDayIndex.value ?? 0) / POSTPARTUM_TOTAL_DAYS)
+  const age = realtimeAge.value
+  if (!hasStage.value || !age || age.isPrePregnancy) return null
+  const total = age.totalDays + remainingDays.value
+  return total > 0 ? Math.max(0, Math.min(100, 100 * age.totalDays / total)) : null
+})
+
 // ====== 本周变化入口卡（简洁摘要，详情页 /weekly-detail） ======
 /** 当前实际孕周（钳制 4~40）；备孕期无孕周，返回 null 显示引导文案 */
 const weeklyCurrentWeek = computed(() => {
   const a = realtimeAge.value
-  if (!a || a.isPrePregnancy) return null
+  if (!hasStage.value || !a || a.isPrePregnancy) return null
   return Math.min(Math.max(a.weeks, 4), 40)
 })
 const weeklyDetailTarget = computed(() =>
@@ -525,7 +535,7 @@ const realtimeAgeDisplay = computed(() => {
 // ====== 产后口径的首页看板（填了分娩日期后不再倒计预产期） ======
 const heroLabel = computed(() => (isPostpartum.value ? '产后第' : countdownLabel.value))
 const heroNumber = computed(() =>
-  isPostpartum.value ? String(ppDayIndex.value) : String(realtimeDaysUntilDue.value)
+  isPostpartum.value ? String(ppDayIndex.value) : String(Math.abs(remainingDays.value))
 )
 /** 左侧：「还有 X 天出月子」/「已满 42 天」；右侧：分娩日期 + 方式 */
 const ppMetaLeft = computed(() => {
@@ -540,7 +550,10 @@ const ppMetaRight = computed(() => {
 })
 
 const dashboardData = ref<any>(null)
-const loading = ref(false)
+const loading = ref(true)
+const dashboardError = ref('')
+const reminderOpen = ref(false)
+const todosOpen = ref(false)
 const newTodoTitle = ref('')
 const newTodoDate = ref<string>(dayjs().format('YYYY-MM-DD'))
 const newTodoTime = ref<string>('')
@@ -585,24 +598,6 @@ const gestationalAge = computed(() => {
   return null
 })
 
-const dueDate = computed(() => {
-  const p = pregnancyStore.currentPregnancy
-  return p?.due_date || null
-})
-const daysUntilDue = computed(() => {
-  if (dashboardData.value?.gestational_age?.days_until_due != null) {
-    return dashboardData.value.gestational_age.days_until_due
-  }
-  if (pregnancyStore.gestationalAge?.daysUntilDue != null) {
-    return pregnancyStore.gestationalAge.daysUntilDue
-  }
-  const lmp = pregnancyStore.currentPregnancy?.last_period_date
-  if (lmp) {
-    return calculateGestationalAge(lmp).daysUntilDue
-  }
-  return 0
-})
-
 const stageKey = computed<'early' | 'mid' | 'late'>(() => {
   if (dashboardData.value?.gestational_age?.stage_key) {
     return dashboardData.value.gestational_age.stage_key
@@ -631,7 +626,14 @@ const todayTodos = computed(() => {
   return all.filter((t: any) => !String(t?.type || '').includes('checkup'))
 })
 const recommendedTodos = computed(() => dashboardData.value?.recommended_todos || [])
-const upcomingCheckupCount = computed(() => recommendedTodos.value.filter((t: any) => t.days_until == null || t.days_until >= 0).length)
+// 不修改后端返回的待办数组；今天的提醒不因明天或更远的安排而折叠。
+const firstTodos = computed(() => Math.max(3, todayCount.value))
+const visibleTodos = computed(() => {
+  const today = todayTodos.value.filter((item: any) => item.days_until === 0)
+  const rest = todayTodos.value.filter((item: any) => item.days_until !== 0)
+  const ordered = [...today, ...rest]
+  return todosOpen.value ? ordered : ordered.slice(0, firstTodos.value)
+})
 
 // F7（2026-12-10）：`recommended_todos[].week_range` 是**裸数字**（后端给 "15"），
 // 而产检页排期的 week_range 是整串「15-20周(孕4-5月)」。两种格式共用同一段展示代码，
@@ -666,7 +668,7 @@ const growthChartOption = computed(() => {
       const diffDays = recDate.diff(lmp, 'day')
       if (diffDays >= 0) {
         const w = Math.floor(diffDays / 7)
-        motherData.push({ week: w, weight: weightDisplay(r.weight) })
+        motherData.push({ week: w, weight: weightDisplay(r.weight, weightUnit.value, recordPrecision.value) })
       }
     })
   }
@@ -815,6 +817,14 @@ function formatDaysUntil(days: number | null | undefined): string {
   return `${Math.ceil(days / 7)}周后`
 }
 
+function reminderTitle(item: any): string {
+  const title = item.name || item.title || '提醒'
+  // 排期提醒由服务端拼接倒计时；下方时间行已展示，避免同卡同时写「还有0天」和「今天」。
+  if (item.type !== 'checkup_reminder' || item.days_until == null) return title
+  const suffix = ` (还有${item.days_until}天)`
+  return title.endsWith(suffix) ? title.slice(0, -suffix.length) : title
+}
+
 function todoIcon(item: any): string {
   const t = item.type || item.source_type || ''
   if (t === 'checkup_reminder') return '🏥'
@@ -824,7 +834,15 @@ function todoIcon(item: any): string {
   return icons[t] || '⏰'
 }
 
-const todayStr = dayjs().format('YYYY-MM-DD')
+const todayCaption = computed(() => {
+  const day = dayjs(todayStr.value)
+  return `${day.format('M月D日')}  星期${'日一二三四五六'[day.day()]}`
+})
+const readingIcons: Record<string, Component> = {
+  weight: ScaleOutline, mood: HappyOutline, fetal_heart_rate: HeartOutline,
+  sleep: MoonOutline, blood_pressure: FitnessOutline, body_temperature: ThermometerOutline,
+  blood_glucose: WaterOutline,
+}
 
 // ===== 胎动 / 宫缩卡片的「展示 + 快捷记录」=====
 // 数值一律读 today_record（daily_record 的汇总列）。口径说明：
@@ -836,6 +854,11 @@ const showFmQuickLog = ref(false)
 const showContrQuickLog = ref(false)
 
 function openQuickLog(type: 'fetal_movement' | 'contraction') {
+  refreshDay()
+  if (dashboardError.value || loading.value) {
+    message.warning('请先等待今日记录加载完成，失败时请重试')
+    return
+  }
   if (type === 'fetal_movement') showFmQuickLog.value = true
   else showContrQuickLog.value = true
 }
@@ -896,6 +919,8 @@ function idleText(minutes: number): string {
   return m ? `${h} 小时 ${m} 分` : `${h} 小时`
 }
 
+const numText = (v: any) => formatRecordNumber(v) || (v == null ? '' : String(v))
+
 const fetalMovementStatText = computed(() => {
   const r: any = todayRecord.value
   const c = r?.fetal_movement_count
@@ -909,7 +934,7 @@ const fetalMovementStatText = computed(() => {
   //    右侧并没有一个专门入口。写错位置等于把人指到一个不存在的按钮上。
   if ((c == null || c === '') && !d) {
     if (live) return '计数中…（点卡片继续）'
-    return stale ? `${staleHead} · 点卡片收尾` : '今天还没记 · 点「记一笔」或点卡片进计数器'
+    return stale ? `${staleHead} · 点卡片收尾` : '今天还没记 · 点卡片进入计数器'
   }
   const n = Number(dashboardData.value?.fetal_movement_sessions || 0)
   // 第 182 轮：同一天的次数有两个出处 —— 会话合计（明细弹窗、统计曲线）与
@@ -923,14 +948,14 @@ const fetalMovementStatText = computed(() => {
   if (c == null || c === '') {
     head = '今日次数未记'
   } else if (n > 1) {
-    head = `今日 ${n} 次会话 · 共 ${c} 次` + (manual ? `（含手填 ${manual} 次）` : '')
+    head = `今日 ${n} 次会话 · 共 ${numText(c)} 次` + (manual ? `（含手填 ${manual} 次）` : '')
   } else if (n === 1) {
-    head = `今日 ${c} 次` + (manual ? `（含手填 ${manual} 次）` : '')
+    head = `今日 ${numText(c)} 次` + (manual ? `（含手填 ${manual} 次）` : '')
   } else {
-    head = `今日 ${c} 次（手填，无计时明细）`
+    head = `今日 ${numText(c)} 次（手填，无计时明细）`
   }
   const prefix = live ? '计数中… ' : stale ? `${staleHead} · ` : ''
-  return prefix + head + (d ? ` · 用时 ${d} 分钟` : '')
+  return prefix + head + (d ? ` · 用时 ${numText(d)} 分钟` : '')
 })
 // 🔴 空态判据走 utils/format 的唯一真源（首页卡片 / 记录页条目 / 宫格三处共用）。
 //    此前三处各写一份，判据一改就漏 —— 例如「只选了疼痛程度」的日子，
@@ -973,7 +998,7 @@ const contractionStatText = computed(() => {
   const staleHead = stale ? `上次计时停在 ${stale.hm}（已停 ${idleText(stale.idle)}）` : ''
   if (live && (c == null || c === '') && !d && !itv) return '计时中…（点卡片继续）'
   if (!live && (c == null || c === '') && !d && !itv) {
-    return stale ? `${staleHead} · 点卡片收尾` : '今天还没记 · 点「记一笔」或点卡片进计时器'
+    return stale ? `${staleHead} · 点卡片收尾` : '今天还没记 · 点卡片进入计时器'
   }
   const n = Number(dashboardData.value?.contraction_sessions || 0)
   // 第 182 轮：与胎动卡同一条 —— 「4 条」里有几条不在会话明细里（手填/改过），说清楚
@@ -983,14 +1008,14 @@ const contractionStatText = computed(() => {
   if (c == null || c === '') {
     t += '今日次数未记'
   } else if (n > 1) {
-    t += `今日 ${n} 次会话 · 共 ${c} 次` + (manual ? `（含手填 ${manual} 次）` : '')
+    t += `今日 ${n} 次会话 · 共 ${numText(c)} 次` + (manual ? `（含手填 ${manual} 次）` : '')
   } else if (n === 1) {
-    t += `今日 ${c} 次` + (manual ? `（含手填 ${manual} 次）` : '')
+    t += `今日 ${numText(c)} 次` + (manual ? `（含手填 ${manual} 次）` : '')
   } else {
-    t += `今日 ${c} 次（手填，无计时明细）`
+    t += `今日 ${numText(c)} 次（手填，无计时明细）`
   }
-  if (d) t += ` · 持续 ${d} 秒`
-  if (itv) t += ` · 间隔 ${itv} 分`
+  if (d) t += ` · 持续 ${numText(d)} 秒`
+  if (itv) t += ` · 间隔 ${numText(itv)} 分`
   return t
 })
 // 同胎动：走唯一真源（计时中不算空态 —— 正在进行与「今天已记了什么」不互斥）
@@ -1017,9 +1042,9 @@ const hasGlucose = computed(() => {
 const glucoseDisplayText = computed(() => {
   const r = todayRecord.value
   const parts: string[] = []
-  if (r?.blood_glucose_fasting) parts.push(`空腹${r.blood_glucose_fasting}`)
-  if (r?.blood_glucose_1h) parts.push(`1h${r.blood_glucose_1h}`)
-  if (r?.blood_glucose_2h) parts.push(`2h${r.blood_glucose_2h}`)
+  if (r?.blood_glucose_fasting) parts.push(`空腹${numText(r.blood_glucose_fasting)}`)
+  if (r?.blood_glucose_1h) parts.push(`1h${numText(r.blood_glucose_1h)}`)
+  if (r?.blood_glucose_2h) parts.push(`2h${numText(r.blood_glucose_2h)}`)
   return parts.join(' / ') || '--'
 })
 
@@ -1044,32 +1069,32 @@ const healthCards = computed<Array<{ key: string; icon?: string; value: any; uni
   const cards: Array<{ key: string; icon?: string; value: any; unit?: string; label: string }> = []
   // 隐藏的记录项连首页今日宫格也不显示（与记录页 / 统计页同一份可见性偏好）
   if (isRecordTypeVisible('weight') && r.weight != null) {
-    cards.push({ key: 'weight', value: weightDisplay(r.weight), unit: weightUnitLabel.value, label: '体重' })
+    cards.push({ key: 'weight', value: weightDisplay(r.weight, weightUnit.value, recordPrecision.value), unit: weightUnitLabel.value, label: '体重' })
   }
   if (isRecordTypeVisible('mood') && r.mood != null) {
     cards.push({ key: 'mood', icon: moodEmoji(r.mood), value: moodLabel(r.mood), label: '心情' })
   }
   if (isRecordTypeVisible('fetal_heart_rate') && r.fetal_heart_rate != null) {
-    cards.push({ key: 'fetal_heart_rate', value: r.fetal_heart_rate, unit: 'bpm', label: '胎心' })
+    cards.push({ key: 'fetal_heart_rate', value: numText(r.fetal_heart_rate), unit: 'bpm', label: '胎心' })
   }
   if (isRecordTypeVisible('sleep') && (r.sleep_hours != null || r.sleep_quality)) {
     const q = sleepQualityLabel(r.sleep_quality)
-    cards.push({ key: 'sleep', value: r.sleep_hours ?? '--', unit: 'h', label: q ? '睡眠 ' + q : '睡眠' })
+    cards.push({ key: 'sleep', value: r.sleep_hours == null || r.sleep_hours === '' ? '--' : numText(r.sleep_hours), unit: 'h', label: q ? '睡眠 ' + q : '睡眠' })
   }
   if (isRecordTypeVisible('blood_pressure') && r.blood_pressure_systolic) {
-    cards.push({ key: 'blood_pressure', value: `${r.blood_pressure_systolic}/${r.blood_pressure_diastolic || '--'}`, label: '血压' })
+    cards.push({ key: 'blood_pressure', value: `${numText(r.blood_pressure_systolic)}/${r.blood_pressure_diastolic ? numText(r.blood_pressure_diastolic) : '--'}`, label: '血压' })
   }
   if (isRecordTypeVisible('temperature') && r.body_temperature) {
-    cards.push({ key: 'body_temperature', value: toDisplayTemp(r.body_temperature, tempUnitForDisplay), unit: tempUnitLabel, label: '体温' })
+    cards.push({ key: 'body_temperature', value: toDisplayTemp(r.body_temperature, tempUnitForDisplay, recordPrecision.value), unit: tempUnitLabel, label: '体温' })
   }
   if (isRecordTypeVisible('blood_glucose') && hasGlucose.value) {
     cards.push({ key: 'blood_glucose', value: glucoseDisplayText.value, label: '血糖' })
   }
   if (isRecordTypeVisible('uric_acid') && r.uric_acid != null) {
-    cards.push({ key: 'uric_acid', value: r.uric_acid, unit: 'μmol/L', label: '尿酸' })
+    cards.push({ key: 'uric_acid', value: numText(r.uric_acid), unit: 'μmol/L', label: '尿酸' })
   }
   if (isRecordTypeVisible('hcg') && r.hcg_value != null) {
-    cards.push({ key: 'hcg', value: r.hcg_value, label: 'HCG' })
+    cards.push({ key: 'hcg', value: numText(r.hcg_value), label: 'HCG' })
   }
   return cards
 })
@@ -1133,7 +1158,8 @@ const OTHER_RECORD_CATEGORIES: Array<{ label: string; type?: string; has: (r: an
   { label: '用药', type: 'medication', has: r => parseJsonArray(r.medication).length > 0 },
   { label: '好习惯', type: 'habit', has: r => !!r.habit_text },
   { label: '爱爱', type: 'intimacy', has: r => !!(r.intimacy_record || r.intimacy_note) },
-  { label: '备注', has: r => !!r.note },
+  // 备注已按记录项隔离到 record_notes[type]，各自由上面对应类目概括；不再把共享 note
+  // （可能装着睡眠时段 / 日记 HTML / 旧版残留文本）单列成「备注」一项。
 ]
 
 const otherRecordedItems = computed<string[]>(() => {
@@ -1198,7 +1224,7 @@ const upcomingCount = computed(() => todayTodos.value.filter((t: any) => t.days_
 function canCompleteOnDashboard(item: any): boolean {
   const t = item.type || ''
   // 历史计划（plan_text）：只有今天这条能在首页完成
-  if (t === 'plan') return item.trigger_date === todayStr || item.id === 'plan_today'
+  if (t === 'plan') return item.trigger_date === todayStr.value || item.id === 'plan_today'
   // 待办表里的条目（新计划 reminder_type='plan' / 手动提醒）：一条一状态，随时可完成
   if (!t || t === 'manual' || t === 'reminder') return true
   // 产检相关（产检提醒 / 自定义产检）：去产检页完成
@@ -1244,7 +1270,7 @@ async function completeTodo(item: any) {
 
 async function quickAddReminder() {
   const title = newTodoTitle.value.trim()
-  if (!title || !pregnancyStore.currentPregnancy) return
+  if (adding.value || !title || !pregnancyStore.currentPregnancy) return
   adding.value = true
   try {
     // 🔴 以前这里有两个 bug，都是"接口照常成功、数据却不对"：
@@ -1253,16 +1279,20 @@ async function quickAddReminder() {
     //   ② 把 HH:mm 拼进 trigger_date（"2026-10-15 08:00"）⇒ 日期列里存脏数据，
     //      任何按日期比较/筛选的地方都会行为怪异；后端本来就有独立的 trigger_time 列。
     // 现在按表的语义分开传。
+    const pid = pregnancyStore.currentPregnancy.id
     await reminderApi.create({
-      pregnancy_id: pregnancyStore.currentPregnancy.id,
+      pregnancy_id: pid,
       title,
       trigger_date: newTodoDate.value || dayjs().format('YYYY-MM-DD'),
       trigger_time: newTodoTime.value || null,
       priority: 'medium',
       source_type: 'manual',
     })
+    if (pid !== pregnancyStore.currentPregnancy?.id) return
     newTodoTitle.value = ''
     newTodoTime.value = ''
+    newTodoDate.value = todayStr.value
+    reminderOpen.value = false
     await loadDashboard()
     message.success('已添加')
   } catch { message.error('添加失败') }
@@ -1286,166 +1316,151 @@ async function pushToWecom() {
   } finally { pushing.value = false }
 }
 
+let dashboardRequest = 0
 async function loadDashboard() {
-  if (!pregnancyStore.currentPregnancy) return
+  const pid = pregnancyStore.currentPregnancy?.id
+  if (!pid) return
+  const seq = ++dashboardRequest
   loading.value = true
   try {
-    const res: any = await getDashboard(pregnancyStore.currentPregnancy.id)
-    if (res.code === 0) dashboardData.value = res.data
-  } catch (e: any) { console.error('加载看板失败:', e?.message || e) }
-  finally { loading.value = false }
+    const res: any = await getDashboard(pid)
+    if (seq !== dashboardRequest) return
+    if (res.code !== 0 || !res.data || (res.data.pregnancy?.id && res.data.pregnancy.id !== pid)) throw new Error('首页数据不可用')
+    dashboardData.value = res.data
+    dashboardError.value = ''
+  } catch (e: any) {
+    if (seq !== dashboardRequest) return
+    dashboardError.value = dashboardData.value ? '刷新失败，当前显示的是上次加载的内容。' : '今日记录和提醒未能加载，请检查连接。'
+    console.error('加载看板失败:', e?.message || e)
+  } finally {
+    if (seq === dashboardRequest) loading.value = false
+  }
 }
 
-onMounted(async () => {
-  if (!pregnancyStore.currentPregnancy) {
-    await pregnancyStore.fetchActivePregnancy()
-  }
-  loadCustomRecordTypes()
+// 跨日后不能把昨天的计数当今天的基础值。已打开的表单保留原日期，不替用户迁移草稿。
+let dayTimer: ReturnType<typeof setInterval> | undefined
+function refreshDay() {
+  const day = dayjs().format('YYYY-MM-DD')
+  if (day === todayStr.value || showFmQuickLog.value || showContrQuickLog.value) return
+  if (!reminderOpen.value && !newTodoTitle.value && newTodoDate.value === todayStr.value) newTodoDate.value = day
+  todayStr.value = day
+  dashboardData.value = null
+  dashboardError.value = ''
   loadDashboard()
+}
+watch([showFmQuickLog, showContrQuickLog], refreshDay)
+onMounted(() => {
+  if (!pregnancyStore.currentPregnancy) pregnancyStore.fetchActivePregnancy()
+  loadCustomRecordTypes()
+  document.addEventListener('visibilitychange', refreshDay)
+  dayTimer = setInterval(refreshDay, 60000)
 })
-watch(() => pregnancyStore.currentPregnancy?.id, (pid) => { if (pid) loadDashboard() })
+onUnmounted(() => {
+  dashboardRequest++
+  document.removeEventListener('visibilitychange', refreshDay)
+  clearInterval(dayTimer)
+})
+watch(() => pregnancyStore.currentPregnancy?.id, (pid) => {
+  dashboardRequest++
+  dashboardData.value = null
+  dashboardError.value = ''
+  reminderOpen.value = todosOpen.value = false
+  showFmQuickLog.value = showContrQuickLog.value = false
+  newTodoTitle.value = ''
+  newTodoDate.value = todayStr.value
+  newTodoTime.value = ''
+  loading.value = !!pid
+  if (pid) loadDashboard()
+}, { immediate: true })
 </script>
 
 <style scoped>
-.dashboard-view { max-width: 680px; margin: 0 auto; padding: 16px; }
-
+.dashboard-view {
+  --home-gap: 16px;
+  max-width: 1160px;
+  margin: 0 auto;
+  padding: 20px 18px 36px;
+  color: var(--text-color);
+  container: home / inline-size;
+}
+.home-intro, .home-work, .home-insights, .home-guides, .home-checkins, .home-agenda {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--home-gap);
+  min-width: 0;
+}
+.home-work, .home-guides, .home-insights:not(:empty), .home-error { margin-top: var(--home-gap); }
+.home-work, .home-insights, .home-agenda, .home-checkins { align-content: start; align-items: start; }
+.home-intro { gap: 0; border-radius: 23px; background: var(--bg-card); box-shadow: var(--shadow-sm); border: 1px solid var(--border-color); }
+.home-agenda:empty, .home-checkins:empty, .home-insights:empty { display: none; }
+.home-agenda :deep(.dose-card) { margin: 0; border: 1px solid var(--border-color); border-radius: 18px; }
+.home-agenda :deep(.dose-empty) { color: var(--text-secondary); }
+.dashboard-view :is(a, button):focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+.home-error { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; color: var(--error-ink); background: var(--bg-tint-danger); padding: 6px 16px; border-radius: 12px; }
+.home-error button, .home-toggle, .more-todos {
+  background: transparent; border: none; min-height: 44px; padding: 0 6px;
+  font: inherit; font-size: 13px; font-weight: 600; color: var(--rose-ink); cursor: pointer;
+}
+.home-error button { margin-left: auto; }
+.home-error button:disabled { color: var(--text-hint); cursor: wait; }
 .countdown-card {
   position: relative;
-  border-radius: var(--radius-2xl, 28px);
-  padding: 32px 26px 24px;
-  color: white;
-  text-align: center;
-  overflow: hidden;
-  isolation: isolate;
-  box-shadow: 0 10px 30px rgba(31, 23, 48, 0.14);
-}
-.countdown-card::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background:
-    radial-gradient(circle at 18% 28%, rgba(255, 255, 255, 0.22) 0%, transparent 42%),
-    radial-gradient(circle at 82% 78%, rgba(255, 255, 255, 0.14) 0%, transparent 48%);
-  pointer-events: none;
-  z-index: 0;
-}
-.countdown-card > * {
-  position: relative;
-  z-index: 1;
-}
-.orb {
-  position: absolute;
-  border-radius: 50%;
-  pointer-events: none;
-  z-index: 0;
-}
-.orb-1 {
-  width: 140px; height: 140px;
-  top: -50px; right: -40px;
-  background: rgba(255, 255, 255, 0.2);
-  filter: blur(2px);
-  animation: drift 9s ease-in-out infinite;
-}
-.orb-2 {
-  width: 90px; height: 90px;
-  bottom: -28px; left: -16px;
-  background: rgba(255, 255, 255, 0.14);
-  filter: blur(2px);
-  animation: drift 11s ease-in-out infinite reverse;
-}
-.orb-3 {
-  width: 28px; height: 28px;
-  top: 22%; left: 12%;
-  background: rgba(255, 255, 255, 0.32);
-  animation: drift 6s ease-in-out infinite;
-  animation-delay: -3s;
-}
-@keyframes drift {
-  0%, 100% { transform: translate(0, 0); }
-  50% { transform: translate(8px, -10px); }
-}
-
-.countdown-card.stage-early {
-  background: linear-gradient(135deg, #ffc784 0%, #ff9a52 100%);
-  box-shadow: 0 12px 32px rgba(255, 154, 82, 0.32);
-}
-.countdown-card.stage-mid {
-  background: linear-gradient(135deg, #7dd0f4 0%, #2196d4 100%);
-  box-shadow: 0 12px 32px rgba(33, 150, 212, 0.3);
-}
-.countdown-card.stage-late {
-  background: linear-gradient(135deg, #ff9ec0 0%, #c44680 100%);
-  box-shadow: 0 12px 32px rgba(196, 70, 128, 0.3);
-}
-.countdown-card.stage-preparing {
-  background: linear-gradient(135deg, #cbb8e0 0%, #8a7bb3 100%);
-  box-shadow: 0 12px 32px rgba(138, 123, 179, 0.3);
-}
-.countdown-card.stage-nursing {
-  background: linear-gradient(135deg, #97e3a8 0%, #5bbe70 100%);
-  box-shadow: 0 12px 32px rgba(91, 190, 112, 0.3);
-}
-/* 🔴 unknown 必须有配色（2026-12-20 修）：
-   `stageKey` 的取值里有 'unknown'（没有孕期档案 / 预产期无效），
-   但此前**没有 .stage-unknown 规则** ⇒ 卡片拿不到背景渐变，
-   只剩 `.countdown-card { color: white }` 的白字落在页面浅色底上
-   ⇒ 「孕周孕产 / 0 天 / ~周~」整块几乎看不见（真机截图确认）。
-   这里给一个中性偏冷、但**对白字对比度足够**的渐变（与"待设置"的中性语义相符）。 */
-.countdown-card.stage-unknown {
-  background: linear-gradient(135deg, #b8a7d4 0%, #8b7cb0 100%);
-  box-shadow: 0 12px 32px rgba(139, 124, 176, 0.3);
-}
-.countdown-top { margin-bottom: 10px; }
-.countdown-label {
-  font-size: 12.5px;
-  opacity: 0.88;
-  margin-bottom: 6px;
-  letter-spacing: 2px;
-  text-transform: uppercase;
-  font-weight: 600;
-}
-.countdown-row { display: flex; align-items: baseline; justify-content: center; gap: 6px; }
-.countdown-num {
-  font-size: 68px;
-  font-weight: 900;
-  line-height: 1;
-  letter-spacing: -0.04em;
-  text-shadow: 0 2px 16px rgba(0, 0, 0, 0.14);
-  font-variant-numeric: tabular-nums;
-}
-.countdown-unit { font-size: 22px; font-weight: 600; opacity: 0.9; }
-.countdown-meta {
-  font-size: 13px;
-  opacity: 0.92;
-  margin-bottom: 4px;
   display: flex;
-  justify-content: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  letter-spacing: 0.2px;
+  align-items: center;
+  overflow: hidden;
+  padding: 24px 28px;
+  min-height: 210px;
+  border-radius: 22px;
+  background-color: var(--bg-card);
 }
-.meta-dot { opacity: 0.5; }
+.countdown-card.stage-early { background: linear-gradient(120deg, var(--bg-tint-cream), var(--bg-tint-pink)); }
+.countdown-card.stage-mid { background: linear-gradient(115deg, var(--bg-tint-blue), var(--bg-elev) 50%, var(--tint-active)); }
+.countdown-card.stage-late { background: linear-gradient(120deg, var(--bg-tint-pink), var(--tint-active)); }
+.countdown-card.stage-preparing { background: linear-gradient(120deg, var(--bg-elev), var(--bg-tint-blue)); }
+.countdown-card.stage-nursing { background: linear-gradient(120deg, var(--bg-tint-mint), var(--bg-tint-cream)); }
+.countdown-card.stage-unknown { background: linear-gradient(120deg, var(--bg-tint-blue), var(--bg-elev)); }
+.countdown-copy { width: 61%; position: relative; font-variant-numeric: tabular-nums; }
+.home-dateline, .countdown-meta, .home-cta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.home-dateline { color: var(--text-secondary); font-size: 13px; font-weight: 600; }
+.home-stage-label { font-size: 12px; color: var(--rose-ink); background: var(--tint-active); padding: 3px 10px; border-radius: 20px; }
+.countdown-row, .home-greeting { margin: 12px 0 9px; color: var(--text-color); font-size: 22px; line-height: 1.25; font-weight: 600; }
+.countdown-row strong { font-size: 44px; line-height: 1.1; letter-spacing: -.03em; }
+.countdown-meta { font-size: 13px; color: var(--text-secondary); }
+.countdown-meta b { color: var(--rose-ink); font-size: 15px; }
+.home-progress { height: 5px; margin: 16px 5px 0 0; max-width: 330px; border-radius: 8px; background: var(--border-color); }
+.home-progress > div { position: relative; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--accent-lilac), var(--accent-warm)); }
+.home-progress .app-icon { position: absolute; right: -7px; top: -5px; fill: var(--primary-color); color: var(--primary-color); }
+.home-cta { margin-top: 20px; gap: 8px; }
+.home-primary, .home-secondary {
+  display: inline-flex; gap: 6px; align-items: center; justify-content: center;
+  font: inherit; font-size: 14px; font-weight: 600; text-decoration: none; cursor: pointer;
+  min-height: 44px; padding: 0 18px; border-radius: 14px; border: 1px solid transparent;
+}
+.home-primary { color: var(--text-inverse); background: var(--primary-color); }
+.home-primary:hover { background: var(--primary-color-hover); }
+.home-secondary { color: var(--rose-ink); background: var(--bg-card); border-color: var(--border-color); }
+.home-secondary:hover { border-color: var(--primary-color); }
+.home-cta svg, .teaser-icon { width: 18px; height: 18px; flex: none; }
 
 /* ===== 本周变化入口卡（简洁，详情在独立页） ===== */
 .weekly-entry {
-  display: block;
-  background: var(--bg-card);
-  border: 1px solid var(--border-color-soft);
-  border-radius: 14px;
-  padding: 14px 18px;
-  margin-bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  padding: 18px 22px;
+  min-width: 0;
+  border-radius: 22px;
   text-decoration: none;
-  transition: box-shadow var(--transition-fast), transform var(--transition-fast);
 }
-.weekly-entry:hover {
-  box-shadow: var(--shadow-md);
-  transform: translateY(-1px);
-}
+.weekly-entry:hover { background: var(--tint-selected); }
+.weekly-entry:hover .weekly-entry-more { text-decoration: underline; }
 .weekly-entry-head {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  margin-bottom: 4px;
+  gap: 4px 10px;
+  flex-wrap: wrap;
 }
 .weekly-entry-head h3 {
   font-size: 16px;
@@ -1462,32 +1477,28 @@ watch(() => pregnancyStore.currentPregnancy?.id, (pid) => { if (pid) loadDashboa
   font-size: 13.5px;
   line-height: 1.6;
   color: var(--text-secondary);
-  margin: 0 0 6px;
+  margin: 0;
   display: flex;
   align-items: baseline;
-  gap: 6px;
+  gap: 9px;
+  overflow-wrap: anywhere;
 }
-.teaser-icon { flex-shrink: 0; font-size: 13px; }
-.weekly-entry-more {
-  font-size: 12.5px;
-  color: var(--primary-color);
-  font-weight: 600;
-}
+.teaser-label { flex: none; color: var(--info-ink); background: var(--bg-tint-blue); border-radius: 7px; padding: 1px 7px; font-size: 12px; font-weight: 600; }
+.weekly-entry-teaser + .weekly-entry-teaser .teaser-label { color: var(--rose-ink); background: var(--bg-tint-pink); }
+.weekly-entry-more { font-size: 13px; color: var(--rose-ink); font-weight: 600; align-self: flex-end; }
 
 .section {
-  background: var(--bg-card, white);
-  border-radius: var(--radius-lg, 16px);
-  padding: 20px;
-  margin-top: 14px;
+  min-width: 0;
+  background: var(--bg-card);
+  border-radius: 18px;
+  padding: 16px 18px;
   box-shadow: var(--shadow-sm);
-  border: 1px solid var(--border-color-soft);
-  transition: box-shadow var(--transition-base);
+  border: 1px solid var(--border-color);
 }
-.section:hover {
-  box-shadow: var(--shadow-md);
-}
-.section-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
-.section-header h3 { font-size: 15.5px; font-weight: 700; margin: 0; letter-spacing: -0.01em; }
+.section-header { display: flex; flex-wrap: wrap; gap: 4px 10px; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+.section-header h3 { font-size: 16px; font-weight: 700; margin: 0; display: inline-flex; align-items: center; gap: 8px; }
+.section-header h3::before { content: ''; width: 4px; height: 15px; border-radius: 6px; background: var(--primary-color); }
+.section-header .view-all { display: inline-flex; align-items: center; min-height: 44px; margin-block: -6px; color: var(--rose-ink); }
 .section-hint { font-size: 12px; color: var(--text-hint, #94a3b8); }
 .view-all {
   font-size: 13px;
@@ -1499,73 +1510,10 @@ watch(() => pregnancyStore.currentPregnancy?.id, (pid) => { if (pid) loadDashboa
 .view-all:hover { opacity: 0.75; }
 .chart-wrap { margin: 0 -4px; }
 
-/* 核心功能网格 */
-.core-grid {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 10px;
-}
-.core-card {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  padding: 20px 8px 16px;
-  border-radius: var(--radius-lg, 16px);
-  text-decoration: none;
-  transition: transform var(--transition-base), box-shadow var(--transition-base);
-  cursor: pointer;
-  overflow: hidden;
-  isolation: isolate;
-  border: 1px solid rgba(255, 255, 255, 0.5);
-}
-.core-card::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.5) 0%, transparent 60%);
-  pointer-events: none;
-  z-index: 0;
-}
-.core-card > * {
-  position: relative;
-  z-index: 1;
-}
-.core-card:hover {
-  transform: translateY(-3px);
-  box-shadow: var(--shadow-lg);
-}
-.core-card:active {
-  transform: translateY(-1px) scale(0.98);
-}
-.core-icon {
-  font-size: 32px;
-  line-height: 1;
-  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.08));
-  transition: transform var(--transition-base);
-}
-.core-card:hover .core-icon {
-  transform: scale(1.12) rotate(-4deg);
-}
-.core-label {
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--text-color, #1e293b);
-  letter-spacing: -0.01em;
-}
-.core-desc {
-  font-size: 11px;
-  color: var(--text-hint, #94a3b8);
-  text-align: center;
-}
-.core-record { background: linear-gradient(135deg, var(--bg-tint-pink, #ffe8f0) 0%, #ffc4d8 100%); }
-.core-diet { background: linear-gradient(135deg, var(--bg-tint-cream, #fff3e0) 0%, #ffd9a6 100%); }
-.core-diary { background: linear-gradient(135deg, var(--bg-tint-pink, #ece7ff) 0%, #c8c0f0 100%); }
-.core-checkup { background: linear-gradient(135deg, var(--bg-tint-mint, #e0f5f1) 0%, #a8e0d0 100%); }
-.core-settings { background: linear-gradient(135deg, var(--bg-tint-pink, #f5e8ff) 0%, #dcc0f0 100%); }
+/* 首页不再放与侧边栏 / 底栏重复的常用功能入口 */
+.home-toggle:hover, .more-todos:hover { background: var(--tint-hover); color: var(--rose-ink); }
 
-.dev-brief { display: flex; gap: 8px; margin-bottom: 10px; }
+.dev-brief { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
 .dev-chip {
   padding: 4px 10px; border-radius: 8px; background: var(--bg-tint-pink, #f3e8ff); color: var(--lilac-ink, #7c3aed);
   font-size: 12px; font-weight: 600;
@@ -1576,36 +1524,43 @@ watch(() => pregnancyStore.currentPregnancy?.id, (pid) => { if (pid) loadDashboa
 .checkup-list { display: flex; flex-direction: column; gap: 8px; }
 .checkup-item {
   display: flex; align-items: center; gap: 12px; padding: 10px 12px;
-  border-radius: 10px; background: var(--bg-tint-blue, #f0f9ff); border-left: 3px solid #3b82f6;
+  border-radius: 12px; background: var(--bg-tint-blue); flex-wrap: wrap;
 }
 .ci-week {
-  font-size: 12px; font-weight: 700; color: #3b82f6; white-space: nowrap;
-  min-width: 48px; text-align: center; background: var(--bg-tint-blue, #dbeafe); padding: 4px 6px;
-  border-radius: 6px;
+  font-size: 12px; font-weight: 700; color: var(--info-ink); max-width: 30%; overflow-wrap: anywhere;
+  min-width: 48px; text-align: center; background: var(--bg-card); padding: 4px 6px;
+  border-radius: 8px;
 }
-.ci-body { flex: 1; min-width: 0; }
-.ci-name { font-size: 13px; font-weight: 600; color: var(--text-color, #1e293b); display: flex; align-items: center; gap: 6px; }
-.ci-meta { font-size: 11px; color: var(--text-hint, #94a3b8); margin-top: 2px; }
-.ci-status { font-size: 11px; font-weight: 600; color: #94a3b8; white-space: nowrap; }
-.ci-status.soon { color: #f59e0b; }
-.ci-status.past { color: #ef4444; }
+.ci-body { flex: 1 1 108px; min-width: 0; overflow-wrap: anywhere; }
+.ci-name { font-size: 14px; font-weight: 600; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.ci-meta { font-size: 12px; color: var(--text-secondary); margin-top: 2px; }
+.ci-status { font-size: 12px; font-weight: 600; color: var(--text-secondary); white-space: nowrap; }
+.ci-status.soon { color: var(--warning-ink); }
+.ci-status.past { color: var(--error-ink); }
 
-.plan-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.reminder-board { container-type: inline-size; }
+.reminder-board .section-header { margin-block: -6px 4px; }
+.home-toggle { border-radius: 10px; }
+.more-todos { display: block; width: 100%; margin-top: 6px; border-radius: 10px; }
+.plan-summary { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 4px; color: var(--text-secondary); font-size: 12px; }
+.plan-summary span:first-child { font-weight: 600; color: var(--rose-ink); }
+.plan-list { display: flex; flex-direction: column; gap: 6px; }
 .plan-item {
   display: flex; align-items: center; gap: 10px; padding: 10px 12px;
   border-radius: 10px; background: var(--bg-color-2, #f8fafc); transition: background .15s;
 }
 .plan-item:hover { background: var(--border-color-soft, #f1f5f9); }
-.plan-item.is-today { background: var(--bg-tint-cream, #fef3c7); border-left: 3px solid #f59e0b; }
-.plan-item.is-past { opacity: 0.6; }
-.plan-item.is-completed { opacity: 0.55; background: var(--border-color-soft, #f1f5f9); }
+.plan-item.is-today { background: var(--bg-tint-cream); border-left: 3px solid var(--warning-color); }
+.plan-item.is-past .plan-meta { color: var(--error-ink); }
+.plan-item.is-completed { background: var(--border-color-soft); }
 .plan-item.is-completed .plan-icon { filter: grayscale(0.5); }
-.completed-text { text-decoration: line-through; color: #94a3b8 !important; }
-.completed-badge { font-size: 11px; color: #16a34a; font-weight: 500; }
+.plan-item .completed-text { text-decoration: line-through; color: var(--text-secondary); }
+.completed-badge { font-size: 12px; color: var(--success-ink); font-weight: 500; }
 .plan-icon { font-size: 18px; }
-.plan-body { flex: 1; min-width: 0; }
-.plan-title { font-size: 13px; font-weight: 600; color: var(--text-color, #1e293b); display: block; }
-.plan-meta { font-size: 11px; color: var(--text-hint, #94a3b8); }
+.plan-body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.plan-title { font-size: 14px; font-weight: 600; color: var(--text-color); display: block; }
+.plan-meta { font-size: 12px; color: var(--text-secondary); }
+.plan-note { display: block; margin-top: 2px; font-size: 11px; line-height: 1.45; color: var(--text-secondary, #64748b); white-space: pre-wrap; word-break: break-word; }
 /* 「计划」小标签：与产检提醒、手动待办区分开 */
 .plan-tag {
   display: inline-block; margin-right: 5px; padding: 0 5px;
@@ -1613,7 +1568,14 @@ watch(() => pregnancyStore.currentPregnancy?.id, (pid) => { if (pid) loadDashboa
   background: var(--bg-tint-pink, #fdf1f5); color: var(--primary-color, #7c5cbf);
   vertical-align: 1px;
 }
-.header-actions { display: flex; align-items: center; gap: 8px; }
+.header-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
+.quick-add-row { padding: 6px 0 14px; }
+.reminder-board :deep(.n-button) { min-height: 38px; }
+@container (max-width: 480px) {
+  .reminder-board .quick-add-row { display: grid; grid-template-columns: minmax(132px, 1fr) minmax(90px, 1fr); }
+  .reminder-board .quick-add-row :is(.quick-title, .n-button) { grid-column: 1 / -1; }
+  .reminder-board .quick-add-row :is(.quick-date, .quick-time) { width: 100%; }
+}
 
 /* 快捷添加提醒：宽屏一行（标题 flex 撑开 + 日期 130 / 时间 110 固定不被压），
    ≤768 改两列网格（标题占满第一行，日期与时间各半，按钮整行），
@@ -1639,30 +1601,25 @@ watch(() => pregnancyStore.currentPregnancy?.id, (pid) => { if (pid) loadDashboa
   align-items: center;
   gap: 12px;
   padding: 14px 16px;
-  background: linear-gradient(135deg, var(--bg-tint-pink, #f0ebfb), var(--bg-tint-blue, #e8f2fb));
-  border-radius: 12px;
+  background: var(--bg-tint-mint);
+  border: 1px solid var(--border-color);
+  border-radius: 16px;
   text-decoration: none;
   color: inherit;
-  margin-top: 16px;
-  transition: transform .15s, box-shadow .15s;
+  transition: box-shadow .15s;
 }
-.eg-entry-card:active { transform: scale(0.98); }
-.eg-entry-icon { font-size: 28px; flex-shrink: 0; }
+.eg-entry-card:hover { box-shadow: var(--shadow-sm); border-color: var(--border-color-strong); }
+.eg-entry-icon { width: 42px; height: 42px; padding: 9px; flex: none; border-radius: 14px; color: var(--success-ink); background: var(--bg-card); }
 .eg-entry-body {
   flex: 1;
   display: flex;
   flex-direction: column;
 }
 .eg-entry-body strong { font-size: 15px; color: var(--text-color, #333); }
-.eg-entry-body span { font-size: 12px; color: #888; margin-top: 2px; }
-.eg-entry-arrow { font-size: 18px; color: var(--lilac-ink, #7c5cbf); font-weight: 700; }
-
-/* 月子入口：沿用运动卡片的骨架，换一层暖米→薄荷底色，
-   与「孕期运动」区分开（同为 eg-entry-card，靠这个修饰类覆盖背景即可）。 */
-.pp-entry-card {
-  background: linear-gradient(135deg, var(--bg-tint-cream, #fff9ec), var(--bg-tint-mint, #f1faf4));
-}
-.pp-entry-card .eg-entry-arrow { color: var(--primary-color); }
+.eg-entry-body span { font-size: 12px; color: var(--text-secondary); margin-top: 2px; }
+.eg-entry-arrow { font-size: 20px; color: var(--text-secondary); }
+.pp-entry-card { background: var(--bg-tint-pink); }
+.pp-entry-card .eg-entry-icon { color: var(--rose-ink); }
 
 /* ===== 胎动 / 宫缩卡片：展示今日数据 + 快捷记录 =====
    ⚠️ 卡片整体可点用「拉伸链接」实现：卡片外包 router-link 会让「记一笔」变成嵌套可点区域，
@@ -1672,34 +1629,34 @@ watch(() => pregnancyStore.currentPregnancy?.id, (pid) => { if (pid) loadDashboa
 .tool-row {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  margin-top: 10px;
+  gap: 12px;
 }
 .tool-card {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 12px;
-  border-radius: 12px;
-  background: linear-gradient(135deg, var(--bg-tint-pink, #fdf1f5), var(--bg-tint-pink, #f2f0fd));
-  border: 1px solid rgba(255, 255, 255, 0.6);
+  gap: 7px;
+  padding: 15px;
+  border-radius: 18px;
+  background: linear-gradient(120deg, var(--bg-tint-pink), var(--bg-card));
+  border: 1px solid var(--border-color);
   box-shadow: var(--shadow-sm);
   min-width: 0;
   position: relative;   /* 拉伸链接的定位基准：整卡可点 */
   cursor: pointer;
 }
-.tool-card:hover { border-color: rgba(196, 70, 128, 0.35); }
-.tool-card-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.tool-card-icon { font-size: 20px; line-height: 1; flex-shrink: 0; }
+.tool-card + .tool-card { background: linear-gradient(120deg, var(--bg-tint-blue), var(--bg-card)); }
+.tool-card:hover { border-color: var(--primary-soft); }
+.tool-card-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.tool-card-icon { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 11px; background: var(--tint-active); color: var(--rose-ink); }
+.tool-card + .tool-card .tool-card-icon { color: var(--info-ink); background: var(--bg-hover); }
+.tool-card-icon svg { width: 20px; height: 20px; }
 .tool-card-title {
   font-size: 14px;
   font-weight: 700;
   color: var(--text-color, #333);
   text-decoration: none;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .tool-card-title:hover { color: var(--primary-color, #c44680); }
 /* 拉伸链接：标题链接的 ::after 铺满整卡 ⇒ 点卡片任意位置都能进全屏页；
@@ -1712,7 +1669,7 @@ watch(() => pregnancyStore.currentPregnancy?.id, (pid) => { if (pid) loadDashboa
   /* 留最小高度：没数据时卡片不至于比有数据时矮一截、两卡高度不一致 */
   min-height: 32px;
 }
-.tool-card-stat.is-empty { color: #9aa3af; }
+.tool-card-stat.is-empty { color: var(--text-secondary); min-height: 0; }
 .tool-card-stat.is-live { color: var(--primary-color, #c44680); font-weight: 600; }
 /* 临床参考判读：一行结论，颜色由 LEVEL_TOKEN 给（跟随主题，深色下自动翻转） */
 .tool-card-level {
@@ -1720,29 +1677,29 @@ watch(() => pregnancyStore.currentPregnancy?.id, (pid) => { if (pid) loadDashboa
   font-weight: 600;
   line-height: 1.3;
 }
-.tool-card :deep(.n-button) { align-self: flex-start; position: relative; z-index: 1; }
+.tool-card :deep(.n-button) { margin-top: auto; position: relative; z-index: 1; min-height: 40px; font-size: 13px; border-radius: 11px; }
 
 .record-content { display: flex; flex-direction: column; gap: 10px; }
-
-/* ====== 健康数据宫格（统一卡片样式）====== */
 .health-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));
   gap: 8px;
 }
 .hg-card {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  padding: 12px 8px;
-  border-radius: 10px;
-  background: var(--bg-tint-pink, #fdf4ff);
-  gap: 4px;
+  min-width: 0;
+  padding: 12px;
+  border-radius: 13px;
+  background: var(--bg-color);
+  gap: 6px;
 }
-.hg-icon { font-size: 20px; }
-.hg-val { font-size: 16px; font-weight: 700; color: var(--text-color, #1e293b); }
-.hg-val small { font-size: 11px; font-weight: 500; color: var(--text-hint, #94a3b8); margin-left: 1px; }
-.hg-label { font-size: 11px; color: var(--text-hint, #94a3b8); text-align: center; }
+.hg-label { display: flex; align-items: center; gap: 5px; font-size: 13px; color: var(--text-secondary); }
+.hg-label svg { width: 17px; height: 17px; flex: none; color: var(--rose-ink); }
+.hg-val { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.hg-val small { font-size: 12px; font-weight: 500; color: var(--text-secondary); margin-left: 4px; }
+.hg-wide { grid-column: 1 / -1; }
+.hg-wide .hg-val { font-size: 15px; }
 
 /* 有记录、但没填任何健康指标时的兜底：把「今天记了什么」列出来，不留空盒子 */
 .other-recorded {
@@ -1762,49 +1719,78 @@ watch(() => pregnancyStore.currentPregnancy?.id, (pid) => { if (pid) loadDashboa
   text-decoration: none; border-radius: 10px; transition: background .15s;
 }
 .empty-record:hover { background: var(--bg-color-2, #f8fafc); }
-.empty-icon { font-size: 28px; }
+.empty-icon { width: 30px; height: 30px; color: var(--primary-color); }
 .empty-cta { color: var(--primary-color, #c44680); font-weight: 600; font-size: 13px; }
 
 .cl-bar-outer { height: 8px; background: var(--border-color-soft, #e2e8f0); border-radius: 4px; overflow: hidden; margin-bottom: 8px; }
-.cl-bar-outer.mandatory { background: #fecaca; }
-.cl-bar-fill { height: 100%; background: linear-gradient(90deg, #66BB6A, #42A5F5); border-radius: 4px; transition: width .4s; }
-.cl-bar-outer.mandatory .cl-bar-fill { background: linear-gradient(90deg, #ef4444, #f97316); }
+.cl-bar-outer.mandatory { background: var(--border-color); }
+.cl-bar-fill { height: 100%; background: linear-gradient(90deg, var(--accent-lilac), var(--accent-warm)); border-radius: 4px; transition: width .4s; }
 .cl-summary { text-align: center; font-size: 13px; color: var(--text-secondary, #64748b); }
 .cl-summary strong { color: var(--primary-color, #c44680); font-size: 15px; margin-left: 4px; }
-.cl-sub { color: #94a3b8; font-size: 12px; margin-left: 4px; }
+.cl-sub { color: var(--text-secondary); font-size: 12px; margin-left: 4px; }
 
-.lc-row { display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; background: var(--bg-color-2, #f8fafc); border-radius: 10px; }
+.lc-row { display: flex; flex-wrap: wrap; overflow-wrap: anywhere; justify-content: space-between; align-items: center; padding: 10px 12px; background: var(--bg-color-2); border-radius: 10px; }
 .lc-type { font-size: 14px; font-weight: 600; margin-right: 8px; }
 .lc-date { font-size: 12px; color: var(--text-hint); }
 .lc-week { font-size: 13px; font-weight: 600; color: var(--primary-color, #c44680); }
 
-@media (max-width: 768px) {
-  .dashboard-view { padding: 10px; }
-  .countdown-card { padding: 22px 16px 16px; border-radius: 14px; }
-  .countdown-num { font-size: 52px; }
-  .section { padding: 14px; border-radius: 12px; }
-  .health-grid { grid-template-columns: repeat(2, 1fr); }
-  .core-grid {
-    grid-template-columns: repeat(5, 1fr);
-    gap: 6px;
-  }
-  .core-card { padding: 14px 4px 10px; }
-  .core-icon { font-size: 24px; }
-  .core-label { font-size: 12px; }
-  .core-desc { font-size: 9px; }
+/* 以主内容净宽切换布局，侧栏展开时无需猜测窗口大小。 */
+@container home (min-width: 840px) {
+  .home-intro { grid-template-columns: minmax(0, 1.28fr) minmax(0, 1fr); }
+  .home-work { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .home-insights { grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); }
+  .home-insights > .section { align-self: stretch; }
+  .countdown-card { padding: 22px; }
+  .home-agenda:only-child, .home-checkins:only-child { grid-column: 1 / -1; }
 }
-@media (max-width: 480px) {
-  .countdown-num { font-size: 44px; }
-  .countdown-unit { font-size: 16px; }
-  .health-grid { grid-template-columns: repeat(2, 1fr); }
-  .dev-brief { flex-wrap: wrap; }
+@container home (min-width: 570px) {
+  .home-guides { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container home (max-width: 839px) {
+  .home-checkins { order: -1; }
+  .weekly-entry { padding: 12px 16px; gap: 6px; }
+  .weekly-entry-more { font-size: 12px; }
+  .tool-card { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 6px; }
+  .tool-card :deep(.n-button) { grid-column: 2; grid-row: 1 / 3; margin: 0; align-self: center; min-height: 44px; }
+  .tool-card-stat, .tool-card-level { grid-column: 1; }
+  .tool-card-level { grid-column: 1 / -1; }
+}
+@media (max-width: 768px) {
+  .dashboard-view { --home-gap: 12px; padding: 10px 10px 20px; }
+  .section { padding: 14px; border-radius: 16px; }
+}
+@container home (max-width: 566px) {
+  .countdown-card { padding: 16px; }
+  .countdown-copy { width: 65%; }
+  .countdown-row, .home-greeting { font-size: 18px; margin: 8px 0; }
+  .countdown-row strong { font-size: 36px; }
+  .countdown-meta, .home-dateline { font-size: 12px; gap: 2px 8px; }
+  .home-cta { margin-top: 16px; gap: 6px; }
+  .home-primary, .home-secondary { font-size: 13px; padding: 0 10px; gap: 4px; border-radius: 12px; }
+  .countdown-card .home-moon { top: -6px; width: 40%; right: -2%; }
+  .home-progress { margin: 12px 7px 0; }
+  .home-cta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .home-primary, .home-secondary { justify-content: center; min-height: 44px; padding-inline: 5px; }
+  .home-checkins .hg-card { min-width: 0; overflow-wrap: anywhere; }
+  .tool-row { gap: 8px; }
+  .tool-card { display: flex; padding: 11px; align-items: stretch; }
+  .tool-card :deep(.n-button) { margin-top: auto; align-self: stretch; }
+  .tool-card-icon { width: 28px; height: 28px; }
+  .tool-card-head { gap: 6px; }
+  .weekly-entry-teaser { font-size: 13px; }
+  .health-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hg-card:only-child { grid-column: 1 / -1; }
   .ci-week { min-width: 40px; font-size: 11px; }
-  .core-grid {
-    grid-template-columns: repeat(3, 1fr);
-  }
-  .core-card:nth-child(4),
-  .core-card:nth-child(5) {
-    grid-column: auto;
-  }
+  .home-agenda :deep(.dose-card) { padding: 14px; }
+}
+@container home (max-width: 340px) {
+  .countdown-copy { width: 70%; }
+  .countdown-card .home-moon { width: 35%; }
+  .home-primary, .home-secondary { padding: 0 7px; }
+  .tool-card { padding: 10px 8px; }
+  .tool-card-title { font-size: 13px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dashboard-view *, .dashboard-view *::before { transition: none; }
 }
 </style>

@@ -811,7 +811,7 @@ function toggleSelectAllCurrent() {
   }
 }
 async function openNasPicker() {
-  if (uploading.value) return
+  if (isWebSession.value || uploading.value) return // 家庭 Web 会话：NAS 浏览/导入服务端 403，仅允许本地上传
   // 已选过 NAS 文件时再点「从 NAS 选择」：沿用当前选中项（可继续跨目录加选），
   // 不再无提示清空上一次的选择；全新打开（nasFiles 为空）时自然从 0 开始。
   nasSelected.value = nasFiles.value.slice()
@@ -822,6 +822,12 @@ async function openNasPicker() {
 let nasBrowseSeq = 0
 async function navigateNas(path: string) {
   const seq = ++nasBrowseSeq
+  if (isWebSession.value) {
+    nasEntries.value = []
+    nasError.value = '家庭 Web 访问不支持浏览 NAS，请改用本地上传'
+    nasLoading.value = false
+    return
+  }
   nasLoading.value = true
   nasError.value = ''
   try {
@@ -1669,6 +1675,7 @@ async function handleUploadSubmit(): Promise<boolean> {
  */
 async function handleNasImportSubmit(): Promise<boolean> {
   if (uploading.value) return false
+  if (isWebSession.value) { message.warning('家庭 Web 访问不支持从 NAS 导入，请改用本地上传'); return false }
   const preg = pregnancyStore.currentPregnancy
   if (!preg) { message.warning('请先在首页创建孕期档案，再来导入'); return false }
   const list = nasFiles.value.slice()

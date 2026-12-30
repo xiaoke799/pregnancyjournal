@@ -1,5 +1,5 @@
 <template>
-  <div class="summary-card" role="group" :aria-labelledby="titleId" tabindex="-1">
+  <div class="summary-card" :class="{ 'summary-card--compact': !rows.length }" :style="{ '--sm-accent': color }" role="group" :aria-labelledby="titleId" tabindex="-1">
     <div class="sm-head">
       <h3 :id="titleId" class="sm-title">
         <span class="sm-dot" :style="{ background: color }" aria-hidden="true"></span>{{ title }}
@@ -60,45 +60,76 @@ const titleId = `summary-title-${getCurrentInstance()?.uid ?? Math.floor(Math.ra
 
 <style scoped>
 .summary-card {
+  position: relative;
   background: var(--bg-card, #fff);
-  border: 1px solid var(--border-color-soft, #e2e8f0);
-  border-radius: var(--radius-lg, 14px);
-  padding: 16px 18px;
+  border: 1px solid var(--border-color-soft, #f6f0f6);
+  border-radius: 16px;
+  padding: 14px 16px 14px 18px;
   box-shadow: var(--shadow-sm);
-  margin-bottom: 12px;
+  margin-bottom: 0;
 }
+/* 左侧一根类目色细竖条：一张张卡扫过去时按颜色就能认出是哪一类 */
+.summary-card::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 14px;
+  bottom: 14px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--sm-accent, var(--primary-color, #c44680));
+  opacity: 0.85;
+}
+.summary-card:focus {
+  outline: none;
+}
+.summary-card:focus-visible {
+  outline: 2px solid var(--primary-color, #c44680);
+  outline-offset: 2px;
+}
+/* 没有取值分布、只有一句说明的卡（饮食备注 / 用药 / 好习惯 / 计划 / 爱爱）收紧成薄条 */
+.summary-card--compact {
+  padding: 10px 14px 10px 16px;
+}
+.summary-card--compact .sm-head { margin-bottom: 2px; }
 .sm-head {
-  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px;
-  margin-bottom: 12px;
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px;
+  margin-bottom: 10px;
 }
 .sm-title {
   margin: 0;
-  font-size: 15px; font-weight: 600; color: var(--text-color, #1e293b);
-  display: flex; align-items: center; gap: 8px;
+  font-size: 14px; font-weight: 700; color: var(--text-color, #1e293b);
+  display: flex; align-items: center; gap: 7px;
 }
 .sm-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
-.sm-days { font-size: 13px; color: var(--text-secondary, #64748b); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.sm-rows { display: flex; flex-direction: column; gap: 8px; }
+.sm-days {
+  display: inline-flex; align-items: center;
+  padding: 2px 8px; border-radius: 999px;
+  background: var(--bg-color-2, #f6f1ee);
+  font-size: 12px; color: var(--text-secondary, #64748b); font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.sm-rows { display: flex; flex-direction: column; gap: 7px; }
 .sm-row { display: flex; align-items: center; gap: 10px; }
 .sm-label {
-  width: 84px; flex: none; font-size: 13px; color: var(--text-secondary, #64748b);
+  width: 80px; flex: none; font-size: 12px; color: var(--text-secondary, #64748b);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .sm-bar {
-  flex: 1; height: 8px; border-radius: 4px; overflow: hidden;
+  flex: 1; height: 7px; border-radius: 4px; overflow: hidden;
   background: var(--bg-color-2, #f1f5f9);
 }
 .sm-bar-fill { display: block; height: 100%; border-radius: 4px; transition: width 0.6s cubic-bezier(0.4, 0, 0.2, 1); }
 .sm-count {
-  width: 32px; flex: none; text-align: right; font-size: 13px;
+  width: 30px; flex: none; text-align: right; font-size: 12px;
   color: var(--text-color, #1e293b); font-variant-numeric: tabular-nums;
 }
 /* 占比：条形长度是"感觉"，百分比是"读数" —— 只看条会误判两个相近的取值 */
 .sm-pct {
-  width: 40px; flex: none; text-align: right; font-size: 12px;
+  width: 38px; flex: none; text-align: right; font-size: 12px;
   color: var(--text-secondary, #64748b); font-variant-numeric: tabular-nums;
 }
 .sm-hint { font-size: 12px; line-height: 1.5; color: var(--text-secondary, #64748b); }
+.summary-card--compact .sm-hint { padding-left: 15px; }
 
 @media (prefers-reduced-motion: reduce) {
   .sm-bar-fill { transition: none; }

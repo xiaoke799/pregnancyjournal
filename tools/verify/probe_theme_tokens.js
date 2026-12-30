@@ -423,7 +423,9 @@ if (doFix) {
    - MainLayout(1)：`inset 0 1px 0` 顶部 1px 内高光，面积可忽略。
    - AlbumView(1)：视频缩略图上的播放按钮白圆底，**刻意保留**（YouTube 式），图标色已令牌化。
    - ChecklistView(1)：进度条底槽，叠在渐变进度条之上，同 DashboardView 理由。
-   - CheckupScheduleView(1)：激活 tab 的计数徽标，叠在激活态实色底之上。      */
+   - CheckupScheduleView(1)：激活 tab 的计数徽标，叠在激活态实色底之上。
+   - SymptomPicker(1)：已选症状 chip 的删除按钮 hover 高光，叠在品牌实色选中 chip 上，
+     深色模式下同样只是半透明白高光，不形成白块。      */
 const ALLOW = {
   'views/DashboardView.vue': 8,
   'styles/global.css': 2,
@@ -431,6 +433,7 @@ const ALLOW = {
   'views/AlbumView.vue': 1,
   'views/ChecklistView.vue': 1,
   'views/CheckupScheduleView.vue': 1,
+  'components/record/SymptomPicker.vue': 1,
 };
 
 /* ---------- 输出 ---------- */

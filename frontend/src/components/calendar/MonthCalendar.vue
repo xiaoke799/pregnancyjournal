@@ -170,16 +170,12 @@ function dayAriaLabel(day: CalendarDay): string {
 .swatch-mid { background: var(--stage-mid-bg); }
 .swatch-late { background: var(--stage-late-bg); }
 .swatch-due { background: var(--rose-ink); }
-/* 深色主题：stage-*-bg 只有亮色定义，直接沿用会把亮底配浅 ink 字，读不清；改为半透明同色底 */
-:global(html.dark) .day-cell.stageEarly { background: rgba(242, 158, 81, 0.18); }
-:global(html.dark) .day-cell.stageMid { background: rgba(79, 182, 232, 0.18); }
-:global(html.dark) .day-cell.stageLate { background: rgba(240, 166, 200, 0.18); }
-:global(html.dark) .day-cell.stageEarly.today,
-:global(html.dark) .day-cell.stageMid.today,
-:global(html.dark) .day-cell.stageLate.today { background: var(--primary-color); }
-:global(html.dark) .swatch-early { background: rgba(242, 158, 81, 0.35); }
-:global(html.dark) .swatch-mid { background: rgba(79, 182, 232, 0.35); }
-:global(html.dark) .swatch-late { background: rgba(240, 166, 200, 0.35); }
+/* 整条选择器放进 :global；只覆盖日历内部令牌，日期格与图例随主题一起变化。 */
+:global(html.dark .month-calendar) {
+  --stage-early-bg: var(--bg-tint-cream);
+  --stage-mid-bg: var(--bg-tint-blue);
+  --stage-late-bg: var(--bg-tint-pink);
+}
 
 @media (max-width: 768px) {
   .calendar-header { margin-bottom: 8px; }

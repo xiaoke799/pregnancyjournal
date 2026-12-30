@@ -170,7 +170,11 @@
   --font-display: "PingFang SC", "Noto Serif SC", "Songti SC", serif;
 
   /* ============ 安全区 ============ */
-  --safe-top: env(safe-area-inset-top, 0px);
+  /* 顶部安全区默认 0：普通浏览器标签页 / 宿主 App 自带的 WebView 已经在原生标题栏下排布，
+     部分容器却仍把状态栏/标题栏高度报进 env(safe-area-inset-top)，无条件吃进去会在页面顶部
+     多出一段空白，并把 sticky 顶栏推到屏幕中间。只有真正全屏的 PWA（standalone/fullscreen）
+     才需要自己让开顶部状态栏，见文件末尾的 display-mode 覆盖。底部仍按 env 避让手势条。 */
+  --safe-top: 0px;
   --safe-bottom: env(safe-area-inset-bottom, 0px);
 
   /* ============ 布局 ============ */
@@ -254,4 +258,12 @@ html.dark {
   --db-warn-border: rgba(255, 255, 255, 0.4);
   --db-warn-btn-bg: rgba(255, 255, 255, 0.18);
   --db-warn-btn-bg-hover: rgba(255, 255, 255, 0.28);
+}
+
+/* PWA 独立窗口 / 全屏时页面真的会顶到状态栏下面：只有这两种模式才启用顶部安全区。
+   普通浏览器与宿主 App 的 WebView（自带标题栏）保持 --safe-top: 0，避免重复避让。 */
+@media (display-mode: standalone), (display-mode: fullscreen) {
+  :root {
+    --safe-top: env(safe-area-inset-top, 0px);
+  }
 }
