@@ -701,7 +701,8 @@ router.get('/photos/:id/file', async (req, res) => {
     // 🔴 必须是 private，不能是 public：与 checkup.js 报告下载的口径统一。
     //    孕期照片是私人健康数据，public 会让网关 / 中间代理把它留在**共享缓存**里，
     //    删掉照片后仍可能被命中旧缓存（报告接口的注释就是这个理由，照片同理）。
-    _applyServeHeaders(res, photo.file_path, 'private, max-age=86400');
+    // 家庭 Web 会话：隐私照片不落浏览器缓存，踢出/改密/退出后不能从本地缓存继续看；网关/桌面端保持原有缓存策略。
+    _applyServeHeaders(res, photo.file_path, req._webChannel ? 'private, no-store' : 'private, max-age=86400');
     res.sendFile(path.resolve(photo.file_path));
   } catch (e) {
     res.json({ code: 1001, data: null, message: e.message });
@@ -726,7 +727,7 @@ router.get('/photos/:id/thumbnail', async (req, res) => {
     }
     // 缩略图走默认 no-cache（带 ETag）：它有个回退逻辑——缩略图还没生成时
     // 这个地址会返回原图，稍后补生成了才返回真缩略图。缓存太久会一直用大图。
-    _applyServeHeaders(res, thumbPath);
+    _applyServeHeaders(res, thumbPath, req._webChannel ? 'private, no-store' : 'no-cache');
     res.sendFile(path.resolve(thumbPath));
   } catch (e) {
     res.json({ code: 1001, data: null, message: e.message });

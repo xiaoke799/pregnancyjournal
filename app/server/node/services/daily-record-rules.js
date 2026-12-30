@@ -20,6 +20,13 @@ const CUSTOM_RECORDS_TEXT_MAX = 500;
 const CUSTOM_RECORDS_NUMBER_ABS_MAX = 1e9;
 const CUSTOM_RECORDS_RAW_MAX = 64 * 1024;
 const CUSTOM_RECORDS_KEY_RE = /^[A-Za-z0-9_]{1,40}$/;
+// 按记录项隔离的备注（record_notes，TEXT JSON）：{ <记录类型>: 备注 }。
+// 与「按天共享」的 note 不同，这里每一项只归自己的类型；键名允许字母数字下划线和连字符
+// （内置类型如 blood_pressure，自定义项如 cr_xxx），值最多 500 字。
+const RECORD_NOTES_MAX_KEYS = 60;
+const RECORD_NOTES_TEXT_MAX = 500;
+const RECORD_NOTES_RAW_MAX = 16 * 1024;
+const RECORD_NOTES_KEY_RE = /^[A-Za-z0-9_-]{1,40}$/;
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 // 控制字符 / 零宽 / BOM / 双向控制符：与 custom-record-rules 的不可见字符口径一致
 const BAD_CHAR_RE = /[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\ufeff]/;
@@ -95,6 +102,88 @@ function sanitizeCustomRecords(raw) {
   return n > 0 ? JSON.stringify(out) : null;
 }
 
+/** 解析 record_notes（对象或 JSON 字符串）→ 安全普通对象；非法/空返回 {}。 */
+function parseRecordNotes(raw) {
+  if (raw == null || raw === '') return {};
+  let obj = raw;
+  if (typeof raw === 'string') {
+    if (raw.length > RECORD_NOTES_RAW_MAX) return {};
+    try { obj = JSON.parse(raw); } catch (e) { return {}; }
+  }
+  if (!isPlainObject(obj)) return {};
+  const out = Object.create(null);
+  let n = 0;
+  for (const [k, v] of Object.entries(obj)) {
+    if (n >= RECORD_NOTES_MAX_KEYS) break;
+    if (!RECORD_NOTES_KEY_RE.test(k) || DANGEROUS_KEYS.has(k)) continue;
+    if (typeof v !== 'string') continue;
+    if (BAD_CHAR_RE.test(v)) continue;
+    const s = v.trim();
+    if (!s) continue;
+    out[k] = Array.from(s).slice(0, RECORD_NOTES_TEXT_MAX).join('');
+    n++;
+  }
+  return out;
+}
+
+/**
+ * record_notes 写入补丁归一：
+ *   · 只收普通对象/JSON 字符串；键名合法且非原型污染键；
+ *   · 非空字符串 → 设置该记录项备注（去首尾空白、截到 500 字）；
+ *   · 空字符串 / null → 删除该记录项备注（用于用户清空备注）；
+ *   · 其它值忽略；无有效条目返回 null（表示不改动）。
+ */
+function sanitizeRecordNotesPatch(raw) {
+  if (raw == null || raw === '') return null;
+  let obj = raw;
+  if (typeof raw === 'string') {
+    if (raw.length > RECORD_NOTES_RAW_MAX) return null;
+    try { obj = JSON.parse(raw); } catch (e) { return null; }
+  }
+  if (!isPlainObject(obj)) return null;
+  const out = Object.create(null);
+  let n = 0;
+  for (const [k, v] of Object.entries(obj)) {
+    if (n >= RECORD_NOTES_MAX_KEYS) break;
+    if (!RECORD_NOTES_KEY_RE.test(k) || DANGEROUS_KEYS.has(k)) continue;
+    if (v === null || v === '') {
+      out[k] = null;
+      n++;
+      continue;
+    }
+    if (typeof v !== 'string') continue;
+    if (BAD_CHAR_RE.test(v)) continue;
+    const s = v.trim();
+    if (!s) {
+      out[k] = null;
+      n++;
+      continue;
+    }
+    out[k] = Array.from(s).slice(0, RECORD_NOTES_TEXT_MAX).join('');
+    n++;
+  }
+  return n > 0 ? out : null;
+}
+
+/**
+ * 把 record_notes 补丁合并进已有值并序列化为落库字符串（空对象 → NULL）。
+ * 未在补丁里出现的记录项保持原值，避免一个记录项保存时抹掉别的记录项备注。
+ */
+function mergeRecordNotes(existingRaw, patchRaw) {
+  const base = parseRecordNotes(existingRaw);
+  const patch = sanitizeRecordNotesPatch(patchRaw);
+  if (!patch) {
+    const keys = Object.keys(base);
+    return keys.length > 0 ? JSON.stringify(base) : null;
+  }
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === null) delete base[k];
+    else base[k] = v;
+  }
+  const keys = Object.keys(base);
+  return keys.length > 0 ? JSON.stringify(base) : null;
+}
+
 /**
  * record_date 归一：
  *   · 缺失 / 空串 → 今天；
@@ -151,7 +240,7 @@ function prepareWriteBody(raw, numericFields) {
   const numericSet = new Set(Array.isArray(numericFields) ? numericFields : []);
   const body = {};
   for (const [k, v] of Object.entries(raw)) {
-    if (k === 'custom_records') {
+    if (k === 'custom_records' || k === 'record_notes') {
       body[k] = v;
       continue;
     }
@@ -204,10 +293,16 @@ module.exports = {
   CUSTOM_RECORDS_TEXT_MAX,
   CUSTOM_RECORDS_NUMBER_ABS_MAX,
   CUSTOM_RECORDS_RAW_MAX,
+  RECORD_NOTES_MAX_KEYS,
+  RECORD_NOTES_TEXT_MAX,
+  RECORD_NOTES_RAW_MAX,
   isPlainObject,
   parseStrictNumber,
   normalizeNumericFields,
   sanitizeCustomRecords,
+  parseRecordNotes,
+  sanitizeRecordNotesPatch,
+  mergeRecordNotes,
   resolveRecordDate,
   normalizePregnancyId,
   prepareWriteBody,

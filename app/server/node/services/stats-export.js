@@ -115,8 +115,8 @@ const ITEMS = [
   { type: 'mood', label: '心情', kind: 'mood', fields: ['mood', 'mood_note'] },
   { type: 'plan', label: '计划', kind: 'plan', fields: ['plan_text', 'plan_date', 'is_plan_done'] },
   { type: 'intimacy', label: '爱爱', kind: 'intimacy', fields: ['intimacy_record', 'intimacy_note'] },
-  // daily_record.note 是记录页的「日记/备注」；与日记页的 diary_entry 不是同一张表
-  { type: 'note', label: '日记/备注', kind: 'note', fields: ['note'] },
+  // diary_html 是记录页日记正文独立列（2026-12-29 从 note 拆出）；旧数据回退读 note
+  { type: 'note', label: '日记/备注', kind: 'note', fields: ['diary_html', 'note'] },
 ];
 
 function hasValue(v) {
@@ -443,8 +443,9 @@ function formatDailyItem(item, row, notes) {
       break;
     }
     case 'note': {
-      if (!hasValue(r.note)) return '';
-      text = `日记/备注 ${plainText(r.note, 50)}`;
+      const diary = hasValue(r.diary_html) ? r.diary_html : r.note;
+      if (!hasValue(diary)) return '';
+      text = `日记/备注 ${plainText(diary, 50)}`;
       break;
     }
     default:

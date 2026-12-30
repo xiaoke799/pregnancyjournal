@@ -15,6 +15,8 @@
  * 其余一律拒绝（新增危险导出接口无需改这里也能默认拦住）。
  */
 
+const path = require('path');
+
 const WEB_EXPORT_ALLOWED = new Set([
   '/api/v1/export/csv',
   '/api/v1/export/diary-pdf',
@@ -54,10 +56,40 @@ const FORBIDDEN_PREFIXES = [
   '/api/v1/web-access',
 ];
 
-function _normPath(path) {
-  let p = String(path || '').split('?')[0].split('#')[0].toLowerCase();
+/**
+ * 把请求路径统一成「闸门判定用」的规范形态。
+ *
+ * 为什么不能只看 req.path 原文：
+ *   · 静态文件中间件会先 decodeURIComponent 并折叠 `.`/`//`，所以
+ *     `/pair%2ehtml`、`/%2e/pair.html`、`//pair.js` 在 Express 里实际会命中 pair.html/pair.js；
+ *     但原文字符串比较拦不住这些等价路径（真机复现过）。
+ *   · API 层同理，避免编码/重复斜杠绕过前缀黑名单或导出白名单。
+ *
+ * 返回 `{ ok:false }` 表示路径非法（坏编码、反斜杠、NUL 或 `..` 段），调用方应直接拒绝。
+ */
+function normalizePathForGate(rawPath) {
+  const raw = String(rawPath || '').split('?')[0].split('#')[0];
+  if (!raw.startsWith('/')) return { ok: false, path: '/' };
+  let decoded;
+  try { decoded = decodeURIComponent(raw); } catch (e) { return { ok: false, path: raw.toLowerCase() }; }
+  if (decoded.includes('\0') || decoded.includes('\\')) return { ok: false, path: decoded.toLowerCase() };
+  if (/(^|\/)\.\.(\/|$)/.test(decoded)) return { ok: false, path: decoded.toLowerCase() };
+  // Windows 会静默吃掉段尾的 `.` / 空格，并解析 `file::$DATA` 这类 NTFS 备用数据流：
+  // `/pair.html.`、`/config.`、`/pair.html::$DATA` 在 Windows 上可能命中被禁静态文件，
+  // 而 Linux（NAS）不会。统一把这类非规范段判为非法（纯 `.` 段保留给下面的 normalize 折叠，旧用例依赖它）。
+  for (const seg of decoded.split('/')) {
+    if (seg.includes(':')) return { ok: false, path: decoded.toLowerCase() };
+    if (seg.length > 1 && /[. ]$/.test(seg)) return { ok: false, path: decoded.toLowerCase() };
+  }
+  let p = path.posix.normalize(decoded);
+  if (!p.startsWith('/')) p = '/' + p;
   p = p.replace(/\/+$/, '');
-  return p || '/';
+  return { ok: true, path: (p || '/').toLowerCase() };
+}
+
+function _normPath(pathStr) {
+  const n = normalizePathForGate(pathStr);
+  return n.ok ? n.path : (String(pathStr || '/').split('?')[0].toLowerCase() || '/');
 }
 
 function _under(p, prefix) {
@@ -68,7 +100,9 @@ function _under(p, prefix) {
  * @returns {{ allowed: boolean, reason: string, matched?: string }}
  */
 function checkWebPermission(method, rawPath) {
-  const p = _normPath(rawPath);
+  const norm = normalizePathForGate(rawPath);
+  if (!norm.ok) return { allowed: false, reason: 'invalid-path', matched: 'invalid-path' };
+  const p = norm.path;
   const m = String(method || 'GET').toUpperCase();
   if (p === '/api/v1/export' || p.startsWith('/api/v1/export/')) {
     if ((m === 'GET' || m === 'HEAD') && WEB_EXPORT_ALLOWED.has(p)) {
@@ -102,6 +136,7 @@ function webPermissionGate(req, res, next) {
 module.exports = {
   WEB_EXPORT_ALLOWED,
   FORBIDDEN_PREFIXES,
+  normalizePathForGate,
   checkWebPermission,
   webPermissionGate,
 };

@@ -46,6 +46,10 @@ const LIMITS = {
   globalMaxFails: 30,
   globalLockMs: 5 * 60 * 1000,
   maxTrackedIps: 500,
+  // 登录 scrypt 并发闸门：失败计数要等 scrypt 完成才落账，必须限制同时在途的密码校验数，
+  // 防止并发请求在计数前一起进入 scrypt 拖垮 NAS（2 核）或放大内存占用。
+  loginGlobalConcurrency: 4,
+  loginPerIpConcurrency: 2,
 };
 
 const BAD_TEXT_RE = /[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\ufeff]/;
@@ -148,7 +152,9 @@ function writeSetting(obj) {
 function hasPassword() {
   try {
     const row = db.queryOne('SELECT value FROM app_config WHERE key = ?', [WEB_PASSWORD_KEY]);
-    return !!(row && typeof row.value === 'string' && row.value.startsWith('scrypt$'));
+    // 必须是完整可解析的 scrypt 记录才算「已设密码」：损坏/半截哈希按未设处理，避免
+    // 状态页显示已设置、isRunnableSetting 放行监听，但任何密码都验证不过的假就绪。
+    return !!(row && typeof row.value === 'string' && _parsePasswordHash(row.value));
   } catch (e) {
     return false;
   }
@@ -222,6 +228,9 @@ function isRunnableSetting(setting) {
   if (!hasPassword()) return false;
   if (st.public_mode) {
     if (!getPublicOrigin(st)) return false;
+    // 存储值也按公网地址完整口径再校一次（含 /app/pregnancyjournal/ 路径），
+    // 防止被手工改写/恢复成任意路径后仍放行公网模式监听。
+    if (!normalizePublicOrigin(st.public_origin).ok) return false;
     if (st.password_public_grade !== true) return false;
     if (!st.disclaimer_ack || st.disclaimer_ack.version !== DISCLAIMER_VERSION) return false;
   }
@@ -248,7 +257,11 @@ function validatePassword(password, { publicMode = false } = {}) {
     return { ok: false, message: publicMode ? '公网反代模式的访问密码至少需要 10 位' : '访问密码至少需要 8 位' };
   }
   const lower = password.toLowerCase();
-  if (COMMON_WEAK.has(lower)) return { ok: false, message: '访问密码过于常见，请换一个更难猜的密码' };
+  const compact = lower.replace(/[^a-z0-9]/g, '');
+  const weakHit = COMMON_WEAK.has(lower)
+    || COMMON_WEAK.has(compact)
+    || /(password|qwerty|admin|iloveyou|woaini|pregnancy|yunchengji)/i.test(lower);
+  if (weakHit) return { ok: false, message: '访问密码过于常见，请换一个更难猜的密码' };
   if (/^(.)\1+$/.test(password)) return { ok: false, message: '访问密码不能是重复的同一个字符' };
   if (_isSequential(lower)) return { ok: false, message: '访问密码不能是连续的数字或字母序列' };
   return { ok: true, minLen };
@@ -300,17 +313,34 @@ async function verifyPassword(password) {
 }
 
 /**
+ * 当前已保存密码哈希的修订指纹（sha256，不暴露哈希原文）。
+ * 登录在 scrypt 校验前后各取一次：若期间管理员改密/清空密码，旧密码的校验结果作废，
+ * 不能在改密吊销会话之后又给旧密码补发一个新会话。
+ */
+function getPasswordRevision() {
+  try {
+    const row = db.queryOne('SELECT value FROM app_config WHERE key = ?', [WEB_PASSWORD_KEY]);
+    const stored = row && typeof row.value === 'string' ? row.value : '';
+    if (!stored) return '';
+    return crypto.createHash('sha256').update(stored).digest('hex');
+  } catch (e) { return ''; }
+}
+
+/**
  * 设置/重置访问密码（调用方必须包在 write-queue.serialize 内，因为会写多行）。
  * 设置成功会吊销全部 Web 会话：旧密码登录的浏览器必须重新登录。
+ * `publicMode` 允许调用方按「本次界面选中的公网模式」提前要求公网强度（只升不降）；
+ * 不传时沿用当前保存模式，兼容旧客户端。
  */
-async function setPassword(password, { by = '' } = {}) {
+async function setPassword(password, { by = '', publicMode } = {}) {
   const setting = readSetting();
-  // 当前处于公网模式必须满足 10 位；否则允许先设 8 位局域网密码，但要记录 public_grade 供开启公网时校验
-  const v = validatePassword(password, { publicMode: setting.public_mode });
+  // 当前处于公网模式或调用方声明要开公网，都必须满足 10 位；否则允许先设 8 位局域网密码，
+  // 但要记录 public_grade 供开启公网时校验。
+  const requirePublic = setting.public_mode === true || publicMode === true;
+  const v = validatePassword(password, { publicMode: requirePublic });
   if (!v.ok) return { ok: false, message: v.message };
   const publicGrade = validatePassword(password, { publicMode: true }).ok;
   const hash = await hashPassword(password);
-  _writePasswordHash(hash);
   const next = _normalizeSetting({
     ...setting,
     password_updated_at: new Date().toISOString(),
@@ -318,7 +348,23 @@ async function setPassword(password, { by = '' } = {}) {
     updated_at: new Date().toISOString(),
     updated_by: by,
   });
-  writeSetting(next);
+  // 密码哈希与强度标记/更新时间必须同成同败：只写一半会出现「挂了新哈希但 public_grade 还是旧值」
+  // 或反过来，导致公网模式绕过强度校验/改密后会话未绑定失效。两步写入放进同一事务，失败整体回滚。
+  const ownTx = !db.inTransaction();
+  if (ownTx) db.beginTransaction();
+  try {
+    _writePasswordHash(hash);
+    writeSetting(next);
+    if (ownTx) db.commitTransaction();
+  } catch (e) {
+    if (ownTx) db.rollbackTransaction();
+    throw e;
+  }
+  // 改密是低频安全操作：返回成功前同步落盘（含 fsync）。否则进程在异步合并落盘完成前被强杀/断电，
+  // 磁盘仍是旧密码——管理员以为改密成功，重启后旧密码又生效。
+  try { db.saveDb(); } catch (e) {
+    try { log.warn('Web访问', `改密后数据库落盘失败: ${_cleanText(e && e.message, 160)}`); } catch (_) { /* ignore */ }
+  }
   const revoked = revokeAllSessions('password_changed', { by, audit: false });
   webAudit.record('password_set', { by, public_grade: publicGrade, revoked_sessions: revoked });
   return { ok: true, public_grade: publicGrade };
@@ -465,6 +511,17 @@ function getSessionTokenFromRequest(req, secure) {
   return typeof v === 'string' ? v : '';
 }
 
+/** 同时读取 LAN / Secure 两个 Cookie 名里的令牌：登录轮换、退出与失效清理时避免留下旧会话。 */
+function getSessionTokensFromRequest(req) {
+  const cookies = parseCookies(req);
+  const out = [];
+  for (const name of [COOKIE_SECURE, COOKIE_LAN]) {
+    const v = cookies[name];
+    if (typeof v === 'string' && v && out.indexOf(v) === -1) out.push(v);
+  }
+  return out;
+}
+
 function buildSessionCookie(token, { secure }) {
   const maxAge = Math.floor(ABSOLUTE_MS / 1000);
   return `${sessionCookieName(secure)}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
@@ -472,6 +529,11 @@ function buildSessionCookie(token, { secure }) {
 
 function buildClearCookie({ secure }) {
   return `${sessionCookieName(secure)}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure ? '; Secure' : ''}`;
+}
+
+/** 退出/会话失效时两种 Cookie 名都清，避免切换协议后残留旧 Cookie。 */
+function buildClearCookies() {
+  return [buildClearCookie({ secure: true }), buildClearCookie({ secure: false })];
 }
 
 function verifyCsrf(session, provided) {
@@ -577,11 +639,47 @@ function recordLoginSuccess(ip) {
   _ipLimits.delete(ip);
 }
 
+// 在途密码校验槽位：全局与单 IP 双重上限；release 幂等，路由在 finally 中释放
+const _loginSlots = new Map(); // ip -> 在途数量
+let _loginSlotsTotal = 0;
+
+/** 尝试获取一个登录校验槽位；失败返回 { ok:false, scope, retryAfterSec } 供路由返回 429。 */
+function acquireLoginSlot(ip) {
+  const key = String(ip || '');
+  if (_loginSlotsTotal >= LIMITS.loginGlobalConcurrency) {
+    return { ok: false, scope: 'global', retryAfterSec: 1 };
+  }
+  const used = _loginSlots.get(key) || 0;
+  if (used >= LIMITS.loginPerIpConcurrency) {
+    return { ok: false, scope: 'ip', retryAfterSec: 1 };
+  }
+  _loginSlots.set(key, used + 1);
+  _loginSlotsTotal += 1;
+  let released = false;
+  return {
+    ok: true,
+    release() {
+      if (released) return;
+      released = true;
+      const cur = _loginSlots.get(key) || 0;
+      if (cur <= 1) _loginSlots.delete(key);
+      else _loginSlots.set(key, cur - 1);
+      _loginSlotsTotal = Math.max(0, _loginSlotsTotal - 1);
+    },
+  };
+}
+
+function loginSlotsInFlight() {
+  return { total: _loginSlotsTotal, ips: _loginSlots.size };
+}
+
 function resetLimiters() {
   _ipLimits.clear();
   _globalLimit.count = 0;
   _globalLimit.windowStart = 0;
   _globalLimit.blockedUntil = 0;
+  _loginSlots.clear();
+  _loginSlotsTotal = 0;
 }
 
 // ===================== 会话存储 =====================
@@ -616,6 +714,14 @@ function loadSessions() {
   try { raw = fs.readFileSync(_sessionsFile(), 'utf8'); } catch (e) { return _sessions; }
   try {
     const data = JSON.parse(raw);
+    // 会话文件绑定设置密码时的修订指纹：若有人绕过应用接口离线替换/恢复了旧库（密码已变），
+    // 旧会话文件不得继续有效（重启后也必须全部作废）。缺少修订指纹的旧格式/伪造文件一律按不匹配处理。
+    const fileRev = data && typeof data.password_revision === 'string' ? data.password_revision : '';
+    const curRev = getPasswordRevision();
+    if (!fileRev || !curRev || fileRev !== curRev) {
+      log.warn('Web访问', 'Web 会话文件与当前访问密码不匹配，已全部作废（疑似离线替换数据库、改密或旧格式文件）');
+      return _sessions;
+    }
     const arr = Array.isArray(data) ? data : (data && Array.isArray(data.sessions) ? data.sessions : []);
     const now = Date.now();
     for (const s of arr) {
@@ -661,7 +767,7 @@ function _persistSessions() {
     }
     const file = _sessionsFile();
     const tmp = `${file}.tmp-${process.pid}`;
-    const payload = JSON.stringify({ version: 1, sessions: rows });
+    const payload = JSON.stringify({ version: 1, password_revision: getPasswordRevision(), sessions: rows });
     fs.writeFileSync(tmp, payload, { mode: 0o600 });
     fs.renameSync(tmp, file);
     try { fs.chmodSync(file, 0o600); } catch (e) { /* Windows 忽略 */ }
@@ -784,12 +890,20 @@ function revokeSessionByToken(token) {
 /** 清空全部 Web 会话（改密/关闭开关/恢复数据库/手动全部踢出）。返回被清数量。 */
 function revokeAllSessions(reason = '', { by = '', audit = true } = {}) {
   const map = loadSessions();
+  // 先清掉已过期会话再计数，避免 revoked_count 把早已失效的会话也算成「本次踢出」
+  _pruneExpiredSessions(Date.now());
   const count = map.size;
   map.clear();
   if (_persistTimer) { try { clearTimeout(_persistTimer); } catch (e) { /* ignore */ } _persistTimer = null; }
   _persistSessions();
   if (audit) webAudit.record('revoke_all', { reason: _cleanText(reason, 80), by, count });
   return count;
+}
+
+/** 进程退出前把内存里的 last_seen_at 等会话状态补落盘；失败只记日志，不阻断退出。 */
+function flushSessions() {
+  if (_persistTimer) { try { clearTimeout(_persistTimer); } catch (e) { /* ignore */ } _persistTimer = null; }
+  if (_sessions) _persistSessions();
 }
 
 /** 仅测试/诊断重置内存状态（不用于产品路由）。 */
@@ -819,6 +933,7 @@ module.exports = {
   validatePassword,
   hashPassword,
   verifyPassword,
+  getPasswordRevision,
   setPassword,
   // 代理/来源
   _normIp,
@@ -832,14 +947,18 @@ module.exports = {
   sessionCookieName,
   parseCookies,
   getSessionTokenFromRequest,
+  getSessionTokensFromRequest,
   buildSessionCookie,
   buildClearCookie,
+  buildClearCookies,
   verifyCsrf,
   isSameOriginRequest,
   // 限流
   checkLoginLimit,
   recordLoginFailure,
   recordLoginSuccess,
+  acquireLoginSlot,
+  loginSlotsInFlight,
   resetLimiters,
   // 会话
   createSession,
@@ -849,5 +968,6 @@ module.exports = {
   revokeSessionById,
   revokeSessionByToken,
   revokeAllSessions,
+  flushSessions,
   _resetForTests,
 };

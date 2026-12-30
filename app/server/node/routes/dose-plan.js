@@ -1,7 +1,7 @@
 /**
  * 用药 / 营养补充「医嘱计划」+ 每日打卡。
  *
- * 数据落点：dose_plan（方案，一次配置）+ dose_checkin（按天打卡，plan_id + date 唯一）。
+ * dose_plan 决定按天或按时段记录；dose_checkin 保存每次实际打卡与当时的方案信息。
  * 「今天该不该吃」的判定全部交给 services/dose-plan-service.js —— 本文件不做第二套规则。
  */
 const express = require('express');
@@ -94,6 +94,10 @@ function normalizePlanBody(body, { partial = false } = {}) {
   }
   if (b.dosage !== undefined) out.dosage = String(b.dosage || '').trim().slice(0, 40);
 
+  if (b.checkin_mode !== undefined) {
+    if (!['daily', 'per_time'].includes(b.checkin_mode)) return { error: '请选择按天或按时段打卡' };
+    out.checkin_mode = b.checkin_mode;
+  }
   if (b.reminder_times !== undefined) {
     const r = normReminderTimes(b.reminder_times);
     if (r.error) return { error: r.error };
@@ -152,6 +156,7 @@ router.get('/dose-plans', async (req, res) => {
     );
     return ok(res, list.map((p) => ({
       ...p,
+      checkin_mode: p.checkin_mode === 'per_time' ? 'per_time' : 'daily',
       reminder_times: dosePlan.planTimes(p),
       weekdays: dosePlan.normalizeWeekdayList(p.weekdays),
     })));
@@ -166,6 +171,8 @@ router.post('/dose-plans', (req, res) => serialize(async () => {
     if (!pregnancy_id) return fail(res, '缺少必要参数pregnancy_id');
     const { values, error } = normalizePlanBody(req.body);
     if (error) return fail(res, error);
+    const scheduleError = dosePlan.scheduleError({ ...values, reminder_times: req.body.reminder_times });
+    if (scheduleError) return fail(res, scheduleError);
 
     // ⚠️「隔天」必须有明确的锚点日，否则不能用 created_at 兜底：
     //    SQLite 的 CURRENT_TIMESTAMP 是 **UTC**，而今天用的是 config.localToday()（本地）。
@@ -248,6 +255,13 @@ router.put('/dose-plans/:id', (req, res) => serialize(async () => {
       if (!effWeekdays.length) return fail(res, '每周指定至少要勾一天');
     }
 
+    if (values.checkin_mode !== undefined || values.reminder_times !== undefined) {
+      const scheduleError = dosePlan.scheduleError({
+        ...existing, ...values,
+        reminder_times: values.reminder_times === undefined ? existing.reminder_times : req.body.reminder_times,
+      });
+      if (scheduleError) return fail(res, scheduleError);
+    }
     const keys = Object.keys(values);
     const updates = keys.map((k) => `${k} = ?`);
     db.beginTransaction();
@@ -296,13 +310,49 @@ router.get('/dose-today', async (req, res) => {
       items,
       total: items.length,
       taken: items.filter((i) => i.taken).length,
+      total_slots: items.reduce((sum, i) => sum + i.slots.length, 0),
+      taken_slots: items.reduce((sum, i) => sum + i.slots.filter(s => s.taken).length, 0),
     });
   } catch (error) {
     return fail(res, error.message);
   }
 });
 
+// 历史按记录归属日展示，不按今天的方案重新推算。已停用方案也可查。
+router.get('/dose-checkins', (req, res) => {
+  try {
+    const { pregnancy_id, date, offset = '0' } = req.query;
+    if (typeof pregnancy_id !== 'string' || !pregnancy_id) return fail(res, '缺少pregnancy_id参数');
+    if (date !== undefined && !dosePlan.isValidDateStr(date)) return fail(res, '日期无效');
+    if (typeof offset !== 'string' || !/^\d{1,8}$/.test(offset)) return fail(res, '分页参数无效');
+    const pageSize = 30;
+    const args = date ? [pregnancy_id, date] : [pregnancy_id];
+    const rows = db.queryAll(
+      `SELECT c.id, c.plan_id, c.date, c.scheduled_time, c.taken_at,
+              COALESCE(c.name_snapshot, p.name) AS name, c.dosage_snapshot AS dosage
+         FROM dose_checkin c JOIN dose_plan p ON p.id = c.plan_id AND p.pregnancy_id = c.pregnancy_id
+        WHERE c.pregnancy_id = ? ${date ? 'AND c.date = ?' : ''}
+        ORDER BY c.date DESC, c.taken_at DESC, c.rowid DESC LIMIT ? OFFSET ?`,
+      [...args, pageSize + 1, Number(offset)]
+    );
+    return ok(res, { items: rows.slice(0, pageSize), has_more: rows.length > pageSize });
+  } catch (error) {
+    return fail(res, error.message);
+  }
+});
+
 // ============ 打卡 / 撤销 ============
+function planRecords(plan, date) {
+  return db.queryAll(
+    'SELECT id, scheduled_time, taken_at FROM dose_checkin WHERE pregnancy_id = ? AND plan_id = ? AND date = ?',
+    [plan.pregnancy_id, plan.id, date]
+  );
+}
+
+function requestedSlot(plan, value) {
+  const time = value === undefined ? '' : value;
+  return dosePlan.slotKeys(plan).includes(time) ? time : null;
+}
 router.post('/dose-checkins', (req, res) => serialize(async () => {
   try {
     const { pregnancy_id, plan_id, date } = req.body || {};
@@ -318,27 +368,38 @@ router.post('/dose-checkins', (req, res) => serialize(async () => {
       return fail(res, '该方案当天不在服药计划内');
     }
 
-    // 读放在事务之外（与 habit-checkin / supplement-checkin 同一口径）
-    const existing = await db.queryOne(
-      'SELECT id FROM dose_checkin WHERE plan_id = ? AND date = ?',
-      [plan_id, d]
-    );
+    if (req.body.today_only && d !== config.localToday()) return fail(res, '日期已变化，请刷新今日用药');
+    const time = requestedSlot(plan, req.body.scheduled_time);
+    if (time === null) return fail(res, '请在新版网页选择方案中的具体时段打卡');
+    const rows = planRecords(plan, d);
+    const existing = rows.find(r => (r.scheduled_time || '') === time);
+    const assignId = req.body.assign_id;
     if (existing) {
-      return ok(
-        res,
-        { id: existing.id, duplicated: true },
-        d === config.localToday() ? '今天已经打过卡了' : '该日期已经打过卡了'
-      );
+      if (assignId !== undefined && assignId !== existing.id) return fail(res, '该时段已经记录，请刷新后核对');
+      return ok(res, { ...existing, duplicated: true }, time ? '该时段已经打过卡了' :
+        (d === config.localToday() ? '今天已经打过卡了' : '该日期已经打过卡了'));
+    }
+    const { unassigned } = dosePlan.checkinState(plan, rows);
+    if (unassigned || assignId !== undefined) {
+      if (!unassigned || assignId !== unassigned.id || !time || unassigned.scheduled_time) {
+        return fail(res, '请先核对原打卡记录对应的时段');
+      }
+      db.beginTransaction();
+      db.run('UPDATE dose_checkin SET scheduled_time = ? WHERE id = ?', [time, assignId]);
+      db.commitTransaction();
+      return ok(res, { id: assignId, scheduled_time: time, taken_at: unassigned.taken_at }, '已保留原打卡时间');
     }
 
     const id = db.generateId();
     db.beginTransaction();
-    await db.run(
-      'INSERT INTO dose_checkin (id, pregnancy_id, plan_id, date, taken_at, created_at) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
-      [id, pregnancy_id, plan_id, d]
+    db.run(
+      `INSERT INTO dose_checkin (id, pregnancy_id, plan_id, date, scheduled_time, name_snapshot, dosage_snapshot, taken_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+      [id, pregnancy_id, plan_id, d, time || null, plan.name, plan.dosage || '']
     );
+    const saved = db.queryOne('SELECT id, scheduled_time, taken_at FROM dose_checkin WHERE id = ?', [id]);
     db.commitTransaction();
-    return ok(res, { id }, '打卡成功');
+    return ok(res, saved, '打卡成功');
   } catch (error) {
     db.rollbackTransaction();
     return fail(res, error.message);
@@ -352,12 +413,23 @@ router.delete('/dose-checkins', (req, res) => serialize(async () => {
     const dateParam = resolveDateParam(date);
     if (dateParam.error) return fail(res, dateParam.error);
     const d = dateParam.value;
-    const plan = await db.queryOne('SELECT id FROM dose_plan WHERE id = ?', [plan_id]);
-    if (!plan) return fail(res, '方案不存在');
-    db.beginTransaction();
-    await db.run('DELETE FROM dose_checkin WHERE plan_id = ? AND date = ?', [plan_id, d]);
-    db.commitTransaction();
-    return ok(res, { plan_id, date: d }, '已撤销');
+    const plan = db.queryOne('SELECT * FROM dose_plan WHERE id = ?', [plan_id]);
+    if (!plan || (req.query.pregnancy_id && req.query.pregnancy_id !== plan.pregnancy_id)) return fail(res, '方案不存在');
+    if (req.query.today_only && d !== config.localToday()) return fail(res, '日期已变化，请刷新今日用药');
+    const time = requestedSlot(plan, req.query.scheduled_time);
+    const rows = planRecords(plan, d);
+    const checkinId = req.query.checkin_id;
+    const unassigned = dosePlan.checkinState(plan, rows).unassigned;
+    const undoUnassigned = req.query.unassigned === '1' && unassigned && unassigned.id === checkinId;
+    if (time === null && !undoUnassigned) return fail(res, '请选择要撤销的具体时段');
+    const target = undoUnassigned ? unassigned : rows.find(r => (r.scheduled_time || '') === time);
+    if (checkinId !== undefined && target?.id !== checkinId) return fail(res, '记录已变化，请刷新后核对');
+    if (target) {
+      db.beginTransaction();
+      db.run('DELETE FROM dose_checkin WHERE id = ? AND plan_id = ? AND date = ?', [target.id, plan_id, d]);
+      db.commitTransaction();
+    }
+    return ok(res, { plan_id, date: d, scheduled_time: time }, '已撤销');
   } catch (error) {
     db.rollbackTransaction();
     return fail(res, error.message);

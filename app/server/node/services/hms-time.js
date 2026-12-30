@@ -74,8 +74,11 @@ function hmsToSeconds(v) {
  *        只剩一条参与平均，落到 380s（真值 173s），当天日报的「宫缩间隔」跟着错。
  *
  * `anchor` 传会话 `start_time`；取不到时退化成当天秒数（同一天内仍然单调）。
- * 早于会话开始超过 12 小时的补记会被当成「次日」——与会话分析接口 `analysis` 的
- * 跨午夜判定（`ts < sessionStartTs ⇒ +24h`）同口径，不另造一套规则。
+ * 早于会话开始**超过 12 小时**的补记才会被当成「次日」；早于开始但不足 12 小时的
+ * 是手动补记到会话开始之前（例如 14:36 开始计时后补记 14:30 那一条），仍应排在前面，
+ * 不能一律 +86400 —— 否则补记那一条会被甩到当天末尾，明细乱序、平均间隔被漏算成 null。
+ * 12 小时是「最近的跨日解释」：23:50 开始的会话里的 00:0x 距锚点约 -24h ⇒ +24h；
+ * 而 14:36 会话里的 14:30 距锚点仅 -6min ⇒ 保持在前。
  */
 function hmsOrderKey(value, anchor) {
   const sec = hmsToSeconds(value);
@@ -83,7 +86,7 @@ function hmsOrderKey(value, anchor) {
   const base = hmsToSeconds(anchor);
   if (base === null) return sec;
   let d = sec - base;
-  if (d < 0) d += 86400;
+  if (d < -43200) d += 86400;
   return d;
 }
 

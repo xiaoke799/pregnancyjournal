@@ -99,6 +99,7 @@ router.post('/web-auth/login', async (req, res) => {
   }
   try {
     const setting = webAccess.readSetting();
+    const pwRevision = webAccess.getPasswordRevision();
     if (!webAccess.isRunnableSetting(setting)) {
       return _jsonError(res, 503, 503, 'Web 访问尚未就绪：请管理员在飞牛桌面检查开关、访问密码与免责声明确认状态');
     }
@@ -129,7 +130,22 @@ router.post('/web-auth/login', async (req, res) => {
       return _jsonError(res, 400, 400, '访问密码不正确');
     }
 
-    const ok = await webAccess.verifyPassword(password);
+    const ok = await (async () => {
+      // 并发闸门必须在 scrypt 之前：失败计数在 scrypt 结束后才落账，不能只靠失败次数限流。
+      const slot = webAccess.acquireLoginSlot(meta.ip);
+      if (!slot.ok) {
+        res.setHeader('Retry-After', String(slot.retryAfterSec));
+        _auditBlockedThrottled(`burst:${slot.scope}:${meta.ip}`, { ip: meta.ip, scope: `burst_${slot.scope}`, path: 'login' });
+        _jsonError(res, 429, 429, '登录尝试过于频繁，请稍后再试', { retry_after_s: slot.retryAfterSec });
+        return null;
+      }
+      try {
+        return await webAccess.verifyPassword(password);
+      } finally {
+        slot.release();
+      }
+    })();
+    if (ok === null) return; // 并发闸门已返回 429
     if (!ok) {
       const after = webAccess.recordLoginFailure(meta.ip);
       try {
@@ -147,10 +163,25 @@ router.post('/web-auth/login', async (req, res) => {
       return _jsonError(res, 401, 401, '访问密码不正确');
     }
 
+    // scrypt 校验在途期间管理员可能改密/关闭开关/切换公网模式：必须重读最新状态再发会话，
+    // 否则旧密码会在「改密并吊销全部会话」之后又拿到一个有效的新会话（或绕过公网 HTTPS/Origin）。
+    const freshSetting = webAccess.readSetting();
+    if (!webAccess.isRunnableSetting(freshSetting) || webAccess.getPasswordRevision() !== pwRevision) {
+      try { webAudit.record('login_fail', { ip: meta.ip, reason: 'state_changed' }); } catch (e) { /* ignore */ }
+      return _jsonError(res, 401, 401, '访问状态已变更，请重新输入访问密码');
+    }
+    if (freshSetting.public_mode && !meta.secure) {
+      try { webAudit.record('login_fail', { ip: meta.ip, reason: 'https_required' }); } catch (e) { /* ignore */ }
+      return _jsonError(res, 403, 403, '公网反代模式要求通过 HTTPS 访问，请检查反向代理与可信代理配置');
+    }
+    if (!webAccess.isSameOriginRequest(req, freshSetting)) {
+      try { webAudit.record('login_fail', { ip: meta.ip, reason: 'origin' }); } catch (e) { /* ignore */ }
+      return _jsonError(res, 403, 403, '登录请求来源校验失败，请刷新页面后重试');
+    }
+
     webAccess.recordLoginSuccess(meta.ip);
-    // 登录轮换：浏览器带着旧会话 Cookie 时，旧会话立即失效，换发新令牌
-    const oldToken = webAccess.getSessionTokenFromRequest(req, meta.secure);
-    if (oldToken) {
+    // 登录轮换：浏览器带着旧会话 Cookie（无论 LAN 还是 Secure 名）时，旧会话立即失效，换发新令牌
+    for (const oldToken of webAccess.getSessionTokensFromRequest(req)) {
       try { webAccess.revokeSessionByToken(oldToken); } catch (e) { /* ignore */ }
     }
     const sess = webAccess.createSession({
@@ -162,7 +193,7 @@ router.post('/web-auth/login', async (req, res) => {
       webAudit.record('login_success', {
         ip: meta.ip,
         session_id: sess.session.id,
-        public_mode: setting.public_mode === true,
+        public_mode: freshSetting.public_mode === true,
         via_proxy: meta.trusted_proxy === true,
       });
     } catch (e) { /* ignore */ }
@@ -192,9 +223,10 @@ router.post('/web-auth/logout', (req, res) => {
   try {
     const meta = req._webMeta || webAccess.getRequestMeta(req);
     const session = req._webSession;
-    const token = webAccess.getSessionTokenFromRequest(req, meta.secure);
-    if (token) webAccess.revokeSessionByToken(token);
-    res.setHeader('Set-Cookie', webAccess.buildClearCookie({ secure: meta.secure }));
+    for (const token of webAccess.getSessionTokensFromRequest(req)) {
+      try { webAccess.revokeSessionByToken(token); } catch (e) { /* ignore */ }
+    }
+    res.setHeader('Set-Cookie', webAccess.buildClearCookies());
     res.setHeader('Cache-Control', 'no-store');
     try { webAudit.record('logout', { ip: meta.ip, session_id: session ? session.id : '' }); } catch (e) { /* ignore */ }
     return res.json({ code: 0, data: { logged_out: true }, message: '已退出家庭访问' });

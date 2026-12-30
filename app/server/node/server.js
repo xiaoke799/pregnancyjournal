@@ -2,6 +2,7 @@ const express = require('express');
 const cors = require('cors');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const config = require('./config');
 const { initDb } = require('./db');
 const authMiddleware = require('./middleware/auth');
@@ -34,6 +35,8 @@ if (config.DATABASE_PATH) {
 })();
 
 const app = express();
+// 不暴露框架指纹（X-Powered-By: Express），减少 Web 公网入口的信息泄漏。
+app.disable('x-powered-by');
 
 // ============ Web 通道请求体前置闸门（0.0.41） ============
 // body parser 在鉴权之前运行：若不在最前面限制 Web 通道的体积，匿名访问 7803 的人可以
@@ -105,14 +108,6 @@ app.use((err, req, res, next) => {
   return next(err);
 });
 
-// 禁止 API 响应被浏览器/代理缓存（解决 304 导致数据不刷新问题）
-app.use('/api/', (req, res, next) => {
-  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-  res.set('Pragma', 'no-cache');
-  res.set('Expires', '0');
-  next();
-});
-
 if (config.APP_MODE === 'dev') {
   // 独立 Web 通道不启用 CORS：Web 会话靠同源 Cookie 工作，dev 的 origin:true 绝不能
   // 把任意来源带凭据的跨源读取放开到 7803 端口。
@@ -138,13 +133,25 @@ app.use((req, res, next) => {
   next();
 });
 
+// 禁止 API 响应被浏览器/代理缓存（解决 304 导致数据不刷新，也防止公网反代缓存孕期隐私）。
+// ⚠️ 必须挂在网关前缀剥离之后：Web 独立端口和飞牛网关访问都带 /app/pregnancyjournal 前缀，
+// 挂在剥离前会匹配不到 /api/，导致 Web 通道的 JSON、导出与图片响应缺少 no-store；
+// 路由级更细的缓存策略（如照片/报告的私有缓存）在各自响应内显式覆盖这里的默认值。
+app.use('/api/', (req, res, next) => {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.set('Pragma', 'no-cache');
+  res.set('Expires', '0');
+  next();
+});
+
 // 预检请求必须在鉴权之前应答。
 // 🔴 真机实测：`OPTIONS /api/v1/pregnancies` 返回 401 —— authMiddleware 在链上更早，
 //    而预检请求按规范**不携带**任何身份头（cors 中间件又只在 dev 模式启用），
 //    于是任何跨源预检都被判成未登录，浏览器看到的报错是「无 CORS 头」，极难定位。
 //    这里只回能力声明、不回任何数据：仍然不允许跨源访问（不发 Access-Control-Allow-Origin）。
 app.use((req, res, next) => {
-  if (req.method !== 'OPTIONS') return next();
+  // Web 独立通道不做跨源预检：交给 web-gate 走统一鉴权/HTTPS 强制（否则 OPTIONS 会绕过公网 HTTPS 与权限闸门）
+  if (req.method !== 'OPTIONS' || req._webChannel) return next();
   res.set('Allow', 'GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS');
   res.set('Access-Control-Allow-Methods', 'GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS');
   const reqHeaders = req.headers['access-control-request-headers'];
@@ -379,12 +386,15 @@ function resolveStaticFile(req, res, next) {
 //   · Referrer-Policy —— 跨站时不带完整路径（路径里可能含文件名等线索）
 // 不加 CSP：Vite 产物结构随版本变化，写死一条容易把自己人拦死。
 app.use((req, res, next) => {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-  res.setHeader('Referrer-Policy', 'same-origin');
+  // 只做兜底：Web 通道（web-gate）或后续中间件已设更严的头时不得被覆盖回较松口径
+  if (!res.getHeader('X-Content-Type-Options')) res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (!res.getHeader('X-Frame-Options')) res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  if (!res.getHeader('Referrer-Policy')) res.setHeader('Referrer-Policy', 'same-origin');
   // R-3：页面的 CSP 兜底（内联启动提示已迁入 src/main.ts，不再需要 'unsafe-inline' script）。
   // style-src 保留 'unsafe-inline'：Vue/Naive UI 运行期会注入行内样式；img/media 允许 blob: 预览本地选择。
-  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'");
+  if (!res.getHeader('Content-Security-Policy')) {
+    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'");
+  }
   next();
 });
 
@@ -538,13 +548,27 @@ function releaseInstanceLock() {
   _lockHeld = false;
 }
 
-/** 锁文件的 mtime 早于本次开机时间 ⇒ 一定是上次开机残留（读不到 btime 时返回 false）。 */
-function lockPredatesBoot() {
+/** 本次开机时间（毫秒）：优先 Linux /proc/stat btime，非 Linux（Windows/macOS）用 os.uptime() 反推。 */
+function getBootMs() {
   try {
     const m = /^btime\s+(\d+)/m.exec(fs.readFileSync('/proc/stat', 'utf8'));
-    if (!m) return false;
-    const bootMs = Number(m[1]) * 1000;
-    if (!Number.isFinite(bootMs) || bootMs <= 0) return false;
+    if (m) {
+      const b = Number(m[1]) * 1000;
+      if (Number.isFinite(b) && b > 0) return b;
+    }
+  } catch (e) { /* 非 Linux / 无 /proc */ }
+  try {
+    const up = os.uptime();
+    if (Number.isFinite(up) && up > 0) return Date.now() - up * 1000;
+  } catch (e) { /* ignore */ }
+  return 0;
+}
+
+/** 锁文件的 mtime 早于本次开机时间 ⇒ 一定是上次开机残留（跨平台；拿不到开机时间时返回 false）。 */
+function lockPredatesBoot() {
+  try {
+    const bootMs = getBootMs();
+    if (!bootMs) return false;
     // 留 60 秒余量：锁可能正好写在开机过程里，别把自己判成陈旧
     return fs.statSync(INSTANCE_LOCK).mtimeMs < bootMs - 60000;
   } catch (e) {
@@ -836,6 +860,7 @@ process.on('uncaughtException', (err) => {
   // 不补的话崩溃即丢掉最多 30 秒的写入（可能正是用户刚记的体重、刚上传的照片）。
   // SIGTERM/SIGINT 早就走 flushAndExit() 落盘了，这里原来漏了。
   try { require('./db').saveDb(); } catch (e) { /* 落盘失败也不能挡住退出 */ }
+  try { require('./services/web-access').flushSessions(); } catch (e) { /* Web 会话落盘失败也不挡退出 */ }
   // 退出进程避免处于未知状态（定时器将在下次启动时恢复）
   setTimeout(() => process.exit(1), 1000);
 });
@@ -859,6 +884,7 @@ function flushAndExit(signal) {
   } catch (e) {
     log.warn('退出', `退出前落盘失败: ${e.message}`);
   }
+  try { require('./services/web-access').flushSessions(); } catch (e) { /* ignore */ }
   process.exit(0);
 }
 process.on('SIGTERM', () => flushAndExit('SIGTERM'));

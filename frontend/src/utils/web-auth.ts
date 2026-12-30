@@ -95,12 +95,17 @@ function _applyCommon(d: any): void {
 /** 拉取 /web-auth/status 并刷新全局状态；失败时保留「未知」并给出可重试错误，不假装已登录。 */
 export async function refreshWebAuthStatus(): Promise<WebAuthState> {
   const base = getApiBase()
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+  // 启动壳层/登录页重试都依赖这个接口：网络半开或反代挂住时必须能失败退出并给出「重试」，
+  // 不能一直停在「正在检查访问状态…」
+  const timer = controller ? setTimeout(() => controller.abort(), 15000) : null
   try {
     const res = await fetch(`${base}/web-auth/status`, {
       method: 'GET',
       credentials: 'same-origin',
       cache: 'no-store',
       headers: { Accept: 'application/json' },
+      signal: controller?.signal,
     })
     const ct = (res.headers.get('content-type') || '').toLowerCase()
     let body: any = null
@@ -132,14 +137,19 @@ export async function refreshWebAuthStatus(): Promise<WebAuthState> {
   } catch (e) {
     // 保留已知通道（例如 Web 登录页刷新时网络抖动仍显示登录页并给出重试提示）
     webAuthState.loaded = true
-    webAuthState.statusError = '无法连接服务，请检查网络后重试'
+    webAuthState.statusError = e instanceof DOMException && e.name === 'AbortError'
+      ? '检查访问状态超时，请检查网络后重试'
+      : '无法连接服务，请检查网络后重试'
     if (webAuthState.channel !== 'web') {
       webAuthState.channel = 'unknown'
       webAuthState.authenticated = false
     } else {
       webAuthState.authenticated = false
+      clearCsrfToken()
     }
     return webAuthState
+  } finally {
+    if (timer) clearTimeout(timer)
   }
 }
 

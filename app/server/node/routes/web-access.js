@@ -16,6 +16,7 @@
 const express = require('express');
 const router = express.Router();
 const log = require('../logger');
+const db = require('../db');
 const webAccess = require('../services/web-access');
 const webChannel = require('../services/web-channel');
 const webAudit = require('../services/web-audit');
@@ -68,14 +69,20 @@ router.post('/web-access/config', requireGatewayAdmin, async (req, res) => {
     const out = await serialize(async () => {
       const prev = webAccess.readSetting();
       const nextMode = 'public_mode' in body ? body.public_mode : prev.public_mode;
+      const nextEnabled = 'enabled' in body ? body.enabled : prev.enabled;
       const rawOrigin = 'public_origin' in body ? body.public_origin : prev.public_origin;
       let nextOrigin = '';
       if (nextMode) {
         const norm = webAccess.normalizePublicOrigin(rawOrigin);
-        if (!norm.ok) return { error: { status: 400, code: 400, message: norm.message } };
-        nextOrigin = norm.value;
+        if (!norm.ok) {
+          // 只有「保持/开启服务」时才必须给出合法公网地址；关闭操作必须永远可用，
+          // 不能让历史损坏/被手改过的 public_origin 把管理员锁死在「关不掉」的状态。
+          if (nextEnabled) return { error: { status: 400, code: 400, message: norm.message } };
+          nextOrigin = '';
+        } else {
+          nextOrigin = norm.value;
+        }
       }
-      const nextEnabled = 'enabled' in body ? body.enabled : prev.enabled;
       const nowIso = new Date().toISOString();
 
       let ack = prev.disclaimer_ack;
@@ -124,6 +131,9 @@ router.post('/web-access/config', requireGatewayAdmin, async (req, res) => {
         updated_by: operator.by,
       };
       webAccess.writeSetting(next);
+      // 安全相关配置（开关/模式/公网地址/免责声明确认）返回前同步落盘：
+      // 避免「接口报已关闭、进程立刻被杀/断电后重启又变成开启」或公网模式被回退。
+      try { db.saveDb(); } catch (e) { /* saveDb 内部已记错误；不影响本次响应 */ }
 
       if (!nextEnabled) {
         webChannel.stopListener();
@@ -144,7 +154,7 @@ router.post('/web-access/config', requireGatewayAdmin, async (req, res) => {
       // 开启/更新；监听失败要回滚到上一次配置，避免留下「开关开着但端口没起来」的假状态
       const started = await webChannel.startListener();
       if (!started.ok) {
-        try { webAccess.writeSetting(prev); } catch (e) { /* 回滚失败也要如实返回错误 */ }
+        try { webAccess.writeSetting(prev); db.saveDb(); } catch (e) { /* 回滚失败也要如实返回错误 */ }
         try {
           webAudit.record('enable_fail', {
             by: operator.by,
@@ -159,8 +169,9 @@ router.post('/web-access/config', requireGatewayAdmin, async (req, res) => {
         return { error: { status: 409, code: 1004, message: msg } };
       }
 
-      if (modeChanged || originChanged) {
-        // 公网地址或模式变化会改变 Cookie 作用域/Origin 校验口径：旧会话一律失效
+      if (!prev.enabled || modeChanged || originChanged) {
+        // 公网地址或模式变化会改变 Cookie 作用域/Origin 校验口径：旧会话一律失效；
+        // 从「已关闭」重新开启时也强制清一次（防异常退出遗留的旧会话文件借开启复活）。
         const revoked = webAccess.revokeAllSessions('web_config_changed', { by: operator.by, audit: false });
         try {
           webAudit.record('config_change', {
@@ -196,12 +207,15 @@ router.post('/web-access/password', requireGatewayAdmin, async (req, res) => {
   const body = req.body;
   if (!_isPlainObject(body)) return _fail(res, 400, 400, '请求体必须是 JSON 对象');
   if (typeof body.password !== 'string') return _fail(res, 400, 400, '请输入访问密码');
+  if (body.public_mode !== undefined && typeof body.public_mode !== 'boolean') {
+    return _fail(res, 400, 400, 'public_mode 必须为布尔值');
+  }
   const operator = _operator(req);
   try {
     const out = await serialize(async () => {
-      const r = await webAccess.setPassword(body.password, { by: operator.by });
+      const r = await webAccess.setPassword(body.password, { by: operator.by, publicMode: body.public_mode === true });
       if (!r.ok) return { error: { status: 400, code: 400, message: r.message } };
-      try { webAudit.record('password_set_admin', { by: operator.by, uid: operator.uid, public_grade: r.public_grade === true }); } catch (e) { /* ignore */ }
+      // setPassword 内部已写一条 password_set 审计（含 by），这里不再重复写第二条同义事件
       return { ok: true, public_grade: r.public_grade === true };
     });
     if (out && out.error) return _fail(res, out.error.status, out.error.code, out.error.message);

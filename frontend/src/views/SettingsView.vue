@@ -1,26 +1,57 @@
 <template>
   <div class="settings-view">
-    <h2>设置</h2>
+    <header class="preferences-head">
+      <div class="preferences-brand">
+        <span class="preferences-mark"><OptionsOutline aria-hidden="true" /></span>
+        <h1>设置</h1>
+      </div>
+      <div class="pref-search" @keydown.esc="clearSearch">
+        <SearchOutline aria-hidden="true" />
+        <input ref="searchField" v-model="searchTerm" type="search" aria-label="搜索设置" placeholder="搜索设置" autocomplete="off"
+          @keydown.enter.prevent="openFirstMatch" />
+        <button v-if="searchTerm" type="button" aria-label="清空搜索" @click="clearSearch"><CloseOutline aria-hidden="true" /></button>
+      </div>
+    </header>
     <div v-if="isWebSession" class="setting-hint web-session-limited" data-testid="settings-web-limited-note">
-      当前为家庭 Web 访问：仅显示日常记录与页面级导出；整库备份/恢复、NAS 目录、设备配对、推送、日志与 Web 访问配置已隐藏，请到飞牛桌面操作。
+      家庭 Web 访问仅提供日常设置与数据导出。备份恢复、推送、日志和组网请在飞牛桌面管理。
     </div>
-    <div class="settings-sections">
+    <div v-if="query" class="settings-matches">
+      <p role="status">{{ matches.length ? `找到 ${matches.length} 项设置` : '没有匹配的设置，请换个关键词。' }}</p>
+      <button v-for="match in matches" :key="match.key + match.detail" type="button" @click="selectMatch(match)">
+        <component :is="match.icon" aria-hidden="true" />
+        <span>{{ match.label }}<small v-if="match.detail"> / {{ match.detail }}</small></span>
+        <ChevronForwardOutline aria-hidden="true" />
+      </button>
+    </div>
+    <div v-show="!query" class="preferences-body">
+      <nav class="preferences-nav" aria-label="设置分类">
+        <button v-for="item in visibleNav" :key="item.key" type="button" :data-group="item.key"
+          :aria-current="selected === item.key ? 'true' : undefined"
+          :data-testid="item.key === 'network' ? 'settings-network-entry' : undefined"
+          :aria-label="item.key === 'network' ? '进入组网与 Web 访问设置' : item.label"
+          @click="selectSection(item.key)">
+          <span class="pref-icon" aria-hidden="true"><component :is="item.icon" /></span>
+          <span class="pref-label">{{ item.label }}</span>
+          <OpenOutline v-if="item.key === 'network'" class="external-mark" aria-hidden="true" />
+        </button>
+      </nav>
+      <div ref="panelRoot" class="settings-sections" tabindex="-1" role="region" :aria-label="activeSectionName">
+      <div v-show="selected === 'appearance'" class="preferences-group">
       <!-- 外观 -->
-      <div class="section">
-        <h3>外观</h3>
-        <div class="form-group">
-          <label class="form-label">主题</label>
-          <n-radio-group :value="appStore.themeMode" @update:value="appStore.setThemeMode" size="medium">
-            <n-radio-button value="light">浅色</n-radio-button>
-            <n-radio-button value="dark">深色</n-radio-button>
-            <n-radio-button value="system">跟随系统</n-radio-button>
-          </n-radio-group>
-          <div class="form-hint-text">选「跟随系统」时会随手机/电脑的深色偏好自动切换；选择会被记住。</div>
+      <div class="section appearance-section">
+        <h3>外观主题 <span class="pref-note">本机自动保存</span></h3>
+        <div class="theme-choices" role="group" aria-label="外观主题">
+          <button v-for="choice in themes" :key="choice.value" type="button" :aria-pressed="appStore.themeMode === choice.value"
+            :class="`theme-${choice.value}`" @click="appStore.setThemeMode(choice.value)">
+            <span class="theme-sample" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+            <span class="theme-caption"><component :is="choice.icon" aria-hidden="true" />{{ choice.label }}</span>
+            <span v-if="appStore.themeMode === choice.value" class="theme-tick"><CheckmarkOutline aria-hidden="true" /></span>
+          </button>
         </div>
       </div>
 
       <!-- 记录单位（P3-74：体重 / 饮水 / 体温三项一起，localStorage pj-unit-prefs；库内仍存规范单位） -->
-      <div class="section">
+      <div class="section unit-section">
         <h3>记录单位</h3>
         <div class="form-group">
           <label class="form-label">体重</label>
@@ -46,43 +77,66 @@
           </n-radio-group>
           <div class="form-hint-text">库里统一按 ℃ 保存；填「℉」自动换算。腋温 37.3℃ / 38℃ 就医阈值仍按 ℃ 计，不随单位换算</div>
         </div>
-        <div class="form-hint-text">仅影响本机的录入与展示，统计 / 导出 / 备份口径不变。</div>
+        <div class="form-group" data-testid="record-precision-setting">
+          <label class="form-label">数值小数位</label>
+          <n-radio-group :value="recordPrecision" @update:value="setPrecisionPref" size="medium">
+            <n-radio-button v-for="opt in RECORD_PRECISION_OPTIONS" :key="opt.value" :value="opt.value">{{ opt.label }}</n-radio-button>
+          </n-radio-group>
+          <div class="form-hint-text">按此位数四舍五入（末尾 0 不补，「整数」即取整）；只改本机显示，库内仍保存完整原始值，导出 / 备份不变。</div>
+          <div class="form-hint-text" data-testid="record-precision-example" style="margin-top: 4px;">示例：61.255 → {{ precisionExample.weight }}，36.55 → {{ precisionExample.temp }}；越界提醒仍按原始数值判断。</div>
+        </div>
+        <div class="form-hint-text" style="margin-top: 6px;">以上偏好只保存在本机：单位影响录入与展示，小数位只影响展示。</div>
       </div>
 
+      </div>
+      <div v-show="selected === 'profile'" class="preferences-group">
       <!-- 孕期管理 -->
-      <div class="section">
+      <div class="section profile-section">
         <h3>孕期管理</h3>
-
+        <div v-if="pregnancyStore.loading && !pregnancyStore.currentPregnancy" class="pref-state" role="status">正在读取孕期档案…</div>
+        <div v-else-if="pregnancyStore.loadError" class="pref-state pref-error" role="alert">
+          未能读取当前孕期，暂时不能修改档案。
+          <button type="button" class="settings-retry" @click="loadProfile">重试</button>
+        </div>
+        <template v-else>
         <div v-if="pregnancyStore.currentPregnancy" class="pregnancy-status">
+          <div class="profile-identity">
+            <span class="profile-avatar"><HeartOutline aria-hidden="true" /></span>
+            <div><span class="status-label">当前档案</span><strong>{{ pregnancyStore.currentPregnancy.baby_name || '宝宝' }}</strong></div>
+          </div>
           <div class="status-row">
-            <div class="status-item">
-              <span class="status-label">当前预产期</span>
-              <span class="due-date-value">{{ pregnancyStore.currentPregnancy.due_date || '未设置' }}</span>
+            <div class="status-item" v-if="pregnancyStore.currentPregnancy.delivery_date">
+              <span class="status-label">分娩日期</span>
+              <strong>{{ pregnancyStore.currentPregnancy.delivery_date }}</strong>
             </div>
-            <div class="status-item" v-if="pregnancyStore.gestationalAge">
+            <div class="status-item" v-else-if="pregnancyStore.gestationalAge && pregnancyStore.gestationalAge.stageKey !== 'unknown'">
               <span class="status-label">当前孕周</span>
               <span class="gestational-info">
-                {{ pregnancyStore.gestationalAge.weeks }}周{{ pregnancyStore.gestationalAge.days }}天
-                <n-tag size="small" :type="trimesterTagType" style="margin-left: 8px;">
-                  {{ pregnancyStore.gestationalAge.trimester }}
-                </n-tag>
+                <strong v-if="!pregnancyStore.gestationalAge.isPrePregnancy">{{ pregnancyStore.gestationalAge.weeks }}周{{ pregnancyStore.gestationalAge.days }}天</strong>
+                <n-tag size="small" :type="trimesterTagType" :bordered="false">{{ pregnancyStore.gestationalAge.trimester }}</n-tag>
               </span>
+            </div>
+            <div class="status-item">
+              <span class="status-label">预产期</span>
+              <strong>{{ pregnancyStore.currentPregnancy.due_date || '未设置' }}</strong>
             </div>
           </div>
         </div>
-
+        <p v-else class="pref-state">还没有孕期档案。选择末次月经日期或直接填写预产期，开始记录。</p>
         <div class="pregnancy-form">
           <div class="form-group">
             <label class="form-label">设置方式</label>
-            <n-radio-group v-model:value="dueDateMode" size="medium">
+            <n-radio-group v-model:value="dueDateMode" size="medium" :disabled="profileBusy" aria-label="预产期设置方式">
               <n-radio-button value="lmp">末次月经推算</n-radio-button>
               <n-radio-button value="direct">直接输入预产期</n-radio-button>
             </n-radio-group>
           </div>
 
           <div class="form-group">
-            <label class="form-label">{{ dueDateMode === 'lmp' ? '末次月经日期' : '预产期' }}</label>
+            <label class="form-label" for="profile-date">{{ dueDateMode === 'lmp' ? '末次月经日期' : '预产期' }}</label>
             <input
+              id="profile-date"
+              :disabled="profileBusy"
               type="date"
               v-model="primaryDate"
               class="date-input"
@@ -90,30 +144,30 @@
             />
           </div>
 
-          <div class="form-group" v-if="dueDateMode === 'lmp' && calculatedDueDate">
-            <label class="form-label">推算预产期</label>
-            <span class="due-date-value calculated">{{ calculatedDueDate }}</span>
-          </div>
-
           <div class="form-group">
-            <label class="form-label">宝宝昵称</label>
-            <n-input v-model:value="babyName" placeholder="可选，给宝贝起个小名" style="width: 100%" size="large" />
+            <label class="form-label" for="profile-name">宝宝昵称</label>
+            <n-input v-model:value="babyName" :disabled="profileBusy" :input-props="{ id: 'profile-name' }" placeholder="可选，给宝贝起个小名" style="width: 100%" size="large" />
           </div>
 
           <div class="form-actions">
-            <n-button type="primary" size="large" @click="savePregnancy" :loading="savingPregnancy">
+            <span class="calculated-due" v-if="dueDateMode === 'lmp' && calculatedDueDate" aria-live="polite">
+              推算预产期 <strong>{{ calculatedDueDate }}</strong>
+            </span>
+            <n-button type="primary" size="large" @click="savePregnancy" :loading="savingPregnancy" :disabled="profileBusy">
               {{ pregnancyStore.currentPregnancy ? '更新孕期信息' : '创建孕期档案' }}
             </n-button>
           </div>
         </div>
+        </template>
       </div>
 
       <!-- 多孕期切换 -->
       <div v-if="allPregnancies.length > 1" class="section">
         <h3>孕期切换</h3>
-        <div
+        <button
           v-for="p in allPregnancies"
-          :key="p.id"
+          :key="p.id" type="button" :aria-pressed="p.id === activePregnancyId"
+          :disabled="profileBusy || p.id === activePregnancyId"
           class="pregnancy-item"
           :class="{ active: p.id === activePregnancyId }"
           @click="switchPregnancy(p.id)"
@@ -121,21 +175,34 @@
           <span class="pregnancy-name">{{ p.baby_name || '宝宝' }}</span>
           <span class="pregnancy-due">预产期：{{ p.due_date || '未设置' }}</span>
           <n-tag v-if="p.is_active" size="small" type="success">当前</n-tag>
-        </div>
+        </button>
       </div>
 
-      <!-- Web 访问（0.0.41）：仅飞牛网关管理员可见；Web 会话与普通成员看不到 -->
-      <div v-if="webAuthState.canManageWeb && !isWebSession" class="section" data-testid="settings-web-access-section">
-        <WebAccessCard />
       </div>
+      <div v-if="!isWebSession" v-show="selected === 'backup'" class="preferences-group">
 
       <!-- 数据备份（备份/导出任何人都能做；只有「恢复」会覆盖记录，锁管理员） -->
-      <div v-if="!isWebSession" class="section">
+      <div class="section backup-section">
         <h3>数据备份与恢复</h3>
+        <div class="backup-overview">
+          <div><span>最近备份</span>
+            <strong v-if="backupListError">读取失败 <button class="settings-retry" type="button" @click="loadBackups">重试</button></strong>
+            <strong v-else-if="!backupsLoaded">读取中…</strong>
+            <strong v-else-if="latestBackup">{{ fmtBackupTime(latestBackup.snapshot_at || latestBackup.created_at) }}</strong>
+            <strong v-else>暂无备份</strong>
+          </div>
+          <div v-if="diskInfo"><span>磁盘已用 {{ diskInfo.used_pct }}%</span>
+            <strong>剩余 {{ fmtBytes(diskInfo.free_bytes) || '0 B' }} / 共 {{ fmtBytes(diskInfo.total_bytes) }}</strong>
+            <div class="disk-meter" :class="{ low: diskInfo.used_pct >= 90 }" role="meter" aria-label="磁盘已用百分比" :aria-valuenow="diskInfo.used_pct" aria-valuemin="0" aria-valuemax="100"><i :style="{ width: diskInfo.used_pct + '%' }"></i></div>
+          </div>
+        </div>
+        <div class="pref-segments backup-tabs" role="group" aria-label="备份操作">
+          <button v-for="item in backupOptions" :key="item.key" type="button" :aria-pressed="backupTab === item.key" :disabled="importing || backingUp" @click="backupTab = item.key">{{ item.label }}</button>
+        </div>
 
         <div class="backup-simple">
-          <div class="backup-card">
-            <div class="backup-card-icon">💾</div>
+          <div v-show="backupTab === 'create'" class="backup-card">
+            <div class="backup-card-icon"><SaveOutline aria-hidden="true" /></div>
             <div class="backup-card-body">
               <div class="backup-card-title">创建备份</div>
               <div class="backup-card-desc">自动备份全部数据（记录、日记、相册等）。每次都会新建一份带时间戳的备份，<b>历史备份会一直保留、不会覆盖</b>，都放在下方「保存位置」里（可在文件管理器中查看；长期使用建议偶尔清理较早的备份）</div>
@@ -156,12 +223,12 @@
             </n-button>
           </div>
 
-          <div v-if="backupResult" class="backup-result" :class="{ success: backupResult.success, error: !backupResult.success }">
+          <div v-if="backupResult && backupTab === backupFeedbackTab" role="status" class="backup-result" :class="{ success: backupResult.success, error: !backupResult.success }">
             {{ backupResult.message }}
           </div>
 
-          <div class="backup-card">
-            <div class="backup-card-icon">📥</div>
+          <div v-show="backupTab === 'restore'" class="backup-card restore-zone">
+            <div class="backup-card-icon"><ShieldCheckmarkOutline aria-hidden="true" /></div>
             <div class="backup-card-body">
               <div class="backup-card-title">一键恢复</div>
               <div class="backup-card-desc">
@@ -249,10 +316,9 @@
           </div>
 
           <!-- 导出备份到指定位置：原有的「立即备份」完全不受影响，这是额外多存一份的能力 -->
-          <div class="backup-card export-card">
-            <div class="backup-card-icon">📤</div>
+          <div v-show="backupTab === 'copy'" class="backup-card export-card">
             <div class="backup-card-body">
-              <div class="backup-card-title">导出备份到指定位置</div>
+              <div class="backup-card-title"><FolderOpenOutline aria-hidden="true" />导出备份到指定位置</div>
               <div class="backup-card-desc">
                 把完整备份（数据库 + 照片 + 检查报告）另存到你指定的目录，方便同步到别的硬盘或网盘。
               </div>
@@ -426,18 +492,24 @@
           </div>
 
           <!-- 定时全量备份（2026-12-23 用户反馈：硬盘坏了，数据和同盘备份一起没） -->
-          <div class="backup-card schedule-card">
-            <div class="backup-card-icon">⏰</div>
+          <div v-show="backupTab === 'schedule'" class="backup-card schedule-card">
             <div class="backup-card-body">
-              <div class="backup-card-title">定时备份</div>
+              <div class="backup-card-title"><TimeOutline aria-hidden="true" />定时备份</div>
               <div class="backup-card-desc">
                 按设定频率自动做一次<b>完整备份</b>（记录 + 相册/视频 + 检查单原件 + 配置），放到你指定的文件夹。
                 想真正防硬盘损坏，请把目标目录选到<b>另一块硬盘 / 存储空间</b>上；这里只按「保留份数」清理<b>定时备份自己生成</b>的旧份，不会碰手动备份和你的原始备份。
               </div>
 
+              <div v-if="schedLoading" class="pref-state" role="status">正在读取定时备份设置…</div>
+              <div v-else-if="schedLoadError" class="pref-state pref-error" role="alert">
+                无法读取定时备份设置，请先重试，避免覆盖原有配置。
+                <button class="settings-retry" type="button" @click="loadSchedule()">重试</button>
+              </div>
+              <template v-else-if="schedStatus">
+              <fieldset class="schedule-fields" :disabled="schedSaving || schedRunning" aria-label="定时备份设置">
               <div class="schedule-row">
                 <span class="schedule-label">开关</span>
-                <n-switch v-model:value="schedForm.enabled" size="small" />
+                <n-switch v-model:value="schedForm.enabled" :disabled="schedSaving || schedRunning" aria-label="启用定时备份" size="small" />
                 <span class="schedule-tip">{{ schedForm.enabled ? '到点自动备份' : '关闭中：不会自动备份' }}</span>
               </div>
 
@@ -464,7 +536,7 @@
                   <span class="schedule-tip">天一次（2–30）</span>
                 </template>
                 <span class="schedule-label schedule-gap">时间</span>
-                <n-time-picker v-model:formatted-value="schedForm.time" format="HH:mm" size="small" style="width: 108px" />
+                <n-time-picker v-model:formatted-value="schedForm.time" :clearable="false" :disabled="schedSaving || schedRunning" format="HH:mm" size="small" style="width: 108px" />
               </div>
 
               <div class="schedule-row">
@@ -522,8 +594,10 @@
                 ⚠️ 当前填写的目录不在应用授权范围内，保存会被拒绝。请先在「飞牛应用中心 → 孕程记 → 设置 → 授权目录」里添加它，或改用已授权目录 / 默认位置。
               </div>
 
-              <div class="schedule-status">
-                <template v-if="schedForm.enabled && schedStatus?.next_run_at">
+              </fieldset>
+              <div class="schedule-status" aria-live="polite">
+                <p v-if="scheduleDirty" class="schedule-draft">设置尚未生效，请先保存再执行备份。</p>
+                <template v-if="!scheduleDirty && schedForm.enabled && schedStatus?.next_run_at">
                   🕒 下次自动备份：{{ fmtScheduleTime(schedStatus.next_run_at) }}<br />
                 </template>
                 <template v-if="schedStatus?.state?.last_result">
@@ -535,8 +609,8 @@
               </div>
 
               <div class="export-actions">
-                <n-button type="primary" size="small" :loading="schedSaving" @click="saveSchedule">保存设置</n-button>
-                <n-button size="small" :loading="schedRunning" style="margin-left: 8px;" @click="runScheduleNow">
+                <n-button type="primary" size="small" :loading="schedSaving" :disabled="schedRunning || schedCheckingDir" @click="saveSchedule">保存设置</n-button>
+                <n-button size="small" :loading="schedRunning" :disabled="schedSaving || schedCheckingDir || scheduleDirty" @click="runScheduleNow">
                   {{ schedRunning ? '备份中…' : '立即执行一次' }}
                 </n-button>
               </div>
@@ -548,71 +622,63 @@
               >
                 {{ schedResult.message }}
               </div>
+              </template>
             </div>
           </div>
         </div>
       </div>
 
+      </div>
       <!-- 数据导出（只读导出，不动现有数据，所有账号可用） -->
-      <div class="section">
+      <div v-show="selected === 'export'" class="section export-section">
         <h3>数据导出</h3>
-        <div class="setting-item" style="flex-wrap: wrap; gap: 10px;">
-          <n-button type="primary" @click="handleExportCsv" :loading="exportingCsv">
-            <AppIcon name="clipboard" :size="15" /> 导出健康记录 CSV
-          </n-button>
-          <n-button type="info" @click="handleExportDiaryPdf" :loading="exportingDiary">
-            <AppIcon name="book" :size="15" /> 导出日记 PDF
-          </n-button>
-          <n-button @click="handleGeneratePdf" :loading="generatingPdf">
-            <AppIcon name="image" :size="15" /> 生成纪念册
-          </n-button>
-          <n-button @click="handleExportAlbumWeekly" :loading="exportingAlbumWeekly">
-            <AppIcon name="image" :size="15" /> 相册按孕周分册
-          </n-button>
-          <StatsExportButton variant="inline" />
+        <div class="downloads">
+          <div class="download-row">
+            <div><strong>健康记录</strong><span>CSV · 所有健康指标，可用 Excel 打开</span></div>
+            <n-button @click="handleExportCsv" :loading="exportingCsv"><AppIcon name="clipboard" :size="15" /> 导出健康记录 CSV</n-button>
+          </div>
+          <div class="download-row">
+            <div><strong>统计与每日清单</strong><span>CSV · 按天汇总统计结果和记录项目</span></div>
+            <StatsExportButton variant="inline" />
+          </div>
+          <div class="download-row">
+            <div><strong>孕期日记</strong><span>PDF · 按时间整理日记</span></div>
+            <n-button @click="handleExportDiaryPdf" :loading="exportingDiary"><AppIcon name="book" :size="15" /> 导出日记 PDF</n-button>
+          </div>
+          <div class="download-row">
+            <div><strong>相册纪念册</strong><span>PDF · 将孕期照片整理成册</span></div>
+            <n-button @click="handleGeneratePdf" :loading="generatingPdf"><AppIcon name="image" :size="15" /> 生成纪念册</n-button>
+          </div>
+          <div class="download-row">
+            <div><strong>相册按孕周分册</strong><span>ZIP · 每周一本 PDF，每 4 周一个文件夹</span></div>
+            <n-button @click="handleExportAlbumWeekly" :loading="exportingAlbumWeekly"><AppIcon name="image" :size="15" /> 相册按孕周分册</n-button>
+          </div>
         </div>
-        <div class="setting-hint">
-          CSV 包含所有健康指标数据，可用 Excel 打开；「导出统计与每日清单」按天汇总统计结果与当天记录的项；日记和相册导出为 PDF 文件。<br />
-          「相册按孕周分册」按每个孕周各出一本 PDF、每 4 孕周一个文件夹打成一个 ZIP，照片多时会逐本生成。<br />
-          手机端点一下就会交给浏览器/系统下载，文件在下载列表或「文件」应用里。
-        </div>
+        <div class="setting-hint">导出不会修改原始记录。手机上可在下载列表或「文件」应用里查看。</div>
       </div>
 
-      <!-- 手机客户端：只是一个入口，真正的开关在 pair.html 上（要勾同意才会开端口） -->
-      <div v-if="!isWebSession" class="section">
-        <h3>手机客户端</h3>
-        <div class="setting-item" style="flex-wrap: wrap; gap: 10px;">
-          <n-button type="primary" @click="openPairPage">配对手机 App</n-button>
-          <n-badge :value="conflictCount" :max="99" :show="conflictCount > 0">
-            <n-button @click="openConflictDialog">同步冲突</n-button>
-          </n-badge>
-        </div>
-        <div class="setting-hint">
-          给安卓 / iOS App 用的通道<b>默认关闭</b>：在配对页读完说明、勾选同意后才会开启，用毕可随时关闭。<br />
-          只在飞牛桌面里用网页版的话完全不需要它；配对码 5 分钟有效、只能用一次。<br />
-          手机和 NAS 改了同一条记录时不会自动覆盖任何一方，会进「同步冲突」等你选。
+      <div v-if="!isWebSession" v-show="selected === 'push'" class="preferences-group">
+      <div class="section push-picker">
+        <h3>消息推送</h3>
+        <div class="pref-segments" role="group" aria-label="推送渠道">
+          <button v-for="ch in pushOptions" :key="ch.key" type="button" :aria-pressed="pushTab === ch.key" @click="pushTab = ch.key">
+            <span v-if="channelState[ch.key]?.configured" class="channel-dot" aria-hidden="true"></span>{{ ch.label }}
+          </button>
         </div>
       </div>
-
-      <!-- 数据对账（第 171 轮；第 172 轮收口命名与口径）：NAS 自身干不干净 —— 孤儿行 / 没版本号 / 同日重复 / 过期留痕 / 缺文件 -->
-      <div v-if="!isWebSession" class="section">
-        <h3>数据对账 · NAS 侧</h3>
-        <div class="setting-hint" style="padding-left: 0; margin: -8px 0 12px">
-          这里查的是 <b>NAS 自己那份数据</b>（孤儿行 / 没有版本号 / 同一天多行 / 过期留痕 / 缺文件的索引）。
-          手机本地「改了还没传上来」那部分只有手机看得到，请到 App 的「设置 → 数据对账」里查。
-        </div>
-        <AuditCard @open-conflicts="openConflictDialog" />
-      </div>
-
-      <ConflictResolveDialog v-if="!isWebSession" v-model:show="showConflicts" @resolved="refreshConflictCount" />
-
-      <!-- 推送渠道：企业微信 / 飞书（结构一致，共用一套模板） -->
-      <div v-for="ch in pushChannelMeta" v-if="!isWebSession" :key="ch.key" class="section wecom-section">
-        <h3>{{ ch.name }}推送</h3>
+      <!-- 渠道保持挂载，切换查看不会丢掉尚未保存的输入。 -->
+      <div v-for="ch in pushChannelMeta" v-show="pushTab === ch.key" :key="ch.key" class="section wecom-section">
+        <h3>{{ ch.name }}推送
+          <span class="pref-note" v-if="channelLoading">读取中…</span>
+          <span class="pref-note" v-else-if="!channelError">{{ channelState[ch.key].configured ? (channelState[ch.key].enabled ? '已启用' : '已暂停') : '未配置' }}</span>
+        </h3>
+        <div v-if="channelError" class="pref-state pref-error" role="alert">未能读取推送设置。<button type="button" class="settings-retry" @click="loadChannels">重试</button></div>
+        <div v-show="!channelError && !channelLoading">
         <div class="setting-item" style="flex-direction: column; align-items: stretch; gap: 8px;">
           <label>Webhook URL</label>
           <n-input
             v-model:value="channelState[ch.key].url"
+            :disabled="channelState[ch.key].saving"
             type="textarea"
             :autosize="{ minRows: 2, maxRows: 4 }"
             :placeholder="channelState[ch.key].placeholder || ch.urlPlaceholder"
@@ -622,6 +688,7 @@
           <label>加签密钥</label>
           <n-input
             v-model:value="channelState[ch.key].secret"
+            :disabled="channelState[ch.key].saving"
             type="password"
             show-password-on="click"
             :placeholder="channelState[ch.key].secretSet ? '已设置（留空则不改动）' : '可留空'"
@@ -632,50 +699,56 @@
         <!-- 推送开关和内容选项 -->
         <div v-if="channelState[ch.key].configured" class="setting-item">
           <label>推送开关</label>
-          <n-switch v-model:value="channelState[ch.key].enabled" @update:value="saveChannelPrefs(ch.key)" />
+          <n-switch :value="channelState[ch.key].enabled" :disabled="channelState[ch.key].saving" @update:value="value => saveChannelPrefs(ch.key, { enabled: !!value })" />
         </div>
         <div v-if="channelState[ch.key].configured && channelState[ch.key].enabled" class="setting-item" style="flex-direction:column; align-items:stretch; gap:6px;">
           <label style="font-size:13px;color:var(--text-secondary);">推送内容</label>
-          <n-checkbox-group v-model:value="channelState[ch.key].types" @update:value="saveChannelPrefs(ch.key)">
+          <n-checkbox-group :value="channelState[ch.key].types" :disabled="channelState[ch.key].saving" @update:value="value => saveChannelPrefs(ch.key, { types: value.map(String) })">
             <n-space>
               <n-checkbox value="push_daily" label="孕期概览" />
               <n-checkbox value="push_checkup" label="产检安排" />
               <n-checkbox value="push_reminder" label="提醒事项" />
             </n-space>
           </n-checkbox-group>
-          <span style="font-size:12px;color:#999;">到达「每日推送时间」后，会推送上面勾选的内容（至少勾选一项，改完立即生效）</span>
+          <span style="font-size:12px;color:var(--text-secondary);">到达「每日推送时间」后，会推送上面勾选的内容（至少勾选一项，改完立即生效）</span>
         </div>
         <!-- 用药/补充提醒：是「到点单独推」，不并进每日看板，所以单列一个开关 -->
         <div v-if="channelState[ch.key].configured && channelState[ch.key].enabled" class="setting-item">
           <label>用药/补充提醒</label>
-          <n-switch v-model:value="channelState[ch.key].dose" @update:value="saveChannelPrefs(ch.key)" />
-          <span style="font-size:12px;color:#999;margin-left:8px;">按「用药/补充」里配的时间点单独推；打完卡当天就不再提醒</span>
+          <n-switch :value="channelState[ch.key].dose" :disabled="channelState[ch.key].saving" @update:value="value => saveChannelPrefs(ch.key, { dose: !!value })" />
+          <span style="font-size:12px;color:var(--text-secondary);margin-left:8px;">按方案时间单独提醒。分次打卡只停止本次提醒，按天打卡则停止当天该项提醒。</span>
         </div>
         <div v-if="channelState[ch.key].configured && channelState[ch.key].enabled" class="setting-item">
           <label>每日推送时间</label>
-          <n-time-picker v-model:formatted-value="channelState[ch.key].time" format="HH:mm" style="width: 130px" @update:value="saveChannelPrefs(ch.key)" />
-          <span style="font-size:12px;color:#999;margin-left:8px;">到达该时间会自动推送，失败会自动重试</span>
+          <n-time-picker :formatted-value="channelState[ch.key].time" :disabled="channelState[ch.key].saving" :clearable="false" format="HH:mm" style="width: 130px" @update:formatted-value="value => value && saveChannelPrefs(ch.key, { time: value })" />
+          <span style="font-size:12px;color:var(--text-secondary);margin-left:8px;">到达该时间会自动推送，失败会自动重试</span>
         </div>
-        <div style="display: flex; gap: 8px;">
+        <div class="channel-actions">
           <n-button type="primary" @click="saveChannel(ch.key)" :loading="channelState[ch.key].saving">保存</n-button>
-          <n-button @click="sendChannelTest(ch.key)" :loading="channelState[ch.key].testing" :disabled="!channelState[ch.key].configured">测试发送</n-button>
-          <n-button v-if="channelState[ch.key].configured" type="warning" quaternary @click="clearChannel(ch.key)">清除</n-button>
+          <n-button @click="sendChannelTest(ch.key)" :loading="channelState[ch.key].testing" :disabled="!channelState[ch.key].configured || channelState[ch.key].saving">测试发送</n-button>
+          <n-button v-if="channelState[ch.key].configured" :disabled="channelState[ch.key].saving || channelState[ch.key].testing" type="warning" quaternary @click="confirmChannelClear = ch.key">清除</n-button>
+        </div>
+        <div v-if="confirmChannelClear === ch.key" class="pref-state pref-error" role="alert">
+          确认清除{{ ch.name }}的推送配置？重新填写地址后才能继续使用。
+          <n-button size="small" @click="confirmChannelClear = ''">取消</n-button>
+          <n-button size="small" type="error" :disabled="channelState[ch.key].saving" @click="clearChannel(ch.key)">确认清除</n-button>
         </div>
         <div v-if="channelState[ch.key].configured" class="setting-item">
           <label>状态</label>
           <n-tag :type="channelState[ch.key].status?.success ? 'success' : 'error'" size="small">{{ channelState[ch.key].status?.message || '已配置' }}</n-tag>
         </div>
-        <div class="setting-hint" style="padding-left:0; line-height:1.7;">{{ ch.hint }}</div>
+        <details class="channel-help"><summary>如何配置{{ ch.name }}？</summary><p>{{ ch.hint }}</p></details>
+        </div>
       </div>
 
       <!-- 自定义推送出口（2026-12-22）：可增删多条，每条一个独立渠道 custom:<id> -->
-      <div v-if="!isWebSession" class="section">
+      <div v-show="pushTab === 'custom'" class="section">
         <h3>自定义推送</h3>
         <CustomPushCard @configured="customConfigured = $event" @list="onCustomList" />
       </div>
 
       <!-- 推送记录（两个渠道合并展示，可按渠道筛选） -->
-      <div v-if="anyChannelConfigured && !isWebSession" class="section">
+      <div v-if="anyChannelConfigured && !isWebSession" v-show="pushTab === 'history'" class="section push-history">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
           <h3 style="margin:0;">
             推送记录
@@ -699,7 +772,9 @@
             <n-radio-button v-for="ep in customEndpoints" :key="ep.id" :value="'custom:' + ep.id">{{ ep.name }}</n-radio-button>
           </n-radio-group>
         </div>
-        <div v-if="pushLogs.length === 0" style="text-align:center; color:#999; font-size:13px; padding:20px 0;">暂无推送记录</div>
+        <div v-if="pushLogLoading" class="pref-state" role="status">正在读取推送记录…</div>
+        <div v-else-if="pushLogError" class="pref-state pref-error" role="alert">{{ pushLogError }}<button type="button" class="settings-retry" @click="loadPushLogs">重试</button></div>
+        <div v-else-if="pushLogs.length === 0" class="pref-state">当前筛选下暂无推送记录</div>
         <div v-else class="push-log-list">
           <div v-for="log in pushLogs" :key="log.id" class="push-log-item">
             <div class="push-log-left">
@@ -719,16 +794,22 @@
         </div>
       </div>
 
+      </div>
       <!-- 软件日志 -->
-      <div v-if="!isWebSession" class="section">
+      <div v-if="!isWebSession" v-show="selected === 'logs'" class="section log-section">
         <div style="display:flex; justify-content:space-between; align-items:center;">
           <h3>软件日志</h3>
-          <div style="display:flex; gap:8px;">
+          <div class="log-actions">
             <n-button size="small" @click="loadLogs" :loading="logLoading">刷新</n-button>
-            <n-button size="small" @click="clearLogs" type="error" ghost>清空</n-button>
+            <n-button size="small" @click="confirmLogClear = true" :disabled="logLoading || !logText" type="error" ghost>清空</n-button>
           </div>
         </div>
-        <div v-if="logInfo" style="display:flex; gap:12px; margin-bottom:8px; font-size:12px; color:#888;">
+        <div v-if="confirmLogClear" class="pref-state pref-error" role="alert">
+          清空后无法恢复这些日志。
+          <n-button size="small" @click="confirmLogClear = false">取消</n-button>
+          <n-button size="small" type="error" @click="confirmLogClear = false; clearLogs()">确认清空日志</n-button>
+        </div>
+        <div v-if="logInfo" class="log-info">
           <span>PID: {{ logInfo.pid }}</span>
           <span>运行: {{ formatUptime(logInfo.uptime) }}</span>
           <span>内存: {{ logInfo.memory }}</span>
@@ -738,8 +819,8 @@
       </div>
 
       <!-- 关于 -->
-      <div class="section">
-        <h3>关于</h3>
+      <div v-show="selected === 'about'" class="section about-section">
+        <h3>关于孕程记</h3>
         <div class="setting-item">
           <label>应用</label>
           <span>孕程记 (Pregnancy Journal)</span>
@@ -793,6 +874,7 @@
           </div>
         </div>
       </div>
+      </div>
     </div>
 
     <!-- 赞赏码放大 -->
@@ -824,29 +906,48 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, watch } from 'vue'
-import { NInput, NButton, NRadioGroup, NRadioButton, NTag, NSwitch, NCheckboxGroup, NCheckbox, NSpace, NModal, NTimePicker, NBadge, useMessage } from 'naive-ui'
+import { ref, reactive, computed, nextTick, onMounted, watch } from 'vue'
+import {
+  OptionsOutline, SearchOutline, CloseOutline, OpenOutline, ChevronForwardOutline,
+  CalendarOutline, ColorPaletteOutline, NotificationsOutline, CloudDownloadOutline,
+  ServerOutline, PhonePortraitOutline, DocumentTextOutline, InformationCircleOutline,
+  SunnyOutline, MoonOutline, DesktopOutline, CheckmarkOutline, HeartOutline,
+  SaveOutline, TimeOutline, FolderOpenOutline, ShieldCheckmarkOutline,
+} from '@vicons/ionicons5'
+import { useRouter } from 'vue-router'
+import { NInput, NButton, NRadioGroup, NRadioButton, NTag, NSwitch, NCheckboxGroup, NCheckbox, NSpace, NModal, NTimePicker, useMessage } from 'naive-ui'
 import dayjs from 'dayjs'
 import { usePregnancyStore } from '@/stores/pregnancy'
 import { useAppStore } from '@/stores/app'
 import AppIcon from '@/components/common/AppIcon.vue'
-import ConflictResolveDialog from '@/components/sync/ConflictResolveDialog.vue'
-import AuditCard from '@/components/settings/AuditCard.vue'
 import CustomPushCard from '@/components/settings/CustomPushCard.vue'
-import WebAccessCard from '@/components/web/WebAccessCard.vue'
 import DisclaimerContent from '@/components/web/DisclaimerContent.vue'
 import StatsExportButton from '@/views/StatsView/StatsExportButton.vue'
 import { webAuthState, clearWebAuthSession } from '@/utils/web-auth'
 import { fetchDisclaimerDoc, type DisclaimerDoc } from '@/utils/web-disclaimer'
-import { syncApi } from '@/api/sync'
 import { pregnancyApi } from '@/api/pregnancy'
 import { exportApi } from '@/api/export'
 import client from '@/api/client'
 import { pushApi } from '@/api/push'
 import { getApiBase } from '@/utils/api-base'
+import { isValidDateStr } from '@/utils/format'
 import { loadUnitPrefs, saveUnitPrefs, type UnitPrefs, type WaterUnit, type TempUnit } from '@/utils/units'
 import { setWeightUnit, type WeightUnit } from '@/utils/weight-unit'
+import {
+  recordPrecision, setRecordPrecision, RECORD_PRECISION_OPTIONS,
+  formatRecordNumber, type RecordPrecision,
+} from '@/utils/record-precision'
+const router = useRouter()
 const unitPrefs = ref<UnitPrefs>(loadUnitPrefs())
+/** 当前小数位下的实时示例，让用户切换前就能看出 0 / 1 / 2 / 3 位的差别 */
+const precisionExample = computed(() => ({
+  // 用 61.255 让 0/1/2/3 位分别显示 61 / 61.3 / 61.26 / 61.255，切换时一眼能看出差别
+  weight: formatRecordNumber(61.255) || '61.255',
+  temp: formatRecordNumber(36.55) || '36.55',
+}))
+function setPrecisionPref(v: RecordPrecision | string | number) {
+  setRecordPrecision(Number(v))
+}
 function setWeightPref(v: WeightUnit | string) {
   if (v !== 'kg' && v !== 'jin') return
   setWeightUnit(v)
@@ -864,6 +965,7 @@ function setTempPref(v: TempUnit | string) {
 const logText = ref('')
 const logInfo = ref<any>(null)
 const logLoading = ref(false)
+const confirmLogClear = ref(false)
 
 // 收款码图片放在 frontend/public/images/ 下（构建后是 app/ui/images/*.png），
 // 用 BASE_URL 拼接，避免写死 /app/pregnancyjournal 前缀（dev 与本机预览都不带该前缀）。
@@ -938,12 +1040,18 @@ function backupAgeText(b: any) {
 }
 
 /** 读备份列表：后端按内容时间（data.json 的 exported_at）倒序，data[0] 就是 restore-latest 会选中的那份。 */
+const backupListError = ref(false)
 async function loadBackups() {
+  backupsLoaded.value = false
+  backupListError.value = false
   try {
     const res: any = await exportApi.backups()
-    if (res.code === 0) backups.value = Array.isArray(res.data) ? res.data : []
-  } catch { /* 拿不到就保持空：确认面板会显示「未读取到备份」，后端仍会兜底校验 */ }
-  backupsLoaded.value = true
+    if (res.code !== 0 || !Array.isArray(res.data)) throw new Error('备份列表不可用')
+    backups.value = res.data
+  } catch {
+    backups.value = []
+    backupListError.value = true
+  } finally { backupsLoaded.value = true }
 }
 
 const pregnancyStore = usePregnancyStore()
@@ -976,17 +1084,27 @@ async function openDisclaimerModal(): Promise<void> {
 
 async function logoutWebSession(): Promise<void> {
   try {
-    await client.post('/web-auth/logout', {})
-  } catch {
-    // 服务端不可达/会话已过期时也清掉本地状态，避免停在假登录界面；过期提示由拦截器写入
+    const res: any = await client.post('/web-auth/logout', {})
+    if (res && res.code === 0) clearWebAuthSession('')
+  } catch (e: any) {
+    // 401/会话已失效：全局拦截器已清本地并写入提示，直接回登录页即可。
+    // 网络错误/5xx 时服务端会话可能仍有效（Cookie 是 HttpOnly，前端删不掉）：
+    // 必须保留登录态并明确报错，否则用户以为退出了、刷新页面又被自动登录。
+    if (!webAuthState.authenticated) return
+    if (e?.response?.status === 401) {
+      clearWebAuthSession('登录状态已失效，请重新登录家庭访问')
+      return
+    }
+    try { message?.error?.('退出登录失败，请检查网络后重试') } catch { /* ignore */ }
   }
-  if (webAuthState.authenticated) clearWebAuthSession('')
 }
 
 const dueDateMode = ref<'lmp' | 'direct'>('lmp')
 const primaryDate = ref('')
 const babyName = ref('')
 const savingPregnancy = ref(false)
+const switchingProfile = ref(false)
+const profileBusy = computed(() => pregnancyStore.loading || savingPregnancy.value || switchingProfile.value)
 const backingUp = ref(false)
 const importing = ref(false)
 const generatingPdf = ref(false)
@@ -1018,6 +1136,7 @@ const backupsLoaded = ref(false)
 const latestBackup = computed(() => (backups.value.length ? backups.value[0] : null))
 const latestBackupText = computed(() => {
   const b = latestBackup.value
+  if (backupListError.value) return '未读取到备份，请重试'
   if (!b) return backupsLoaded.value ? '暂无备份' : '正在读取备份列表…'
   return `${b.name}（${fmtBackupTime(b.snapshot_at || b.created_at)}${b.rows != null ? `，${b.rows} 条记录` : ''}${b.size ? `，${fmtBytes(b.size)}` : ''}）`
 })
@@ -1138,6 +1257,104 @@ function onCustomList(list: any[]) {
 const anyChannelConfigured = computed(() =>
   customConfigured.value || pushChannelMeta.some(ch => channelState[ch.key].configured))
 
+// 设置导航只索引功能名称，不检索用户档案、路径、密钥或日志内容。
+const themes = [
+  { value: 'light', label: '浅色', icon: SunnyOutline },
+  { value: 'dark', label: '深色', icon: MoonOutline },
+  { value: 'system', label: '跟随系统', icon: DesktopOutline },
+] as const
+const sectionList = [
+  { key: 'profile', label: '孕期档案', icon: CalendarOutline, words: '孕期管理 孕期切换 宝宝 昵称 孕周 预产期 末次月经', desktop: false },
+  { key: 'appearance', label: '外观与单位', icon: ColorPaletteOutline, words: '主题 浅色 深色 夜间 跟随系统 记录单位 体重 饮水量 体温 小数位 精度 kg 斤 ml', desktop: false },
+  { key: 'export', label: '数据导出', icon: CloudDownloadOutline, words: '健康记录 CSV Excel 日记 PDF 纪念册 相册 孕周分册 统计 每日清单 下载', desktop: false },
+  { key: 'backup', label: '备份与恢复', icon: ServerOutline, words: '数据库 存储', desktop: true },
+  { key: 'push', label: '消息推送', icon: NotificationsOutline, words: '通知 提醒 机器人 webhook 加签', desktop: true },
+  { key: 'network', label: '组网与访问', icon: PhonePortraitOutline, words: '手机 App 设备 配对 同步 冲突 对账 连接 网络', desktop: true },
+  { key: 'logs', label: '软件日志', icon: DocumentTextOutline, words: '运行 日志 诊断', desktop: true },
+  { key: 'about', label: '关于应用', icon: InformationCircleOutline, words: '孕程记 隐私 免责声明 反馈 联系 赞赏 开源', desktop: false },
+] as const
+type SettingsKey = typeof sectionList[number]['key']
+const visibleNav = computed(() => sectionList.filter(item => !item.desktop || !isWebSession.value))
+const selected = ref<SettingsKey>('profile')
+const activeSectionName = computed(() => visibleNav.value.find(item => item.key === selected.value)?.label || '设置')
+const backupOptions = [
+  { key: 'create', label: '创建备份', words: '立即备份 保存位置 磁盘' },
+  { key: 'schedule', label: '定时备份', words: '自动备份 周期 频率 时间' },
+  { key: 'copy', label: '另存备份', words: '导出备份 目录 授权 另存 位置 NAS' },
+  { key: 'restore', label: '恢复数据', words: '一键恢复 恢复码 找回 整库' },
+]
+const backupTab = ref('create')
+const backupFeedbackTab = ref<'create' | 'restore'>('create')
+const pushTab = ref('wecom')
+const confirmChannelClear = ref('')
+watch([pushTab, selected], () => { confirmChannelClear.value = '' })
+const pushOptions = computed(() => [
+  ...pushChannelMeta.map(ch => ({ key: ch.key as string, label: ch.name })),
+  { key: 'custom', label: '自定义' },
+  ...(anyChannelConfigured.value ? [{ key: 'history', label: '推送记录' }] : []),
+])
+watch(pushOptions, options => {
+  if (!options.some(opt => opt.key === pushTab.value)) pushTab.value = 'wecom'
+})
+watch(isWebSession, web => {
+  if (web && !visibleNav.value.some(x => x.key === selected.value)) selected.value = 'profile'
+})
+const panelRoot = ref<HTMLElement | null>(null)
+const searchField = ref<HTMLInputElement | null>(null)
+const searchTerm = ref('')
+const query = computed(() => searchTerm.value.trim().toLowerCase())
+interface SettingsMatch { key: SettingsKey; label: string; detail: string; sub: string; icon: typeof CalendarOutline }
+const matches = computed(() => {
+  const found: SettingsMatch[] = []
+  const hit = (words: string) => words.toLowerCase().includes(query.value)
+  for (const group of visibleNav.value) {
+    const options = group.key === 'backup' ? backupOptions : group.key === 'push' ? pushOptions.value : []
+    const specific = options.filter(x => hit(`${x.label} ${'words' in x ? x.words : ''}`))
+    // 搜索分类本身时仍能回到完整面板，如「推送」不应只命中「推送记录」。
+    if (group.label === query.value || group.label.replace('与', '') === query.value || (group.key === 'push' && query.value === '推送')) {
+      found.push({ ...group, sub: '', detail: '' })
+      continue
+    }
+    if (specific.length) {
+      for (const opt of specific) found.push({ ...group, sub: opt.key, detail: opt.label })
+    } else if (hit(`${group.label} ${group.words}`) || (group.key === 'about' && isWebSession.value && hit('退出登录 家庭访问'))
+      || (group.key === 'network' && webAuthState.canManageWeb && hit('Web 访问 局域网 公网反代'))) {
+      found.push({ ...group, sub: '', detail: '' })
+    }
+  }
+  return found
+})
+function clearSearch() {
+  searchTerm.value = ''
+  searchField.value?.focus()
+}
+function openFirstMatch(event: KeyboardEvent) {
+  if (!event.isComposing && matches.value.length) selectMatch(matches.value[0])
+}
+function selectMatch(match: SettingsMatch) {
+  if (match.key === 'backup' && match.sub && !importing.value && !backingUp.value) backupTab.value = match.sub
+  if (match.key === 'push' && match.sub) pushTab.value = match.sub
+  selectSection(match.key)
+}
+async function selectSection(key: SettingsKey) {
+  if (!visibleNav.value.some(x => x.key === key)) return
+  searchTerm.value = ''
+  if (key === 'network') { goNetworkSettings(); return }
+  selected.value = key
+  await nextTick()
+  const panel = panelRoot.value
+  if (!panel) return
+  panel.focus({ preventScroll: true })
+  if (panel.getBoundingClientRect().top < 0) panel.scrollIntoView({ block: 'start' })
+}
+// 离开恢复区后不保留整库覆盖确认或已输入的恢复码。
+watch([selected, backupTab], () => {
+  confirmLogClear.value = false
+  if (selected.value === 'backup' && backupTab.value === 'restore') return
+  confirmRestore.value = confirmingReset.value = showRestoreCodeEditor.value = false
+  restoreCodeInput.value = oldRestoreCode.value = newRestoreCode.value = ''
+})
+
 // 推送记录
 const pushLogs = ref<any[]>([])
 const pushLogFilter = ref<'today' | 'week7' | 'all'>('all')
@@ -1174,16 +1391,18 @@ function loadDateForMode() {
   }
 }
 
+async function loadProfile() {
+  await pregnancyStore.fetchActivePregnancy()
+  const p = pregnancyStore.currentPregnancy
+  if (p) {
+    dueDateMode.value = !p.last_period_date && p.due_date ? 'direct' : 'lmp'
+    loadDateForMode()
+    babyName.value = p.baby_name || ''
+  }
+}
+
 onMounted(() => {
-  // 非阻塞加载：不await，让页面先渲染出来
-  pregnancyStore.fetchActivePregnancy().then(() => {
-    const p = pregnancyStore.currentPregnancy
-    if (p) {
-      if (p.last_period_date) { dueDateMode.value = 'lmp'; primaryDate.value = p.last_period_date }
-      else if (p.due_date) { dueDateMode.value = 'direct'; primaryDate.value = p.due_date }
-      babyName.value = p.baby_name || ''
-    }
-  }).catch(() => {})
+  loadProfile()
   loadAllPregnancies()
   if (isWebSession.value) return // Web 会话只保留日常与页面导出；隐藏区的加载器一律不发请求（否则会被 403）
   loadChannels()
@@ -1192,8 +1411,12 @@ onMounted(() => {
   loadRestoreCodeStatus()
   loadBackups()
   loadSchedule()
-  refreshConflictCount()
 })
+
+// 组网 / Web / 手机配对 / 数据对账统一进二级页，避免设置主页越堆越长
+function goNetworkSettings(): void {
+  router.push('/settings/network')
+}
 
 /** 只读状态：有没有设过恢复码（不返回码本身，也拿不到） */
 async function loadRestoreCodeStatus() {
@@ -1220,7 +1443,8 @@ async function handleSaveRestoreCode() {
     const res: any = await exportApi.setRestoreCode(code, hasRestoreCode.value ? oldRestoreCode.value.trim() : undefined)
     if (res.code === 0) {
       hasRestoreCode.value = true
-      restoreCodeInput.value = code      // 刚设的码直接填进恢复框，省得再敲一遍
+      // 保存期间切走时，不能将已经清掉的输入再次回填。
+      if (selected.value === 'backup' && backupTab.value === 'restore' && showRestoreCodeEditor.value) restoreCodeInput.value = code
       oldRestoreCode.value = ''
       newRestoreCode.value = ''
       showRestoreCodeEditor.value = false
@@ -1275,9 +1499,15 @@ async function loadAllPregnancies() {
 }
 
 async function switchPregnancy(id: string) {
+  if (profileBusy.value || !id || id === pregnancyStore.currentPregnancy?.id) return
+  switchingProfile.value = true
   try {
-    await pregnancyApi.activate(id)
-    await pregnancyStore.fetchActivePregnancy()
+    await pregnancyStore.activatePregnancy(id)
+    if (pregnancyStore.currentPregnancy?.id !== id) {
+      message.error('未能核对当前档案，请刷新后再试')
+      await loadAllPregnancies()
+      return
+    }
     activePregnancyId.value = id
     if (pregnancyStore.currentPregnancy) {
       // ⚠️ 必须按当前模式回填（loadDateForMode），不能无脑取 last_period_date：
@@ -1291,12 +1521,24 @@ async function switchPregnancy(id: string) {
     message.success('已切换孕期')
   } catch {
     message.error('切换失败')
-  }
+  } finally { switchingProfile.value = false }
 }
 
 // ========== 孕期管理 ==========
 async function savePregnancy() {
-  if (dueDateMode.value === 'lmp' && !primaryDate.value && !babyName.value) {
+  if (savingPregnancy.value || switchingProfile.value || pregnancyStore.loading || pregnancyStore.loadError) return
+  const profile = pregnancyStore.currentPregnancy
+  const name = babyName.value.trim()
+  const previousDate = dueDateMode.value === 'lmp' ? profile?.last_period_date : profile?.due_date
+  if (primaryDate.value && !isValidDateStr(primaryDate.value)) {
+    message.warning('请选择有效的日期')
+    return
+  }
+  if (previousDate && !primaryDate.value) {
+    message.warning('请选择日期，原日期不会被直接清空')
+    return
+  }
+  if (!profile && dueDateMode.value === 'lmp' && !primaryDate.value && !name) {
     message.warning('请输入末次月经日期或宝宝昵称')
     return
   }
@@ -1304,33 +1546,33 @@ async function savePregnancy() {
     message.warning('请输入预产期日期')
     return
   }
+  const payload: { last_period_date?: string; due_date?: string; baby_name?: string } = {}
+  // 后端会根据日期反推另一日期；只改昵称时不要重算医生校正过的预产期。
+  if (primaryDate.value && primaryDate.value !== previousDate) {
+    if (dueDateMode.value === 'lmp') payload.last_period_date = primaryDate.value
+    else payload.due_date = primaryDate.value
+  }
+  if (name !== (profile?.baby_name || '')) payload.baby_name = name
+  if (!Object.keys(payload).length) { message.info('没有需要保存的修改'); return }
   savingPregnancy.value = true
   try {
-    const payload: any = {}
-    if (dueDateMode.value === 'lmp') {
-      if (primaryDate.value) payload.last_period_date = primaryDate.value
-    } else {
-      if (primaryDate.value) payload.due_date = primaryDate.value
-    }
-    if (babyName.value) payload.baby_name = babyName.value
-    if (pregnancyStore.currentPregnancy?.id) {
-      await pregnancyApi.update(pregnancyStore.currentPregnancy.id, payload)
-      message.success('孕期信息已更新')
-    } else {
-      await pregnancyApi.create(payload)
-      message.success('孕期档案创建成功！')
-    }
+    const response: any = profile?.id ? await pregnancyApi.update(profile.id, payload) : await pregnancyApi.create(payload)
+    const expectedId = profile?.id || response?.data?.id
     await pregnancyStore.fetchActivePregnancy()
-    if (pregnancyStore.currentPregnancy) {
-      // 同上：按模式回填。否则「直接填预产期」保存后框里会变成末次月经日期。
-      loadDateForMode()
-      babyName.value = pregnancyStore.currentPregnancy.baby_name || ''
+    const saved = pregnancyStore.currentPregnancy
+    if (!saved || (expectedId && saved.id !== expectedId) || (saved.baby_name || '') !== name
+      || (payload.due_date && saved.due_date !== payload.due_date)
+      || (payload.last_period_date && saved.last_period_date !== payload.last_period_date)) {
+      message.warning('保存请求已提交，但未能核对最新档案，请刷新确认')
+      return
     }
+    loadDateForMode()
+    babyName.value = saved.baby_name || ''
     await loadAllPregnancies()
+    message.success(profile ? '孕期信息已更新' : '孕期档案创建成功')
   } catch {
     message.error('保存失败，请重试')
-  }
-  savingPregnancy.value = false
+  } finally { savingPregnancy.value = false }
 }
 
 // ========== 目录浏览器 ==========
@@ -1560,6 +1802,11 @@ const weekdayOptions = [
   { value: 7, label: '周日' },
 ]
 const schedStatus = ref<any>(null)
+const schedLoading = ref(true)
+const schedLoadError = ref(false)
+const savedSchedule = ref('')
+let scheduleRequest = 0
+let targetRequest = 0
 const schedForm = reactive<SchedForm>({
   enabled: false, frequency: 'daily', weekday: 1, every_days: 3, time: '03:30', dir: '', keep: 3,
 })
@@ -1568,6 +1815,8 @@ const schedTarget = reactive<{ same_disk: boolean | null; target_base: string; t
   same_disk: null, target_base: '', target_is_default: true, target_allowed: true,
 })
 const schedManualDir = ref('')
+const scheduleDirty = computed(() => !!savedSchedule.value &&
+  (JSON.stringify(schedForm) !== savedSchedule.value || !!schedManualDir.value.trim()))
 const schedCheckingDir = ref(false)
 const schedSaving = ref(false)
 const schedRunning = ref(false)
@@ -1591,8 +1840,9 @@ function applySchedTarget(data: any) {
 function applySchedData(data: any, applyConfig = true) {
   if (!data) return
   schedStatus.value = data
-  applySchedTarget(data)
   if (!applyConfig || !data.config) return
+  targetRequest++
+  applySchedTarget(data)
   const c = data.config
   schedForm.enabled = !!c.enabled
   schedForm.frequency = (c.frequency || 'daily') as SchedFrequency
@@ -1601,23 +1851,41 @@ function applySchedData(data: any, applyConfig = true) {
   schedForm.time = c.time || '03:30'
   schedForm.dir = c.dir || ''
   schedForm.keep = Number(c.keep) || 3
+  savedSchedule.value = JSON.stringify(schedForm)
 }
 
 async function loadSchedule(applyConfig = true) {
+  const seq = ++scheduleRequest
+  if (applyConfig) {
+    schedLoading.value = true
+    schedLoadError.value = false
+  }
   try {
     const res: any = await exportApi.getBackupSchedule()
-    if (res.code === 0 && res.data) applySchedData(res.data, applyConfig)
-  } catch (e) {
-    console.error('loadSchedule:', e)
+    if (seq !== scheduleRequest) return
+    if (res?.code !== 0 || !res.data?.config) throw new Error('配置读取失败')
+    applySchedData(res.data, applyConfig)
+  } catch {
+    if (seq !== scheduleRequest) return
+    if (applyConfig) schedLoadError.value = true
+    else message.warning('备份状态未能刷新，请稍后重新查看')
+  } finally {
+    if (seq === scheduleRequest) schedLoading.value = false
   }
 }
 
 /** 表单里换了目录（还没保存）：只向后端预览「是否同盘 / 在不在授权范围」，不落盘 */
 async function previewSchedDir(dirVal: string) {
+  const seq = ++targetRequest
+  // 切换目录后先撤掉旧盘的提示，避免网络出错时仍显示「不在同一个存储空间」。
+  applySchedTarget({})
   try {
     const res: any = await exportApi.getBackupSchedule(dirVal, true)
+    if (seq !== targetRequest || dirVal !== schedForm.dir) return
     if (res.code === 0 && res.data) applySchedTarget(res.data)
-  } catch (e) { /* 预览失败不挡保存：真保存时后端还会再校验一次 */ }
+  } catch {
+    if (seq === targetRequest) message.warning('无法核对目标目录，保存时会再次检查')
+  }
 }
 
 function setSchedDir(dirVal: string) {
@@ -1647,19 +1915,22 @@ async function applySchedManualDir() {
 }
 
 async function saveSchedule() {
+  if (schedSaving.value || schedRunning.value || schedLoading.value || schedLoadError.value || !savedSchedule.value || schedCheckingDir.value) return
+  if (schedManualDir.value.trim()) { message.warning('请先检查并使用填写的路径，或清空该输入框'); return }
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(schedForm.time || '')) {
     message.warning('时间格式应为 HH:MM（例如 03:30）')
     return
   }
-  if (schedForm.frequency === 'every_n_days' && !(Number(schedForm.every_days) >= 2 && Number(schedForm.every_days) <= 30)) {
+  if (schedForm.frequency === 'every_n_days' && (!Number.isInteger(Number(schedForm.every_days)) || Number(schedForm.every_days) < 2 || Number(schedForm.every_days) > 30)) {
     message.warning('每隔天数需为 2–30 的整数')
     return
   }
-  if (!(Number(schedForm.keep) >= 1 && Number(schedForm.keep) <= 10)) {
+  if (!Number.isInteger(Number(schedForm.keep)) || Number(schedForm.keep) < 1 || Number(schedForm.keep) > 10) {
     message.warning('保留份数需为 1–10 的整数')
     return
   }
   schedSaving.value = true
+  scheduleRequest++
   schedResult.value = null
   try {
     const res: any = await exportApi.saveBackupSchedule({
@@ -1671,7 +1942,7 @@ async function saveSchedule() {
       dir: schedForm.dir || '',
       keep: Number(schedForm.keep) || 3,
     })
-    if (res.code === 0 && res.data) {
+    if (res.code === 0 && res.data?.config) {
       applySchedData(res.data, true)
       message.success(res.message || '定时备份已保存')
     } else {
@@ -1686,6 +1957,8 @@ async function saveSchedule() {
 }
 
 async function runScheduleNow() {
+  if (schedRunning.value || schedSaving.value || schedLoading.value || schedCheckingDir.value || schedLoadError.value || !savedSchedule.value) return
+  if (scheduleDirty.value) { message.warning('请先保存设置，再执行定时备份'); return }
   schedRunning.value = true
   schedResult.value = null
   try {
@@ -1719,6 +1992,7 @@ function fmtScheduleTime(iso?: string | null) {
 // ========== 数据管理 ==========
 async function handleBackup() {
   backingUp.value = true
+  backupFeedbackTab.value = 'create'
   backupResult.value = null
   try {
     // 不传目录 = 后端按「用户指定 > 共享目录/backups > …」自动挑落点（与 /backup 的注释一致）
@@ -1745,6 +2019,11 @@ async function handleRestoreLatest() {
   const code = (restoreCodeInput.value || '').trim()
   if (!code) { message.warning('请先输入恢复码'); return }
   await loadBackups()          // 点下去现取一次，确认面板要显示的就是马上要恢复的那份
+  if (selected.value !== 'backup' || backupTab.value !== 'restore' || !restoreCodeInput.value) return
+  if (backupListError.value || !latestBackup.value) {
+    message.warning(backupListError.value ? '未能读取备份列表，请重试' : '暂无可恢复的备份')
+    return
+  }
   confirmRestore.value = true
 }
 
@@ -1752,6 +2031,7 @@ async function doRestoreLatest() {
   const code = (restoreCodeInput.value || '').trim()
   if (!code) { message.warning('请先输入恢复码'); confirmRestore.value = false; return }
   importing.value = true
+  backupFeedbackTab.value = 'restore'
   backupResult.value = null
   try {
     const res: any = await exportApi.restoreLatest(code)
@@ -1828,32 +2108,6 @@ async function exportViaDownload(opts: {
   } catch (e: any) {
     message.error('导出失败: ' + (e?.message || ''))
   }
-}
-
-// 配对页是随包的独立静态页（app/ui/pair.html），不经过 SPA 路由；
-// 用相对路径，网关前缀 /app/pregnancyjournal 会自动带上。
-function openPairPage() {
-  window.open('pair.html', '_blank', 'noopener')
-}
-
-// ---- 手机端同步冲突 ----
-// 冲突是"手机和 NAS 各改了一遍同一条记录"的产物，后端不会替用户选，
-// 只能在这里由人决定。数量放在设置页上，不处理就会一直攒着。
-const showConflicts = ref(false)
-const conflictCount = ref(0)
-
-async function refreshConflictCount() {
-  try {
-    const res = await syncApi.listConflicts()
-    if (res.code === 0) conflictCount.value = (res.data || []).length
-  } catch (e) {
-    // 手机通道没开过 / 老版本后端没有这个接口：静默保持 0，不要弹错打扰用户
-    conflictCount.value = 0
-  }
-}
-
-function openConflictDialog() {
-  showConflicts.value = true
 }
 
 async function handleExportCsv() {
@@ -1952,10 +2206,15 @@ async function loadChannel(chKey: string) {
   }
 }
 
+const channelLoading = ref(false)
+const channelError = ref(false)
 async function loadChannels() {
+  channelLoading.value = true
+  channelError.value = false
   try {
     const res: any = await pushApi.getChannels()
-    for (const ch of (res?.data || [])) {
+    if (!Array.isArray(res?.data)) throw new Error('未能读取推送设置')
+    for (const ch of res.data) {
       const st = channelState[ch.channel]
       if (!st) continue
       st.configured = !!ch.configured
@@ -1972,7 +2231,9 @@ async function loadChannels() {
       st.status = ch.status || null
     }
   } catch {
-    // 忽略
+    channelError.value = true
+  } finally {
+    channelLoading.value = false
   }
   loadPushLogs()
 }
@@ -1980,6 +2241,8 @@ async function loadChannels() {
 /** 保存地址（重新填写时才带地址；地址留空则只保存当前偏好） */
 async function saveChannel(chKey: string) {
   const st = channelState[chKey]
+  if (st.saving || st.testing) return
+  confirmChannelClear.value = ''
   if (!st.url.trim() && !st.configured) {
     message.warning('请输入 Webhook URL')
     return
@@ -2028,6 +2291,9 @@ async function sendChannelTest(chKey: string) {
 
 async function clearChannel(chKey: string) {
   const st = channelState[chKey]
+  if (confirmChannelClear.value !== chKey || st.saving || st.testing) return
+  confirmChannelClear.value = ''
+  st.saving = true
   const meta = pushChannelMeta.find(c => c.key === chKey)
   try {
     const res: any = await pushApi.saveChannelConfig(chKey as any, { webhook_url: '' })
@@ -2044,22 +2310,29 @@ async function clearChannel(chKey: string) {
     }
   } catch (e: any) {
     message.error('操作失败: ' + (e?.message || ''))
-  }
+  } finally { st.saving = false }
 }
 
-async function saveChannelPrefs(chKey: string) {
+async function saveChannelPrefs(chKey: string, patch: Partial<Pick<ChannelState, 'enabled' | 'types' | 'dose' | 'time'>>) {
   const st = channelState[chKey]
-  if (!st.configured) return
+  if (!st.configured || st.saving) return
+  const next = { ...st, ...patch }
+  if (next.enabled && !next.types.length) { message.warning('至少选择一项每日推送内容'); return }
+  st.saving = true
   try {
-    await pushApi.saveChannelConfig(chKey as any, {
-      enabled: st.enabled,
-      push_checkup: st.types.includes('push_checkup'),
-      push_daily: st.types.includes('push_daily'),
-      push_reminder: st.types.includes('push_reminder'),
-      push_dose: st.dose !== false,
-      push_time: st.time,
+    const res: any = await pushApi.saveChannelConfig(chKey as any, {
+      enabled: next.enabled,
+      push_checkup: next.types.includes('push_checkup'),
+      push_daily: next.types.includes('push_daily'),
+      push_reminder: next.types.includes('push_reminder'),
+      push_dose: next.dose !== false,
+      push_time: next.time,
     })
-  } catch (e: any) { console.error('保存推送偏好失败:', e?.message) }
+    if (res?.code !== 0) throw new Error('保存失败')
+    Object.assign(st, patch)
+  } catch {
+    message.error('推送设置未能确认，仍显示上次保存的值，请刷新后核对')
+  } finally { st.saving = false }
 }
 
 // ========== 推送记录 ==========
@@ -2070,11 +2343,24 @@ const PUSH_LOG_LIMIT = 300
 // 这里仅用于把策略告诉用户 —— 免得他们以为旧记录丢了。
 const PUSH_LOG_RETENTION_DAYS = 30
 
+let pushLogRequest = 0
+const pushLogLoading = ref(false)
+const pushLogError = ref('')
 async function loadPushLogs() {
+  const seq = ++pushLogRequest
+  pushLogLoading.value = true
+  pushLogError.value = ''
+  pushLogs.value = []
   try {
     const res: any = await pushApi.getLogs(pushLogFilter.value, pushLogChannel.value as any, PUSH_LOG_LIMIT)
-    pushLogs.value = res?.data || []
-  } catch (e: any) { console.error('加载推送记录失败:', e?.message) }
+    if (seq !== pushLogRequest) return
+    if (!Array.isArray(res?.data)) throw new Error('记录格式不正确')
+    pushLogs.value = res.data
+  } catch {
+    if (seq === pushLogRequest) pushLogError.value = '推送记录读取失败，请重新加载。'
+  } finally {
+    if (seq === pushLogRequest) pushLogLoading.value = false
+  }
 }
 
 async function retryPush(logId: string) {
@@ -2121,9 +2407,81 @@ function formatLogTime(log: { pushed_at?: string; created_at?: string }): string
 </script>
 
 <style scoped>
-.settings-view { max-width: 600px; margin: 0 auto; padding: 16px; overflow-x: hidden; }
-.section { background: var(--bg-card, white); border-radius: 12px; padding: 20px; margin-bottom: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.05); }
-.section h3 { margin-bottom: 16px; font-size: 16px; }
+.settings-view {
+  max-width: 1080px; padding: 20px 18px 32px; margin: 0 auto; container: settings / inline-size;
+  color: var(--text-color); --pref-gap: 16px;
+}
+.preferences-head, .preferences-brand, .pref-search, .pref-search button,
+.settings-matches button, .preferences-nav button, .pref-segments, .channel-actions, .log-actions, .log-info {
+  display: flex; align-items: center; gap: 10px;
+}
+.preferences-head { justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; margin-bottom: var(--pref-gap); }
+.preferences-brand h1 { font-size: 24px; font-weight: 750; margin: 0; letter-spacing: .02em; }
+.preferences-mark, .pref-icon, .profile-avatar, .backup-card-icon {
+  display: grid; place-items: center; width: 38px; height: 38px; flex: none; border-radius: 13px;
+  color: var(--rose-ink); background: var(--bg-tint-pink);
+}
+.preferences-mark { background: var(--nav-active-bg); }
+.preferences-mark svg, .pref-icon svg, .backup-card-icon svg { width: 22px; height: 22px; }
+.pref-search { gap: 8px; width: min(100%, 354px); min-height: 44px; padding: 0 10px 0 14px; background: var(--bg-card); border-radius: 14px; border: 1px solid var(--border-color); color: var(--text-secondary); }
+.pref-search svg, .settings-matches svg { width: 19px; height: 19px; flex: none; }
+.pref-search input { min-width: 0; flex: 1; padding: 8px 0; border: 0; background: transparent; color: var(--text-color); font: inherit; outline: none; }
+.pref-search input::placeholder { color: var(--text-hint); }
+.pref-search input::-webkit-search-cancel-button { display: none; }
+.pref-search:focus-within { border-color: var(--primary-color); box-shadow: 0 0 0 3px var(--focus-ring-color); }
+.pref-search button { background: transparent; border: 0; color: inherit; padding: 8px; }
+.settings-view :is(button, summary, a):focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+.preferences-body { display: grid; grid-template-columns: minmax(0,1fr); gap: var(--pref-gap); align-items: start; }
+.settings-sections { min-width: 0; outline: none; scroll-margin-top: 12px; }
+.preferences-group { display: grid; gap: var(--pref-gap); grid-template-columns: minmax(0,1fr); }
+.section, .preferences-nav, .settings-matches {
+  background: var(--bg-card); min-width: 0; border: 1px solid var(--border-color);
+  box-shadow: var(--shadow-sm); border-radius: 20px; padding: 22px; overflow-wrap: anywhere;
+}
+.section h3 { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 9px; margin: 0 0 16px; font-size: 17px; font-weight: 700; }
+.section h3::before { content: ''; width: 4px; height: 16px; background: var(--primary-color); border-radius: 6px; }
+.pref-note { margin-left: auto; border-radius: 12px; background: var(--bg-tint-mint); color: var(--success-ink); font-size: 12px; font-weight: 500; padding: 4px 9px; }
+.preferences-nav { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); padding: 10px; gap: 6px; }
+.preferences-nav button, .settings-matches button, .theme-choices button, .pref-segments button {
+  position: relative; color: var(--text-secondary); font: inherit; font-weight: 550; cursor: pointer;
+  border-radius: 14px; background: transparent; border: 1px solid transparent; padding: 9px 10px;
+}
+.preferences-nav button { flex-direction: column; justify-content: center; gap: 6px; padding: 10px 2px; font-size: 13px; min-width: 0; }
+.preferences-nav button[data-group='network'] .pref-icon, .preferences-nav button[data-group='export'] .pref-icon { background: var(--bg-tint-blue); color: var(--info-ink); }
+.preferences-nav button[data-group='appearance'] .pref-icon, .preferences-nav button[data-group='about'] .pref-icon { background: var(--bg-tint-blue); color: var(--lilac-ink); }
+.preferences-nav button[data-group='backup'] .pref-icon, .preferences-nav button[data-group='logs'] .pref-icon { background: var(--bg-tint-mint); color: var(--success-ink); }
+.preferences-nav button[data-group='push'] .pref-icon { color: var(--warning-ink); background: var(--bg-tint-cream); }
+.preferences-nav button[aria-current='true'] { color: var(--rose-ink); background: var(--nav-active-bg); font-weight: 700; }
+.preferences-nav button[aria-current='true'] .pref-icon { background: var(--primary-color); color: var(--text-inverse); }
+.external-mark { position: absolute; top: 8px; right: 8px; width: 14px; height: 14px; color: var(--text-secondary); }
+.settings-matches p { color: var(--text-secondary); margin: 0 0 10px; font-size: 13px; }
+.settings-matches button { width: 100%; min-height: 52px; text-align: left; color: var(--text-color); }
+.settings-matches button + button { border-top: 1px solid var(--divider-color); }
+.settings-matches button small { color: var(--text-secondary); font-size: 13px; }
+.settings-matches svg:first-child { color: var(--rose-ink); }
+.settings-matches svg:last-child { width: 15px; margin-left: auto; }
+@media (hover: hover) {
+  .preferences-nav button:hover, .settings-matches button:hover, .pref-segments button:hover { background-color: var(--tint-hover); }
+  .theme-choices button:hover { border-color: var(--primary-soft); }
+}
+@container settings (min-width: 571px) and (max-width: 799px) {
+  .preferences-nav { gap: 5px; padding: 8px; }
+  .preferences-nav button { flex-direction: row; justify-content: flex-start; padding: 8px 10px; gap: 9px; }
+  .pref-icon { width: 32px; height: 32px; border-radius: 10px; }
+  .pref-icon svg { width: 19px; height: 19px; }
+  .external-mark { position: static; flex: none; margin-left: -4px; width: 12px; }
+  .preferences-nav button[data-group='network'] { padding-right: 2px; }
+}
+@container settings (min-width: 800px) {
+  .preferences-body { grid-template-columns: 210px minmax(0,1fr); gap: 20px; }
+  .preferences-nav { position: sticky; top: 16px; grid-template-columns: 1fr; max-height: calc(100vh - 32px); overflow-y: auto; }
+  .preferences-nav button { padding: 9px 12px; font-size: 14px; flex-direction: row; justify-content: flex-start; gap: 12px; }
+  .external-mark { position: static; margin-left: auto; }
+}
+.settings-view .web-session-limited { margin: 0 0 12px; padding: 12px 16px; border-radius: 14px; line-height: 1.65; color: var(--info-ink); background: var(--bg-tint-blue); }
+.pref-state { margin: 0 0 14px; padding: 12px 14px; border-radius: 12px; color: var(--text-secondary); background: var(--bg-color); font-size: 14px; }
+.pref-error { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; background: var(--bg-tint-danger); color: var(--error-ink); }
+.settings-retry { border: none; padding: 6px 10px; min-height: 40px; background: transparent; color: var(--rose-ink); cursor: pointer; }
 .setting-item { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border-color, #e2e8f0); }
 .setting-item:last-child { border-bottom: none; }
 .setting-item label { min-width: 72px; color: var(--text-secondary, #64748b); font-size: 14px; flex-shrink: 0; }
@@ -2146,25 +2504,50 @@ function formatLogTime(log: { pushed_at?: string; created_at?: string }): string
 .donate-hint { font-size: 12px; color: var(--text-hint, #94a3b8); }
 .donate-large { width: 100%; max-width: 340px; margin: 0 auto; display: block; border-radius: 10px; }
 .donate-modal-tip { margin-top: 10px; text-align: center; font-size: 13px; color: var(--text-secondary, #64748b); }
-.setting-hint { font-size: 12px; color: var(--text-hint, #94a3b8); padding: 4px 0 0 84px; margin-top: 4px; }
-.due-date-value { color: var(--primary-color, #c44680); font-weight: 600; }
-.due-date-value.calculated { font-size: 16px; }
-.gestational-info { font-weight: 600; }
-.mode-switcher { flex-direction: column; align-items: stretch; gap: 8px; }
-.mode-switcher label { min-width: auto; }
-
+.setting-hint, .settings-view .form-hint-text { font-size: 12.5px; color: var(--text-secondary); margin: 0; line-height: 1.65; }
+.settings-view .setting-hint { margin-top: 12px; }
 .pregnancy-status {
-  background: var(--bg-elev, #f8f9fa);
-  border-radius: 10px;
-  padding: 14px 16px;
-  margin-bottom: 16px;
+  display: flex; align-items: center; justify-content: space-between; gap: 18px 24px; flex-wrap: wrap;
+  background: linear-gradient(115deg, var(--bg-tint-pink), var(--bg-tint-blue));
+  border-radius: 16px; padding: 20px; margin-bottom: 20px; border: 1px solid var(--border-color-soft);
 }
-.status-row { display: flex; gap: 24px; flex-wrap: wrap; }
-.status-item { display: flex; flex-direction: column; gap: 4px; }
-.status-label { font-size: 12px; color: var(--text-hint, #94a3b8); }
-
-.pregnancy-form { display: flex; flex-direction: column; gap: 16px; }
-.form-group { display: flex; flex-direction: column; gap: 8px; }
+.profile-identity { display: flex; align-items: center; gap: 12px; flex: 1 1 140px; min-width: 0; }
+.profile-identity > div, .status-item { display: flex; flex-direction: column; min-width: 0; gap: 5px; }
+.profile-identity strong { font-size: 18px; line-height: 1.4; overflow-wrap: anywhere; }
+.profile-avatar { width: 48px; height: 48px; color: var(--primary-color); background: var(--bg-card); box-shadow: var(--shadow-xs); border-radius: 16px; }
+.profile-avatar svg { width: 27px; height: 27px; }
+.status-row, .gestational-info { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+.status-row { gap: 14px 26px; }
+.status-label { font-size: 12px; color: var(--text-secondary); }
+.status-item strong { font-size: 16px; }
+.pregnancy-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+.pregnancy-form > :first-child, .form-actions { grid-column: 1 / -1; }
+.form-group { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.form-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px; border-top: 1px solid var(--divider-color); padding-top: 18px; }
+.form-actions :deep(.n-button) { margin-left: auto; min-height: 44px; border-radius: 12px; }
+.calculated-due { font-size: 13px; color: var(--text-secondary); }
+.calculated-due strong { color: var(--rose-ink); font-size: 15px; margin-left: 6px; }
+.profile-section :deep(.n-radio-group), .unit-section :deep(.n-radio-group) { display: flex; align-self: flex-start; min-width: 0; max-width: 100%; }
+.profile-section :deep(.n-radio-button), .unit-section :deep(.n-radio-button) { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; }
+.unit-section .form-group { display: grid; grid-template-columns: minmax(80px, 1fr) auto; align-items: center; gap: 4px 12px; padding: 14px 0; border-top: 1px solid var(--divider-color); }
+.unit-section .form-group > .form-hint-text { grid-column: 1 / -1; }
+.unit-section .form-group > .form-label { font-size: 15px; color: var(--text-color); }
+.unit-section .form-hint-text[data-testid] { background: var(--bg-tint-blue); color: var(--info-ink); border-radius: 10px; padding: 8px 12px; }
+.theme-choices { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 12px; }
+.theme-choices button { min-width: 0; border-color: var(--border-color); padding: 9px; }
+.theme-choices button[aria-pressed='true'] { border-color: var(--primary-color); box-shadow: inset 0 0 0 1px var(--primary-color); background: var(--tint-hover); }
+.theme-caption { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px; margin-top: 9px; font-size: 14px; color: var(--text-color); }
+.theme-caption svg { width: 17px; height: 17px; }
+.theme-tick { display: grid; place-items: center; width: 22px; height: 22px; position: absolute; top: 6px; right: 6px; border-radius: 50%; background: var(--primary-color); color: var(--text-inverse); }
+.theme-tick svg { width: 15px; height: 15px; }
+/* 缩略图模拟两种固定外观，不能随当前主题反转。 */
+.theme-sample { display: grid; grid-template-columns: 23% 1fr; grid-template-rows: 2fr 1fr 1fr; gap: 5px 8px; height: 68px; border-radius: 9px; padding: 10px; background: var(--gradient-dawn); }
+.theme-dark .theme-sample { background: linear-gradient(120deg, #291e38, #14142a); }
+.theme-system .theme-sample { background: linear-gradient(115deg, var(--primary-50) 49.5%, #221c34 50%); }
+.theme-sample i { background: currentColor; opacity: .22; border-radius: 5px; color: #8b7b9f; }
+.theme-sample i:first-child { grid-row: 1 / -1; opacity: .34; }
+.theme-sample i:nth-child(2) { background: var(--accent-warm); opacity: .8; }
+.theme-sample i:last-child { width: 68%; }
 .form-label { font-size: 14px; font-weight: 600; color: var(--text-secondary, #64748b); }
 .date-input {
   width: 100%; height: 40px; padding: 0 12px;
@@ -2174,10 +2557,9 @@ function formatLogTime(log: { pushed_at?: string; created_at?: string }): string
 }
 .date-input:focus { border-color: var(--primary-color, #c44680); box-shadow: 0 0 0 2px var(--focus-ring-color, rgba(196,70,128,.15)); }
 .date-input::-webkit-calendar-picker-indicator { cursor: pointer; }
-.form-actions { padding-top: 8px; }
-
 .pregnancy-item {
-  display: flex; align-items: center; gap: 12px; padding: 10px 12px;
+  width: 100%; font: inherit; color: var(--text-color); background: var(--bg-card); text-align: left;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 10px 12px;
   border-radius: 8px; cursor: pointer; transition: background-color 0.2s, border-color 0.2s;
   border: 2px solid transparent; margin-bottom: 4px;
 }
@@ -2199,7 +2581,53 @@ function formatLogTime(log: { pushed_at?: string; created_at?: string }): string
 .pregnancy-name { font-weight: 600; }
 .pregnancy-due { color: var(--text-secondary, #64748b); font-size: 13px; flex: 1; }
 
-.wecom-section { border-left: 4px solid #07c160; }
+.log-info, .channel-actions, .log-actions { flex-wrap: wrap; }
+.log-info { padding: 10px 0; color: var(--text-secondary); font-size: 12px; }
+.channel-actions { margin-top: 12px; }
+.channel-help { margin-top: 16px; padding: 0 14px; background: var(--bg-tint-blue); border-radius: 12px; }
+.channel-help summary { min-height: 44px; line-height: 1.6; padding-block: 11px; font-size: 13px; color: var(--info-ink); cursor: pointer; }
+.channel-help p { padding-bottom: 14px; margin: 0; color: var(--text-secondary); font-size: 13px; line-height: 1.75; }
+.wecom-section :deep(.n-tag__content) { white-space: normal; overflow-wrap: anywhere; }
+.pref-segments { flex-wrap: wrap; gap: 6px; }
+.pref-segments button { min-height: 44px; background: var(--bg-color); color: var(--text-secondary); font-size: 13px; flex: 1 0 auto; border: 1px solid var(--border-color); border-radius: 12px; }
+.pref-segments button[aria-pressed='true'] { background: var(--nav-active-bg); border-color: var(--primary-soft); color: var(--rose-ink); font-weight: 650; }
+.pref-segments .channel-dot { display: inline-block; width: 7px; height: 7px; margin-right: 5px; border-radius: 50%; background: var(--success-color); }
+.push-history :deep(.n-radio-group) { display: flex; flex-wrap: wrap; row-gap: 6px; max-width: 100%; }
+.push-history :deep(.n-radio-button) { max-width: 100%; height: auto; min-height: 36px; white-space: normal; overflow-wrap: anywhere; }
+.download-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; border-top: 1px solid var(--divider-color); padding: 16px 0; }
+.download-row > div { display: flex; flex-direction: column; gap: 4px; flex: 1 1 190px; }
+.download-row strong { font-size: 15px; font-weight: 600; }
+.download-row > div span { font-size: 13px; color: var(--text-secondary); }
+.download-row :deep(.n-button), .channel-actions :deep(.n-button) { min-height: 42px; border-radius: 11px; }
+.export-section .setting-hint { padding: 10px 12px; border-radius: 10px; background: var(--bg-tint-blue); color: var(--info-ink); }
+.backup-overview { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%,190px),1fr)); padding: 16px; border-radius: 14px; background: linear-gradient(125deg, var(--bg-tint-mint),var(--bg-tint-blue)); gap: 14px 22px; margin-bottom: 14px; }
+.backup-overview > div { display: flex; flex-direction: column; gap: 5px; font-variant-numeric: tabular-nums; }
+.backup-overview span { color: var(--text-secondary); font-size: 12px; }
+.disk-meter { height: 5px; background: var(--border-color); border-radius: 8px; overflow: hidden; }
+.disk-meter i { display: block; height: 100%; border-radius: inherit; background: var(--accent-mint); }
+.disk-meter.low i { background: var(--warning-color); }
+.backup-tabs { margin-bottom: 16px; }
+.backup-tabs button:disabled { opacity: .65; cursor: wait; }
+.backup-section :is(.export-card,.schedule-card) { display: grid; grid-template-columns: minmax(0,1fr); }
+.backup-card-title svg { width: 20px; height: 20px; margin-right: 8px; vertical-align: -4px; color: var(--info-ink); }
+.backup-section .schedule-row :is(input, select) { min-height: 38px; }
+.backup-section .export-input { max-width: 100%; min-height: 38px; }
+.backup-section .export-target-path { overflow-wrap: anywhere; }
+.backup-section .backup-card-icon { background: var(--bg-card); color: var(--info-ink); }
+.backup-section .backup-card-desc { color: var(--text-secondary); line-height: 1.7; margin: 6px 0; font-size: 13px; }
+.backup-section .restore-zone { background: var(--bg-tint-cream); }
+.restore-zone .backup-card-icon, .restore-zone .backup-card-title { color: var(--warning-ink); }
+.restore-zone .restore-code-tip, .backup-section .backup-stale-note { color: var(--warning-ink); }
+.restore-zone .restore-code-confirm { background: var(--bg-tint-danger); color: var(--error-ink); border-color: var(--error-color); }
+.backup-card .db-nav-btn, .backup-card .db-confirm-btn { min-height: 38px; }
+.backup-card .db-nav-btn { color: var(--text-color); }
+.backup-card .db-confirm-btn { color: var(--text-inverse); background: var(--primary-color); }
+.backup-card .db-confirm-btn:hover:not(:disabled) { background: var(--primary-color-hover); }
+.backup-section .backup-card > .n-button { min-height: 44px; border-radius: 12px; }
+.about-section .setting-item { gap: 8px 16px; padding: 14px 0; }
+.about-section .setting-item > label { min-width: 110px; font-weight: 600; }
+.about-section .setting-item > div { min-width: 0; flex: 1 1 250px; }
+.about-section .feedback-link { color: var(--info-ink); }
 /* 状态行的 n-tag 常常是一长串（"已配置，可正常推送（每日 08:00） · 最近成功：…"），
    n-tag 默认不换行、flex 里又不收缩，会把整页撑出横向滚动。
    允许它在行内换行；放不下时整行折行（配合 .setting-item 的 flex-wrap）。 */
@@ -2224,8 +2652,8 @@ function formatLogTime(log: { pushed_at?: string; created_at?: string }): string
   .push-log-type { font-weight: 500; color: var(--text-color, #333); font-size: 12px; }
   .push-log-content { color: var(--text-secondary, #666); font-size: 12px; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .push-log-right { display: flex; align-items: center; gap: 8px; margin-top: 4px; justify-content: flex-end; }
-.push-log-time { color: #999; font-size: 11px; }
-.push-log-error { color: #e53e3e; font-size: 11px; margin-top: 4px; }
+.push-log-time { color: var(--text-secondary); font-size: 12px; }
+.push-log-error { color: var(--error-ink); font-size: 12px; margin-top: 4px; }
 
 .dir-browser-inline {
   border: 1px solid var(--border-color, #e2e8f0); border-radius: 8px; overflow: hidden;
@@ -2316,13 +2744,13 @@ function formatLogTime(log: { pushed_at?: string; created_at?: string }): string
 /* 简化备份恢复 */
 .backup-simple { display: flex; flex-direction: column; gap: 12px; }
 .backup-card {
-  display: flex; align-items: center; gap: 14px;
+  display: flex; align-items: flex-start; gap: 14px;
   /* 360px 手机上「图标 + 正文 + 按钮」一行塞不下：正文曾被压到 ~150px，
      「将恢复到 backup_2026-12-09T21-00-01」被折成一字一行（CS-32）。
      基础样式就允许换行，窄屏时按钮整块掉到下一行、右对齐。 */
   flex-wrap: wrap; row-gap: 12px;
-  padding: 14px 16px; border-radius: 10px;
-  background: var(--bg-color-2, #f8fafc); border: 1px solid var(--border-color, #e2e8f0);
+  padding: 14px 16px; border-radius: 14px;
+  background: var(--bg-color); border: 1px solid var(--border-color);
 }
 .backup-card-icon { font-size: 28px; flex-shrink: 0; }
 /* 正文给一个 240px 的下限：不够就换行，而不是把正文压成一条竖缝 */
@@ -2437,7 +2865,11 @@ function formatLogTime(log: { pushed_at?: string; created_at?: string }): string
 .db-quick-btn .db-quick-name,
 .db-quick-btn .db-quick-desc { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .db-bar-tip { font-size: 11px; color: #94a3b8; }
-.export-actions { margin-top: 12px; }
+.export-actions { margin-top: 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.schedule-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
+.schedule-fields:disabled { opacity: .75; }
+.schedule-draft { padding: 8px 12px; color: var(--warning-ink); background: var(--bg-tint-cream); border-radius: 9px; }
+.schedule-quick .db-nav-btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 
 /* ===== 定时备份（2026-12-23） ===== */
 .schedule-card { align-items: flex-start; }
@@ -2461,4 +2893,63 @@ function formatLogTime(log: { pushed_at?: string; created_at?: string }): string
   background: var(--bg-tint-mint, #f0fdf4); border: 1px solid var(--bg-tint-mint, #bbf7d0); color: var(--success-ink, #166534);
 }
 .schedule-status { margin-top: 10px; font-size: 12.5px; color: var(--text-secondary, #475569); line-height: 1.7; word-break: break-all; }
+
+@media (max-width: 768px) {
+  .settings-view { --pref-gap: 12px; padding: 12px 10px 28px; }
+  .preferences-brand h1 { font-size: 21px; }
+  .section { padding: 18px; border-radius: 17px; }
+}
+@container settings (max-width: 570px) {
+  .preferences-head { flex-wrap: nowrap; gap: 12px; }
+  .preferences-brand { flex: none; gap: 7px; }
+  .preferences-mark { width: 34px; height: 34px; border-radius: 11px; }
+  .pref-search { width: 62%; gap: 6px; padding: 0 6px 0 10px; }
+  .preferences-nav { padding: 6px; gap: 4px; border-radius: 16px; }
+  .preferences-nav button { padding: 7px 1px; font-size: 12px; gap: 5px; border-radius: 11px; }
+  .pref-icon { width: 32px; height: 32px; border-radius: 11px; }
+  .pref-icon svg { width: 20px; height: 20px; }
+  .external-mark { right: 3px; top: 4px; width: 12px; height: 12px; }
+  .section, .settings-matches { padding: 14px; }
+  .section h3 { font-size: 16px; margin-bottom: 12px; }
+  .pregnancy-status { padding: 14px; gap: 14px; margin-bottom: 14px; }
+  .profile-identity { flex-basis: 100%; }
+  .profile-avatar { width: 40px; height: 40px; border-radius: 13px; }
+  .status-row { width: 100%; justify-content: space-between; gap: 12px; }
+  .status-item strong { font-size: 15px; }
+  .pregnancy-form { grid-template-columns: minmax(0,1fr); gap: 14px; }
+  .form-group { gap: 6px; }
+  .form-actions { padding-top: 12px; gap: 10px; }
+  .form-actions :deep(.n-button), .download-row :deep(.n-button), .backup-card > .n-button { width: 100%; }
+  .profile-section :deep(.n-radio-group) { width: 100%; }
+  .profile-section :deep(.n-radio-button) { flex: 1 1 auto; padding: 0 6px; font-size: 13px; }
+  .theme-choices { gap: 6px; }
+  .theme-choices button { padding: 6px; border-radius: 12px; }
+  .theme-sample { height: 52px; padding: 7px; gap: 4px; }
+  .theme-caption { gap: 3px; font-size: 12px; margin-top: 7px; }
+  .theme-caption svg { width: 14px; height: 14px; }
+  .unit-section [data-testid='record-precision-setting'] { display: flex; gap: 8px; align-items: stretch; }
+  .unit-section :deep(.n-radio-button) { min-width: 52px; padding: 0 10px; }
+  .unit-section [data-testid='record-precision-setting'] :deep(.n-radio-group) { width: 100%; }
+  .unit-section [data-testid='record-precision-setting'] :deep(.n-radio-button) { flex: 1 1 auto; padding: 0 4px; font-size: 13px; }
+  .backup-section .backup-card { padding: 12px; gap: 10px; }
+  .backup-section .backup-card-body { flex-basis: 100%; max-width: 100%; }
+  .backup-section .backup-card-icon { display: none; }
+  .backup-overview { padding: 12px; }
+  .backup-tabs { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .pref-segments button { padding: 6px 10px; }
+  .download-row { padding: 13px 0; gap: 8px; }
+  .log-section > div:first-child, .push-history > div:first-child { flex-wrap: wrap; gap: 6px; }
+  .donate-codes { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+  .donate-thumb { width: 100%; height: auto; aspect-ratio: 1; max-width: 160px; }
+  .db-bar, .db-path, .db-quick-list, .push-log-right { flex-wrap: wrap; }
+}
+@container settings (max-width: 340px) {
+  .theme-caption svg { display: none; }
+  .preferences-nav { gap: 4px 2px; padding: 5px; }
+  .preferences-nav button { font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+  .profile-section .status-row { gap: 10px 6px; }
+  .profile-section .status-item strong { font-size: 14px; font-variant-numeric: tabular-nums; }
+  .profile-section :deep(.n-radio-button) { font-size: 12px; padding-inline: 3px; }
+  .settings-matches button { padding-inline: 0; }
+}
 </style>

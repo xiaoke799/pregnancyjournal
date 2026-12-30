@@ -7,7 +7,7 @@
  * 设计要点：
  *  · 提醒是**计划驱动**的：只在方案配置的时间点推，不是把药列一遍就全提醒；
  *  · 只有「今天按医嘱该服」的方案才会进入待办（看起止日期 / 起止孕周 / 频率）；
- *  · 「今天吃没吃」由 dose_checkin 按 (plan_id, date) 记录 ——
+ *  · dose_checkin 按方案、日期和时段记录；旧方案一天只对应一个空时段。
  *    不能用 reminder.is_completed（那是一次性开关，勾完就永不再提醒，做每日服药反而更危险）。
  *
  * P3-125（2026-12-23）硬化：parseWeekday 只认 1..7 整数 / 纯十进制 "1"~"7"（拒绝 0x2、1e0、+1）；
@@ -240,28 +240,52 @@ function listDuePlans(pregnancyId, date) {
   return all.filter((p) => isPlanDueOn(p, date, week));
 }
 
-/** 某天某方案是否已打卡 */
-function isCheckedOn(planId, date) {
-  const row = db.queryOne(
-    'SELECT id FROM dose_checkin WHERE plan_id = ? AND date = ?',
-    [planId, date]
-  );
-  return !!row;
+/** 旧版时间点只是重复提醒，只有显式选择分次才展开。 */
+function slotKeys(plan) {
+  return plan.checkin_mode === 'per_time' ? planTimes(plan) : [''];
 }
 
-/** 某天已打卡的 plan_id 集合（一次查完，避免 N+1） */
-function checkedPlanIdsOn(pregnancyId, date) {
-  const rows = db.queryAll(
-    'SELECT plan_id FROM dose_checkin WHERE pregnancy_id = ? AND date = ?',
-    [pregnancyId, date]
-  );
-  return new Set(rows.map((r) => r.plan_id));
+// 同步、创建及部分更新共用。必须检查去重前的原始时间，不能让两次变为一次。
+function scheduleError(plan) {
+  if (plan.checkin_mode != null && !['daily', 'per_time'].includes(plan.checkin_mode)) return '打卡方式无效';
+  if (plan.checkin_mode === 'per_time') {
+    const raw = toPlainArray(plan.reminder_times);
+    if (!raw?.length || raw.length > 6 || !raw.every(isValidTimeStr)) return '请设置 1 到 6 个有效的计划时间';
+    if (new Set(raw.map(t => t.trim())).size !== raw.length) return '分次打卡的时间不能重复';
+  }
+  if (plan.id) {
+    const keys = slotKeys(plan);
+    const recorded = db.queryAll('SELECT scheduled_time FROM dose_checkin WHERE plan_id = ? AND date = ?', [plan.id, config.localToday()]);
+    if (recorded.some(r => r.scheduled_time && !keys.includes(r.scheduled_time))) {
+      return '请保留今天已打卡的时段。若需调整该时段或改为按天打卡，请明天再改。';
+    }
+  }
+  return '';
 }
 
-/** 今日待办（按种类，一天一条） */
+function checkinState(plan, rows) {
+  const keys = slotKeys(plan);
+  const byTime = new Map(rows.map(r => [r.scheduled_time || '', r]));
+  // 切换为分次、旧设备离线补传等情况：先确认原记录归属，不能推断它等于任何一顿。
+  const unassigned = rows.find(r => !keys.includes(r.scheduled_time || '')) || null;
+  const slots = keys.map(time => {
+    const row = byTime.get(time);
+    return { scheduled_time: time, taken: !!row, checkin_id: row?.id || null, taken_at: row?.taken_at || null };
+  });
+  return { slots, unassigned, taken: slots.every(s => s.taken) };
+}
+
+/** 今日待办与提醒共用：一次读出所有打卡，保留每方案一项的接口结构。 */
 function buildTodayList(pregnancyId, date) {
   const due = listDuePlans(pregnancyId, date);
-  const checked = checkedPlanIdsOn(pregnancyId, date);
+  const checked = new Map();
+  for (const r of db.queryAll(
+    'SELECT id, plan_id, scheduled_time, taken_at FROM dose_checkin WHERE pregnancy_id = ? AND date = ?',
+    [pregnancyId, date]
+  )) {
+    if (!checked.has(r.plan_id)) checked.set(r.plan_id, []);
+    checked.get(r.plan_id).push(r);
+  }
   return due.map((p) => ({
     id: p.id,
     kind: p.kind,
@@ -274,7 +298,8 @@ function buildTodayList(pregnancyId, date) {
     // 带上「每周指定」具体是哪几天（归一化为 1~7 整数、去重排序）：
     // 否则前端只能显示「每周指定」，用户看不出今天是该吃还是不该吃
     weekdays: normalizeWeekdayList(p.weekdays),
-    taken: checked.has(p.id),
+    checkin_mode: p.checkin_mode === 'per_time' ? 'per_time' : 'daily',
+    ...checkinState(p, checked.get(p.id) || []),
   }));
 }
 
@@ -293,8 +318,9 @@ module.exports = {
   gestationalWeekOn,
   isPlanDueOn,
   listDuePlans,
-  isCheckedOn,
-  checkedPlanIdsOn,
+  slotKeys,
+  scheduleError,
+  checkinState,
   buildTodayList,
   today: () => config.localToday(),
 };

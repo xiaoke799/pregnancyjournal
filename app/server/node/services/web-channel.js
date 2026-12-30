@@ -17,6 +17,7 @@
 
 const http = require('http');
 const net = require('net');
+const os = require('os');
 const config = require('../config');
 const log = require('../logger');
 const webAccess = require('./web-access');
@@ -49,6 +50,58 @@ function _actualPort() {
   return null;
 }
 
+function _ipv4(a) {
+  return a && (a.family === 'IPv4' || a.family === 4);
+}
+
+function _isVirtualIface(name) {
+  // 过滤 Docker/虚拟网桥/虚拟机/WSL 等虚拟网卡；保留 br0 这种真实 LAN 网桥与 Tailscale 等可用地址（排序靠后）。
+  const n = String(name || '');
+  return /^(docker|br-[0-9a-f]{6,}|veth|virbr|vnet|vmnet|vethernet|wsl)/i.test(n)
+    || /(vmware|virtualbox|vbox|hyper-v|wsl)/i.test(n);
+}
+
+function _lanIpScore(ip) {
+  const p = String(ip || '').split('.').map(Number);
+  if (p.length !== 4) return 99;
+  if (p[0] === 192 && p[1] === 168) return 1;
+  if (p[0] === 10) return 2;
+  if (p[0] === 172 && p[1] >= 16 && p[1] <= 31) return 3;
+  if (p[0] === 169 && p[1] === 254) return 99; // 链路本地地址通常不可供局域网其他设备稳定访问
+  return 5;
+}
+
+/**
+ * 生成管理员可直接复制给家人的局域网访问地址（仅服务端管理接口返回，不暴露给匿名 Web 登录页）。
+ * 只包含非回环 IPv4，优先 192.168/10/172.16-31 常见家庭内网段，过滤 Docker/虚拟网桥。
+ */
+function _buildLanUrls(host, port, ifaces) {
+  const p = Number(port);
+  if (!Number.isInteger(p) || p < 1 || p > 65535) return [];
+  const bindHost = String(host || '0.0.0.0').trim().toLowerCase();
+  if (_isLoopbackHost(bindHost)) return [];
+  const all = [];
+  const seen = new Set();
+  const map = ifaces || os.networkInterfaces() || {};
+  for (const [name, list] of Object.entries(map)) {
+    if (_isVirtualIface(name)) continue;
+    for (const a of (list || [])) {
+      if (!_ipv4(a) || a.internal) continue;
+      const ip = String(a.address || '');
+      if (!net.isIPv4(ip) || seen.has(ip)) continue;
+      if (_lanIpScore(ip) >= 99) continue;
+      seen.add(ip);
+      all.push({ name, ip, score: _lanIpScore(ip) });
+    }
+  }
+  if (bindHost !== '0.0.0.0' && bindHost !== '::') {
+    if (net.isIPv4(bindHost)) return [`http://${bindHost}:${p}/app/pregnancyjournal/`];
+    return [];
+  }
+  all.sort((a, b) => a.score - b.score || a.ip.localeCompare(b.ip));
+  return all.slice(0, 5).map((x) => `http://${x.ip}:${p}/app/pregnancyjournal/`);
+}
+
 /** 进入 Express 前的入口处理器：打标记、删网关头、挂 API 压缩，然后交给同一个 app。 */
 function _handler(req, res) {
   req._webChannel = true;
@@ -59,6 +112,14 @@ function _handler(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   try { if (_httpCompress) _httpCompress.gzipApiResponse(req, res); } catch (e) { /* 压缩不可用原样发送 */ }
   return _app(req, res);
+}
+
+function _closeServerQuietly(srv) {
+  if (!srv) return;
+  try { srv.close(); } catch (e) { /* 不在监听/已关闭 */ }
+  if (typeof srv.closeAllConnections === 'function') {
+    try { srv.closeAllConnections(); } catch (e) { /* ignore */ }
+  }
 }
 
 function startListener() {
@@ -105,29 +166,52 @@ function startListener() {
   try {
     srv = http.createServer(_handler);
     _srv = srv;
+    // 抗慢速连接/超大请求头的基础上限；整体请求时长保持 5 分钟，兼容大文件上传与导出。
+    try {
+      srv.headersTimeout = 20000;
+      srv.requestTimeout = 300000;
+      srv.maxHeadersCount = 100;
+    } catch (e) { /* ignore */ }
     // WebSocket 只存在于统一网关入口；Web 端口上的 upgrade 一律直接断开
     srv.on('upgrade', (_req, socket) => {
       try { socket.destroy(); } catch (e) { /* ignore */ }
     });
     srv.on('close', () => finish({ ok: false, reason: 'stopped' }));
     srv.on('error', (e) => {
+      // 旧 server 在已 stop / 已被新实例替换后迟到的错误：只收尾，不能污染当前
+      // last_error、日志与 listen_fail 审计（否则会误导管理员以为新配置又失败了）。
+      if (_srv !== srv) {
+        finish({ ok: false, reason: 'stopped' });
+        _closeServerQuietly(srv);
+        return;
+      }
       const msg = _cleanStr(e && e.message, 200) || '监听失败';
       _state.lastError = msg;
-      if (_srv === srv) _srv = null;
+      _srv = null;
       log.error('Web访问', `监听 ${port} 失败（飞牛网关访问不受影响）: ${msg}`);
       try { webAudit.record('listen_fail', { port, host, error: msg }); } catch (err) { /* ignore */ }
       finish({ ok: false, reason: 'listen-failed' });
+      // 运行期 error 可能仍握着监听句柄；先 finish（保住 listen-failed 原因）再释放。
+      _closeServerQuietly(srv);
     });
     srv.listen(port, host, () => {
-      if (_srv !== srv) return finish({ ok: false, reason: 'stopped' });
+      if (_srv !== srv) {
+        // 启动尚未完成就被 stop/替换：new Server 可能已经拿到监听句柄，必须关掉，
+        // 否则会出现「已停用/已关闭但端口仍在监听」的幽灵端口。
+        finish({ ok: false, reason: 'stopped' });
+        _closeServerQuietly(srv);
+        return;
+      }
       _state.lastError = null;
       const actual = _actualPort();
+      const effectivePort = actual == null ? port : actual;
       log.startup('Web 访问已开启', {
         host,
-        port: actual,
+        port: effectivePort,
         configured_port: port,
         public_mode: st.public_mode === true,
         public_url: st.public_origin || '',
+        lan_urls: st.public_mode === true ? [] : _buildLanUrls(host, effectivePort),
       });
       try { webAudit.record('listen_ok', { host, port: actual, public_mode: st.public_mode === true }); } catch (e) { /* ignore */ }
       finish({ ok: true, port: actual == null ? port : actual });
@@ -162,7 +246,7 @@ function attach(app) {
   _app = app;
   const st = webAccess.readSetting();
   if (!st.enabled) {
-    log.startup('Web 访问未开启（默认关闭，可在「设置 → Web 访问」开启）');
+    log.startup('Web 访问未开启（默认关闭，可在「设置 → 组网与 Web 访问」开启）');
     return;
   }
   if (!webAccess.isRunnableSetting(st)) {
@@ -177,8 +261,9 @@ function reconcile(reason = '') {
   const st = webAccess.readSetting();
   const runnable = webAccess.isRunnableSetting(st);
   if (!runnable) {
-    if (_srv || _starting) stopListener();
-    return { ok: true, listening: false, reason: 'not-runnable', changed: !!_srv };
+    const wasActive = !!_srv || !!_starting
+    if (wasActive) stopListener();
+    return { ok: true, listening: false, reason: 'not-runnable', changed: wasActive };
   }
   if (!_srv && !_starting && _app) {
     startListener();
@@ -195,17 +280,26 @@ function status() {
   const actual = _actualPort();
   const listening = !!_srv;
   const origin = webAccess.getPublicOrigin(st);
+  const effectivePort = listening && actual != null ? actual : configuredPort;
+  const lanUrls = st.public_mode ? [] : _buildLanUrls(host, effectivePort);
+  let hostWarning = null;
+  if (st.public_mode && !_isLoopbackHost(host)) {
+    hostWarning = '当前 Web 端口监听在所有网卡；公网反代建议设置 PJ_WEB_HOST=127.0.0.1，仅允许本机反向代理访问 7803 端口';
+  } else if (!st.public_mode && st.enabled && _isLoopbackHost(host)) {
+    hostWarning = `当前仅监听本机回环地址（PJ_WEB_HOST=${host}），局域网内其他设备无法访问；如需局域网直连，请将 PJ_WEB_HOST 设为 0.0.0.0 或 NAS 的局域网 IP`;
+  }
   return {
     enabled: st.enabled,
     listening,
     host,
-    port: listening && actual != null ? actual : configuredPort,
+    port: effectivePort,
     configured_port: configuredPort,
     public_mode: st.public_mode,
     public_origin: st.public_origin || '',
     public_url: st.public_origin || '',
     public_origin_effective: origin,
-    url_hint: st.public_mode ? (st.public_origin || '') : `http://<NAS地址>:${listening && actual != null ? actual : configuredPort}/app/pregnancyjournal/`,
+    url_hint: st.public_mode ? (st.public_origin || '') : `http://<NAS地址>:${effectivePort}/app/pregnancyjournal/`,
+    lan_urls: lanUrls,
     disclaimer_ack: st.disclaimer_ack,
     disclaimer_version: DISCLAIMER_VERSION,
     disclaimer_ack_ok: !!(st.disclaimer_ack && st.disclaimer_ack.version === DISCLAIMER_VERSION),
@@ -216,9 +310,7 @@ function status() {
     updated_at: st.updated_at,
     updated_by: st.updated_by,
     runnable: webAccess.isRunnableSetting(st),
-    host_warning: st.public_mode && !_isLoopbackHost(host)
-      ? '当前 Web 端口监听在所有网卡；公网反代建议设置 PJ_WEB_HOST=127.0.0.1，仅允许本机反向代理访问 7803 端口'
-      : null,
+    host_warning: hostWarning,
     trusted_proxies: String(process.env.PJ_WEB_TRUSTED_PROXIES ?? '127.0.0.1,::1'),
     sessions_count: sessions.length,
     sessions,
@@ -234,4 +326,5 @@ module.exports = {
   status,
   _handler,
   _actualPort,
+  _buildLanUrls,
 };

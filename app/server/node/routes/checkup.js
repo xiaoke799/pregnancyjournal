@@ -1071,7 +1071,8 @@ router.get('/checkups/reports/:id/download', async (req, res) => {
       res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
     }
     // 私人医疗报告不该被共享缓存存一年；删除后仍命中旧缓存也不合适。
-    res.setHeader('Cache-Control', 'private, max-age=3600');
+    // 家庭 Web 会话强制不缓存：踢出/改密/退出后不能凭浏览器缓存继续查看报告；网关/桌面端保持 1 小时缓存。
+    res.setHeader('Cache-Control', req._webChannel ? 'private, no-store' : 'private, max-age=3600');
     res.sendFile(resolvedPath);
   } catch (e) {
     res.json({ code: 1001, data: null, message: e.message });

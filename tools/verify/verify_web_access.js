@@ -37,6 +37,8 @@ process.env.DATABASE_PATH = path.join(TMP, 'parent.db');
 
 const webAccess = require(path.join(ENV.SERVER_DIR, 'services', 'web-access.js'));
 const webGuard = require(path.join(ENV.SERVER_DIR, 'services', 'web-guard.js'));
+const webChannel = require(path.join(ENV.SERVER_DIR, 'services', 'web-channel.js'));
+const webGate = require(path.join(ENV.SERVER_DIR, 'middleware', 'web-gate.js'));
 const disclaimer = require(path.join(ENV.SERVER_DIR, 'services', 'web-disclaimer.js'));
 
 let PASS = 0, FAIL = 0;
@@ -252,6 +254,137 @@ function scanFiles(dir, needles, skipNames = new Set()) {
     }
     ok(webGuard.checkWebPermission('GET', '/api/v1/export/csv/').allowed === true, '导出白名单容忍尾斜杠');
     ok(webGuard.checkWebPermission('GET', '/API/V1/EXPORT/CSV').allowed === true, '导出白名单大小写不敏感（与 Express 行为一致）');
+    for (const ep of ['/api/v1/%62ackup', '/api/v1/web-access/%63onfig', '/api/v1/logs%2f', '/api/v1/foo/../backup', '/api/v1/x/./../../logs']) {
+      const r = webGuard.checkWebPermission('GET', ep);
+      ok(r.allowed === false, `路径规范化拒绝绕过 ${ep}`, JSON.stringify(r));
+    }
+    ok(webGuard.normalizePathForGate('/pair%2ehtml').ok === true && webGuard.normalizePathForGate('/pair%2ehtml').path === '/pair.html', '规范路径解码 %2e 并归一为 /pair.html');
+    ok(webGuard.normalizePathForGate('/%zz').ok === false, '非法百分号编码路径被拒绝');
+    ok(webGuard.normalizePathForGate('/a/../b').ok === false, '含 .. 段的路径被拒绝');
+    for (const np of ['/pair.html.', '/pair.html%2e', '/config.', '/pair.html%20', '/pair.html::$DATA', '/config%3a%3a%24DATA']) {
+      ok(webGuard.normalizePathForGate(np).ok === false, `Windows 等价畸形路径被拒绝 ${np}`);
+    }
+    for (const bp of ['/pair.html', '/pair%2ehtml', '/%70air.html', '/./pair.html', '//pair.js', '/docs%2f', '/openapi%2ejson', '/redoc%2f']) {
+      ok(webGate._blockedStatic(bp) === true, `静态屏蔽覆盖等价路径 ${bp}`);
+    }
+    const lanUrls = webChannel._buildLanUrls('0.0.0.0', 7803, {
+      lo: [{ family: 'IPv4', address: '127.0.0.1', internal: true }],
+      docker0: [{ family: 'IPv4', address: '172.17.0.1', internal: false }],
+      eth0: [{ family: 'IPv4', address: '192.168.1.131', internal: false }],
+      wlan0: [{ family: 'IPv4', address: '10.0.0.8', internal: false }],
+      unused: [{ family: 'IPv4', address: '169.254.3.4', internal: false }],
+      'br-1234abcd': [{ family: 'IPv4', address: '172.18.0.1', internal: false }],
+      'VMware Network Adapter VMnet8': [{ family: 'IPv4', address: '192.168.116.1', internal: false }],
+      'vEthernet (WSL)': [{ family: 'IPv4', address: '172.19.240.1', internal: false }],
+    });
+    ok(lanUrls.length === 2 && lanUrls[0] === 'http://192.168.1.131:7803/app/pregnancyjournal/' && lanUrls[1] === 'http://10.0.0.8:7803/app/pregnancyjournal/', '局域网真实地址优先 192.168 并过滤回环/Docker/VMware/WSL/链路本地', JSON.stringify(lanUrls));
+    const br0Urls = webChannel._buildLanUrls('0.0.0.0', 7803, { br0: [{ family: 'IPv4', address: '192.168.2.20', internal: false }] });
+    ok(br0Urls.length === 1 && br0Urls[0] === 'http://192.168.2.20:7803/app/pregnancyjournal/', '真实 LAN 网桥 br0 不被当虚拟网卡过滤', JSON.stringify(br0Urls));
+    ok(webChannel._buildLanUrls('0.0.0.0', 7803, { lo: [{ family: 'IPv4', address: '127.0.0.1', internal: true }] }).length === 0, '无可用网卡时局域网地址为空');
+    ok(webChannel._buildLanUrls('127.0.0.1', 7803, { eth0: [{ family: 'IPv4', address: '192.168.1.131', internal: false }] }).length === 0, '仅监听回环时不生成局域网访问地址');
+    ok(webChannel._buildLanUrls('192.168.1.131', 7803, { eth0: [{ family: 'IPv4', address: '192.168.1.131', internal: false }] })[0] === 'http://192.168.1.131:7803/app/pregnancyjournal/', '绑定指定局域网 IP 时生成对应地址');
+  }
+
+  // ======================================================================
+  // P. Web 通道启停竞态 / 幽灵端口（父进程内直接驱动 webChannel）
+  // ======================================================================
+  console.log('\n[P] Web 通道启停竞态 / 重启');
+  {
+    const config = require(path.join(ENV.SERVER_DIR, 'config.js'));
+    const webAudit = require(path.join(ENV.SERVER_DIR, 'services', 'web-audit.js'));
+    const orig = {
+      read: webAccess.readSetting,
+      run: webAccess.isRunnableSetting,
+      audit: webAudit.record,
+      port: config.WEB_PORT,
+      host: config.WEB_HOST,
+    };
+    let stub = { enabled: false, public_mode: false, public_origin: '' };
+    webAccess.readSetting = () => stub;
+    webAccess.isRunnableSetting = () => true;
+    webAudit.record = () => {};
+    config.WEB_HOST = '127.0.0.1';
+    try {
+      try { fs.mkdirSync(process.env.LOG_DIR, { recursive: true }); } catch (e) { /* ignore */ }
+      webChannel.stopListener();
+      webChannel.attach((req, res) => { res.statusCode = 200; res.end('ok'); });
+      stub = { enabled: true, public_mode: false, public_origin: '' };
+
+      const PORT1 = await freePort();
+      config.WEB_PORT = PORT1;
+      const s1 = await webChannel.startListener();
+      ok(s1.ok === true && s1.port === PORT1, 'Web 通道启动成功并回传实际端口', JSON.stringify(s1));
+      ok(webChannel.status().listening === true && webChannel.status().port === PORT1, '启动后状态如实显示 listening/port');
+      let rr = await httpReq(PORT1, 'GET', '/');
+      ok(rr.status === 200 && rr.text === 'ok', '启动后可访问 Web 端口', rr.status + ' ' + rr.text.slice(0, 20));
+      webChannel.stopListener();
+      await sleep(80);
+      ok((await portClosed(PORT1)) === true, 'stopListener 后端口关闭');
+      ok(webChannel.status().listening === false, '停止后状态 listening=false');
+
+      // 启动 → 立即停止（同步取消，覆盖 listen 回调迟到分支）
+      const PORT2 = await freePort();
+      config.WEB_PORT = PORT2;
+      const p2 = webChannel.startListener();
+      webChannel.stopListener();
+      const r2 = await p2;
+      await sleep(120);
+      ok(r2.ok === false && r2.reason === 'stopped', '启动中途立即停止时 startListener 明确返回 stopped', JSON.stringify(r2));
+      ok(webChannel.status().listening === false, '中途停止后状态 listening=false');
+      ok((await portClosed(PORT2)) === true, '中途停止后端口不残留监听（无幽灵端口）');
+
+      // 主机名监听（『localhost』走 DNS 解析，listen 回调异步）中途取消
+      const PORT_HOST = await freePort();
+      config.WEB_PORT = PORT_HOST;
+      config.WEB_HOST = 'localhost';
+      const pHost = webChannel.startListener();
+      webChannel.stopListener();
+      const rHost = await pHost;
+      await sleep(160);
+      ok(rHost.ok === false && rHost.reason === 'stopped', '主机名异步监听中途取消返回 stopped', JSON.stringify(rHost));
+      ok((await portClosed(PORT_HOST)) === true, '主机名异步监听中途取消后无幽灵端口');
+      config.WEB_HOST = '127.0.0.1';
+
+      // 同端口连续 3 轮：启动 → 停止 → 立即重启
+      const PORT3 = await freePort();
+      config.WEB_PORT = PORT3;
+      let loopOk = true;
+      for (let i = 0; i < 3; i++) {
+        const si = await webChannel.startListener();
+        if (!si.ok || si.port !== PORT3) { loopOk = false; break; }
+        webChannel.stopListener();
+        await sleep(60);
+        if (!(await portClosed(PORT3))) { loopOk = false; break; }
+      }
+      ok(loopOk, '同端口连续 3 轮启动→停止均成功且端口及时释放');
+
+      // 端口被占失败 → 释放后重启成功并清空 last_error
+      const occPort = await freePort();
+      const occ = net.createServer();
+      await new Promise((res, rej) => { occ.once('error', rej); occ.listen(occPort, '127.0.0.1', res); });
+      try {
+        config.WEB_PORT = occPort;
+        const fail = await webChannel.startListener();
+        ok(fail.ok === false && fail.reason === 'listen-failed', '端口被占时 startListener 返回 listen-failed', JSON.stringify(fail));
+        ok(!!webChannel.status().last_error, '端口被占记录 last_error', webChannel.status().last_error);
+      } finally {
+        await new Promise((res) => occ.close(res));
+      }
+      config.WEB_PORT = await freePort();
+      const rec = await webChannel.startListener();
+      ok(rec.ok === true && webChannel.status().last_error === null, '释放端口后重启成功并清空 last_error');
+      webChannel.stopListener();
+      await sleep(60);
+    } catch (e) {
+      ok(false, 'Web 通道启停竞态测试异常', e && e.stack || e);
+    } finally {
+      try { webChannel.stopListener(); } catch (e) { /* ignore */ }
+      webAccess.readSetting = orig.read;
+      webAccess.isRunnableSetting = orig.run;
+      webAudit.record = orig.audit;
+      config.WEB_PORT = orig.port;
+      config.WEB_HOST = orig.host;
+    }
   }
 
   console.log('\n[P] 密码策略 / 公网地址归一');
@@ -263,6 +396,10 @@ function scanFiles(dir, needles, skipNames = new Set()) {
     ok(vp('Yp8#kLm2x', true).ok === false, '公网 9 位拒绝');
     ok(vp('password123').ok === false, '常见弱口令 password123 拒绝（LAN）');
     ok(vp('password123', true).ok === false, '常见弱口令 password123 拒绝（公网）');
+    ok(vp('Password123!').ok === false, '常见口令加符号仍被识别拒绝');
+    ok(vp('Admin@123456').ok === false, 'admin 变形弱口令拒绝');
+    ok(vp('MyPregnancy2026!').ok === false, '含应用主题词的弱口令拒绝');
+    ok(vp('Yp8#kLm2xQ', true).ok === true, '10 位随机混合强密码接受（回归）');
     ok(vp('aaaaaaaaaa').ok === false, '纯重复字符拒绝');
     ok(vp('1234567890').ok === false, '连续数字序列拒绝');
     ok(vp('abcdefghij').ok === false, '连续字母序列拒绝');
@@ -274,6 +411,58 @@ function scanFiles(dir, needles, skipNames = new Set()) {
     ok(vp('a'.repeat(129), true).ok === false, '超过 128 位拒绝');
     ok(vp('', true).ok === false, '空密码拒绝');
     ok(vp(null, true).ok === false, '非字符串拒绝');
+  }
+  console.log('\n[P] 损坏密码哈希 / 公网存储口径 fail-closed');
+  {
+    const db = require(path.join(ENV.SERVER_DIR, 'db.js'));
+    const origQ = db.queryOne;
+    const goodHash = 'scrypt$16384$8$1$' + Buffer.alloc(16, 7).toString('base64') + '$' + Buffer.alloc(32, 9).toString('base64');
+    let storedHash = goodHash;
+    db.queryOne = (sql, params) => {
+      if (params && params[0] === 'web_access_password_hash') return { value: storedHash };
+      return origQ.apply(db, [sql, params]);
+    };
+    try {
+      ok(webAccess.hasPassword() === true, '完整 scrypt 哈希识别为已设密码');
+      storedHash = 'scrypt$16384$8$1$broken';
+      ok(webAccess.hasPassword() === false, '损坏/半截 scrypt 哈希按未设密码处理（fail-closed）');
+      storedHash = 'scrypt$16384$4$1$' + Buffer.alloc(16, 7).toString('base64') + '$' + Buffer.alloc(32, 9).toString('base64');
+      ok(webAccess.hasPassword() === false, '参数被改写的 scrypt 哈希按未设密码处理');
+      storedHash = goodHash;
+      const goodPub = {
+        enabled: true, public_mode: true, public_origin: 'https://pj.example.com/app/pregnancyjournal/',
+        password_public_grade: true, disclaimer_ack: { version: disclaimer.DISCLAIMER_VERSION },
+      };
+      ok(webAccess.isRunnableSetting(goodPub) === true, '合法公网配置可运行');
+      ok(webAccess.isRunnableSetting({ ...goodPub, public_origin: 'https://pj.example.com/other/' }) === false,
+        '存储的公网地址路径不在 /app/pregnancyjournal/ 下时 fail-closed 不监听');
+      ok(webAccess.isRunnableSetting({ ...goodPub, public_origin: 'http://pj.example.com/app/pregnancyjournal/' }) === false,
+        '存储的公网地址非 https 时 fail-closed 不监听');
+      storedHash = 'scrypt$garbage';
+      ok(webAccess.isRunnableSetting(goodPub) === false, '密码哈希损坏时 isRunnableSetting 不放行');
+    } finally {
+      db.queryOne = origQ;
+    }
+  }
+  console.log('\n[P] 登录 scrypt 并发槽位');
+  {
+    webAccess.resetLimiters();
+    const a = webAccess.acquireLoginSlot('203.0.113.77');
+    const b = webAccess.acquireLoginSlot('203.0.113.77');
+    const c = webAccess.acquireLoginSlot('203.0.113.77');
+    ok(a.ok === true && b.ok === true && c.ok === false && c.scope === 'ip' && c.retryAfterSec === 1, '同 IP 第 3 个并发登录槽位被拒（scope=ip, retryAfterSec=1）', JSON.stringify({ a: a.ok, b: b.ok, c }));
+    const o1 = webAccess.acquireLoginSlot('198.51.100.21');
+    const o2 = webAccess.acquireLoginSlot('198.51.100.22');
+    const o3 = webAccess.acquireLoginSlot('198.51.100.23');
+    ok(o1.ok === true && o2.ok === true && o3.ok === false && o3.scope === 'global' && o3.retryAfterSec === 1, '全局限 4 个在途校验，第 5 个被拒（scope=global）', JSON.stringify({ o1: o1.ok, o2: o2.ok, o3 }));
+    ok(webAccess.loginSlotsInFlight().total === 4 && webAccess.loginSlotsInFlight().ips === 3, '在途槽位统计准确（4 个 / 3 个 IP）', JSON.stringify(webAccess.loginSlotsInFlight()));
+    a.release(); a.release();
+    ok(webAccess.loginSlotsInFlight().total === 3, '槽位 release 幂等，重复释放不会多扣', JSON.stringify(webAccess.loginSlotsInFlight()));
+    const a2 = webAccess.acquireLoginSlot('203.0.113.77');
+    ok(a2.ok === true && webAccess.loginSlotsInFlight().total === 4, '释放后同 IP 可重新获取槽位', JSON.stringify(webAccess.loginSlotsInFlight()));
+    b.release(); o1.release(); o2.release(); a2.release();
+    ok(webAccess.loginSlotsInFlight().total === 0 && webAccess.loginSlotsInFlight().ips === 0, '全部释放后在途计数归零', JSON.stringify(webAccess.loginSlotsInFlight()));
+    webAccess.resetLimiters();
   }
   {
     const n = (s) => webAccess.normalizePublicOrigin(s);
@@ -368,13 +557,17 @@ function scanFiles(dir, needles, skipNames = new Set()) {
     const clr = webAccess.buildClearCookie({ secure: true });
     ok(clr.startsWith('__Host-pj_web_sid=;') && /Max-Age=0/.test(clr) && /Secure/.test(clr), 'HTTPS 清除 Cookie 属性一致', clr);
     ok(webAccess.sessionCookieName(true) === '__Host-pj_web_sid' && webAccess.sessionCookieName(false) === 'pj_web_sid', 'Cookie 名按协议切换');
+    const bothClear = webAccess.buildClearCookies();
+    ok(Array.isArray(bothClear) && bothClear.length === 2 && bothClear.some((c) => c.startsWith('__Host-pj_web_sid=;')) && bothClear.some((c) => c.startsWith('pj_web_sid=;')), '退出/失效同时清除 LAN 与 Secure 两个 Cookie 名');
+    const bothTokens = webAccess.getSessionTokensFromRequest({ headers: { cookie: 'pj_web_sid=tokA; __Host-pj_web_sid=tokB; other=1' } });
+    ok(bothTokens.length === 2 && bothTokens.includes('tokA') && bothTokens.includes('tokB'), '会话轮换/退出可同时识别两个 Cookie 名中的令牌', JSON.stringify(bothTokens));
   }
-  ok(disclaimer.DISCLAIMER_VERSION === '2026-12-26-v1', '免责声明版本号存在且为当前版本', disclaimer.DISCLAIMER_VERSION);
+  ok(disclaimer.DISCLAIMER_VERSION === '2026-12-26-v2', '免责声明版本号存在且为当前版本', disclaimer.DISCLAIMER_VERSION);
   {
     const d = disclaimer.getDisclaimer();
-    ok(d.sections.length >= 6, '免责声明含 6 段以上正文', d.sections.length);
+    ok(d.sections.length >= 8, '免责声明含 8 段正文', d.sections.length);
     const full = d.sections.map((s) => s.title + s.paragraphs.join('')).join('\n');
-    for (const kw of ['公网', '反向代理', '防火墙', '敏感', '零上云', '医疗', '现状']) {
+    for (const kw of ['公网', '反向代理', '防火墙', '敏感', '零上云', '医疗', '现状', '合法授权', '离线备份', '泄露', '缓存']) {
       ok(full.includes(kw), `免责声明覆盖关键点：${kw}`);
     }
     ok(/不构成医疗/.test(d.short) && /立即就医/.test(d.short), '登录页短提示含医疗免责与就医提示');
@@ -404,6 +597,7 @@ function scanFiles(dir, needles, skipNames = new Set()) {
 
     r = await httpReq(MAIN_PORT, 'GET', '/api/v1/web-auth/status');
     ok(r.status === 200 && r.json.data.channel === 'gateway', '网关通道 status 返回 channel=gateway', r.text.slice(0, 200));
+    ok(r.headers['referrer-policy'] === 'same-origin', '网关通道保持 Referrer-Policy: same-origin', r.headers['referrer-policy'] || '(empty)');
     ok(r.json.data.can_manage_web === true && r.json.data.is_admin === true, 'dev 网关管理员可管理 Web 访问');
     ok(r.json.data.csrf_token === null, '网关通道不返回 csrf_token');
 
@@ -430,6 +624,12 @@ function scanFiles(dir, needles, skipNames = new Set()) {
     ok(r.status === 400 && /至少需要 8 位/.test(r.json && r.json.message || ''), 'LAN 密码不足 8 位被拒', r.text.slice(0, 160));
     r = await httpReq(MAIN_PORT, 'POST', '/api/v1/web-access/password', { body: { password: 'password123' } });
     ok(r.status === 400 && /常见/.test(r.json && r.json.message || ''), '常见弱口令被拒', r.text.slice(0, 160));
+    r = await httpReq(MAIN_PORT, 'POST', '/api/v1/web-access/password', { body: { password: PW_LAN, public_mode: 'yes' } });
+    ok(r.status === 400 && /布尔/.test(r.json && r.json.message || ''), 'public_mode 非布尔值被拒', r.text.slice(0, 160));
+    r = await httpReq(MAIN_PORT, 'POST', '/api/v1/web-access/password', { body: { password: PW_LAN, public_mode: true } });
+    ok(r.status === 400 && /至少需要 10 位/.test(r.json && r.json.message || ''), '界面选择公网模式时 8 位密码按公网强度提前拒绝', r.text.slice(0, 160));
+    r = await httpReq(MAIN_PORT, 'POST', '/api/v1/web-access/password', { body: { password: PW_PUB, public_mode: true } });
+    ok(r.status === 200 && r.json.code === 0 && r.json.data.password_public_grade === true, '界面选择公网模式时直接设置 10 位强密码成功并标记满强度', r.text.slice(0, 160));
     r = await httpReq(MAIN_PORT, 'POST', '/api/v1/web-access/password', { body: { password: PW_LAN } });
     ok(r.status === 200 && r.json.code === 0, 'LAN 8 位强密码设置成功', r.text.slice(0, 200));
     cfg = r.json.data || {};
@@ -443,6 +643,8 @@ function scanFiles(dir, needles, skipNames = new Set()) {
     webPort = Number(cfg.port);
     ok(cfg.enabled === true && cfg.listening === true && cfg.runnable === true && webPort > 0, '监听已启动且端口有效', JSON.stringify({ e: cfg.enabled, l: cfg.listening, p: cfg.port }));
     ok(cfg.public_mode === false && cfg.public_url === '', '当前为局域网模式');
+    ok(Array.isArray(cfg.lan_urls) && cfg.lan_urls.length === 0, '仅监听回环地址时不返回局域网访问地址');
+    ok(typeof cfg.host_warning === 'string' && /回环|局域网/.test(cfg.host_warning), '局域网模式下监听回环地址会给出明确告警', cfg.host_warning);
     ok((cfg.audit || []).some((a) => a.action === 'enable' && a.port === webPort), '开启写入审计含实际端口');
     ok(!r.text.includes(PW_LAN) && !/scrypt\$|token_hash/.test(r.text), '开启响应不含密钥/哈希');
     const P = webPort;
@@ -451,9 +653,28 @@ function scanFiles(dir, needles, skipNames = new Set()) {
     // 静态与匿名面
     r = await httpReq(P, 'GET', '/app/pregnancyjournal/');
     ok(r.status === 200 && /<!DOCTYPE html>|<html/i.test(r.text), '匿名可打开 Web 登录页静态入口', r.status);
-    for (const blocked of ['/app/pregnancyjournal/pair.html', '/app/pregnancyjournal/pair.js', '/app/pregnancyjournal/docs', '/app/pregnancyjournal/openapi.json', '/app/pregnancyjournal/redoc', '/app/pregnancyjournal/ws']) {
+    ok(/default-src 'self'/.test(r.headers['content-security-policy'] || ''), 'Web 静态入口带 CSP');
+    ok(r.headers['referrer-policy'] === 'no-referrer', 'Web 通道 Referrer-Policy 保持 no-referrer（不被基础安全头覆盖）', r.headers['referrer-policy'] || '(empty)');
+    ok(r.headers['cross-origin-resource-policy'] === 'same-origin' && r.headers['cross-origin-opener-policy'] === 'same-origin', 'Web 响应带 CORP/COOP（本机回环上下文）');
+    r = await httpReq(P, 'GET', '/app/pregnancyjournal/', { headers: { Host: `192.168.1.131:${P}` } });
+    ok(r.status === 200 && r.headers['cross-origin-resource-policy'] === 'same-origin' && r.headers['cross-origin-opener-policy'] === undefined, '纯 HTTP 局域网 IP 不下发 COOP（浏览器会忽略并打 console error）', String(r.headers['cross-origin-opener-policy']));
+    r = await httpReq(P, 'GET', '/app/pregnancyjournal/', { headers: { Host: `192.168.1.131:${P}`, 'X-Forwarded-Proto': 'https' } });
+    ok(r.status === 200 && r.headers['cross-origin-opener-policy'] === 'same-origin', '可信 HTTPS 反代上下文下发 COOP', String(r.headers['cross-origin-opener-policy']));
+    ok(/noindex/i.test(r.headers['x-robots-tag'] || '') && r.headers['x-permitted-cross-domain-policies'] === 'none', 'Web 响应带禁止索引/跨域策略头');
+    ok(r.headers['x-powered-by'] === undefined, '不暴露 X-Powered-By 框架指纹');
+    for (const blocked of ['/app/pregnancyjournal/pair.html', '/app/pregnancyjournal/pair.js', '/app/pregnancyjournal/docs', '/app/pregnancyjournal/openapi.json', '/app/pregnancyjournal/redoc', '/app/pregnancyjournal/ws', '/app/pregnancyjournal/config']) {
       r = await httpReq(P, 'GET', blocked);
       ok(r.status === 404, `Web 端口屏蔽 ${blocked}`, r.status);
+    }
+    for (const blockedEq of ['/app/pregnancyjournal/pair%2ehtml', '/app/pregnancyjournal/%70air.html', '/app/pregnancyjournal/./pair.html', '/app/pregnancyjournal/%2e/pair.html', '/app/pregnancyjournal//pair.js', '/app/pregnancyjournal/docs%2f', '/app/pregnancyjournal/openapi%2ejson']) {
+      r = await httpReq(P, 'GET', blockedEq);
+      ok(r.status === 404, `Web 端口屏蔽等价路径 ${blockedEq}`, r.status);
+    }
+    r = await httpReq(P, 'GET', '/app/pregnancyjournal/%zz');
+    ok(r.status === 400, 'Web 端口畸形编码路径返回 400', r.status);
+    for (const malformed of ['/app/pregnancyjournal/pair.html%2e', '/app/pregnancyjournal/config%2e', '/app/pregnancyjournal/pair.html%20', '/app/pregnancyjournal/pair.html::$DATA']) {
+      r = await httpReq(P, 'GET', malformed);
+      ok(r.status === 400, `Web 端口拒绝 Windows 等价畸形路径 ${malformed}`, r.status);
     }
     r = await httpReq(P, 'GET', '/app/pregnancyjournal/pair');
     ok(r.status === 404, 'Web 端口屏蔽 /pair', r.status);
@@ -474,6 +695,8 @@ function scanFiles(dir, needles, skipNames = new Set()) {
 
     r = await httpReq(P, 'GET', '/app/pregnancyjournal/api/v1/pregnancies');
     ok(r.status === 401 && r.json.code === 401, '未登录访问业务 API 返回 401', r.status);
+    r = await httpReq(P, 'OPTIONS', '/app/pregnancyjournal/api/v1/pregnancies');
+    ok(r.status === 401, 'Web 匿名 OPTIONS 预检不再绕过鉴权返回通用 204', r.status);
     r = await httpReq(P, 'GET', '/app/pregnancyjournal/api/v1/web-access/config');
     ok(r.status === 401, '未登录访问 Web 管理 API 返回 401（不泄漏配置）', r.status);
     r = await httpReq(P, 'POST', '/app/pregnancyjournal/api/v1/web-auth/logout');
@@ -531,6 +754,7 @@ function scanFiles(dir, needles, skipNames = new Set()) {
     // 日常读取允许
     r = await httpReq(P, 'GET', '/app/pregnancyjournal/api/v1/pregnancies', { cookie: cookie1 });
     ok(r.status === 200 && r.json && r.json.code === 0, 'Web 会话允许日常读取（/pregnancies）', r.text.slice(0, 200));
+    ok(/no-store/i.test(r.headers['cache-control'] || ''), 'Web 会话日常 API 响应带 no-store（带网关前缀的路径也不漏缓存头）', r.headers['cache-control'] || '(empty)');
 
     // CSRF 与同源
     r = await httpReq(P, 'POST', '/app/pregnancyjournal/api/v1/checklists/ensure-defaults', { cookie: cookie1, headers: { Origin: lanOrigin }, body: {} });
@@ -570,6 +794,7 @@ function scanFiles(dir, needles, skipNames = new Set()) {
     // 页面级导出允许：用不存在孕期验证不是 403（可能 200 空 CSV 或 404/业务码）
     r = await httpReq(P, 'GET', '/app/pregnancyjournal/api/v1/export/csv?pregnancy_id=not-exist', { cookie: cookie1 });
     ok(r.status !== 403 && (r.status === 200 || r.status === 404 || (r.json && r.json.code !== 403)), 'Web 会话允许页面级 CSV 导出（不返回 403）', r.status + ' ' + r.text.slice(0, 140));
+    ok(/no-store/i.test(r.headers['cache-control'] || ''), 'Web 会话页面级导出响应带 no-store（避免公网反代缓存导出数据）', r.headers['cache-control'] || '(empty)');
 
     // 伪造 X-Trim 头 + 会话：仍是 Web 身份，不能变管理员
     r = await httpReq(P, 'GET', '/app/pregnancyjournal/api/v1/logs', { cookie: cookie1, headers: { 'X-Trim-Userid': '1', 'X-Trim-Isadmin': 'true' } });
@@ -621,6 +846,7 @@ function scanFiles(dir, needles, skipNames = new Set()) {
     r = await httpReq(P, 'POST', '/app/pregnancyjournal/api/v1/web-auth/logout', { cookie: L4.cookie, headers: { Origin: lanOrigin, 'X-PJ-CSRF': L4.csrf }, body: {} });
     ok(r.status === 200 && r.json.data && r.json.data.logged_out === true, '携带 CSRF 退出登录成功', r.text.slice(0, 160));
     ok(headerHas(r, 'pj_web_sid', /Max-Age=0/i), '退出响应用 Max-Age=0 清除 Cookie');
+    ok(headerHas(r, '__Host-pj_web_sid', /Max-Age=0/i), '退出响应同时清除 Secure 名 Cookie');
     r = await httpReq(P, 'GET', '/app/pregnancyjournal/api/v1/pregnancies', { cookie: L4.cookie });
     ok(r.status === 401, '退出后旧 Cookie 失效（业务接口 401）');
 
@@ -665,6 +891,29 @@ function scanFiles(dir, needles, skipNames = new Set()) {
       const cookie6 = L6.cookie, csrf6 = L6.csrf, token6 = L6.token;
       auditSecrets.push({ label: 'PW_PUB', buf: Buffer.from(PW_PUB) }, { label: 'cookie6', buf: Buffer.from(token6) });
 
+      // 改密 / 登录竞态：旧密码的 scrypt 校验在途时管理员改密并吊销全部会话，
+      // 旧密码登录绝不能在校验完成后又补发一个改密后仍有效的会话（两轮后密码回到 PW_PUB）。
+      let curPw = PW_PUB;
+      for (let i = 0; i < 2; i++) {
+        const nextPw = i === 0 ? PW_LAN : PW_PUB;
+        const changeP = httpReq(MAIN_PORT, 'POST', '/api/v1/web-access/password', { body: { password: nextPw } });
+        await sleep(25);
+        const loginP = httpReq(P2, 'POST', '/app/pregnancyjournal/api/v1/web-auth/login', {
+          headers: { Origin: `http://127.0.0.1:${P2}`, 'Sec-Fetch-Site': 'same-origin' },
+          body: { password: curPw },
+        });
+        const [chRes, lgRes] = await Promise.all([changeP, loginP]);
+        ok(chRes.status === 200 && chRes.json && chRes.json.code === 0, `改密竞态第 ${i + 1} 轮：管理员改密成功`, chRes.status + ' ' + chRes.text.slice(0, 120));
+        if (lgRes.status === 200) {
+          const ck = cookiePairFrom(lgRes, 'pj_web_sid');
+          const probe = await httpReq(P2, 'GET', '/app/pregnancyjournal/api/v1/pregnancies', { cookie: ck });
+          ok(probe.status === 401, `改密竞态第 ${i + 1} 轮：登录即使赶在改密前成功，最终也不能留下有效会话（被改密吊销）`, `login=200 probe=${probe.status}`);
+        } else {
+          ok(lgRes.status === 401, `改密竞态第 ${i + 1} 轮：改密在途时旧密码登录被拒（401）`, lgRes.status + ' ' + lgRes.text.slice(0, 120));
+        }
+        curPw = nextPw;
+      }
+
       console.log('\n[E4] 公网反代模式：免责声明同意 / 强制 HTTPS / Secure Cookie / 配置 Origin');
       // 无免责声明确认 → 拒绝
       r = await httpReq(MAIN_PORT, 'POST', '/api/v1/web-access/config', { body: { enabled: true, public_mode: true, public_origin: 'https://pj.example.com/' } });
@@ -693,12 +942,16 @@ function scanFiles(dir, needles, skipNames = new Set()) {
       ok(r.status === 302 && String(r.headers.location || '') === 'https://pj.example.com/app/pregnancyjournal/', '公网模式非 HTTPS 页面跳转到公网地址', r.status + ' ' + r.headers.location);
       r = await httpReq(P2, 'GET', '/app/pregnancyjournal/api/health');
       ok(r.status === 200 && r.json.status, '公网模式非 HTTPS 仍保留最小 health 探活', r.status);
+      r = await httpReq(P2, 'OPTIONS', '/app/pregnancyjournal/api/v1/web-auth/login');
+      ok(r.status === 403 && /HTTPS/.test(r.json && r.json.message || ''), '公网模式非 HTTPS 的 OPTIONS 预检也被 HTTPS 强制拒绝（不再被通用 204 绕过）', r.status + ' ' + r.text.slice(0, 120));
 
       // HTTPS（可信代理 XFP）访问
       const pubHeaders = { 'X-Forwarded-Proto': 'https', Origin: 'https://pj.example.com' };
       r = await httpReq(P2, 'GET', '/app/pregnancyjournal/', { headers: { 'X-Forwarded-Proto': 'https' } });
       ok(r.status === 200 && r.text.length > 0, 'HTTPS 页面可访问');
       ok(/max-age=31536000/i.test(r.headers['strict-transport-security'] || ''), 'HTTPS 响应带 HSTS', r.headers['strict-transport-security']);
+      ok(r.headers['x-powered-by'] === undefined && /noindex/i.test(r.headers['x-robots-tag'] || ''), '公网 HTTPS 响应无框架指纹且禁止索引');
+      ok(/default-src 'self'/.test(r.headers['content-security-policy'] || ''), '公网 HTTPS 响应带 CSP');
       r = await httpReq(P2, 'GET', '/app/pregnancyjournal/api/v1/web-auth/status', { headers: { 'X-Forwarded-Proto': 'https' } });
       ok(r.status === 200 && r.json.data.channel === 'web' && r.json.data.authenticated === false, 'HTTPS 匿名 status 正常');
       // 登录 Origin 必须严格匹配公网 origin
@@ -819,6 +1072,18 @@ function scanFiles(dir, needles, skipNames = new Set()) {
       ok(r.status === 200, '其他 IP 不受单 IP 锁影响（可正常登录）', r.status);
       const cLast = cookiePairFrom(r, '__Host-pj_web_sid');
 
+      // 登录 scrypt 并发槽位：同 IP 8 个并发正确密码登录，最多 2 个进入校验，其余立即 429（防止并发绕过失败计数）
+      const burst = await Promise.all(Array.from({ length: 8 }, () => httpReq(P3, 'POST', '/app/pregnancyjournal/api/v1/web-auth/login', {
+        headers: { 'X-Forwarded-Proto': 'https', Origin: 'https://pj.example.com', 'Sec-Fetch-Site': 'same-origin', 'X-Forwarded-For': '203.0.113.60' },
+        body: { password: PW_PUB },
+      })));
+      const burst200 = burst.filter((x) => x.status === 200).length;
+      const burst429 = burst.filter((x) => x.status === 429);
+      ok(burst200 >= 1 && burst200 <= 2 && burst429.length === 8 - burst200 && burst.every((x) => x.status === 200 || x.status === 429), '并发登录受 scrypt 槽位闸门限制（最多 2 个成功，其余 429）', JSON.stringify(burst.map((x) => x.status)));
+      ok(burst429.length > 0 && burst429.every((x) => String(x.headers['retry-after']) === '1' && x.json && x.json.data && x.json.data.retry_after_s === 1 && /过于频繁/.test(x.json.message || '')), '并发闸门 429 带 Retry-After: 1 与 retry_after_s: 1 及可读提示', burst429[0] && (burst429[0].headers['retry-after'] + ' ' + burst429[0].text.slice(0, 140)));
+      r = await httpReq(P3, 'POST', '/app/pregnancyjournal/api/v1/web-auth/login', { headers: { 'X-Forwarded-Proto': 'https', Origin: 'https://pj.example.com', 'Sec-Fetch-Site': 'same-origin', 'X-Forwarded-For': '203.0.113.61' }, body: { password: PW_PUB } });
+      ok(r.status === 200, '并发闸门槽位全部释放后新 IP 登录正常（不残留占用）', r.status + ' ' + r.text.slice(0, 120));
+
       // 全局 30 次失败锁：换 6 个 IP，每个 5 次，累计 30 次；第 30 次后全局锁 5 分钟
       let last = null;
       for (let g = 0; g < 6; g++) {
@@ -896,28 +1161,106 @@ function scanFiles(dir, needles, skipNames = new Set()) {
   {
     const read = (rel) => fs.readFileSync(path.join(ENV.REPO, rel), 'utf8');
     const settings = read('frontend/src/views/SettingsView.vue');
+    const networkView = read('frontend/src/views/SettingsNetworkView.vue');
+    const routerTs = read('frontend/src/router/index.ts');
     const card = read('frontend/src/components/web/WebAccessCard.vue');
     const loginView = read('frontend/src/views/WebLoginView.vue');
     const appVue = read('frontend/src/App.vue');
     const clientTs = read('frontend/src/api/client.ts');
     const indexHtml = read('frontend/index.html');
-    ok(/WebAccessCard/.test(settings) && /settings-web-access-section/.test(settings), 'SettingsView 挂载 WebAccessCard 且仅管理端显示');
+    const serverSrc = read('app/server/node/server.js');
+    const prefixAt = serverSrc.indexOf("const GW_PREFIX = '/app/pregnancyjournal'");
+    const cacheAt = serverSrc.indexOf("app.use('/api/', (req, res, next) => {");
+    ok(prefixAt > 0 && cacheAt > prefixAt && serverSrc.slice(cacheAt, cacheAt + 500).includes("no-store, no-cache, must-revalidate, proxy-revalidate"), 'server.js 将 API no-store 中间件挂在网关前缀剥离之后（带 /app/pregnancyjournal 前缀的 Web/网关请求也命中缓存头）');
+    ok(/if \(!res\.getHeader\('Referrer-Policy'\)\) res\.setHeader\('Referrer-Policy', 'same-origin'\)/.test(serverSrc), 'server.js 基础 Referrer-Policy 仅在未设置时兜底，不覆盖 Web 通道的 no-referrer');
+    ok(/if \(req\.method !== 'OPTIONS' \|\| req\._webChannel\) return next\(\)/.test(serverSrc), 'server.js 通用 OPTIONS 预检不再绕过 Web 通道闸门（公网 HTTPS/鉴权生效）');
+    const webAuthSrc = read('app/server/node/routes/web-auth.js');
+    ok(/getPasswordRevision\(\)/.test(webAuthSrc) && /freshSetting/.test(webAuthSrc) && /state_changed/.test(webAuthSrc) && /isSameOriginRequest\(req, freshSetting\)/.test(webAuthSrc), '登录 scrypt 完成后重读设置/密码修订指纹并重校验 Origin/HTTPS，堵住改密在途补发旧密码会话');
+    const webAccessRouteSrc = read('app/server/node/routes/web-access.js');
+    ok(/if \(nextEnabled\) return \{ error: \{ status: 400/.test(webAccessRouteSrc) && /nextOrigin = '';/.test(webAccessRouteSrc), '关闭 Web 访问时不再被历史损坏的公网地址卡死（仍会清理坏值）');
+    const gateSrc = read('app/server/node/middleware/web-gate.js');
+    ok(/normalizePublicOrigin\(setting\.public_origin\)/.test(gateSrc) && !/setting\.public_origin\.startsWith\('https:\/\/'\) \? setting\.public_origin : '\/'/.test(gateSrc), '公网模式 HTTP 跳转只用校验通过的归一地址，配置损坏不会跳回 / 死循环');
+    ok(/退出登录失败，请检查网络后重试/.test(settings) && /if \(!webAuthState\.authenticated\) return/.test(settings), 'SettingsView 退出登录失败保留登录态并提示，不出现「假退出后刷新又自动登录」');
+    const webAccessSvcSrc = read('app/server/node/services/web-access.js');
+    ok(/function getPasswordRevision\(\)/.test(webAccessSvcSrc) && /const ownTx = !db\.inTransaction\(\)/.test(webAccessSvcSrc) && /db\.rollbackTransaction\(\)/.test(webAccessSvcSrc), '密码哈希与强度标记/更新时间同事务写入，失败整体回滚；提供不泄露原文的密码修订指纹');
+    const saveDbAt = webAccessSvcSrc.indexOf('db.saveDb();', webAccessSvcSrc.indexOf('async function setPassword'));
+    const revokeAt = webAccessSvcSrc.indexOf("revokeAllSessions('password_changed'", webAccessSvcSrc.indexOf('async function setPassword'));
+    ok(saveDbAt > 0 && revokeAt > saveDbAt, '改密在吊销会话/返回成功前同步落盘，进程随后被强杀也不会回退成旧密码');
+    ok(/if \(!fileRev \|\| !curRev \|\| fileRev !== curRev\)/.test(webAccessSvcSrc), '会话文件缺少密码修订指纹也一律作废（阻断旧格式/伪造会话文件回滚）');
+    const cfgSaveAt = webAccessRouteSrc.indexOf('db.saveDb();', webAccessRouteSrc.indexOf('webAccess.writeSetting(next);'));
+    ok(cfgSaveAt > 0 && /try \{ webAccess\.writeSetting\(prev\); db\.saveDb\(\); \}/.test(webAccessRouteSrc), 'Web 访问开关/模式/公网地址配置返回前同步落盘，监听失败回滚也同步落盘');
+    ok(/if \(!prev\.enabled \|\| modeChanged \|\| originChanged\)/.test(webAccessRouteSrc), '从关闭状态重新开启 Web 访问也会清空遗留会话');
+    ok(/WebAccessCard/.test(networkView) && /settings-web-access-section/.test(networkView), '设置二级页挂载 WebAccessCard 且仅管理端显示');
+    ok(/settings-network-entry/.test(settings) && /\/settings\/network/.test(settings), 'SettingsView 主页面提供组网与 Web 访问二级页入口');
+    ok(/settings\/network/.test(routerTs) && /SettingsNetworkView/.test(routerTs), '路由注册 /settings/network 设置二级页');
+    ok(/isWebSession/.test(networkView) && /settings-network-web-limited/.test(networkView), 'Web 会话直达设置二级页显示受限提示且不请求管理员接口');
+    ok(/手机客户端/.test(networkView) && /AuditCard/.test(networkView) && /ConflictResolveDialog/.test(networkView), '设置二级页收拢手机配对、同步冲突与数据对账');
+    const devicesTs = read('frontend/src/api/devices.ts');
+    ok(/@\/api\/devices/.test(networkView) && /devicesApi/.test(networkView), '设置二级页通过 devices API 读取手机通道与设备');
+    ok(/['"]\/devices['"]/.test(devicesTs) && /\/devices\/channel/.test(devicesTs) && /\/devices\/pair-code/.test(devicesTs) && /revoke-all/.test(devicesTs), 'devices API 覆盖通道状态、配对码与设备撤销接口');
+    ok(/settings-network-overview/.test(networkView) && /mobile-status-badge/.test(networkView) && /mobile-addresses/.test(networkView), '设置二级页展示连接状态总览、手机通道状态与局域网/组网地址');
+    ok(/mobile-devices/.test(networkView) && /mobile-generate-code/.test(networkView) && /mobile-revoke-device/.test(networkView), '设置二级页支持查看已配对设备、生成配对码与撤销设备');
+    ok(/visibilitychange/.test(networkView) && /mobile-error|mobile-status-error/.test(networkView) && /mobile-devices-error/.test(networkView), '设置二级页支持回到页面自动刷新与状态读取失败重试');
+    ok(/status-change/.test(card) && /defineExpose/.test(card) && /status-change/.test(networkView), 'WebAccessCard 向二级页同步只读状态并支持外部刷新');
+    const clipboardTs = read('frontend/src/utils/clipboard.ts');
+    ok(/copyTextToClipboard/.test(clipboardTs) && /execCommand\('copy'\)/.test(clipboardTs), '共享复制工具包含 Clipboard API 超时兜底 + execCommand 回落');
+    ok(/utils\/clipboard/.test(networkView) && /utils\/clipboard/.test(card) && !/function copyText\(/.test(networkView), '设置二级页与 Web 访问卡共用复制工具（不重复实现）');
+    ok(/parseServerTime/.test(networkView) && /parseServerTime/.test(card) && !/new Date\(normalized\)/.test(networkView), '设备与 Web 会话时间统一走 parseServerTime（CS-15）');
+    ok(/conflictError/.test(networkView) && /读取失败/.test(networkView), '同步冲突读取失败如实展示读取失败，不伪装成无待处理');
+    ok(/:show-refresh="false"/.test(networkView) && /showRefresh/.test(card) && /props\.showRefresh/.test(card), '二级页不再显示 Web 卡内重复刷新按钮（统一走顶栏刷新）');
+    ok(/devicesError/.test(networkView) && /v-else-if="!devicesLoaded"/.test(networkView) && /deviceLabel/.test(networkView), '设备读取失败隐藏过期行并支持重试，同名设备补尾号区分');
+    ok(/mobileError/.test(networkView) && /v-else-if="!channel"/.test(networkView) && /mobile-status-loading/.test(networkView), '手机通道读取失败隐藏旧详情并展示错误/加载状态');
+    ok(/v-else-if="!loaded"/.test(card) && /web-access-retry/.test(card) && !/v-else-if="!loaded"[\s\S]{0,400}web-access-save/.test(card), 'Web 配置首次读取失败只显示错误重试，不展示默认配置表单');
+    ok(/revoked === false/.test(networkView) && /revoked_at: revokedAt/.test(networkView), '撤销成功后本地先标记已撤销，避免静默刷新失败残留旧设备行');
+    const conflictBadgeShows = networkView.match(/:show="conflictCount > 0[^"]*"/g) || [];
+    ok(conflictBadgeShows.length === 2 && conflictBadgeShows.every(s => s.includes('!conflictError')), '冲突读取失败时两处冲突按钮徽标都不展示过期数量');
+    ok(/syncChannelDeviceCount/.test(networkView) && /device_count: devices\.value\.filter/.test(networkView) && !/if \(!silent\) \{\s*mobileError\.value = ''/.test(networkView) && /重试中…/.test(networkView), '撤销后本地同步通道设备数；重试期间保留错误态并显示重试中，不提前露出旧通道');
+    // ---- 第五轮打磨：静默刷新清错 / 概览读取失败优先 / 竞态防护 / 免责声明门禁 ----
+    ok(/if \(webStatusError\.value\) return '读取失败'/.test(networkView) && /if \(webStatusError\.value\) return 'danger'/.test(networkView), 'Web 概览读取失败优先于旧快照，且状态色为 danger');
+    ok(/loaded\.value = true\s*\/\/[^\n]*\n\s*error\.value = ''/.test(card), 'Web 配置静默刷新成功后清除上一次读取失败的错误提示');
+    ok(/if \(webStatusError\.value\) return '读取失败'/.test(networkView) && !/if \(!webStatus\.value\) return webStatusError\.value/.test(networkView), 'Web 概览不再只在无快照时才显示读取失败');
+    ok(/let conflictReqSeq = 0/.test(networkView) && !/async function refreshConflictCount\(\): Promise<void> \{\s*conflictError\.value = false/.test(networkView) && /conflictError\.value = false\s*\n/.test(networkView), '冲突重试期间不提前清错误态（成功后才清），并带请求序号防乱序覆盖');
+    ok(/let mobileEpoch = 0/.test(networkView) && /let mobileReqSeq = 0/.test(networkView) && /mobileInFlight && mobileInFlight\.epoch === mobileEpoch/.test(networkView) && (networkView.match(/mobileEpoch\+\+/g) || []).length >= 4 && (networkView.match(/void refreshMobile\(true\)/g) || []).length >= 2 && /if \(epoch !== mobileEpoch \|\| seq !== mobileReqSeq\) return/.test(networkView) && /if \(seq === mobileReqSeq\)/.test(networkView) && /mobileInFlight = \{ epoch, seq, promise: run \}/.test(networkView), '撤销开始/成功都作废旧读取并立即发起新读取，失败时重建读取，旧请求收尾不误清新加载态');
+    ok(/let readSeq = 0/.test(card) && /let loadPromiseSeq = -1/.test(card) && /if \(loadPromise && loadPromiseSeq === readSeq\) return loadPromise/.test(card) && /let writeEpoch = 0/.test(card) && (card.match(/beginWrite\(\)/g) || []).length >= 6 && (card.match(/endWrite\(\)/g) || []).length >= 6 && /epochAtStart !== writeEpoch/.test(card) && /waitForWrites\(\)/.test(card) && /!loaded\.value \|\| !isFormDirty\(\)/.test(card) && /baselineMode = mode\.value/.test(card) && /baselineOrigin = originInput\.value/.test(card), 'Web 配置读写并发受代次保护：失效旧 Promise 不复用、写入期间旧快照丢弃后重读、刷新不覆盖未保存编辑');
+    ok(/canAcceptDisclaimer/.test(card) && /:disabled="!canAcceptDisclaimer \|\| saving"/.test(card) && /:disabled="!canAcceptDisclaimer \|\| !disclaimerChecked \|\| saving"/.test(card) && /if \(!canAcceptDisclaimer\.value \|\| !disclaimerChecked\.value\) return/.test(card), '免责声明正文未加载成功时禁止勾选与提交同意（不可绕过）');
+    ok(/web-access-disclaimer-retry/.test(card) && /web-access-disclaimer-error/.test(card) && /web-access-disclaimer-save-error/.test(card) && /web-access-disclaimer-gate-hint/.test(card), '免责声明加载失败可重试，保存失败在弹窗内展示错误');
+    ok(/const msg = e\?\.message \|\| '开启失败，请稍后重试'\s*\n\s*\/\/[^\n]*\n\s*error\.value = msg\s*\n\s*disclaimerSaveError\.value = msg/.test(card) && !/关闭弹窗把错误展示在卡片上/.test(card), '公网开启失败保留弹窗与已勾选状态，允许原地重试');
+    ok(/function publicOriginError\(raw: string\): string/.test(card) && /只接受 https:\/\/ 地址/.test(card) && /const originErr = publicOriginError\(originInput\.value\)[\s\S]{0,160}const needAccept/.test(card), '公网地址格式在弹免责声明前本地预校验（与后端同口径）');
+    ok(/copyUrl\(cfg\.public_url \|\| cfg\.url_hint\)/.test(card) && /const fallback = cfg\.value\.public_mode\s*\n\s*\? \(cfg\.value\.public_url \|\| cfg\.value\.url_hint\)/.test(card), '公网访问入口复制在 public_url 缺失时回落到 url_hint');
+    ok(/disclaimerPaused: cfg\.value\.enabled && cfg\.value\.public_mode && !cfg\.value\.disclaimer_ack_ok/.test(card) && /已暂停（待确认）/.test(card) && /if \(s\.disclaimerPaused\) return '已暂停（待确认）'/.test(networkView), '免责声明待重新确认导致暂停时，卡片徽标与概览如实显示已暂停（待确认）');
+    ok(/\.mobile-actions\s*\{\s*flex-direction: column;/.test(networkView) && /\.mobile-actions :deep\(\.n-button\)\s*\{\s*width: 100%;/.test(networkView), '窄屏下手机区块操作按钮纵向铺满，避免挤压换行');
+    ok(/onModalKeydown/.test(card) && /e\.key === 'Escape'/.test(card) && /document\.addEventListener\('keydown', onModalKeydown\)/.test(card) && /removeEventListener\('keydown', onModalKeydown\)/.test(card), '免责声明弹窗支持 Esc 关闭并在卸载时移除监听');
+    ok(/disclaimerReqVer/.test(card) && /verStale/.test(card) && /disclaimerChecked\.value = false[\s\S]{0,160}loadDisclaimerDoc\(\)/.test(card) && /doc\.version !== wantVer/.test(card), '免责声明版本变化时旧正文、旧勾选与在途旧请求失效并重取，接口正文版本不一致时 fail-closed');
+    ok(/访问密码至少需要 8 位/.test(card) && /!requirePublicPassword\.value && !pwChecks\.value\.lan/.test(card), '局域网密码不足 8 位在发请求前本地拦下');
+    ok(/devicesApi/.test(networkView) && /if \(isWebSession\.value\) return/.test(networkView) && !/pair-code/.test(settings), '设置二级页新增手机管理能力仍受 Web 会话限制保护');
     ok(/isWebSession/.test(settings) && /settings-web-limited-note/.test(settings), 'SettingsView 对 Web 会话显示受限提示');
     ok(/settings-disclaimer-open/.test(settings) && /settings-web-logout/.test(settings), 'SettingsView 提供免责声明入口与退出家庭访问');
     ok(/!isWebSession/.test(settings) && /备份/.test(settings), 'SettingsView 维护区（备份/恢复/推送/日志）按 !isWebSession 隐藏');
     const albumView = read('frontend/src/views/AlbumView.vue');
     const checkupView = read('frontend/src/views/CheckupScheduleView.vue');
     const dashboardView = read('frontend/src/views/DashboardView.vue');
-    ok(/webAuthState/.test(albumView) && /isWebSession/.test(albumView) && /v-if="!isWebSession" class="nas-pick-row"/.test(albumView), '相册弹窗对 Web 会话隐藏「从 NAS 选择」（对应服务端 /photos/nas* 403）');
-    ok(/webAuthState/.test(checkupView) && /isWebSession/.test(checkupView) && /v-if="!isWebSession" class="upload-link nas-upload"/.test(checkupView), '产检报告对 Web 会话隐藏「NAS选择」（对应服务端 /files/browse 与 from-nas 403）');
+    ok(/webAuthState/.test(albumView) && /isWebSession/.test(albumView) && /v-if="!isWebSession" class="nas-pick-row"/.test(albumView) && /if \(isWebSession\.value \|\| uploading\.value\) return/.test(albumView) && /if \(isWebSession\.value\) \{\s*nasEntries\.value = \[\]/.test(albumView) && /if \(isWebSession\.value\) \{ message\.warning\('家庭 Web 访问不支持从 NAS 导入/.test(albumView), '相册对 Web 会话隐藏「从 NAS 选择」，打开/浏览/导入函数也有程序化 Web 守卫（对应服务端 /photos/nas* 403）');
+    ok(/webAuthState/.test(checkupView) && /isWebSession/.test(checkupView) && /v-if="!isWebSession" class="upload-link nas-upload"/.test(checkupView), '产检报告主按钮对 Web 会话隐藏「NAS选择」（对应服务端 /files/browse 与 from-nas 403）');
+    ok(/<span v-if="!isWebSession" class="sub-item-nas-btn"/.test(checkupView) && (checkupView.match(/if \(isWebSession\.value\) return/g) || []).length >= 3 && /if \(isWebSession\.value\) \{\s*nasEntries\.value = \[\]/.test(checkupView), '产检子项行 NAS 图标对 Web 会话隐藏，子项/主入口/文件选择/目录浏览均有程序化 Web 守卫');
+    const photoRoute = read('app/server/node/routes/photo.js');
+    const checkupRoute = read('app/server/node/routes/checkup.js');
+    ok(/req\._webChannel \? 'private, no-store' : 'private, max-age=86400'/.test(photoRoute) && /req\._webChannel \? 'private, no-store' : 'no-cache'/.test(photoRoute) && /req\._webChannel \? 'private, no-store' : 'private, max-age=3600'/.test(checkupRoute), 'Web 会话照片原图/缩略图与产检报告均不落浏览器缓存（踢出/改密后不可从缓存继续看），网关/桌面端保持原策略');
+    ok(/AbortController/.test(loginView) && /登录请求超时/.test(loginView) && /signal: controller\?\.signal/.test(loginView), 'Web 登录请求带 20 秒超时中止，网络卡住不会永久停留在提交中');
+    ok(/web-login-disclaimer-retry/.test(loginView) && /onModalKeydown/.test(loginView) && /e\.key === 'Escape'/.test(loginView) && /if \(seq !== disclaimerSeq\) return/.test(loginView), '登录页免责声明读取失败可重试、支持 Esc 关闭且并发读取不被旧响应覆盖');
+    const disclaimerUtil = read('frontend/src/utils/web-disclaimer.ts');
+    ok(/AbortController/.test(disclaimerUtil) && /读取免责声明超时/.test(disclaimerUtil) && /signal: controller\?\.signal/.test(disclaimerUtil), '免责声明读取带 15 秒超时中止并返回可读错误供重试');
+    const webAuthUtil = read('frontend/src/utils/web-auth.ts');
+    ok(/AbortController/.test(webAuthUtil) && /检查访问状态超时/.test(webAuthUtil) && /signal: controller\?\.signal/.test(webAuthUtil) && /clearCsrfToken\(\)/.test(webAuthUtil), '启动/重试的 Web 状态检查带 15 秒超时中止，网络失败时清除 CSRF 暂存');
     ok(/webAuthState/.test(dashboardView) && /webAuthState\.channel !== 'web'/.test(dashboardView), '看板对 Web 会话隐藏「推送消息」（对应服务端 /push 403）');
-    for (const kw of ['web-access-mode-lan', 'web-access-mode-public', 'web-access-origin-input', 'web-access-password-input', 'web-access-disclaimer-check', 'web-access-sessions-list', 'web-access-revoke-all']) {
+    for (const kw of ['web-access-mode-lan', 'web-access-mode-public', 'web-access-origin-input', 'web-access-password-input', 'web-access-disclaimer-check', 'web-access-sessions-list', 'web-access-revoke-all', 'web-access-lan-url', 'web-access-pw-toggle', 'web-access-pw-checks', 'web-access-reack-warning']) {
       ok(card.includes(kw), `WebAccessCard 含关键交互 ${kw}`);
     }
+    ok(/lan_urls/.test(card) && /public_mode: requirePublicPassword\.value/.test(card), 'WebAccessCard 使用真实局域网地址并按选中模式传公网密码强度意图');
     ok(/https:\/\//.test(card) && /免责声明/.test(card), 'WebAccessCard 提示 https 公网地址并含免责声明确认流程');
-    for (const kw of ['web-login-password', 'web-login-submit', 'web-login-disclaimer-open', 'web-login-error', 'web-login-notice']) {
+    for (const kw of ['web-login-password', 'web-login-submit', 'web-login-disclaimer-open', 'web-login-error', 'web-login-notice', 'web-login-retry-countdown', 'web-login-caps']) {
       ok(loginView.includes(kw), `WebLoginView 含关键交互 ${kw}`);
     }
+    ok(/retry-after/.test(loginView) && /startRetryCountdown/.test(loginView) && /getModifierState/.test(loginView), 'WebLoginView 支持 429 倒计时与 Caps Lock 提示');
     ok(/refreshWebAuthStatus/.test(appVue) && /WebLoginView/.test(appVue) && /pj-web-auth-expired/.test(appVue), 'App.vue 启动查询 Web 状态/未登录渲染登录页/监听过期事件');
     ok(/X-PJ-CSRF/.test(clientTs) || /X-Pj-Csrf/i.test(clientTs), 'api/client.ts 写请求附加会话级 CSRF 请求头');
     ok(/web-auth\/status/.test(clientTs) && /expireWebAuthSession/.test(clientTs), 'api/client.ts 401 时通知 Web 会话过期');
@@ -932,6 +1275,22 @@ function scanFiles(dir, needles, skipNames = new Set()) {
     ok(fs.existsSync(path.join(ENV.REPO, 'frontend/public/icons/icon-180.png')), 'apple-touch-icon 180 存在');
     // 无 Service Worker（轻量 PWA 不做离线数据缓存）
     ok(!/serviceWorker\.register/.test(indexHtml) && !fs.existsSync(path.join(ENV.REPO, 'frontend/public/sw.js')), '轻量 PWA 不注册 Service Worker / 不缓存离线数据');
+    // ---- 0.0.41 审查补丁：监听启停竞态 / 幽灵端口 / 文案一致 ----
+    const channelSrc = read('app/server/node/services/web-channel.js');
+    ok(/_closeServerQuietly/.test(channelSrc)
+      && /srv\.listen\(port, host, \(\) => \{\s*if \(_srv !== srv\) \{[\s\S]{0,280}_closeServerQuietly\(srv\);/.test(channelSrc),
+      'Web 通道 listen 迟到回调会关闭新 Server（防已关闭却仍在监听的幽灵端口）');
+    ok(/srv\.on\('error', \(e\) => \{[\s\S]{0,360}if \(_srv !== srv\)[\s\S]{0,180}return;[\s\S]{0,140}const msg =/.test(channelSrc),
+      'Web 通道旧 Server 迟到 error 在写 last_error/审计前被拦截');
+    ok(loginView.includes('设置 → 组网与 Web 访问') && !loginView.includes('设置 → Web 访问')
+      && channelSrc.includes('设置 → 组网与 Web 访问') && !channelSrc.includes('设置 → Web 访问'),
+      'Web 登录页与启动日志的设置路径统一为「设置 → 组网与 Web 访问」');
+    ok(card.includes('proxy_set_header Host $host;') && read('docs/v0.0.41-web-access.md').includes('proxy_set_header Host $host;'),
+      'Web 设置卡片反代示例与文档一致带上 proxy_set_header Host $host');
+    ok(read('frontend/public/pair.html').includes('设置 → 组网与 Web 访问')
+      && read('wizard/install').includes('设置 → 组网与 Web 访问')
+      && read('docs/mobile-sync-protocol.md').includes('设置 → 组网与 Web 访问'),
+      '配对页/安装向导/协议文档同步二级页入口名称');
   }
 
   console.log(`\n===== 汇总：${PASS} 通过 / ${FAIL} 失败 =====`);

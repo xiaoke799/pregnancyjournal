@@ -622,7 +622,7 @@ const TABLE_COLUMNS = {
   // 永久置空（verify_backup_schema_coverage 会当场拦）。
   checkup_report: ['id','checkup_id','checkup_type','filename','file_path','file_type','mime_type','file_size','report_category','sub_item','ocr_text','ocr_status','ocr_at','created_at','updated_at'],
   lab_result: ['id','checkup_id','category','item_name','value','unit','reference_min','reference_max','status','updated_at','created_at'],
-  daily_record: ['id','pregnancy_id','record_date','weight','fetal_heart_rate','body_temperature','bust','waist','hip','gestational_sac','gestational_sac_size','fundal_height','abdominal_girth','fetal_position','cervical_length','amniotic_fluid_index','umbilical_sd','fetal_weight_est','blood_glucose_fasting','blood_glucose_1h','blood_glucose_2h','mood','mood_note','stool','stool_record','note','blood_pressure_systolic','blood_pressure_diastolic','sleep_hours','sleep_quality','symptoms','exercise_type','exercise_duration','exercise_intensity','diet_note','medication','edema_level','vaginal_discharge','skin_condition','urination_frequency','hcg_value','hcg_weeks','progesterone','estradiol','lh','hemoglobin','tsh','ferritin','vitamin_d','hba1c','bile_acid','uric_acid','uric_acid_period','supplement_record','intimacy_note','plan_text','plan_date','is_plan_done','water_intake','habit_text','contraction_count','contraction_interval','contraction_duration','contraction_pain','fetal_movement_count','fetal_movement_duration','intimacy_record','custom_records','created_at','updated_at'],
+  daily_record: ['id','pregnancy_id','record_date','weight','fetal_heart_rate','body_temperature','bust','waist','hip','gestational_sac','gestational_sac_size','fundal_height','abdominal_girth','fetal_position','cervical_length','amniotic_fluid_index','umbilical_sd','fetal_weight_est','blood_glucose_fasting','blood_glucose_1h','blood_glucose_2h','mood','mood_note','stool','stool_record','note','record_notes','sleep_start','sleep_end','diary_html','blood_pressure_systolic','blood_pressure_diastolic','sleep_hours','sleep_quality','symptoms','exercise_type','exercise_duration','exercise_intensity','diet_note','medication','edema_level','vaginal_discharge','skin_condition','urination_frequency','hcg_value','hcg_weeks','progesterone','estradiol','lh','hemoglobin','tsh','ferritin','vitamin_d','hba1c','bile_acid','uric_acid','uric_acid_period','supplement_record','intimacy_note','plan_text','plan_date','is_plan_done','water_intake','habit_text','contraction_count','contraction_interval','contraction_duration','contraction_pain','fetal_movement_count','fetal_movement_duration','intimacy_record','custom_records','created_at','updated_at'],
   // 月子每日恢复记录：列必须与 db.js 建表字段一一对应。
   // 漏登记 = 恢复备份后这些列被永久置空（CS-05），verify_backup_schema_coverage 会拦。
   postpartum_record: ['id','pregnancy_id','record_date','lochia_amount','lochia_color','wound_pain','breast_condition','body_temperature','weight','sleep_hours','mood','note','created_at','updated_at'],
@@ -642,8 +642,8 @@ const TABLE_COLUMNS = {
   fetal_movement: ['id','session_id','timestamp','created_at'],
   habit_checkin: ['id','pregnancy_id','date','items','notes','created_at','updated_at'],
   supplement_checkin: ['id','pregnancy_id','date','items','notes','created_at','updated_at'],
-  dose_plan: ['id','pregnancy_id','kind','name','dosage','reminder_times','frequency','weekdays','start_date','end_date','start_week','end_week','note','is_enabled','sort_order','created_at','updated_at'],
-  dose_checkin: ['id','pregnancy_id','plan_id','date','taken_at','created_at'],
+  dose_plan: ['id','pregnancy_id','kind','name','dosage','reminder_times','checkin_mode','frequency','weekdays','start_date','end_date','start_week','end_week','note','is_enabled','sort_order','created_at','updated_at'],
+  dose_checkin: ['id','pregnancy_id','plan_id','date','scheduled_time','name_snapshot','dosage_snapshot','taken_at','created_at'],
   app_config: ['id','key','value','description','created_at','updated_at'],
   push_log: ['id','push_type','push_content','status','error_message','pushed_at','created_at','payload','channel'],
   // sign_key 有意进备份：它单独拿出来没有用（还得有 token 才能认证，而库里只有
@@ -2360,6 +2360,8 @@ const CSV_FIELDS = [
   { key: 'uric_acid', label: '尿酸(μmol/L)' },
   { key: 'sleep_hours', label: '睡眠时长(h)' },
   { key: 'sleep_quality', label: '睡眠质量' },
+  { key: 'sleep_start', label: '入睡时间' },
+  { key: 'sleep_end', label: '起床时间' },
   { key: 'water_intake', label: '饮水量(ml)' },
   { key: 'exercise_type', label: '运动类型' },
   { key: 'exercise_duration', label: '运动时长(min)' },
@@ -2375,7 +2377,8 @@ const CSV_FIELDS = [
   { key: 'supplement_record', label: '营养补充' },
   { key: 'intimacy_note', label: '爱爱记录' },
   { key: 'stool_record', label: '排便情况' },
-  { key: 'note', label: '日记/备注' },
+  { key: 'diary_html', label: '日记正文' },
+  { key: 'note', label: '旧日记/备注' },
   { key: 'stool', label: '排便' },
   { key: 'edema_level', label: '水肿等级' },
   { key: 'vaginal_discharge', label: '分泌物' },

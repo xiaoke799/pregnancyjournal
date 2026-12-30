@@ -69,7 +69,7 @@ let _fkEnforceAllowed = true;
 // 也无法识别**降级安装**（拿新版本的库去跑更老的应用）—— 前者让迁移无法证明完整，
 // 后者可能让旧代码写坏新结构。规则：**只在迁移全部成功时**才写新版本；
 // 失败就保持旧值，下次启动重试（迁移本身幂等）。
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2; // 分次用药打卡改变了唯一键，旧版本不能按整天撤销新记录
 
 const SCHEMA = `
 PRAGMA journal_mode=WAL;
@@ -206,6 +206,14 @@ CREATE TABLE IF NOT EXISTS daily_record (
   stool TEXT,
   stool_record TEXT,
   note TEXT,
+  -- 按记录项隔离的备注（2026-12-29，v0.0.41）：JSON 对象 { <记录类型>: 备注 }。
+  -- 旧 note 列只读兼容历史数据；当前睡眠时段/日记正文/各类备注已各自拆列，不再共用 note。
+  record_notes TEXT,
+  -- 睡眠起止时间（2026-12-29）：从旧 note 的 "HH:mm~HH:mm" 拆出，与 record_notes.sleep 备注分开
+  sleep_start TEXT,
+  sleep_end TEXT,
+  -- 记录页日记正文 HTML（2026-12-29）：从旧 note 拆出，避免和睡眠/备注互相覆盖
+  diary_html TEXT,
   blood_pressure_systolic TEXT,
   blood_pressure_diastolic TEXT,
   sleep_hours REAL,
@@ -424,6 +432,7 @@ CREATE TABLE IF NOT EXISTS dose_plan (
   name TEXT NOT NULL,
   dosage TEXT,
   reminder_times TEXT,
+  checkin_mode TEXT DEFAULT 'daily',
   frequency TEXT DEFAULT 'daily',
   weekdays TEXT,
   start_date TEXT,
@@ -440,13 +449,15 @@ CREATE TABLE IF NOT EXISTS dose_plan (
   FOREIGN KEY (pregnancy_id) REFERENCES pregnancy(id) ON DELETE CASCADE
 );
 
--- 每日打卡：按「种类」勾（如叶酸），一天一条（plan_id + date 唯一 ⇒ 重复打卡幂等）。
--- 到点提醒会先查这里：**已打卡的当天不再推**。
+-- 计划时段与打卡时间分开。旧记录没有时段，不能根据实际打卡时间猜测。
 CREATE TABLE IF NOT EXISTS dose_checkin (
   id TEXT PRIMARY KEY,
   pregnancy_id TEXT NOT NULL,
   plan_id TEXT NOT NULL,
   date TEXT NOT NULL,
+  scheduled_time TEXT,
+  name_snapshot TEXT,
+  dosage_snapshot TEXT,
   taken_at TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   FOREIGN KEY (pregnancy_id) REFERENCES pregnancy(id) ON DELETE CASCADE
@@ -577,8 +588,7 @@ CREATE INDEX IF NOT EXISTS idx_habit_checkin_preg_date ON habit_checkin (pregnan
 CREATE INDEX IF NOT EXISTS idx_supplement_checkin_preg_date ON supplement_checkin (pregnancy_id, date);
 CREATE INDEX IF NOT EXISTS idx_dose_plan_preg ON dose_plan (pregnancy_id);
 CREATE INDEX IF NOT EXISTS idx_dose_checkin_preg_date ON dose_checkin (pregnancy_id, date);
--- 唯一索引：同一方案同一天只能有一条打卡 ⇒ 重复提交走「已打卡」而不是插两行
-CREATE UNIQUE INDEX IF NOT EXISTS idx_dose_checkin_plan_date ON dose_checkin (plan_id, date);
+-- dose_checkin 唯一索引在 migrateDb 补齐旧库的 scheduled_time 列后建立。
 CREATE INDEX IF NOT EXISTS idx_checkup_preg_date ON prenatal_checkup (pregnancy_id, checkup_date);
 CREATE INDEX IF NOT EXISTS idx_checkup_photo_checkup ON checkup_photo (checkup_id);
 CREATE INDEX IF NOT EXISTS idx_checkup_report_checkup ON checkup_report (checkup_id);
@@ -788,6 +798,8 @@ function migrateDb() {
   // 仅保留真正不在 SCHEMA 中的列（大多数列已在 CREATE TABLE 中定义）
   // 老库升级时执行 ADD COLUMN；新库因 SCHEMA 已包含则跳过
   const tableCols = {
+    dose_plan: { checkin_mode: 'daily' },
+    dose_checkin: { scheduled_time: null, name_snapshot: null, dosage_snapshot: null },
     // 注：原 prenatal_checkup.schedule_item_id 已移除。
     // 它不在 SCHEMA 里、全代码库零引用（既没人读也没人写），却会在老库升级时被
     // 无条件补出一个 TEXT 列 —— 纯粹的垃圾列。已建过该列的老库不受影响（内容为空、
@@ -828,6 +840,12 @@ function migrateDb() {
       bile_acid: null,             // 总胆汁酸 μmol/L
       // 自定义记录条目每天的取值（2026-12-22 用户需求）：JSON 对象，键是自定义记录项 id
       custom_records: null,
+      // 按记录项隔离的备注（2026-12-29）：JSON 对象，键是记录类型，老库补列
+      record_notes: null,
+      // 睡眠时段 / 日记正文独立列（2026-12-29）：不再和共享 note 互相覆盖
+      sleep_start: null,
+      sleep_end: null,
+      diary_html: null,
     },
     push_log: {
       payload: null,               // 推送正文（重试时原样重发，v0.0.28 新增）
@@ -898,6 +916,15 @@ function migrateDb() {
     db.run(`UPDATE app_config SET created_at = ? WHERE created_at IS NULL`, [now]);
     db.run(`UPDATE app_config SET updated_at = ? WHERE updated_at IS NULL`, [now]);
   } catch (e) {}
+  // 先建新索引再去掉旧约束；SQLite 的多个 NULL 互不冲突，故按天的空时段统一折成空串。
+  // 旧库升级、恢复旧备份以及旧设备的 INSERT 都可能留下 NULL。
+  try {
+    db.run("CREATE UNIQUE INDEX IF NOT EXISTS idx_dose_checkin_slot ON dose_checkin (plan_id, date, COALESCE(scheduled_time, ''))");
+    db.run('DROP INDEX IF EXISTS idx_dose_checkin_plan_date');
+  } catch (e) {
+    failed++;
+    log.error('数据库', `迁移用药打卡唯一索引失败: ${e.message}`);
+  }
   // checklist_item 从 0.0.39 起参与手机端同步（勾选状态要能传回 NAS）：
   // 「判冲突」依赖 updated_at，老库补列后必须回填 —— 否则这些行 updated_at 是 NULL，
   // 增量拉取（updated_at >= since）永远挑不到，手机端第一次全量同步根本看不到待产清单。
@@ -1769,9 +1796,14 @@ function _flushOnce() {
     if (_savingDb || _savingDbAsync) _scheduleFlush(5);
     return;
   }
+  // ⚠️ 取快照前的写入序号：saveDbAsync 内部的过期检查与 rename 之间隔着 await，
+  //    那一小段窗口里业务可能又写了一次（_writeCount 变了），但 saveDbAsync 仍会
+  //    返回 true（它 rename 的是「检查通过时」的旧快照）。所以这里不能只看 wrote：
+  //    必须确认取快照之后没有新写入，才能清 _dirty；否则新数据会退回到最多等 30 秒。
+  const writeAtStart = _writeCount;
   saveDbAsync()
     .then((wrote) => {
-      if (wrote) { _dirty = false; return; }
+      if (wrote && _writeCount === writeAtStart) { _dirty = false; return; }
       if (_dirty && !_flushScheduled) {
         // 🔴 两种情况必须分开：
         //   · 只是「快照过期」（写盘期间又有人写）⇒ 立即重取，5ms 是对的；

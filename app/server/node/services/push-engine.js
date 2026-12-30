@@ -793,7 +793,7 @@ async function executeChannelPush(pregnancyId, channelKey, cfg, sourceType, exis
 /** 药品与营养补充用不同图标：都顶个 💊 看不出是哪一类 */
 const DOSE_KIND_ICON = { medication: '💊', supplement: '🥛' };
 
-function buildDoseReminderText(plan) {
+function buildDoseReminderText(plan, time) {
   const times = dosePlan.planTimes(plan);
   const label = dosePlan.KIND_LABEL[plan.kind] || '其它';
   const icon = DOSE_KIND_ICON[plan.kind] || '💊';
@@ -802,9 +802,12 @@ function buildDoseReminderText(plan) {
     // 剂量后留空格再接「了」：`该吃【优甲乐】50μg 了`，比 `】 50μg了` 顺
     `该吃【${plan.name}】${plan.dosage ? plan.dosage + ' ' : ''}了`,
   ];
-  if (times.length > 1) lines.push(`今日共 ${times.length} 次：${times.join('、')}`);
+  if (plan.checkin_mode === 'per_time') lines.push(`本次计划 ${time} · 第 ${times.indexOf(time) + 1}/${times.length} 次`);
+  else if (times.length > 1) lines.push('今天只需打卡一次，多个时间点是重复提醒。');
   if (plan.note) lines.push(`📌 ${plan.note}`);
-  lines.push('吃完记得回 App 打卡，打完卡今天就不再提醒了');
+  lines.push(plan.checkin_mode === 'per_time'
+    ? '服用后请在网页上为本次打卡，其他时段仍会提醒。'
+    : '服用后记得打卡，今天不再提醒这一项。');
   return lines.join('\n');
 }
 
@@ -822,7 +825,7 @@ async function executeDosePush(pregnancyId, channelKey, cfg, plan, time, sourceT
     'pending', null, null, channelKey
   );
   try {
-    const messageText = buildDoseReminderText(plan);
+    const messageText = buildDoseReminderText(plan, time);
     const result = await sendChannelMessage(channelKey, cfg, messageText);
     await finishPushLog(logId, 'success', null, messageText);
     return { success: true, truncated: result.truncated };
@@ -834,18 +837,13 @@ async function executeDosePush(pregnancyId, channelKey, cfg, plan, time, sourceT
 
 /**
  * 用药 / 补充到点提醒（在现有 schedulerTick 里被调用，共用同一个心跳）。
- * 「已完成的就不提醒」= 查 dose_checkin：当天打过卡的方案直接跳过。
+ * 按天方案完成后整天不推；分次方案只跳过已经记录的时段。
  */
 async function doseReminderTick(now, today, nowMinutes) {
-  const pregnancy = db.queryOne('SELECT id FROM pregnancy ORDER BY created_at DESC LIMIT 1');
+  const pregnancy = db.queryOne('SELECT id FROM pregnancy WHERE is_active = 1 LIMIT 1');
   if (!pregnancy) return;
   const pregnancyId = pregnancy.id;
-
-  // 今天「按医嘱该吃」的方案（起止日期 / 起止孕周 / 频率 / 开关 —— 全部由 service 判定）
-  const due = dosePlan.listDuePlans(pregnancyId, today);
-  // ⚠️ 打卡状态**一次查完**，别在循环里逐个 isCheckedOn（N+1）。
-  //    每 60 秒跑一次，方案一多就是几十条查询白跑。
-  const checkedIds = dosePlan.checkedPlanIdsOn(pregnancyId, today);
+  const due = dosePlan.buildTodayList(pregnancyId, today);
 
   for (const channel of channelList()) {
     try {
@@ -855,9 +853,10 @@ async function doseReminderTick(now, today, nowMinutes) {
       if (cfg.push_dose === false) continue;
 
       for (const plan of due) {
-        if (checkedIds.has(plan.id)) continue;                   // 已打卡 ⇒ 当天不再提醒
-
-        for (const t of dosePlan.planTimes(plan)) {
+        // 有未归属的旧记录时暂停，避免把已服用的一次再提醒一遍。
+        if (plan.taken || plan.unassigned) continue;
+        for (const t of plan.reminder_times) {
+          if (plan.slots.some(s => s.scheduled_time === t && s.taken)) continue;
           const minutes = timeToMinutes(t);
           if (minutes === null) continue;
           if (nowMinutes < minutes) continue;                                  // 还没到点

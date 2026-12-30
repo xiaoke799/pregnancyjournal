@@ -59,7 +59,11 @@ function normalizeNumericFields(row) {
 /** 单条记录出口统一走这里 */
 function shape(record) {
   if (!dailyRules.isPlainObject(record)) return null;
-  return normalizeNumericFields(record);
+  const out = normalizeNumericFields(record);
+  // record_notes 在库里是 JSON 字符串；统一转成对象返回给前端，非法值当没有
+  const notes = dailyRules.parseRecordNotes(out.record_notes);
+  out.record_notes = Object.keys(notes).length > 0 ? Object.assign({}, notes) : null;
+  return out;
 }
 
 /** 列表出口统一走这里 */
@@ -323,6 +327,7 @@ router.post('/daily-records', (req, res) => {
       const fields = ['weight', 'fetal_heart_rate', 'body_temperature', 'bust', 'waist', 'hip',
                       'blood_glucose_fasting', 'blood_glucose_1h', 'blood_glucose_2h',
                       'mood', 'mood_note', 'stool', 'stool_record', 'note',
+                      'sleep_start', 'sleep_end', 'diary_html',
                       'blood_pressure_systolic', 'blood_pressure_diastolic',
                       'sleep_hours', 'sleep_quality', 'symptoms', 'exercise_type',
                       'exercise_duration', 'exercise_intensity', 'diet_note', 'medication',
@@ -330,15 +335,24 @@ router.post('/daily-records', (req, res) => {
                       'hcg_value', 'hcg_weeks', 'progesterone', 'estradiol', 'lh', 'gestational_sac', 'gestational_sac_size', 'fundal_height', 'abdominal_girth', 'fetal_position', 'cervical_length', 'amniotic_fluid_index', 'umbilical_sd', 'fetal_weight_est', 'hemoglobin', 'tsh', 'ferritin', 'vitamin_d', 'hba1c', 'bile_acid', 'uric_acid', 'uric_acid_period', 'supplement_record', 'intimacy_note', 'intimacy_record',
                       'plan_text', 'plan_date', 'is_plan_done', 'water_intake', 'habit_text',
                       'contraction_count', 'contraction_interval', 'contraction_duration', 'contraction_pain',
-                      'fetal_movement_count', 'fetal_movement_duration', 'custom_records'];
+                      'fetal_movement_count', 'fetal_movement_duration', 'record_notes', 'custom_records'];
  
       for (const field of fields) {
+        if (field === 'record_notes') {
+          // 按记录项隔离的备注：只合并请求里明确给出的键（空串=删除该键），
+          // 不会因为某项保存而抹掉同一天其它记录项的备注，也不会盲写共享 note 列。
+          if (req.body.record_notes !== undefined) {
+            updates.push('record_notes = ?');
+            params.push(dailyRules.mergeRecordNotes(existing.record_notes, req.body.record_notes));
+          }
+          continue;
+        }
         if (req.body[field] !== undefined) {
           updates.push(`${field} = ?`);
           params.push(field === 'custom_records' ? sanitizeCustomRecords(req.body[field]) : req.body[field]);
         }
       }
- 
+
       if (updates.length === 0) {
         logger.info('daily-record', `POST /daily-records - no fields to update for existing record`);
         return res.json({ code: 0, data: shape(existing), message: 'success' });
@@ -365,7 +379,8 @@ router.post('/daily-records', (req, res) => {
       'id', 'pregnancy_id', 'record_date',
       'weight', 'fetal_heart_rate', 'body_temperature', 'bust', 'waist', 'hip',
       'blood_glucose_fasting', 'blood_glucose_1h', 'blood_glucose_2h',
-      'mood', 'mood_note', 'stool', 'stool_record', 'note',
+      'mood', 'mood_note', 'stool', 'stool_record', 'note', 'record_notes',
+      'sleep_start', 'sleep_end', 'diary_html',
       'blood_pressure_systolic', 'blood_pressure_diastolic',
       'sleep_hours', 'sleep_quality', 'symptoms',
       'exercise_type', 'exercise_duration', 'exercise_intensity',
@@ -391,7 +406,8 @@ router.post('/daily-records', (req, res) => {
       id, pregnancy_id, record_date,
       req.body.weight ?? null, req.body.fetal_heart_rate ?? null, req.body.body_temperature ?? null, req.body.bust ?? null, req.body.waist ?? null, req.body.hip ?? null,
       req.body.blood_glucose_fasting ?? null, req.body.blood_glucose_1h ?? null, req.body.blood_glucose_2h ?? null,
-      req.body.mood ?? null, req.body.mood_note || null, req.body.stool || null, req.body.stool_record || null, req.body.note || null,
+      req.body.mood ?? null, req.body.mood_note || null, req.body.stool || null, req.body.stool_record || null, req.body.note || null, dailyRules.mergeRecordNotes(null, req.body.record_notes),
+      req.body.sleep_start || null, req.body.sleep_end || null, req.body.diary_html || null,
       req.body.blood_pressure_systolic ?? null, req.body.blood_pressure_diastolic ?? null,
       req.body.sleep_hours ?? null, req.body.sleep_quality ?? null, req.body.symptoms || null,
       req.body.exercise_type || null, req.body.exercise_duration ?? null, req.body.exercise_intensity || null,
@@ -633,6 +649,7 @@ router.put('/daily-records/:record_id', (req, res) => {
     const fields = ['weight', 'fetal_heart_rate', 'body_temperature', 'bust', 'waist', 'hip',
                     'blood_glucose_fasting', 'blood_glucose_1h', 'blood_glucose_2h',
                     'mood', 'mood_note', 'stool', 'stool_record', 'note',
+                    'sleep_start', 'sleep_end', 'diary_html',
                     'blood_pressure_systolic', 'blood_pressure_diastolic',
                     'sleep_hours', 'sleep_quality', 'symptoms', 'exercise_type',
                     'exercise_duration', 'exercise_intensity', 'diet_note', 'medication',
@@ -640,9 +657,16 @@ router.put('/daily-records/:record_id', (req, res) => {
                     'hcg_value', 'hcg_weeks', 'progesterone', 'estradiol', 'lh', 'gestational_sac', 'gestational_sac_size', 'fundal_height', 'abdominal_girth', 'fetal_position', 'cervical_length', 'amniotic_fluid_index', 'umbilical_sd', 'fetal_weight_est', 'hemoglobin', 'tsh', 'ferritin', 'vitamin_d', 'hba1c', 'bile_acid', 'uric_acid', 'uric_acid_period', 'supplement_record', 'intimacy_note', 'intimacy_record',
                     'plan_text', 'plan_date', 'is_plan_done', 'water_intake', 'habit_text',
                     'contraction_count', 'contraction_interval', 'contraction_duration', 'contraction_pain',
-                    'fetal_movement_count', 'fetal_movement_duration', 'custom_records'];
+                    'fetal_movement_count', 'fetal_movement_duration', 'record_notes', 'custom_records'];
 
     for (const field of fields) {
+      if (field === 'record_notes') {
+        if (req.body.record_notes !== undefined) {
+          updates.push('record_notes = ?');
+          params.push(dailyRules.mergeRecordNotes(existing.record_notes, req.body.record_notes));
+        }
+        continue;
+      }
       if (req.body[field] !== undefined) {
         updates.push(`${field} = ?`);
         params.push(field === 'custom_records' ? sanitizeCustomRecords(req.body[field]) : req.body[field]);

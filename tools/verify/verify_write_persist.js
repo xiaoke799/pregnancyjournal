@@ -25,6 +25,8 @@
  *   E. 反例自检：把 db.js 的 markDirty 调用全部删掉（打桩），D 必须变红 ——
  *      证明这套测试真的能抓到"退回 30 秒窗口"。
  *   F. 静态断言：合并语义（_flushScheduled 去重）在位，批量写不会每一条写一次盘。
+ *   G. 竞态：异步落盘检查通过后、rename 完成前又写入 B —— 旧快照落盘完成时
+ *      不许把脏标记误清掉（否则 B 要等 30 秒兜底，硬杀即丢）。
  *
  * 用法：node tools/verify/verify_write_persist.js
  */
@@ -117,6 +119,40 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await sleep(500);
   const hit = fs.readFileSync(dbFile).includes(Buffer.from('${mark}'));
   console.log('RESULT:' + hit);
+  process.exit(0);
+})().catch((e) => { console.error('CHILD_ERR', e.message); process.exit(1); });
+`;
+}
+
+/** 子进程：异步落盘检查通过、rename 尚未完成时又写入 B —— B 不许被旧快照清掉脏标记 */
+function lateWriteRenameRaceScript(markA, markB) {
+  return `
+const fs = require('fs');
+process.env.PJ_BACKFILL_DELAY_MS = '0';
+const db = require(${JSON.stringify(path.join(NODE_DIR, 'db.js'))});
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+(async () => {
+  await db.initDb();
+  const now = () => new Date().toISOString().replace('T',' ').substring(0,19);
+  const insert = (id, name) => db.run(
+    'INSERT INTO pregnancy (id, last_period_date, due_date, baby_name, is_active, created_at, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?)',
+    [id, '2026-01-01', '2026-10-08', name, now(), now()]
+  );
+  let injected = false;
+  const origRename = fs.promises.rename;
+  fs.promises.rename = async function (src, dst) {
+    if (!injected && String(src).endsWith('.tmp-async')) {
+      injected = true;
+      // saveDbAsync 的 _writeCount 检查已经通过；rename 完成前业务又写了一条
+      insert('p-${markB}', '${markB}');
+    }
+    return origRename.call(fs.promises, src, dst);
+  };
+  insert('p-${markA}', '${markA}');
+  await sleep(600);
+  const bytes = fs.readFileSync(process.env.DATABASE_PATH);
+  console.log('RACE_A:' + bytes.includes(Buffer.from('${markA}')));
+  console.log('RACE_B:' + bytes.includes(Buffer.from('${markB}')));
   process.exit(0);
 })().catch((e) => { console.error('CHILD_ERR', e.message); process.exit(1); });
 `;
@@ -273,6 +309,17 @@ async function runChildUntilKilled(tag, mark, useStub) {
     } finally {
       try { fs.rmSync(STUB, { force: true }); } catch (e) { /* 清不掉也要让结论可见 */ }
     }
+  }
+
+  // ---------- G. 竞态：异步落盘的 rename 窗口 ----------
+  console.log('\nG. 异步落盘检查通过后、rename 完成前又写入，新数据不许被旧快照清掉脏标记');
+  {
+    const markA = 'MARK_RACE_A_' + Date.now();
+    const markB = 'MARK_RACE_B_' + Date.now();
+    const { out, tmp } = await runScript('g', lateWriteRenameRaceScript(markA, markB), /RACE_A:(true|false)/);
+    assert(/RACE_A:true/.test(out), '旧快照里的 A 已落盘', `(${markA})`);
+    assert(/RACE_B:true/.test(out), '检查通过后、rename 完成前写入的 B 也被补落盘（_dirty 未被误清）', `(${markB})`);
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 
   console.log(`\n${'='.repeat(50)}`);

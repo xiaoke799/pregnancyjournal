@@ -11,7 +11,7 @@ const rollup = require('../services/daily-rollup');
 // 时间归一入口仍在 hms-time：`contraction.start_time/end_time` 历史上混着
 // 'HH:MM:SS'（自动计时）与 ISO（早期手动补记原样落库）两种写法，解析都必须过它。
 const { sortBySessionClock, refreshSessionAggregate } = require('../services/contraction-session');
-const { toHmsLocal, hmsDiffSeconds } = require('../services/hms-time');
+const { toHmsLocal, hmsDiffSeconds, hmsOrderKey } = require('../services/hms-time');
 const { prevLocalDate, carryMeta } = require('../services/session-carry');
 const { serialize } = require('../services/write-queue');
 
@@ -249,9 +249,11 @@ router.get('/contractions/sessions/:id/analysis', async (req, res) => {
     const session = await db.queryOne('SELECT * FROM contraction_session WHERE id = ?', [req.params.id]);
     if (!session) return res.json({ code: 1001, data: null, message: '会话不存在' });
     const contractions = await db.queryAll(
-      `SELECT * FROM contraction WHERE session_id = ? AND end_time IS NOT NULL ORDER BY start_time ASC`,
+      `SELECT * FROM contraction WHERE session_id = ? AND end_time IS NOT NULL`,
       [req.params.id]
     );
+    // 与汇总/明细同一排序口径（不能依赖 SQL 字符串排序：混着 ISO 老行与 HH:MM:SS）。
+    sortBySessionClock(contractions, session.start_time);
     const total_count = contractions.length;
     let total_duration = 0;
     let total_interval = 0;
@@ -276,18 +278,18 @@ router.get('/contractions/sessions/:id/analysis', async (req, res) => {
     const sessionStartTs = sessionStartHms
       ? new Date(sessionDate + 'T' + sessionStartHms).getTime()
       : null;
+    const analysisBaseTs = Number.isFinite(sessionStartTs)
+      ? sessionStartTs
+      : new Date(sessionDate + 'T00:00:00').getTime();
+    // 与 sortBySessionClock 共用 hmsOrderKey（归一 + 跨午夜 12h 口径）：
+    //   · 老 ISO 行先归一成 HH:MM:SS；
+    //   · 早于会话开始不足 12 小时的（手动补记到开始之前）是负数偏移 —— 仍算在同一条时间轴上，
+    //     不能一律 +24h 变成「次日」把锚点抬到 24 小时后；
+    //   · 早于开始超过 12 小时的（如 23:50 会话里的 00:0x）才折算为次日。
     const tsOf = (c) => {
-      // 🔴 必须归一：早期手动补记的行 start_time 是 ISO，`sessionDate + 'T' + iso`
-      //    拼出来解析失败 ⇒ 这条被判 null 整个忽略，窗口计数与跨度都算不准。
-      const hms = toHmsLocal(c.start_time);
-      if (!hms) return null;
-      let ts = new Date(sessionDate + 'T' + hms).getTime();
-      if (!Number.isFinite(ts)) return null;
-      // 处理跨午夜：若宫缩时间早于会话开始时间，说明已跨到次日
-      if (sessionStartTs !== null && Number.isFinite(sessionStartTs) && ts < sessionStartTs) {
-        ts += 24 * 60 * 60 * 1000;
-      }
-      return ts;
+      const offset = hmsOrderKey(c.start_time, Number.isFinite(sessionStartTs) ? session.start_time : null);
+      if (offset === null || !Number.isFinite(analysisBaseTs)) return null;
+      return analysisBaseTs + offset * 1000;
     };
 
     const timeline = contractions.map(tsOf).filter(t => t !== null);

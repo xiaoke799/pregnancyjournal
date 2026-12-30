@@ -33,6 +33,7 @@ const fs = require('fs');
 const config = require('../config');
 const pathGuard = require('./path-guard');
 const diaryImages = require('./diary-images');
+const dosePlan = require('./dose-plan-service');
 // 表白名单的唯一真源（db.js 也 require 它来挂删除触发器，两边不会写岔）
 const { TABLES, labelOf } = require('./sync-tables');
 // 宫缩 / 胎动从 sync 写进来时要补一次当天汇总（见 _rollupAppended 的注释）
@@ -109,6 +110,19 @@ const SERVER_COLUMNS = new Set(['updated_at', 'created_at']);
 // 不隔离的话口径会分裂：首次/全量拉取把 ocr_text 带给手机，而 OCR 写库不动 updated_at，
 // 增量拉取永远收不到变化 —— 同一份数据「全量有、增量没有」。
 const NAS_ONLY_COLUMNS = { checkup_report: ['ocr_text', 'ocr_status', 'ocr_at'] };
+
+/**
+ * 客户端专用的**伪列**（2026-12-26 第 345 轮）：
+ *
+ * `pregnancy_photo` 没有 `photo_date` 列 —— 照片日期存在 `created_at`（上传路径写「纯日期」
+ * YYYY-MM-DD，见 `routes/photo.js` 的 effectiveDate；PUT 也把 photo_date 映射到 created_at）。
+ * 手机端「编辑照片信息」要从直写 PUT 改成走 outbox 之后，它带着的仍是业务字段名 `photo_date`，
+ * 直接推上来会被 `validateOp` 判「未知字段: photo_date」整条退回（实测）。
+ *
+ * 所以这里显式承认这一个伪列，并在 `_applyUpsert` 里按要求翻译成 created_at —— 不接受客户端
+ * 直接写 created_at（SERVER_COLUMNS 照旧挡住），避免「推一版任意创建时间」的口子。
+ */
+const CLIENT_ALIAS_COLUMNS = Object.freeze({ pregnancy_photo: Object.freeze(['photo_date']) });
 
 /**
  * 业务键（2026-12-23 第 247 轮）：同一「业务实体」的唯一标识，与行 id 无关。
@@ -432,7 +446,8 @@ function validateOp(op, idx) {
   if (size > MAX_ROW_BYTES) return { ok: false, error: `${where} 记录过大（${size} 字节）` };
 
   const keys = Object.keys(op.data);
-  const bad = keys.filter((k) => !cols.has(k));
+  const alias = CLIENT_ALIAS_COLUMNS[table] || [];
+  const bad = keys.filter((k) => !cols.has(k) && !alias.includes(k));
   if (bad.length) return { ok: false, error: `${where} 未知字段: ${bad.join(',')}` };
   // 客户端不能指定 id 为别的值；也不能改 updated_at / created_at
   if (op.data.id != null && String(op.data.id) !== id) {
@@ -466,7 +481,32 @@ function _conflict({ deviceId, table, rowId, data, baseUpdatedAt, serverUpdatedA
 /** upsert 一行的实际 SQL 构造（列名来自白名单，值一律绑定参数） */
 function _applyUpsert({ table, id, cols, data }) {
   const nasOnly = NAS_ONLY_COLUMNS[table];
-  const keys = Object.keys(data).filter((k) => k !== 'id' && !SERVER_COLUMNS.has(k)
+  if (table === 'dose_plan' && (data.reminder_times !== undefined || data.checkin_mode !== undefined)) {
+    const current = db.queryOne('SELECT * FROM dose_plan WHERE id = ?', [id]);
+    const err = dosePlan.scheduleError({ ...current, ...data, id });
+    if (err) throw new Error(err);
+  }
+  if (table === 'dose_checkin') {
+    const plan = db.queryOne('SELECT * FROM dose_plan WHERE id = ? AND pregnancy_id = ?', [data.plan_id, data.pregnancy_id]);
+    if (!plan || !dosePlan.isValidDateStr(data.date)) throw new Error('用药记录的方案或日期无效');
+    // 旧客户端的离线记录只保留原始事实，不把它当作所有时段都已完成。
+    if (data.scheduled_time != null && !dosePlan.slotKeys(plan).includes(data.scheduled_time)) throw new Error('用药时段与方案不符');
+    data = { ...data, name_snapshot: plan.name, dosage_snapshot: plan.dosage || '' };
+  }
+  // 第 345 轮：相册照片的 `photo_date` 是客户端业务字段名，落库翻译成 `created_at`（纯日期，
+  // 与上传路径 `routes/photo.js` 的 effectiveDate 同口径；PUT 也是这么映射的）。
+  // 只认这一个伪列：客户端**直接**写 created_at 仍会被 SERVER_COLUMNS 挡掉。
+  const photoDate = (table === 'pregnancy_photo' && data && data.photo_date != null)
+    ? String(data.photo_date) : null;
+  if (photoDate != null) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(photoDate)) throw new Error('photo_date 必须是 YYYY-MM-DD');
+    data = Object.assign({}, data);
+    delete data.photo_date;
+    data.created_at = photoDate;
+  }
+  const keepCreated = photoDate != null;
+  const keys = Object.keys(data).filter((k) => k !== 'id'
+    && !(SERVER_COLUMNS.has(k) && !(keepCreated && k === 'created_at'))
     && !(nasOnly && nasOnly.includes(k)));
   // 不是每张表都有 updated_at / created_at（宫缩、胎动这类只追加的表就没有）
   const hasUpdated = cols.has('updated_at');
@@ -496,7 +536,7 @@ function _applyUpsert({ table, id, cols, data }) {
   const marks = allCols.map(() => '?');
   const tailCols = [];
   const tailVals = [];
-  if (hasCreated) { tailCols.push('created_at'); tailVals.push("datetime('now')"); }
+  if (hasCreated && !keys.includes('created_at')) { tailCols.push('created_at'); tailVals.push("datetime('now')"); }
   if (hasUpdated) { tailCols.push('updated_at'); tailVals.push("datetime('now')"); }
   const colSql = tailCols.length ? `, ${tailCols.join(', ')}` : '';
   const valSql = tailVals.length ? `, ${tailVals.join(', ')}` : '';
@@ -663,7 +703,7 @@ function push({ deviceId, ops }) {
           try {
             _applyUpsert({ table, id, cols, data });
           } catch (e) {
-            // 唯一索引拦下的（如 dose_checkin 的 plan_id+date）也算"已经记过了"，不算失败
+            // 唯一索引拦下的（如 dose_checkin 的方案+日期+时段）也算"已经记过了"，不算失败
             if (/UNIQUE constraint failed/i.test(e.message)) {
               _writeReceipt({ opId, deviceId, table, rowId: id, result: 'applied', detail: 'unique-conflict' });
               duplicates.push(opId);
@@ -739,9 +779,17 @@ function push({ deviceId, ops }) {
           }
         } else if (normTs(ops[i].base_updated_at)) {
           // 客户端以为这行存在、服务器却没有（可能被家人删了）：同样按冲突处理，不硬插
-          const cid = _conflict({ deviceId, table, rowId: targetId, data, baseUpdatedAt: normTs(ops[i].base_updated_at), serverUpdatedAt: null });
+          const orphanBase = normTs(ops[i].base_updated_at);
+          const tmb = _tombstoneOf(table, targetId);
+          const cid = _conflict({ deviceId, table, rowId: targetId, data, baseUpdatedAt: orphanBase, serverUpdatedAt: null });
           _writeReceipt({ opId, deviceId, table, rowId: targetId, result: 'conflict', detail: cid });
-          conflicts.push({ op_id: opId, table, id: targetId, conflict_id: cid, server_updated_at: null, base_updated_at: normTs(ops[i].base_updated_at) });
+          // 第 355 轮：把「什么时候被删的」一起回给客户端。以前客户端只能写「可能被家人删掉」，
+          // 现在冲突卡能直接说「在 12-25 22:00 被删掉」，与 applied-then-deleted 那一支同一个字段。
+          conflicts.push({
+            op_id: opId, table, id: targetId, conflict_id: cid,
+            server_updated_at: null, base_updated_at: orphanBase,
+            server_deleted_at: tmb ? normTs(tmb.deleted_at) : null,
+          });
           continue;
         }
 
@@ -992,6 +1040,14 @@ function listConflicts({ onlyOpen = true, deviceId = null, limit = 100 } = {}) {
     if (TABLES[r.table_name]) {
       try { server = db.queryOne(`SELECT * FROM ${r.table_name} WHERE id = ?`, [r.row_id]); } catch (e) { server = null; }
     }
+    // 第 355 轮：行已不在时把「删除留痕的时间」一并带出去。
+    // 冲突卡原来只能写「可能被家人删掉」，用户没法判断这是两分钟前删的还是两周前删的；
+    // tombstone 里本来就有 `deleted_at`，没有理由不带。
+    let serverDeletedAt = null;
+    if (!server && TABLES[r.table_name]) {
+      const tmb = _tombstoneOf(r.table_name, r.row_id);
+      if (tmb) serverDeletedAt = normTs(tmb.deleted_at);
+    }
     const clientIsDelete = !!(client && client.__op === 'delete');
     // 只列出"两边真的不一样"的字段，界面不用自己算，也不会把 updated_at 这种噪音摆出来
     const changed = [];
@@ -1018,6 +1074,7 @@ function listConflicts({ onlyOpen = true, deviceId = null, limit = 100 } = {}) {
       client_is_delete: clientIsDelete,
       server_payload: server,
       server_exists: !!server,
+      server_deleted_at: serverDeletedAt,
       changed_fields: changed,
     };
   });

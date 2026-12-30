@@ -17,7 +17,7 @@
       </div>
 
       <div v-if="webAuthState.runnable === false" class="web-login-notice" role="status" data-testid="web-login-not-ready">
-        Web 访问尚未就绪或已暂停，请联系管理员在飞牛桌面「设置 → Web 访问」检查开关、访问密码与免责声明。
+        Web 访问尚未就绪或已暂停，请联系管理员在飞牛桌面「设置 → 组网与 Web 访问」检查开关、访问密码与免责声明。
       </div>
 
       <form class="web-login-form" @submit.prevent="submit" novalidate>
@@ -34,6 +34,8 @@
             autocomplete="current-password"
             autocapitalize="off"
             spellcheck="false"
+            @keydown="onPwKey"
+            @keyup="onPwKey"
             :disabled="submitting"
             data-testid="web-login-password"
             aria-describedby="pj-web-login-error"
@@ -47,12 +49,17 @@
           >{{ showPassword ? '隐藏' : '显示' }}</button>
         </div>
 
+        <p v-if="capsLockOn" class="web-login-caps" data-testid="web-login-caps" role="status">⇪ 大写锁定已开启</p>
+
         <p v-if="error" id="pj-web-login-error" class="web-login-error" role="alert" aria-live="assertive" data-testid="web-login-error">
           {{ error }}
         </p>
+        <p v-if="retrySeconds > 0" class="web-login-retry" role="status" data-testid="web-login-retry-countdown">
+          {{ retryText }}后可再次尝试
+        </p>
 
-        <button type="submit" class="web-login-submit" :disabled="submitting || !password" data-testid="web-login-submit">
-          {{ submitting ? '登录中…' : '登录' }}
+        <button type="submit" class="web-login-submit" :disabled="submitting || !password || retrySeconds > 0" data-testid="web-login-submit">
+          {{ submitting ? '登录中…' : (retrySeconds > 0 ? '请稍候再试' : '登录') }}
         </button>
       </form>
 
@@ -77,7 +84,10 @@
         </div>
         <div class="web-login-modal-body">
           <p v-if="disclaimerLoading" class="web-login-modal-loading">正在加载免责声明…</p>
-          <p v-else-if="disclaimerError" class="web-login-error" role="alert">{{ disclaimerError }}</p>
+          <p v-else-if="disclaimerError" class="web-login-error" role="alert">
+            <span>{{ disclaimerError }}</span>
+            <button type="button" class="web-login-link" data-testid="web-login-disclaimer-retry" @click="loadDisclaimer">重新加载</button>
+          </p>
           <DisclaimerContent v-else-if="disclaimerDoc" :doc="disclaimerDoc" />
         </div>
         <div class="web-login-modal-foot">
@@ -89,7 +99,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, nextTick } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { getApiBase } from '@/utils/api-base'
 import {
   webAuthState,
@@ -104,11 +114,23 @@ const showPassword = ref(false)
 const submitting = ref(false)
 const error = ref('')
 const inputRef = ref<HTMLInputElement | null>(null)
+const capsLockOn = ref(false)
+const retryUntil = ref(0)
+const nowTs = ref(Date.now())
+let retryTimer: ReturnType<typeof setInterval> | null = null
+
+const retrySeconds = computed(() => Math.max(0, Math.ceil((retryUntil.value - nowTs.value) / 1000)))
+const retryText = computed(() => {
+  const s = retrySeconds.value
+  if (s >= 60) return `${Math.floor(s / 60)} 分 ${s % 60} 秒`
+  return `${s} 秒`
+})
 
 const showDisclaimer = ref(false)
 const disclaimerDoc = ref<DisclaimerDoc | null>(null)
 const disclaimerLoading = ref(false)
 const disclaimerError = ref('')
+let disclaimerSeq = 0
 
 const shortText = computed(() => webAuthState.disclaimerShort || '仅用于家庭孕期记录与参考，不构成医疗建议；公网访问请自行配置 HTTPS 反代并注意账号安全。')
 
@@ -118,8 +140,35 @@ async function retryStatus(): Promise<void> {
   if (!webAuthState.statusError) nextTick(() => inputRef.value?.focus())
 }
 
+function onPwKey(e: KeyboardEvent): void {
+  try { capsLockOn.value = !!(e.getModifierState && e.getModifierState('CapsLock')) } catch { /* ignore */ }
+}
+
+function clearRetryTimer(): void {
+  if (retryTimer) { clearInterval(retryTimer); retryTimer = null }
+}
+
+function startRetryCountdown(seconds: number): void {
+  const sec = Number.isFinite(seconds) && seconds > 0 ? Math.min(Math.ceil(seconds), 24 * 3600) : 60
+  retryUntil.value = Date.now() + sec * 1000
+  nowTs.value = Date.now()
+  clearRetryTimer()
+  retryTimer = setInterval(() => {
+    nowTs.value = Date.now()
+    if (retrySeconds.value <= 0) {
+      clearRetryTimer()
+      retryUntil.value = 0
+      error.value = ''
+    }
+  }, 1000)
+}
+
 async function submit(): Promise<void> {
   if (submitting.value) return
+  if (retrySeconds.value > 0) {
+    error.value = `尝试过于频繁，请 ${retryText.value}后再试`
+    return
+  }
   error.value = ''
   if (!password.value) {
     error.value = '请输入访问密码'
@@ -127,6 +176,9 @@ async function submit(): Promise<void> {
     return
   }
   submitting.value = true
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+  // 网络抖动/反代挂住时不能让登录按钮永久转圈：20 秒无响应即中止并允许重试
+  const timer = controller ? setTimeout(() => controller.abort(), 20000) : null
   try {
     const base = getApiBase()
     const res = await fetch(`${base}/web-auth/login`, {
@@ -135,6 +187,7 @@ async function submit(): Promise<void> {
       cache: 'no-store',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({ password: password.value }),
+      signal: controller?.signal,
     })
     let body: any = null
     const ct = (res.headers.get('content-type') || '').toLowerCase()
@@ -147,6 +200,9 @@ async function submit(): Promise<void> {
       return
     }
     if (res.status === 429) {
+      const ra = Number(res.headers.get('retry-after'))
+      const bodySec = body && Number(body.retry_after_s)
+      startRetryCountdown(Number.isFinite(ra) && ra > 0 ? ra : (Number.isFinite(bodySec) && bodySec > 0 ? bodySec : 60))
       error.value = (body && typeof body.message === 'string' && body.message)
         || '尝试过于频繁，请稍后再试'
     } else if (res.status === 503) {
@@ -160,30 +216,54 @@ async function submit(): Promise<void> {
     }
     nextTick(() => inputRef.value?.focus())
   } catch (e) {
-    error.value = '网络连接失败，请检查网络后重试'
+    error.value = e instanceof DOMException && e.name === 'AbortError'
+      ? '登录请求超时，请检查网络后重试'
+      : '网络连接失败，请检查网络后重试'
   } finally {
+    if (timer) clearTimeout(timer)
     submitting.value = false
+  }
+}
+
+async function loadDisclaimer(): Promise<void> {
+  const seq = ++disclaimerSeq
+  disclaimerLoading.value = true
+  disclaimerError.value = ''
+  try {
+    const doc = await fetchDisclaimerDoc()
+    if (seq !== disclaimerSeq) return
+    disclaimerDoc.value = doc
+  } catch (e) {
+    if (seq !== disclaimerSeq) return
+    disclaimerError.value = e instanceof Error ? e.message : '读取免责声明失败，请稍后重试'
+  } finally {
+    if (seq === disclaimerSeq) disclaimerLoading.value = false
   }
 }
 
 async function openDisclaimer(): Promise<void> {
   showDisclaimer.value = true
   if (disclaimerDoc.value) return
-  disclaimerLoading.value = true
-  disclaimerError.value = ''
-  try {
-    disclaimerDoc.value = await fetchDisclaimerDoc()
-  } catch (e) {
-    disclaimerError.value = e instanceof Error ? e.message : '读取免责声明失败，请稍后重试'
-  } finally {
-    disclaimerLoading.value = false
+  await loadDisclaimer()
+}
+
+function onModalKeydown(e: KeyboardEvent): void {
+  if (e.key === 'Escape' && showDisclaimer.value) {
+    e.preventDefault()
+    showDisclaimer.value = false
   }
 }
 
 onMounted(() => {
+  document.addEventListener('keydown', onModalKeydown)
   nextTick(() => {
     try { inputRef.value?.focus() } catch { /* ignore */ }
   })
+})
+
+onBeforeUnmount(() => {
+  clearRetryTimer()
+  document.removeEventListener('keydown', onModalKeydown)
 })
 </script>
 
@@ -227,7 +307,7 @@ onMounted(() => {
   font-size: 13px; line-height: 1.55; margin-bottom: 14px;
   background: var(--bg-tint-cream); color: var(--text-secondary); border: 1px solid var(--border-color);
 }
-.web-login-alert { background: var(--bg-tint-danger); color: #a12a2a; border-color: #f1c9c9; }
+.web-login-alert { background: var(--bg-tint-danger); color: var(--error-ink); border-color: var(--border-color); }
 .web-login-form { display: flex; flex-direction: column; }
 .web-login-label { font-size: 13px; font-weight: 600; margin-bottom: 6px; color: var(--text-secondary); }
 .web-login-input-wrap { position: relative; display: flex; align-items: center; }
@@ -238,7 +318,7 @@ onMounted(() => {
   transition: border-color 0.15s, box-shadow 0.15s;
 }
 .web-login-input:focus { border-color: var(--primary-color); box-shadow: 0 0 0 3px rgba(196, 70, 128, 0.14); }
-.web-login-input.is-error { border-color: #d24a4a; }
+.web-login-input.is-error { border-color: var(--error-color); }
 .web-login-input:disabled { opacity: 0.65; }
 .web-login-eye {
   position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
@@ -246,7 +326,9 @@ onMounted(() => {
   background: transparent; color: var(--text-secondary); font-size: 13px; cursor: pointer;
 }
 .web-login-eye:hover { background: var(--bg-hover); }
-.web-login-error { margin: 8px 0 0; font-size: 13px; line-height: 1.5; color: #b52b2b; }
+.web-login-error { margin: 8px 0 0; font-size: 13px; line-height: 1.5; color: var(--error-ink); }
+.web-login-caps { margin: 8px 0 0; font-size: 12px; line-height: 1.5; color: var(--warning-ink); background: var(--bg-tint-cream); border-radius: var(--radius-sm); padding: 4px 8px; display: inline-block; }
+.web-login-retry { margin: 4px 0 0; font-size: 12px; line-height: 1.5; color: var(--text-secondary); }
 .web-login-submit {
   margin-top: 16px; height: 44px; width: 100%; border: none; border-radius: var(--radius-md);
   background: var(--primary-color); color: var(--text-inverse); font-size: 15px; font-weight: 700;
