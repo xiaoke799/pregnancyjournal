@@ -170,7 +170,10 @@ function buildBlocks(nodes, out) {
     if (n.name === 'p') { const s = txt(n); if (s) out.push({ t: 'para', text: s }); continue; }
     if (n.name === 'div' && !n.attrs.class && /font-weight:\s*600/.test(n.attrs.style || '')) {
       const s = txt(n);
-      if (s) out.push({ t: 'subtitle', text: s, tone: 'danger' });
+      // 网页端这两行小标题只有「带 error-ink 内联色」的那条是红的，
+      // 另一条只写了 font-weight:600 + margin，颜色继承正文 --text-color。
+      const danger = /--error-ink/.test(n.attrs.style || '');
+      if (s) out.push({ t: 'subtitle', text: s, tone: danger ? 'danger' : 'plain' });
       continue;
     }
     // 其余容器（n-collapse / div）继续往下找块

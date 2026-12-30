@@ -108,7 +108,7 @@ fun PairScreen(app: AppContainer) {
                 "NAS 地址",
                 base,
                 keyboardType = KeyboardType.Uri,
-                supporting = "填一个就行：在家填 192.168.x.x:7801，出门配 100.x 组网地址；配对后会自动记下另一条",
+                supporting = "填一个就行：在家填 192.168.x.x:7801，出门配 100.x 组网地址；配对后会自动记下另一条。NAS 开了 HTTPS 就填 https://…:7801（自签证书首次连接会自动记住指纹）",
                 onValueChange = { base = it; error = null },
             )
             // 局域网 UDP 自动发现：扫到就回填地址，扫不到退回手输（发现只是省事，不是凭证）
@@ -190,7 +190,18 @@ fun PairScreen(app: AppContainer) {
                     scope.launch {
                         try {
                             val normalized = ApiClient.normalizeBase(base)
+                            // 明文闸门：公网 IPv4 字面量走 http 会把令牌/签名密钥与孕产数据在公网链路
+                            // 明文暴露，配对页拦下；内网/回环/组网/域名/IPv6 不在此列（保守放行）。
+                            if (normalized.startsWith("http://") &&
+                                !com.xiaoke799.pregnancyjournal.net.Endpoints.isCleartextSafeTarget(normalized)
+                            ) {
+                                error = "公网地址不能用 http 明文：令牌、签名密钥和孕产数据会在公网链路暴露，请改用 HTTPS；内网/组网地址才可用 http。"
+                                return@launch
+                            }
                             val data = withContext(Dispatchers.IO) {
+                                // 配对这一步允许「重钉一次」证书：NAS 换了新证书时旧指纹还对在本机，
+                                // 光靠设置页清不掉（没配对就没有设置页）。手里有 6 位配对码＝带外确认过。
+                                com.xiaoke799.pregnancyjournal.net.NasTls.allowRetrustOnce()
                                 app.api.pair(normalized, code.trim(), name.trim().ifBlank { "Android" })
                             }
                             val token = data.optString("token")
@@ -224,7 +235,20 @@ fun PairScreen(app: AppContainer) {
                             // 所以首次同步交给 SyncEngine 自己的后台作用域，别在这里 await
                             app.sync.requestSync()
                         } catch (e: Exception) {
-                            val msg = e.message ?: "配对失败"
+                            val raw = e.message ?: "配对失败"
+                            // 第 461 轮：`SocketTimeoutException` 的 message 是英文「Read timed out」，
+                            // 首启配对撞上 NAS 慢响应时，用户看到的就是这串英文 —— 既不像错误也不像提示。
+                            // 这里把两类最常见的原文翻成人话，其它照原样抛（服务端 message 本来就是中文）。
+                            val msg = when {
+                                raw.contains("timed out", true) || raw.contains("timeout", true) || raw.contains("超时") ->
+                                    "连接超时：NAS 那边还在准备通道（首次配对可能要 30～60 秒），稍等几秒再点一次「配对并连接」"
+                                raw.contains("Unable to resolve host", true) ||
+                                    raw.contains("Failed to connect", true) ||
+                                    raw.contains("unreachable", true) ||
+                                    raw.contains("ECONNREFUSED", true) ->
+                                    "连不上 NAS：${ApiClient.normalizeBase(base)} 这个地址没应答，确认手机和 NAS 在同一网络（或组网已连上）"
+                                else -> raw
+                            }
                             // 填的是 100.x 组网地址却没开内置组网：把原因说明白，别只抛「连接超时」
                             val hint = if (!app.prefs.tailnetEnabled && Tailnet.parseTailnetBase(base) != null) {
                                 "。如果是出门在外：先打开上面的「不在家？先启用内置组网」开关并登录一次"
@@ -250,6 +274,16 @@ fun PairScreen(app: AppContainer) {
                 } else {
                     Text("配对并连接")
                 }
+            }
+            // 第 461 轮：配对请求在 NAS 端实测要 44 秒（首启只会更慢），以前按钮转个圈就没有下文，
+            // 用户以为点空了会反复点、甚至退出 —— 这里补一句明确的等待预期，和 120 秒读超时配套。
+            if (busy) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "正在连 NAS，首次配对最长约 1 分钟，请别退出…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 

@@ -17,6 +17,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,7 +37,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BrokenImage
 import androidx.compose.material.icons.outlined.Close
@@ -58,12 +63,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -73,12 +86,16 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.xiaoke799.pregnancyjournal.data.AppContainer
 import com.xiaoke799.pregnancyjournal.net.ApiClient
+import com.xiaoke799.pregnancyjournal.net.FailKind
+import com.xiaoke799.pregnancyjournal.net.failHintOrNull
+import com.xiaoke799.pregnancyjournal.net.failKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 import com.xiaoke799.pregnancyjournal.ui.theme.Pj
 
 /**
@@ -112,6 +129,100 @@ data class CkReport(
     val createdAt: String,
     val isImage: Boolean,
     val isPdf: Boolean,
+    /** 第 257 轮（跟 7607d1a/80ed6ca/222f64f）：记录单 OCR 结果，服务端缓存，打开时直接从行上带出来 */
+    val ocrText: String = "",
+    val ocrStatus: String = "",
+    /** 第 320 轮（跟 NAS 2026-12-25 `services/ocr-fields.js`）：服务端从识别文字抽出的可写入日常记录字段 */
+    val ocrFields: List<CkOcrField> = emptyList(),
+    /** 报告单上识别到的检查/检验日期（没有就是空串，前端用今天兜底） */
+    val ocrRecordDate: String = "",
+)
+
+/**
+ * 第 320 轮：OCR 文字里抽出的一项「可写入日常记录」候选字段。
+ *
+ * 真源 = NAS `services/ocr-fields.js` 的 `makeItem()`：`{ key, label, value, unit, kind, display, mean?, raw }`。
+ * `kind` 三档：`number`（数值，需量程校验）/ `text`（胎位这类文本）/ `sac`（孕囊三径，`value` 形如 `14×13×10`，
+ * 均值由后端算，App 本地也先算一份，免得写进本地后记录页显示不出平均直径）。
+ */
+data class CkOcrField(
+    val key: String,
+    val label: String,
+    val valueText: String,
+    val unit: String,
+    val kind: String,
+    val display: String,
+    val raw: String,
+)
+
+/** `value` 可能是数字也可能是字符串：整数型的 `12.0` 要显示成 `12`，否则用户看到「胎心率 142.0」 */
+private fun ckOcrValueText(v: Any?): String = when (v) {
+    null -> ""
+    is Double -> if (v == Math.floor(v) && !v.isInfinite()) v.toLong().toString() else v.toString()
+    is Float -> ckOcrValueText(v.toDouble())
+    is Int, is Long -> v.toString()
+    else -> v.toString().takeIf { it != "null" }.orEmpty()
+}
+
+/** 列表行 `ocr_fields` / OCR 响应的 `fields` 都可能缺省或为 null，统一按空数组处理 */
+private fun parseCkOcrFields(arr: JSONArray?): List<CkOcrField> {
+    if (arr == null) return emptyList()
+    return (0 until arr.length()).mapNotNull { i ->
+        val o = arr.optJSONObject(i) ?: return@mapNotNull null
+        val key = o.optString("key").ifBlank { return@mapNotNull null }
+        CkOcrField(
+            key = key,
+            label = o.optString("label").ifBlank { key },
+            valueText = ckOcrValueText(o.opt("value")),
+            unit = o.optString("unit").takeIf { it != "null" }.orEmpty(),
+            kind = o.optString("kind").takeIf { it != "null" }.orEmpty(),
+            display = o.optString("display").ifBlank { o.optString("label") },
+            raw = o.optString("raw").takeIf { it != "null" }.orEmpty(),
+        )
+    }
+}
+
+/**
+ * 第 320 轮：孕囊三径的本地解析（与 NAS `services/gestational-sac.js`、`MetricEdit.sacParseSize` 同口径）。
+ * 分隔符 `× x X * ＊`、允许尾 `mm/毫米`、允许空格；只接受 1～3 段、每段 `0 < n ≤ 120`，其余返回 null。
+ */
+private fun ckSacDims(raw: String): List<Double>? {
+    var s = raw.trim().lowercase()
+    if (s.endsWith("毫米")) s = s.dropLast(2) else if (s.endsWith("mm")) s = s.dropLast(2)
+    s = s.replace(" ", "")
+    if (s.isEmpty()) return null
+    val parts = s.split('×', 'x', '*', '＊').filter { it.isNotEmpty() }
+    if (parts.size < 2 || parts.size > 3) return null
+    val dims = ArrayList<Double>(parts.size)
+    for (p in parts) {
+        val n = p.toDoubleOrNull() ?: return null
+        if (n <= 0.0 || n > 120.0) return null
+        dims += n
+    }
+    return dims
+}
+
+// 孕囊三径：`14.0×13.0×10.0` 这种带小数的整数要去掉尾巴，否则写进库是 `14.0×13.0×10.0`，
+// 和网页端/服务端的 `14×13×10` 对不上（服务端 normalizeSacSize 会再规范化一次，但本地先保持一致）
+private fun ckSacSizeText(dims: List<Double>): String =
+    dims.joinToString("×") { if (it == Math.floor(it)) it.toLong().toString() else it.toString() }
+
+private fun ckSacMean(dims: List<Double>): Double = Math.round(dims.sum() / dims.size * 10.0) / 10.0
+
+/**
+ * 与前端口径一致的量程表（`CheckupScheduleView.vue` 的 `OCR_NUM_RANGES`）：
+ * 只做写库前的预检，最终仍以服务端 `daily-record` 写入口的校验为准。
+ */
+private val CK_OCR_RANGES: Map<String, Pair<Double, Double>> = mapOf(
+    "gestational_sac" to (1.0 to 120.0), "fetal_heart_rate" to (60.0 to 220.0), "weight" to (25.0 to 250.0),
+    "blood_pressure_systolic" to (60.0 to 250.0), "blood_pressure_diastolic" to (30.0 to 160.0),
+    "fundal_height" to (5.0 to 60.0), "abdominal_girth" to (40.0 to 200.0), "cervical_length" to (5.0 to 80.0),
+    "amniotic_fluid_index" to (1.0 to 50.0), "umbilical_sd" to (0.5 to 10.0), "fetal_weight_est" to (50.0 to 6000.0),
+    "hemoglobin" to (30.0 to 250.0), "hba1c" to (2.0 to 20.0), "blood_glucose_fasting" to (2.0 to 30.0),
+    "blood_glucose_1h" to (2.0 to 30.0), "blood_glucose_2h" to (2.0 to 30.0), "tsh" to (0.005 to 100.0),
+    "ferritin" to (1.0 to 2000.0), "vitamin_d" to (1.0 to 150.0), "bile_acid" to (0.0 to 200.0),
+    "uric_acid" to (30.0 to 1500.0), "hcg_value" to (0.1 to 1000000.0), "progesterone" to (0.1 to 300.0),
+    "estradiol" to (1.0 to 20000.0), "lh" to (0.01 to 200.0),
 )
 
 private val CK_IMAGE_EXT = Regex("\\.(jpe?g|png|webp|gif|bmp|heic|heif|avif|tiff?)$", RegexOption.IGNORE_CASE)
@@ -130,6 +241,13 @@ fun parseCkReports(arr: JSONArray): List<CkReport> = (0 until arr.length()).mapN
         !isPdf && (CK_IMAGE_EXT.containsMatchIn(filename) || fileType.lowercase() in CK_IMAGE_TYPES ||
             mime.startsWith("image/", true))
         )
+    // optString 对 `JSONObject.NULL` 会返回字符串 "null"（objectToString 直接 toString()），
+    // 不是空串 —— 第 257 轮真机预览里就直接把 "null" 显示成了识别结果，这里显式挡掉。
+    val ocrText = o.optString("ocr_text").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+    val ocrStatus = o.optString("ocr_status").takeIf { it != "null" }.orEmpty()
+    // 第 320 轮：已识别过的报告，服务端会直接把结构化字段挂在行上（没识别过/没命中时不带这两个键）
+    val ocrFields = parseCkOcrFields(o.optJSONArray("ocr_fields"))
+    val ocrRecordDate = o.optString("ocr_record_date").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
     CkReport(
         id = id,
         checkupId = o.optString("checkup_id"),
@@ -143,6 +261,10 @@ fun parseCkReports(arr: JSONArray): List<CkReport> = (0 until arr.length()).mapN
         createdAt = o.optString("created_at").take(19),
         isImage = isImage,
         isPdf = isPdf,
+        ocrText = ocrText,
+        ocrStatus = ocrStatus,
+        ocrFields = ocrFields,
+        ocrRecordDate = ocrRecordDate,
     )
 }
 
@@ -162,17 +284,34 @@ val CK_CATEGORIES: List<Pair<String, String>> = listOf(
 fun ckCategoryLabel(value: String): String =
     CK_CATEGORIES.firstOrNull { it.first == value }?.second ?: value
 
-/** 网页端 `autoCategory`：按子项/条目名猜分类（顺序敏感，「血糖」要在「血压」之后单独判）。 */
+/**
+ * 网页端 `autoCategory`：按子项/条目名猜分类（顺序敏感，「血糖」要在「血压」之后单独判）。
+ *
+ * 【第 245 轮：跟上游 e3aaff/P3-103】规则写漏会让报告上传后掉进「其他」页签，用户在该分类下
+ * 根本看不见自己刚传的检查单。对着排期表 55 个真实子项跑同一套规则，修前 19 个落「其他」，
+ * 修后 10 个（剩下 10 个是建档、心电图、羊水穿刺、胎位、骨盆测量、宫颈 Bishop、分娩征兆、
+ * 胎盘功能这类页签里本来就没有对应分类的，归「其他」是对的）。本轮补的令牌：
+ *  · B超：彩超 / 羊水指数 / 羊水最大深度 / 羊水量 / AFI / 胎盘位置 / 胎盘成熟度 / 脐动脉 /
+ *    S/D / 脐血流 / 脐带 / 生物物理 / BPP / 宫颈长度
+ *  · 血检：`肝肾` 改正 `肝功`+`肾功`（原来 `肝功能` 不含相邻「肝肾」二字，肝功子项全落其他）、
+ *    溶血 / 丙肝 / 甲肝 / 戊肝 / HCV / HCG / 孕酮 / 地中海贫血 / 地贫 / 子痫 / TPOAb / TgAb /
+ *    铁蛋白 / 铁代谢 / 血清铁 / 叶酸 / 维生素 / 胆汁酸 / 电解质 / D-二聚体 / 纤维蛋白 / CRP /
+ *    降钙素原 / PCT / 血沉 / 同型半胱氨酸 / 血脂 / TORCH / 弓形虫 / 风疹 / 巨细胞 / 单纯疱疹
+ *  · 尿检：尿蛋白 / 尿沉渣 / 尿培养 / 尿酮 / 尿糖 / 24小时尿
+ *  · 血糖：糖化血红蛋白 / HbA1c / 胰岛素 / C肽   · 胎心：OCT / CST / 催产素 / 缩宫素
+ */
 fun ckAutoCategory(name: String): String = when {
-    Regex("B超|超声|NT|排畸|系统超声", RegexOption.IGNORE_CASE).containsMatchIn(name) -> "b超"
+    Regex("B超|彩超|超声|NT|排畸|羊水指数|羊水最大深度|羊水量|AFI|胎盘位置|胎盘成熟度|脐动脉|S/D|脐血流|脐带|生物物理|BPP|宫颈长度", RegexOption.IGNORE_CASE).containsMatchIn(name) -> "b超"
     Regex(
-        "血常规|血型|肝肾|乙肝|梅毒|HIV|唐氏|唐筛|DNA|糖耐|OGTT|凝血|GBS|链球菌|甲状腺",
+        "血常规|血型|溶血|肝功|肾功|乙肝|丙肝|甲肝|戊肝|HCV|梅毒|HIV|唐氏|唐筛|DNA|糖耐|OGTT|凝血|GBS|链球菌|甲状腺|TPOAb|TgAb|铁蛋白|铁代谢|" +
+        "血清铁|叶酸|维生素|胆汁酸|电解质|D-二聚体|纤维蛋白|CRP|降钙素原|PCT|血沉|同型半胱氨酸|血脂|HCG|孕酮|地贫|地中海贫血|子痫|TORCH|弓形虫|风疹|巨细胞|" +
+        "单纯疱疹",
         RegexOption.IGNORE_CASE,
     ).containsMatchIn(name) -> "血检"
-    Regex("尿常规", RegexOption.IGNORE_CASE).containsMatchIn(name) -> "尿检"
+    Regex("尿常规|尿蛋白|尿沉渣|尿培养|尿酮|尿糖|24小时尿", RegexOption.IGNORE_CASE).containsMatchIn(name) -> "尿检"
     Regex("血压|体重|宫高|腹围", RegexOption.IGNORE_CASE).containsMatchIn(name) -> "血压"
-    Regex("血糖", RegexOption.IGNORE_CASE).containsMatchIn(name) -> "血糖"
-    Regex("胎心|胎监", RegexOption.IGNORE_CASE).containsMatchIn(name) -> "胎心"
+    Regex("血糖|糖化血红蛋白|HbA1c|胰岛素|C肽", RegexOption.IGNORE_CASE).containsMatchIn(name) -> "血糖"
+    Regex("胎心|胎监|OCT|CST|催产素|缩宫素", RegexOption.IGNORE_CASE).containsMatchIn(name) -> "胎心"
     else -> "其他"
 }
 
@@ -225,20 +364,53 @@ val CK_EXPORTS: List<CkExport> = listOf(
 /** 导出按钮（网页端 n-button small：白底 + 1px 灰边 + 12px 文字；手机上要三个排一行，用 11sp）。 */
 @Composable
 fun CkExportPill(label: String, busy: Boolean, onClick: () -> Unit) {
-    Box(
-        Modifier.clip(RoundedCornerShape(8.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, CkLine, RoundedCornerShape(8.dp))
-            .clickable(enabled = !busy, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+    // 网页端是 `n-button size="small"`：高 28px、字号 14px、圆角 8px（App.vue Button.borderRadiusSmall）、
+    // 默认样式（描边 + 卡片底）。
+    // 第 341 轮：视觉仍是 28dp，命中区交给 PjTouchPill 撑到 48dp（原先是 28dp 高直接 clickable）。
+    PjTouchPill(
+        onClick = onClick,
+        enabled = !busy,
+        background = MaterialTheme.colorScheme.surface,
+        borderColor = CkLine,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             if (busy) {
                 CircularProgressIndicator(Modifier.size(10.dp), strokeWidth = 1.5.dp, color = CkInk3)
             }
-            Text(label, fontSize = 11.sp, color = if (busy) CkInk3 else CkInk2, maxLines = 1)
+            Text(
+                label,
+                lineHeight = 22.4.sp, fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (busy) CkInk3 else CkInk2,
+                maxLines = 1,
+            )
         }
     }
+}
+
+/** `+ 添加自定义`：网页端 `n-button type="primary" size="small"`（#c44680 底 + 白字 + 圆角 8）。 */
+@Composable
+fun CkPrimaryPill(label: String, onClick: () -> Unit) {
+    // 第 341 轮：同上，28dp 视觉 + 48dp 命中区。
+    PjTouchPill(onClick = onClick, background = CkAccent) {
+        Text(label, lineHeight = 22.4.sp, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1)
+    }
+}
+
+/**
+ * 虚线圆角描边（网页 `border:1px dashed`）。
+ * Compose 的 `border()` 只能画实线，这里用 `drawWithContent` + `dashPathEffect` 自己描一圈。
+ */
+fun Modifier.ckDashedBorder(color: Color, radius: Dp, stroke: Dp = 1.dp): Modifier = drawWithContent {
+    drawContent()
+    val w = stroke.toPx()
+    drawRoundRect(
+        color = color,
+        topLeft = Offset(w / 2f, w / 2f),
+        size = Size(size.width - w, size.height - w),
+        cornerRadius = CornerRadius(radius.toPx(), radius.toPx()),
+        style = Stroke(width = w, pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 2.dp.toPx()))),
+    )
 }
 
 // ---------------- NAS 目录浏览（报告区「NAS选择」） ----------------
@@ -280,47 +452,62 @@ fun parseCkNas(obj: JSONObject): CkNasListing {
 /** 报告字节的磁盘缓存 + 解码（服务端没有单独的缩略图接口，缩略图也走 ?preview=1）。 */
 object CheckupReportImages {
     private val mem = object : LruCache<String, Bitmap>(6 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
     private fun safe(id: String) = id.replace(Regex("[^A-Za-z0-9_-]"), "_")
 
     fun cached(id: String): Bitmap? = mem.get(id)
 
-    suspend fun bytes(ctx: Context, api: ApiClient, reportId: String): ByteArray? =
+    /**
+     * 缓存文件（第 158 轮）。
+     *
+     * 以前这里是 `bytes()`：把整份文件读成 `ByteArray` 返回，预览 PDF 时再 `writeBytes` 落一份 ——
+     * 一份 40MB 的扫描 PDF 在堆里会同时存在「整份字节 + 即将写盘的那份拷贝」，缩略图还要再来一次。
+     * 现在只承诺「磁盘上有这份文件」，谁要字节谁自己流式读，堆里只留解码出来的位图。
+     */
+    fun cacheFile(ctx: Context, reportId: String): File {
+        val dir = File(ctx.cacheDir, "checkup-reports").apply { if (!exists()) mkdirs() }
+        return File(dir, safe(reportId) + ".bin")
+    }
+
+    suspend fun file(ctx: Context, api: ApiClient, report: CkReport): File? =
         withContext(Dispatchers.IO) {
-            val dir = File(ctx.cacheDir, "checkup-reports").apply { if (!exists()) mkdirs() }
-            val f = File(dir, safe(reportId) + ".bin")
+            val f = cacheFile(ctx, report.id)
             try {
-                if (f.exists() && f.length() > 0) f.readBytes()
-                else {
-                    val fetched = api.checkupReportBytes(reportId)
-                    runCatching { f.writeBytes(fetched) }
-                    fetched
+                // 服务端给了字节数：缓存和它对不上就重下（上次可能下到一半进程被杀）
+                if (f.isFile && f.length() > 0 && (report.fileSize <= 0 || report.fileSize == f.length())) {
+                    return@withContext f
                 }
+                f.delete()
+                api.checkupReportPreviewTo(report.id, f)
+                if (!f.isFile || f.length() <= 0) throw java.io.IOException("文件是空的")
+                f
             } catch (e: Exception) {
                 runCatching { f.delete() }
                 null
             }
         }
 
-    fun drop(reportId: String) {
+    /** 删报告时把内存位图和磁盘缓存一起丢掉（以前只清内存，缓存文件会一直占着）。 */
+    fun drop(ctx: Context, reportId: String) {
         mem.remove(reportId)
+        runCatching { cacheFile(ctx, reportId).delete() }
     }
 
     suspend fun bitmap(ctx: Context, api: ApiClient, report: CkReport, maxDim: Int = 1600): Bitmap? =
         withContext(Dispatchers.IO) {
             cached(report.id)?.let { return@withContext it }
-            val bytes = bytes(ctx, api, report.id) ?: return@withContext null
-            if (bytes.size > 20 * 1024 * 1024) return@withContext null
-            val bmp = decode(bytes, maxDim) ?: return@withContext null
+            val f = file(ctx, api, report) ?: return@withContext null
+            val bmp = decodeFile(f, maxDim) ?: return@withContext null
             mem.put(report.id, bmp)
             bmp
         }
 
-    private fun decode(bytes: ByteArray, maxDim: Int): Bitmap? {
+    // 第 158 轮：解码不再吃 `ByteArray`，两遍都从缓存文件流式读（bounds → sample → 像素）
+    private fun decodeFile(f: File, maxDim: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        runCatching { FileInputStream(f).use { BitmapFactory.decodeStream(it, null, bounds) } }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         var sample = 1
         while (bounds.outWidth / sample > maxDim * 2 || bounds.outHeight / sample > maxDim * 2) sample *= 2
@@ -328,18 +515,21 @@ object CheckupReportImages {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.RGB_565
         }
-        return runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) }.getOrNull()
+        return runCatching {
+            FileInputStream(f).use { BitmapFactory.decodeStream(it, null, opts) }
+        }.getOrNull()
     }
 }
 
 // ---------------- 瓦片 / 上传按钮 / 分类标签 ----------------
 
-/** 一张报告瓦片：图（或 PDF 卡）+ 下方一行文件名。`size` 是宽度（网页 84dp / 子项 64dp）。 */
+/** 一张报告瓦片：图（或 PDF 卡）+ 下方一行文件名。`size` 是宽度（网页手机档 56dp / 子项 52dp）。 */
 @Composable
 fun CkReportThumb(
     api: ApiClient,
     report: CkReport,
     size: Dp,
+    showCategory: Boolean = true,
     onOpen: () -> Unit,
 ) {
     Column(
@@ -364,19 +554,19 @@ fun CkReportThumb(
                     Spacer(Modifier.height(2.dp))
                     Text(
                         report.filename,
-                        fontSize = 9.sp,
+                        lineHeight = 14.4.sp, fontSize = 9.sp,
                         color = CkInk3,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center,
                     )
                     if (report.fileSize > 0) {
-                        Text(ckSizeText(report.fileSize), fontSize = 8.sp, color = CkInk3)
+                        Text(ckSizeText(report.fileSize), lineHeight = 12.8.sp, fontSize = 8.sp, color = CkInk3)
                     }
                 }
             }
             // 分类角标：网页端是整宽渐变条压在图上（子项小瓦片没有角标）
-            if (size >= 72.dp) {
+            if (showCategory) {
                 Box(
                     Modifier.fillMaxWidth().align(Alignment.TopCenter)
                         // 压在照片上的黑色渐隐条不参与深色换算：纯黑被「深底提亮」后会变成白纱，
@@ -385,7 +575,7 @@ fun CkReportThumb(
                 ) {
                     Text(
                         ckCategoryLabel(report.category),
-                        fontSize = 9.sp,
+                        lineHeight = 14.4.sp, fontSize = 9.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White,
                         textAlign = TextAlign.Center,
@@ -440,31 +630,43 @@ private fun CkReportThumbImage(api: ApiClient, report: CkReport, modifier: Modif
 fun CkUploadPill(
     label: String,
     busy: Boolean,
-    color: Color = MaterialTheme.colorScheme.primary,
+    color: Color = CkAccent,
     onClick: () -> Unit,
+    compact: Boolean = false,
 ) {
+    // 网页 `.report-upload-btn` / `.upload-link`：手机档 `padding:4px 10px; font-size:11px; border:1px dashed`
+    val h = if (compact) 8.dp else 10.dp
+    val v = if (compact) 2.dp else 4.dp
     Box(
-        Modifier.clip(RoundedCornerShape(8.dp))
-            .border(1.dp, color.copy(alpha = if (busy) 0.4f else 1f), RoundedCornerShape(8.dp))
+        Modifier.clip(RoundedCornerShape(if (compact) 6.dp else 8.dp))
+            .ckDashedBorder(
+                color = color.copy(alpha = if (busy) 0.4f else 1f),
+                radius = if (compact) 6.dp else 8.dp,
+            )
             .background(if (busy) color.copy(alpha = 0.08f) else Color.Transparent)
             .clickable(enabled = !busy, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 5.dp),
+            .padding(horizontal = h, vertical = v),
     ) {
-        Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = color)
+        Text(
+            label,
+            fontSize = if (compact) 11.sp else 12.sp,
+            fontWeight = if (compact) FontWeight.Normal else FontWeight.SemiBold,
+            color = color,
+        )
     }
 }
 
-/** 子项行右侧的「📎 上传」小按钮。 */
+/** 子项行右侧的「📎 上传」小按钮（网页 `.sub-item-upload-btn`：11px / 虚线 / 圆角 6 / padding 2px 8px）。 */
 @Composable
 fun CkSubUploadPill(label: String, busy: Boolean, onClick: () -> Unit) {
     Box(
         Modifier.clip(RoundedCornerShape(6.dp))
-            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = if (busy) 0.4f else 1f), RoundedCornerShape(6.dp))
-            .background(if (busy) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f) else Color.Transparent)
+            .ckDashedBorder(CkAccent.copy(alpha = if (busy) 0.4f else 1f), radius = 6.dp)
+            .background(if (busy) CkAccent.copy(alpha = 0.08f) else Color.Transparent)
             .clickable(enabled = !busy, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 2.dp),
     ) {
-        Text(if (busy) label else "📎 上传", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+        Text(if (busy) label else "📎 上传", fontSize = 11.sp, color = CkAccent)
     }
 }
 
@@ -488,11 +690,12 @@ fun CkReportSection(
         color = CkSurface2,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)) {
+        // 网页 `.report-section` 手机档 `padding:10px 8px`
+        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "报告 (" + reports.size + ")",
-                    fontSize = 13.sp,
+                    lineHeight = 20.8.sp, fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = CkInk3,
                     modifier = Modifier.weight(1f),
@@ -500,27 +703,30 @@ fun CkReportSection(
                 if (loading) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp, color = CkInk3)
             }
             Spacer(Modifier.height(10.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+            // 网页手机档 `.category-tabs{flex-wrap:nowrap; overflow-x:auto}`：一条横向滚动的分类条
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 CK_CATEGORIES.forEach { (value, label) ->
                     val count = if (value == "_all_") reports.size else reports.count { it.category == value }
                     val active = activeCategory == value
                     Row(
                         Modifier.clip(RoundedCornerShape(16.dp))
-                            .background(if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface)
+                            .background(if (active) CkAccent else MaterialTheme.colorScheme.surface)
                             .border(1.dp, if (active) Color.Transparent else CkLine, RoundedCornerShape(16.dp))
                             .clickable { activeCategory = value }
-                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Text(
                             label,
-                            fontSize = 12.sp,
+                            lineHeight = 17.6.sp, fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
                             color = if (active) Color.White else CkInk3,
+                            maxLines = 1,
                         )
                         if (count > 0) {
                             Box(
@@ -530,7 +736,7 @@ fun CkReportSection(
                             ) {
                                 Text(
                                     count.toString(),
-                                    fontSize = 10.sp,
+                                    lineHeight = 16.sp, fontSize = 10.sp,
                                     color = if (active) Color.White else CkInk,
                                 )
                             }
@@ -539,7 +745,7 @@ fun CkReportSection(
                 }
             }
             Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 CkUploadPill(
                     label = uploadLabel ?: "本地上传",
                     busy = uploadLabel != null,
@@ -560,7 +766,7 @@ fun CkReportSection(
             if (filtered.isEmpty()) {
                 Text(
                     "暂无报告，点击上方上传",
-                    fontSize = 12.sp,
+                    lineHeight = 19.2.sp, fontSize = 12.sp,
                     color = CkInk3,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
@@ -571,7 +777,8 @@ fun CkReportSection(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     filtered.forEach { r ->
-                        CkReportThumb(api, r, 84.dp) { onOpenReport(r) }
+                        // 网页手机档 `.report-thumb{width:64px}`，≤560px 再缩到 56px
+                        CkReportThumb(api, r, 56.dp) { onOpenReport(r) }
                     }
                 }
             }
@@ -592,12 +799,15 @@ fun CkSubReportsRow(
         border = androidx.compose.foundation.BorderStroke(1.dp, CkLineSoft),
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
     ) {
+        // 网页手机档 `.sub-item-reports{padding:6px; gap:4px; grid-template-columns:repeat(auto-fill,minmax(52px,1fr))}`
         FlowRow(
-            Modifier.fillMaxWidth().padding(8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            Modifier.fillMaxWidth().padding(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            reports.forEach { r -> CkReportThumb(api, r, 64.dp) { onOpenReport(r) } }
+            reports.forEach { r ->
+                CkReportThumb(api, r, 52.dp, showCategory = false) { onOpenReport(r) }
+            }
         }
     }
 }
@@ -636,7 +846,7 @@ fun CkNasBrowserDialog(
         Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth(0.94f)) {
             Column(Modifier.padding(16.dp).heightIn(max = 560.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("从NAS选择文件", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = CkInk, modifier = Modifier.weight(1f))
+                    Text("从NAS选择文件", lineHeight = 24.sp, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = CkInk, modifier = Modifier.weight(1f))
                     Icon(
                         Icons.Outlined.Close,
                         contentDescription = "关闭",
@@ -653,7 +863,7 @@ fun CkNasBrowserDialog(
                     ) { Text("上层", fontSize = 12.sp, color = if (listing?.parent != null) MaterialTheme.colorScheme.primary else CkInk3) }
                     Text(
                         listing?.path ?: path,
-                        fontSize = 12.sp,
+                        lineHeight = 19.2.sp, fontSize = 12.sp,
                         color = CkInk3,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -668,7 +878,7 @@ fun CkNasBrowserDialog(
                     Surface(shape = RoundedCornerShape(8.dp), color = CkDangerBg) {
                         Text(
                             shownError,
-                            fontSize = 12.sp,
+                            lineHeight = 19.2.sp, fontSize = 12.sp,
                             color = CkDangerInk,
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
                         )
@@ -681,9 +891,9 @@ fun CkNasBrowserDialog(
                         loading -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                             Spacer(Modifier.height(8.dp))
-                            Text("加载中…", fontSize = 12.sp, color = CkInk3)
+                            Text("加载中…", lineHeight = 19.2.sp, fontSize = 12.sp, color = CkInk3)
                         }
-                        (listing?.entries ?: emptyList()).isEmpty() -> Text("此目录为空", fontSize = 13.sp, color = CkInk3, modifier = Modifier.padding(vertical = 40.dp))
+                        (listing?.entries ?: emptyList()).isEmpty() -> Text("此目录为空", lineHeight = 20.8.sp, fontSize = 13.sp, color = CkInk3, modifier = Modifier.padding(vertical = 40.dp))
                         else -> LazyColumn(Modifier.fillMaxSize()) {
                             items(listing!!.entries, key = { it.path }) { e ->
                                 Row(
@@ -702,13 +912,13 @@ fun CkNasBrowserDialog(
                                     )
                                     Text(
                                         e.name,
-                                        fontSize = 14.sp,
+                                        lineHeight = 22.4.sp, fontSize = 14.sp,
                                         color = if (e.isDir) CkInfoInk else CkInk,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    if (!e.isDir) Text(ckSizeText(e.size), fontSize = 12.sp, color = CkInk3)
+                                    if (!e.isDir) Text(ckSizeText(e.size), lineHeight = 19.2.sp, fontSize = 12.sp, color = CkInk3)
                                 }
                                 HorizontalDivider(color = CkLineSoft)
                             }
@@ -723,7 +933,7 @@ fun CkNasBrowserDialog(
                             busy -> "正在从 NAS 导入…"
                             else -> "点文件即导入；只列图片与 PDF"
                         },
-                        fontSize = 11.sp,
+                        lineHeight = 17.6.sp, fontSize = 11.sp,
                         color = CkInk3,
                         modifier = Modifier.weight(1f),
                     )
@@ -748,10 +958,91 @@ fun CkReportPreviewDialog(
     var loading by remember(report.id) { mutableStateOf(true) }
     var error by remember(report.id) { mutableStateOf<String?>(null) }
     var image by remember(report.id) { mutableStateOf<Bitmap?>(null) }
-    var pdfBytes by remember(report.id) { mutableStateOf<ByteArray?>(null) }
+    var pdfFile by remember(report.id) { mutableStateOf<File?>(null) }
     var confirmDelete by remember(report.id) { mutableStateOf(false) }
     var downloadLabel by remember(report.id) { mutableStateOf<String?>(null) }
+    // 第 396 轮（CS-44）：下载失败的「原因」要留在弹窗里，不能只活在一个 Toast 的三秒里。
+    var downloadError by remember(report.id) { mutableStateOf<Throwable?>(null) }
     var deleting by remember(report.id) { mutableStateOf(false) }
+    // 第 403 轮（CS-44 规则 4 最后一处界面）：删除失败原来只弹一句 Toast，三秒就没。
+    // 这里留住异常，在「删除 / 下载原件 / 关闭」那一行左侧就地写原因（与 R396 下载失败同一格，
+    // 不另起一块 —— R396 真跑过：多插一块会把整行按钮顶出屏幕）。
+    var deleteError by remember(report.id) { mutableStateOf<Throwable?>(null) }
+    // 第 257 轮：记录单 OCR（跟上游 7607d1a 的「识别文字」面板）。
+    // 结果服务端缓存，打开时先从行上带出来 —— 之前识别过的报告不用再点一次。
+    var ocrText by remember(report.id) { mutableStateOf(report.ocrText) }
+    var ocrLoading by remember(report.id) { mutableStateOf(false) }
+    var ocrError by remember(report.id) {
+        mutableStateOf(if (report.ocrText.isBlank() && report.ocrStatus == "failed") "上次识别没有成功，可点「识别文字」重试" else "")
+    }
+    // 第 320 轮（跟 NAS 2026-12-25 `ocr-fields.js` + 网页端 `CheckupScheduleView.vue` 的确认弹窗）：
+    // 识别结果里的结构化字段只是「候选」，必须在弹窗里逐项核对/改值/勾选，用户点了确认才写进日常记录。
+    var ocrFields by remember(report.id) { mutableStateOf(report.ocrFields) }
+    var ocrDateText by remember(report.id) { mutableStateOf(report.ocrRecordDate) }
+    var showOcrAdd by remember(report.id) { mutableStateOf(false) }
+
+    /**
+     * 识别一次（缓存命中直接回 text；上次失败过 `ocr_status=failed` 服务端也会重跑）。
+     * 第 320 轮：响应里还带 `fields` / `record_date`，一起收下来给确认弹窗用；
+     * 「识别文字」与「重新识别」两个按钮共用这一份，避免两处各写一遍回调。
+     */
+    fun runOcr() {
+        if (ocrLoading) return
+        ocrLoading = true
+        ocrError = ""
+        scope.launch {
+            val r = runCatching {
+                withContext(Dispatchers.IO) { app.api.checkupReportOcr(report.id, force = false) }
+            }
+            ocrLoading = false
+            r.onSuccess { data ->
+                val text = data.optString("text", "")
+                if (text.isBlank()) {
+                    ocrError = "没有识别到文字，请换一张更清晰的图片"
+                } else {
+                    ocrText = text
+                    ocrFields = parseCkOcrFields(data.optJSONArray("fields"))
+                    ocrDateText = data.optString("record_date").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+                    ocrError = ""
+                    onChanged()
+                }
+            }.onFailure {
+                ocrError = it.message ?: "识别失败"
+            }
+        }
+    }
+
+    /**
+     * 第 396 轮（CS-44 收编第二处）：下载原件原来是「失败 → 一个 Toast，正文就是异常原句，
+     * 三秒后什么都不剩」，用户既看不到错在哪一步（进度没了），也没有就地重试的入口。
+     * 改成：失败留在弹窗里 —— 异常原句 + 一句该怎么做（`failHintOrNull` 去重，见 `Errors.kt`）+ 重试；
+     * 只有成功才用 Toast 报「已保存到…」。
+     */
+    fun startDownload() {
+        if (downloadLabel != null) return
+        downloadError = null
+        downloadLabel = "准备中…"
+        scope.launch {
+            val r = runCatching {
+                withContext(Dispatchers.IO) {
+                    val dir = File(ctx.cacheDir, "checkup-downloads").apply { if (!exists()) mkdirs() }
+                    val dest = File(dir, report.filename.replace(Regex("[/\\\\:*?\"<>|]"), "_"))
+                    app.api.checkupReportDownloadTo(report.id, dest) { read, total ->
+                        downloadLabel = if (total > 0)
+                            "下载中 " + (read * 100 / total) + "%"
+                        else "下载中 " + ckSizeText(read)
+                    }
+                    saveToDownloads(ctx, dest, report.filename, report.mimeType)
+                }
+            }
+            downloadLabel = null
+            r.onSuccess {
+                android.widget.Toast.makeText(ctx, "已保存到「下载/孕程记」：${report.filename}", android.widget.Toast.LENGTH_LONG).show()
+            }.onFailure {
+                downloadError = it
+            }
+        }
+    }
 
     LaunchedEffect(report.id) {
         loading = true
@@ -759,9 +1050,10 @@ fun CkReportPreviewDialog(
         val bmp = withContext(Dispatchers.IO) { CheckupReportImages.bitmap(ctx, app.api, report, maxDim = 1600) }
         image = bmp
         if (bmp == null) {
-            val bytes = CheckupReportImages.bytes(ctx, app.api, report.id)
-            if (bytes != null && report.isPdf) pdfBytes = bytes
-            else if (bytes == null) error = "读不到这份文件（NAS 上可能已缺失，或当前没有连上）"
+            // 第 158 轮：PDF 不再把整份字节搬进堆，只拿磁盘缓存文件给 PdfRenderer
+            val f = CheckupReportImages.file(ctx, app.api, report)
+            if (f != null && report.isPdf) pdfFile = f
+            else if (f == null) error = "读不到这份文件（NAS 上可能已缺失，或当前没有连上）"
         }
         loading = false
     }
@@ -776,7 +1068,7 @@ fun CkReportPreviewDialog(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         report.filename,
-                        fontSize = 15.sp,
+                        lineHeight = 24.sp, fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         color = CkInk,
                         maxLines = 2,
@@ -801,7 +1093,7 @@ fun CkReportPreviewDialog(
                         loading -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
                             Spacer(Modifier.height(8.dp))
-                            Text("正在从 NAS 读取…", fontSize = 12.sp, color = CkInk3)
+                            Text("正在从 NAS 读取…", lineHeight = 19.2.sp, fontSize = 12.sp, color = CkInk3)
                         }
                         image != null -> Image(
                             bitmap = image!!.asImageBitmap(),
@@ -809,7 +1101,7 @@ fun CkReportPreviewDialog(
                             modifier = Modifier.fillMaxSize().padding(4.dp),
                             contentScale = ContentScale.Fit,
                         )
-                        pdfBytes != null -> CkPdfPreview(pdfBytes!!, Modifier.fillMaxSize())
+                        pdfFile != null -> CkPdfPreview(pdfFile!!, Modifier.fillMaxSize())
                         else -> Column(
                             Modifier.padding(20.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -818,7 +1110,7 @@ fun CkReportPreviewDialog(
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 error ?: "这个文件暂时打不开",
-                                fontSize = 12.sp,
+                                lineHeight = 19.2.sp, fontSize = 12.sp,
                                 color = CkInk3,
                                 textAlign = TextAlign.Center,
                             )
@@ -826,48 +1118,174 @@ fun CkReportPreviewDialog(
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        (if (report.isPdf) "PDF 文档 · " else "图片 · ") + ckSizeText(report.fileSize),
-                        fontSize = 12.sp,
-                        color = CkInk3,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = { confirmDelete = true }, enabled = !deleting) {
-                        Text(if (deleting) "删除中…" else "删除", color = CkDanger, fontSize = 13.sp)
+                // ---- 记录单 OCR 面板（只给图片；PDF 由服务端回明确中文理由）----
+                if (!report.isPdf) {
+                    val hint = when {
+                        ocrLoading -> "正在识别，约需 10–60 秒，请稍候…"
+                        ocrError.isNotEmpty() -> ocrError
+                        ocrText.isNotEmpty() -> "识别结果仅供参考，请对照原图核对"
+                        else -> "只在 NAS 本地识别，不会上传到云端"
                     }
-                    TextButton(
-                        onClick = {
-                            if (downloadLabel != null) return@TextButton
-                            downloadLabel = "准备中…"
-                            scope.launch {
-                                val r = runCatching {
-                                    withContext(Dispatchers.IO) {
-                                        val dir = File(ctx.cacheDir, "checkup-downloads").apply { if (!exists()) mkdirs() }
-                                        val dest = File(dir, report.filename.replace(Regex("[/\\\\:*?\"<>|]"), "_"))
-                                        app.api.checkupReportDownloadTo(report.id, dest) { read, total ->
-                                            downloadLabel = if (total > 0)
-                                                "下载中 " + (read * 100 / total) + "%"
-                                            else "下载中 " + ckSizeText(read)
-                                        }
-                                        saveToDownloads(ctx, dest, report.filename, report.mimeType)
-                                    }
-                                }
-                                r.onSuccess {
-                                    downloadLabel = null
-                                    android.widget.Toast.makeText(ctx, "已保存到「下载/孕程记」：${report.filename}", android.widget.Toast.LENGTH_LONG).show()
-                                }.onFailure {
-                                    downloadLabel = null
-                                    android.widget.Toast.makeText(ctx, "下载失败：" + (it.message ?: "未知原因"), android.widget.Toast.LENGTH_LONG).show()
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "识别文字",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CkInk,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            hint,
+                            fontSize = 11.sp,
+                            lineHeight = 17.6.sp,
+                            color = if (ocrError.isNotEmpty()) CkDanger else CkInk3,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (ocrText.isNotEmpty() && !ocrLoading) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            ocrText,
+                            fontSize = 12.sp,
+                            lineHeight = 19.2.sp,
+                            color = CkInk2,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 160.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(CkSurface2)
+                                .padding(10.dp)
+                                .verticalScroll(rememberScrollState()),
+                        )
+                    }
+                    // 第 320 轮：识别到的结构化字段只放一行摘要 + 一个入口（网页端在这里是一排 chips，
+                    // 放在预览弹窗里会把整窗顶高、原图被压小；chips 与逐项编辑都挪进确认弹窗，见 README 的偏差说明）
+                    if (ocrText.isNotEmpty() && !ocrLoading) {
+                        Spacer(Modifier.height(4.dp))
+                        if (ocrFields.isNotEmpty()) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "识别到 ${ocrFields.size} 项可写入日常记录",
+                                    fontSize = 12.sp,
+                                    lineHeight = 19.2.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = CkInfoInk,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = { showOcrAdd = true }) {
+                                    Text("添加到记录", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
                                 }
                             }
-                        },
+                        } else {
+                            Text(
+                                "没有识别到可写入日常记录的数值，可复制下方文字手动记录。",
+                                fontSize = 11.sp,
+                                lineHeight = 17.6.sp,
+                                color = CkInk3,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (ocrText.isEmpty()) {
+                            TextButton(
+                                onClick = { runOcr() },
+                                enabled = !ocrLoading,
+                            ) {
+                                Text(
+                                    if (ocrLoading) "识别中…" else "识别文字",
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        } else {
+                            TextButton(
+                                onClick = {
+                                    val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                                        as android.content.ClipboardManager
+                                    cm.setPrimaryClip(android.content.ClipData.newPlainText("检查单识别文字", ocrText))
+                                    android.widget.Toast.makeText(ctx, "已复制识别文字", android.widget.Toast.LENGTH_SHORT).show()
+                                },
+                            ) { Text("复制全部", fontSize = 13.sp, color = CkInk2) }
+                            // 已经识别过但字段为空（例如老报告的服务端缓存里没有可抽取的数值）时，
+                            // 给一个「重新识别」入口，免得用户为补字段只能重新上传
+                            if (ocrFields.isEmpty()) {
+                                TextButton(onClick = { runOcr() }, enabled = !ocrLoading) {
+                                    Text(if (ocrLoading) "识别中…" else "重新识别", fontSize = 13.sp, color = CkInk3)
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        if (deleteError != null) {
+                            // 第 403 轮：与下面下载失败**共用这一格**（R396 真跑过：在按钮行上面另起一块，
+                            // 整窗被顶高，三个按钮被挤出屏幕）。删除是直写动作，不能说「会自动补上」（R312）。
+                            Text(
+                                deleteError?.message?.takeIf { it.isNotBlank() } ?: "删除没成功，原因未知",
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = CkDanger,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            deleteHint(deleteError?.failKind())?.let { hint ->
+                                Text(
+                                    hint,
+                                    fontSize = 11.sp,
+                                    lineHeight = 16.sp,
+                                    color = CkInk2,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        } else if (downloadError != null) {
+                            // 第 396 轮（CS-44）：失败原因放在这一行里，**不另起一个块** ——
+                            // 真跑发现：在按钮行上面插一块 200px 的失败条，整窗被顶高，
+                            // 「删除 / 下载 / 关闭」直接被挤出屏幕（dump 里它们成了 [0,0-0,0]）。
+                            // 规则 1：原句先说清是「没连上」还是「连上了没回包」；
+                            // 规则 2：`failHintOrNull` 在 Offline 档给 null，免得把「连上了」翻回「没网」。
+                            Text(
+                                downloadError?.message ?: "下载原件失败",
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = CkDanger,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            downloadError?.failHintOrNull("原件")?.let { hint ->
+                                Text(
+                                    hint,
+                                    fontSize = 11.sp,
+                                    lineHeight = 16.sp,
+                                    color = CkInk2,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        } else {
+                            Text(
+                                (if (report.isPdf) "PDF 文档 · " else "图片 · ") + ckSizeText(report.fileSize),
+                                fontSize = 12.sp,
+                                color = CkInk3,
+                            )
+                        }
+                    }
+                    TextButton(onClick = { confirmDelete = true }, enabled = !deleting) {
+                        Text(if (deleting) "删除中…" else "删除", color = CkDanger, lineHeight = 20.8.sp, fontSize = 13.sp)
+                    }
+                    TextButton(
+                        onClick = { startDownload() },
                         enabled = downloadLabel == null,
                     ) {
                         Text(
-                            downloadLabel ?: "下载原件",
+                            downloadLabel ?: if (downloadError != null) "重试" else "下载原件",
                             color = MaterialTheme.colorScheme.primary,
-                            fontSize = 13.sp,
+                            lineHeight = 20.8.sp, fontSize = 13.sp,
                         )
                     }
                     TextButton(onClick = onDismiss) { Text("关闭", fontSize = 13.sp, color = CkInk2) }
@@ -876,30 +1294,43 @@ fun CkReportPreviewDialog(
         }
     }
 
+    if (showOcrAdd && ocrFields.isNotEmpty()) {
+        CkOcrAddDialog(
+            app = app,
+            fields = ocrFields,
+            suggestedDate = ocrDateText,
+            onDismiss = { showOcrAdd = false },
+            onDone = { showOcrAdd = false; onChanged() },
+        )
+    }
+
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text("删除这份检查单？", fontWeight = FontWeight.Bold) },
             text = {
-                Text("${report.filename}\n删除后无法恢复，需要重新上传原件。", fontSize = 13.sp)
+                Text("${report.filename}\n删除后无法恢复，需要重新上传原件。", lineHeight = 20.8.sp, fontSize = 13.sp)
             },
             confirmButton = {
                 TextButton(
                     onClick = {
                         confirmDelete = false
                         deleting = true
+                        deleteError = null
                         scope.launch {
                             val r = runCatching {
                                 withContext(Dispatchers.IO) { app.api.checkupReportDelete(report.id) }
                             }
                             deleting = false
                             r.onSuccess {
-                                CheckupReportImages.drop(report.id)
+                                CheckupReportImages.drop(ctx, report.id)
                                 android.widget.Toast.makeText(ctx, "已删除", android.widget.Toast.LENGTH_SHORT).show()
                                 onChanged()
                                 onDismiss()
-                            }.onFailure {
-                                android.widget.Toast.makeText(ctx, "删除失败：" + (it.message ?: "未知原因"), android.widget.Toast.LENGTH_LONG).show()
+                            }.onFailure { e ->
+                                // 第 403 轮（CS-44 规则 4）：失败不再只弹 Toast —— 原因留在弹窗里，
+                                // 弹窗不关，「删除」还能再点一次（这一处是规则 4 清单里最后一块界面）。
+                                deleteError = e
                             }
                         }
                     },
@@ -912,27 +1343,326 @@ fun CkReportPreviewDialog(
     }
 }
 
+// ---------------- 第 320 轮：OCR 结构化字段 → 确认写入日常记录 ----------------（跟 NAS `ocr-fields.js` + 网页端确认弹窗）
+
+/** 确认弹窗里的一行：候选字段 + 是否勾选 + 用户改过的值（统一按字符串编辑，落库前再转成数字） */
+private data class CkOcrDraft(val field: CkOcrField, val checked: Boolean, val text: String)
+
+/** 数字显示成 `60` 而不是 `60.0`（量程提示里用） */
+private fun ckNumText(d: Double): String = if (d == Math.floor(d) && !d.isInfinite()) d.toLong().toString() else d.toString()
+
+@Composable
+private fun CkOcrCheck(checked: Boolean) {
+    Box(
+        Modifier
+            .size(20.dp)
+            .background(if (checked) CkAccent else Color.Transparent, RoundedCornerShape(6.dp))
+            .border(1.5.dp, if (checked) CkAccent else CkLine, RoundedCornerShape(6.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (checked) Text("✓", fontSize = 11.sp, lineHeight = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+    }
+}
+
+/** 弹窗里的数值/文本输入框：40dp 高、圆角 8、底色 `CkSurface2`（比 Material 默认 56dp 矮一截，一屏能塞更多项） */
+@Composable
+private fun CkOcrInput(
+    value: String,
+    numeric: Boolean,
+    onValue: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    BasicTextField(
+        value = value,
+        onValueChange = onValue,
+        singleLine = true,
+        textStyle = TextStyle(
+            fontSize = 14.sp,
+            color = CkInk,
+            textAlign = if (numeric) TextAlign.Center else TextAlign.Start,
+        ),
+        keyboardOptions = KeyboardOptions(keyboardType = if (numeric) KeyboardType.Decimal else KeyboardType.Text),
+        modifier = modifier,
+        decorationBox = { inner ->
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 40.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(CkSurface2)
+                    .border(1.dp, CkLine, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                contentAlignment = if (numeric) Alignment.Center else Alignment.CenterStart,
+            ) { inner() }
+        },
+    )
+}
+
+/**
+ * 「确认添加到日常记录」弹窗（第 320 轮）。
+ *
+ * 口径逐条照抄网页端 `CheckupScheduleView.vue` 的确认弹窗：
+ *  · 先对照原图核对，再决定勾选哪几项；识别错的数字可以直接改；
+ *  · `sac`（孕囊三径）只提交 `gestational_sac_size`（`14×13×10`），均值 `gestational_sac` 由后端按同一口径算；
+ *    App 本地也先算一份写进去，否则记录页那一行会缺「平均直径」；
+ *  · `number` 走量程预检（`OCR_NUM_RANGES` 同款），`text`（胎位等）原样写；
+ *  · 保存走记录页数值弹窗同一条写入路径 `repo.saveDaily`（本地事务 + 密文落盘 + 入 outbox），
+ *    不需要额外 kick，回来台/联网时会自动补推。
+ */
+@Composable
+private fun CkOcrAddDialog(
+    app: AppContainer,
+    fields: List<CkOcrField>,
+    suggestedDate: String,
+    onDismiss: () -> Unit,
+    onDone: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val today = com.xiaoke799.pregnancyjournal.data.Dates.todayStr()
+    var drafts by remember(fields) { mutableStateOf(fields.map { CkOcrDraft(it, true, it.valueText) }) }
+    // 报告单上识别不到日期时用今天兜底（网页端 `ocr_record_date` 为空即取 today）
+    var date by remember(fields) {
+        mutableStateOf(
+            suggestedDate.takeIf { com.xiaoke799.pregnancyjournal.data.Dates.parseDate(it) != null } ?: today
+        )
+    }
+    var showDate by remember(fields) { mutableStateOf(false) }
+    var saving by remember(fields) { mutableStateOf(false) }
+    var error by remember(fields) { mutableStateOf("") }
+
+    // 第 324 轮：红字在用户真的改了东西（勾选 / 改值 / 换日期）时当场清掉。
+    // 之前只在点「确认添加到记录」时重算，改对了旧红字还挂着（L-570），
+    // 用户会以为「改的值没生效」而反复点确认。
+    fun toggle(i: Int, checked: Boolean) {
+        drafts = drafts.toMutableList().also { it[i] = it[i].copy(checked = checked) }
+        error = ""
+    }
+
+    fun edit(i: Int, text: String) {
+        drafts = drafts.toMutableList().also { it[i] = it[i].copy(text = text) }
+        error = ""
+    }
+
+    fun confirm() {
+        if (saving) return
+        val picked = drafts.filter { it.checked }
+        if (picked.isEmpty()) {
+            error = "请至少勾选一项要添加到记录的内容"
+            return
+        }
+        val payload = JSONObject()
+        for (d in picked) {
+            val v = d.text.trim()
+            when (d.field.kind) {
+                "sac" -> {
+                    val dims = ckSacDims(v)
+                    if (dims == null) {
+                        error = if (v.isEmpty()) "请填写「${d.field.label}」"
+                        else "「${d.field.label}」格式应为 2～3 个 0～120 的数值，如 14×13×10"
+                        return
+                    }
+                    payload.put("gestational_sac_size", ckSacSizeText(dims))
+                    payload.put("gestational_sac", ckSacMean(dims))
+                }
+                "number" -> {
+                    val n = v.toDoubleOrNull()
+                    if (n == null) {
+                        error = "「${d.field.label}」请填数字"
+                        return
+                    }
+                    val range = CK_OCR_RANGES[d.field.key]
+                    if (range != null && (n < range.first || n > range.second)) {
+                        error = "「${d.field.label}」需在 ${ckNumText(range.first)}～${ckNumText(range.second)}" +
+                            d.field.unit + " 之间，请对照报告核对"
+                        return
+                    }
+                    payload.put(d.field.key, n)
+                }
+                else -> {
+                    if (v.isEmpty()) {
+                        error = "「${d.field.label}」不能为空"
+                        return
+                    }
+                    payload.put(d.field.key, v)
+                }
+            }
+        }
+        error = ""
+        saving = true
+        val r = runCatching { app.repo.saveDaily(date, payload) }
+        saving = false
+        r.onSuccess {
+            android.widget.Toast.makeText(
+                ctx,
+                "已添加到 $date 的日常记录（${picked.size} 项）",
+                android.widget.Toast.LENGTH_LONG,
+            ).show()
+            onDone()
+        }.onFailure {
+            error = "保存失败：" + (it.message ?: "未知原因")
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.fillMaxWidth(0.94f),
+        ) {
+            Column(Modifier.padding(16.dp)) {
+                Text(
+                    "确认添加到日常记录",
+                    fontSize = 16.sp,
+                    lineHeight = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = CkInk,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "请先对照报告原图核对下面每一项；只勾选确认要写入的项目，识别错的数字可直接修改。",
+                    fontSize = 11.sp,
+                    lineHeight = 17.6.sp,
+                    color = CkInk3,
+                )
+                Spacer(Modifier.height(10.dp))
+
+                // ---- 记录日期 ----
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("记录日期", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = CkInk)
+                    Spacer(Modifier.width(10.dp))
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(CkSurface2)
+                            .border(1.dp, CkLine, RoundedCornerShape(8.dp))
+                            .clickable { showDate = true }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                    ) {
+                        Text("📅 $date", fontSize = 13.sp, color = CkInk)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Text("${drafts.count { it.checked }}/${drafts.size} 项", fontSize = 11.sp, color = CkInk3)
+                }
+                Spacer(Modifier.height(8.dp))
+
+                // ---- 逐项 ----
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    drafts.forEachIndexed { i, d ->
+                        val f = d.field
+                        Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { toggle(i, !d.checked) },
+                            ) {
+                                Box(Modifier.size(48.dp), contentAlignment = Alignment.CenterStart) {
+                                    CkOcrCheck(d.checked)
+                                }
+                                Text(
+                                    f.label,
+                                    fontSize = 13.sp,
+                                    lineHeight = 19.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (d.checked) CkInk else CkInk3,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (f.unit.isNotEmpty()) {
+                                    Text(f.unit, fontSize = 11.sp, color = CkInk3)
+                                }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            CkOcrInput(
+                                value = d.text,
+                                numeric = f.kind == "number",
+                                onValue = { edit(i, it) },
+                                modifier = Modifier.fillMaxWidth().padding(start = 48.dp),
+                            )
+                            // sac：多径自动算均值提示；单径（平均直径）给格式提示
+                            if (f.kind == "sac") {
+                                val dims = ckSacDims(d.text.trim())
+                                val hint = when {
+                                    d.text.contains('×') || d.text.contains('x') || d.text.contains('*') ->
+                                        if (dims != null) "平均直径 ${ckNumText(ckSacMean(dims))} mm（自动计算）"
+                                        else "格式应为 2～3 个 0～120 的数值，如 14×13×10"
+                                    else -> "只量了一个径线时，填平均直径即可；也可填 2～3 个值，如 14×13×10"
+                                }
+                                Text(
+                                    hint,
+                                    fontSize = 11.sp,
+                                    lineHeight = 17.6.sp,
+                                    color = if (dims == null && hint.startsWith("格式")) CkDanger else CkInk3,
+                                    modifier = Modifier.padding(start = 48.dp, top = 4.dp),
+                                )
+                            }
+                            if (f.raw.isNotEmpty()) {
+                                Text(
+                                    "原文：" + f.raw,
+                                    fontSize = 11.sp,
+                                    lineHeight = 17.6.sp,
+                                    color = CkInk3,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(start = 48.dp, top = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (error.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(error, fontSize = 12.sp, lineHeight = 19.2.sp, color = CkDanger)
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "识别结果与自动计算的平均直径仅供参考，数值和单位请以报告原图、医生解读为准。",
+                    fontSize = 11.sp,
+                    lineHeight = 17.6.sp,
+                    color = CkInk3,
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = onDismiss) { Text("取消", fontSize = 13.sp, color = CkInk2) }
+                    TextButton(onClick = { confirm() }, enabled = !saving) {
+                        Text(
+                            if (saving) "写入中…" else "确认添加到记录",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showDate) {
+        PjDatePopup(
+            value = date,
+            max = today,
+            onDismiss = { showDate = false },
+            onPick = { date = it; showDate = false; error = "" },
+        )
+    }
+}
+
 /**
  * PDF 预览：系统 `PdfRenderer` 渲染（零新依赖），支持翻页。
  * 网页端把 PDF 丢给浏览器内置阅读器；手机上没有浏览器，但系统自带渲染器够看检查单。
+ *
+ * 第 158 轮：直接吃磁盘缓存文件（`file`），不再「先整份字节进堆、再 `writeBytes` 落一份」——
+ * 一份 40MB 的扫描件原来在堆里压两遍，现在只有一页位图（1240 宽，约几 MB）。
  */
 @Composable
-private fun CkPdfPreview(bytes: ByteArray, modifier: Modifier = Modifier) {
-    val ctx = LocalContext.current
-    var page by remember(bytes) { mutableStateOf(0) }
-    var pageCount by remember(bytes) { mutableStateOf(0) }
-    var bmp by remember(bytes, page) { mutableStateOf<Bitmap?>(null) }
-    var err by remember(bytes) { mutableStateOf<String?>(null) }
+private fun CkPdfPreview(file: File, modifier: Modifier = Modifier) {
+    var page by remember(file) { mutableStateOf(0) }
+    var pageCount by remember(file) { mutableStateOf(0) }
+    var bmp by remember(file, page) { mutableStateOf<Bitmap?>(null) }
+    var err by remember(file) { mutableStateOf<String?>(null) }
 
-    // PdfRenderer 需要真实文件；用内容 hash 做缓存名，多次打开同一份不重复落盘
-    val file = remember(bytes) {
-        val dir = File(ctx.cacheDir, "checkup-pdf").apply { if (!exists()) mkdirs() }
-        val f = File(dir, "p_" + Integer.toHexString(bytes.contentHashCode()) + ".pdf")
-        if (!f.exists() || f.length() != bytes.size.toLong()) runCatching { f.writeBytes(bytes) }
-        f
-    }
-
-    LaunchedEffect(bytes, page) {
+    LaunchedEffect(file, page) {
         withContext(Dispatchers.IO) {
             runCatching {
                 ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
@@ -956,7 +1686,7 @@ private fun CkPdfPreview(bytes: ByteArray, modifier: Modifier = Modifier) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             when {
-                err != null -> Text("这个 PDF 打不开：$err", fontSize = 12.sp, color = CkInk3, textAlign = TextAlign.Center, modifier = Modifier.padding(16.dp))
+                err != null -> Text("这个 PDF 打不开：$err", lineHeight = 19.2.sp, fontSize = 12.sp, color = CkInk3, textAlign = TextAlign.Center, modifier = Modifier.padding(16.dp))
                 bmp != null -> Image(
                     bitmap = bmp!!.asImageBitmap(),
                     contentDescription = "检查单 PDF 页面",
@@ -978,7 +1708,7 @@ private fun CkPdfPreview(bytes: ByteArray, modifier: Modifier = Modifier) {
                     color = if (page > 0) CkInk else CkInk3.copy(alpha = 0.4f),
                     modifier = Modifier.clickable(enabled = page > 0) { page -= 1 }.padding(horizontal = 14.dp, vertical = 2.dp),
                 )
-                Text("${(page + 1).coerceAtMost(pageCount)} / $pageCount", fontSize = 12.sp, color = CkInk2)
+                Text("${(page + 1).coerceAtMost(pageCount)} / $pageCount", lineHeight = 19.2.sp, fontSize = 12.sp, color = CkInk2)
                 Text(
                     "›",
                     fontSize = 18.sp,
@@ -1000,13 +1730,38 @@ internal fun saveToDownloads(ctx: Context, src: File, name: String, mime: String
         }
         val uri: Uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             ?: throw java.io.IOException("无法在「下载」目录里创建文件")
-        ctx.contentResolver.openOutputStream(uri)?.use { out ->
-            src.inputStream().use { input -> input.copyTo(out) }
-        } ?: throw java.io.IOException("写入失败")
+        try {
+            ctx.contentResolver.openOutputStream(uri)?.use { out ->
+                src.inputStream().use { input -> input.copyTo(out) }
+            } ?: throw java.io.IOException("写入失败")
+        } catch (e: Exception) {
+            // 第 153 轮：写一半失败（磁盘满 / 连接断）时把刚插进去的那行删掉。
+            // 不删的话「下载」里会留下一个 0 字节文件 —— 界面已经报「保存失败」，用户却在文件列表里
+            // 找到一份打不开的东西，还以为是自己点错了。网页端没有这个残留（浏览器自己收尾）。
+            runCatching { ctx.contentResolver.delete(uri, null, null) }
+            throw e
+        }
         return "下载/孕程记/$name"
     }
     val dir = File(ctx.getExternalFilesDir(null), "downloads/孕程记").apply { if (!exists()) mkdirs() }
     val dest = File(dir, name)
     src.copyTo(dest, overwrite = true)
     return dest.absolutePath
+}
+
+/**
+ * 第 403 轮（CS-44 规则 4）：删除失败的第二行「该怎么办」。
+ *
+ * 为什么不能直接用 `failHintOrNull`：它对 `Offline` 档说的是「数据没丢，联网后会自动补上」——
+ * 那是给走 outbox 的写入用的；产检报告删除是**直写**（`DELETE /checkups/reports/:id`），
+ * 没删成功就是没删成功，不会自己补发（R312 立的规矩）。所以这一档必须自己写。
+ * 返回 null 时界面只显示第一行原句，不留空行。
+ */
+private fun deleteHint(kind: FailKind?): String? = when (kind) {
+    FailKind.Offline -> "连不上 NAS —— 这份检查单还在，联网后再点一次（删除不会自动补发）"
+    FailKind.ServerDown -> "NAS 那边暂时不可用（服务重启或磁盘忙），稍等一下再点一次"
+    FailKind.Signature -> "手机时间与 NAS 偏差太大，已自动校准，再点一次就行"
+    FailKind.Auth -> "这台设备的配对已失效，到设置页重新配对后再删"
+    FailKind.Tls -> "到设置页「连接」卡清除证书信任后重新配对"
+    else -> "可以再点一次「删除」；一直不行就到网页端删"
 }

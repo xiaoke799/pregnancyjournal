@@ -1,8 +1,13 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+// 正式签名的口令文件位置（不存在时回退 debug 签名，见下方 signingConfigs）
+val releaseKeystorePropsFile = rootProject.file(".verify/release-keystore/keystore.properties")
 
 android {
     namespace = "com.xiaoke799.pregnancyjournal"
@@ -13,7 +18,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "1.0.0"
 
         // 内置组网原生库覆盖四个 ABI（Android 8.0+ 全机型）：arm64-v8a / armeabi-v7a / x86 / x86_64
         // 具体按 ABI 拆分在下面的 splits 里配置（abiFilters 与 splits 同时设置 Gradle 会报冲突）
@@ -30,12 +35,33 @@ android {
         }
     }
 
+    // 正式签名（2026-12-23 上线轮）：密钥库放在 .verify/release-keystore/（该目录被 .gitignore 忽略，
+    // *.jks 也在仓库根级被忽略），口令只在本机 keystore.properties 里，不进仓库、不进日志。
+    // 别人 clone 后没有这个文件 → 自动回退 debug 签名，仍能出包，不会卡构建。
+    // 换签名会让同包名无法覆盖升级（必须卸载重装），所以这一步越早做越好，发版前定死。
+    signingConfigs {
+        if (releaseKeystorePropsFile.exists()) {
+            create("release") {
+                val p = Properties()
+                releaseKeystorePropsFile.inputStream().use { p.load(it) }
+                storeFile = rootProject.file(p.getProperty("storeFile"))
+                storePassword = p.getProperty("storePassword")
+                keyAlias = p.getProperty("keyAlias")
+                keyPassword = p.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // 直接用 debug 签名，方便自用安装（NAS 私有部署，不上架商店）
-            signingConfig = signingConfigs.getByName("debug")
+            // 有正式 keystore 用正式签名；没有则沿用 debug 签名（仅限自用安装，NAS 私有部署不上架商店）
+            signingConfig = if (releaseKeystorePropsFile.exists()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 
@@ -50,6 +76,9 @@ android {
 
     buildFeatures {
         compose = true
+        // 设置页「关于」要显示真实客户端版本。以前是硬编码 "0.1.0"，
+        // 改 versionName 时界面不会跟着变 —— 打开 buildConfig 后用 BuildConfig.VERSION_NAME。
+        buildConfig = true
     }
 
     packaging {
@@ -58,7 +87,7 @@ android {
 }
 
 dependencies {
-    // 内置组网：tailscale tsnet 经 gomobile 绑出来的 AAR（arm64-v8a）
+    // 内置组网：tailscale tsnet 经 gomobile 绑出来的 AAR（内含 armeabi-v7a / arm64-v8a / x86 / x86_64 四 ABI，按上方 splits 拆包）
     implementation(files("libs/pjts.aar"))
 
     implementation("androidx.core:core-ktx:1.13.1")

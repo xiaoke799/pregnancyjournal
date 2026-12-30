@@ -11,6 +11,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -49,9 +50,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextRange
@@ -67,11 +70,15 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xiaoke799.pregnancyjournal.data.AppContainer
 import com.xiaoke799.pregnancyjournal.data.Dates
+import com.xiaoke799.pregnancyjournal.data.LocalCrypto
 import com.xiaoke799.pregnancyjournal.data.PENDING_IMAGE_SCHEME
 import com.xiaoke799.pregnancyjournal.data.PendingDiaryImages
+import com.xiaoke799.pregnancyjournal.data.ServerClock
 import com.xiaoke799.pregnancyjournal.data.intOrNull
 import com.xiaoke799.pregnancyjournal.data.str
 import com.xiaoke799.pregnancyjournal.net.ApiException
+import com.xiaoke799.pregnancyjournal.net.isRetryableTransport
+import com.xiaoke799.pregnancyjournal.ui.theme.Pj
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -97,6 +104,12 @@ private data class EditBlock(
     val tf: TextFieldValue,
     val src: String? = null,
 )
+
+/**
+ * 新建日记的草稿键（第 271 轮）。只给「写日记」用，编辑已有日记不落草稿 ——
+ * 原文本来就在本地库里，草稿只会多一份要维护的副本。
+ */
+private const val DIARY_DRAFT_META = "diary_draft_v1"
 
 @Composable
 fun DiaryEditScreen(app: AppContainer, id: String?, onBack: () -> Unit) {
@@ -132,6 +145,49 @@ fun DiaryEditScreen(app: AppContainer, id: String?, onBack: () -> Unit) {
     // 从已保存正文里带来的占位块被删：等这次修改真的保存了再丢字节（用户若点「继续写」/取消，图还得留着）
     val savedPlaceholderDrops = remember(id) { LinkedHashSet<String>() }
 
+    // ── 第 271 轮：新建日记的草稿落 meta。正文属敏感字段，落盘前用 LocalCrypto 封成密文
+    //    （AAD 绑 meta|diary_draft_v1|payload），杀进程 / 被系统回收后回来，字还在。
+    //    §5「会话草稿 meta 机制扩展到所有页面」：宫缩 / 胎动是「会话」，日记是「未保存的正文」，
+    //    两种都算「用户已经写出来但还没提交的东西」，都不许只活在内存里。
+    var draftBanner by remember(id) { mutableStateOf<String?>(null) }
+    val draftAad = "meta|$DIARY_DRAFT_META|payload"
+    if (id == null) {
+        remember(id) {
+            val raw = app.store.meta(DIARY_DRAFT_META)
+            if (raw.isNullOrBlank()) return@remember Unit
+            val plain = LocalCrypto.open(draftAad, raw)
+            if (plain == null) {
+                // 解不开就清掉并留日志：宁可让用户重写，也不把半截乱码填进正文
+                app.store.setMeta(DIARY_DRAFT_META, null)
+                android.util.Log.w("PjDiary", "草稿密文解不开（换了密钥或写坏了），已清掉")
+                return@remember Unit
+            }
+            runCatching {
+                val o = org.json.JSONObject(plain)
+                val h = o.optString("h")
+                if (h.isBlank()) return@runCatching
+                val d = o.optString("d").takeIf { it.length == 10 }
+                title = o.optString("t")
+                mood = o.optInt("m", 3).takeIf { it in 1..5 } ?: 3
+                if (d != null) dateStr = d
+                blocks = parseDiaryHtml(h)
+                    .ifEmpty { listOf(DBlock(DKind.P)) }
+                    .map {
+                        EditBlock(
+                            seq.incrementAndGet(),
+                            it.kind,
+                            TextFieldValue(it.annotated(SpanStyle(color = linkColor))),
+                            it.src,
+                        )
+                    }
+                nextKey = seq.get() + 1
+                draftBanner = o.optString("at").takeIf { it.isNotBlank() && it != "null" }
+            }.onFailure {
+                android.util.Log.w("PjDiary", "草稿内容读不懂，跳过恢复：${it.message}")
+            }
+        }
+    }
+
     fun dropQueued(id: String) {
         sessionPending.remove(id)
         PendingDiaryImages.discard(ctx, id)
@@ -160,6 +216,29 @@ fun DiaryEditScreen(app: AppContainer, id: String?, onBack: () -> Unit) {
 
     fun textHasBody(): Boolean = blocks.any { b ->
         b.kind == DKind.IMG || b.tf.text.isNotBlank()
+    }
+
+    /** 停下敲键盘 700ms 就封一份草稿到 meta（空正文不留草稿；编辑已有日记不落草稿）。 */
+    LaunchedEffect(id, dateStr, title, mood, blocks) {
+        if (id != null) return@LaunchedEffect
+        if (!textHasBody()) {
+            app.store.setMeta(DIARY_DRAFT_META, null)
+            return@LaunchedEffect
+        }
+        delay(700)
+        val html = htmlOf(blocks.filter { it.kind == DKind.IMG || it.tf.text.isNotBlank() })
+        val payload = org.json.JSONObject()
+            .put("d", dateStr)
+            .put("t", title)
+            .put("m", mood)
+            .put("h", html)
+            // 时间戳按 NAS 口径（设备 + 已校准偏移）：设备时钟是 UTC 时，直写 System.currentTimeMillis()
+            // 会让提示条显示「20:19」而手机上明明是 04:19（第 271 轮真跑撞到）
+            .put("at", ServerClock.hms(app.store, System.currentTimeMillis()))
+            .toString()
+        withContext(Dispatchers.IO) {
+            LocalCrypto.seal(draftAad, payload)?.let { app.store.setMeta(DIARY_DRAFT_META, it) }
+        }
     }
 
     fun save() {
@@ -192,6 +271,8 @@ fun DiaryEditScreen(app: AppContainer, id: String?, onBack: () -> Unit) {
                 imageUrls = urls,
             )
         }.onSuccess {
+            // 已落库：草稿使命完成，立刻清掉（否则下次「写日记」会恢复出一篇已经存过的旧文）
+            if (id == null) app.store.setMeta(DIARY_DRAFT_META, null)
             val queuedImgs = clean.count { it.kind == DKind.IMG && (it.src ?: "").startsWith(PENDING_IMAGE_SCHEME) }
             // 已保存：占位进了正文，队列里的字节要留着等补传
             sessionPending.clear()
@@ -291,8 +372,8 @@ fun DiaryEditScreen(app: AppContainer, id: String?, onBack: () -> Unit) {
         }
     }
 
-    fun isNetworkFailure(e: Throwable): Boolean =
-        e is java.io.IOException || (e is ApiException && e.httpCode == 0)
+    // 判据统一收在 net/ApiClient.kt 的 isRetryableTransport()（第 84 轮）
+    fun isNetworkFailure(e: Throwable): Boolean = e.isRetryableTransport()
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -300,17 +381,61 @@ fun DiaryEditScreen(app: AppContainer, id: String?, onBack: () -> Unit) {
             uploading = true
             // 这三个变量要留到 catch 里：断网时靠它们把图原样存进队列
             var mime = "image/jpeg"
-            var bytes: ByteArray? = null
+            // 第 157 轮：不再 `readBytes()`。字节交给 UploadSource 现读现写，
+            // 「读整份 + 拼整份 body + 再拷一份」= 3 倍文件内存，这条路径虽只有 5MB 上限，也统一掉。
+            var source: com.xiaoke799.pregnancyjournal.net.UploadSource? = null
             var uploadName = "diary.jpg"
             var displayName = "diary.jpg"
+            // 第 257 轮：>5MB 的图不再硬拦，先压到 5MB 以内再传（跟网页端同一口径）
+            var shrinkFile: java.io.File? = null
             try {
                 val resolver = ctx.contentResolver
                 mime = resolver.getType(uri) ?: "image/jpeg"
-                bytes = withContext(Dispatchers.IO) {
-                    resolver.openInputStream(uri)?.use { it.readBytes() }
-                } ?: throw IllegalStateException("读不到这张图片")
-                if (bytes.size > 5 * 1024 * 1024) {
-                    throw IllegalStateException("图片大小不能超过 5MB")
+                val src = withContext(Dispatchers.IO) {
+                    // 第 257 轮真跑补修：照片选择器给的 uri 只能稳定开一次流，先问长度再开流的老写法
+                    // 在这里会拿到 null（真机日志「读不到这张图片（压缩阶段取不到流）」）。
+                    // 现在一次性读成字节（≤200MB 保护线），压缩和上传都用这一份，不再二次 open。
+                    val bytes = resolver.openInputStream(uri)?.use { ins ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val chunk = ByteArray(64 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val n = ins.read(chunk)
+                            if (n < 0) break
+                            total += n
+                            if (total > com.xiaoke799.pregnancyjournal.data.ImageShrink.GUARD_BYTES) {
+                                throw IllegalStateException("这张图超过 200MB 上限，请先裁剪或换一张")
+                            }
+                            out.write(chunk, 0, n)
+                        }
+                        out.toByteArray()
+                    } ?: throw IllegalStateException("读不到这张图片")
+                    if (bytes.isEmpty()) throw IllegalStateException("读不到这张图片")
+                    if (bytes.size.toLong() <= com.xiaoke799.pregnancyjournal.data.ImageShrink.OVER_BYTES) {
+                        com.xiaoke799.pregnancyjournal.net.UploadSource(bytes.size.toLong()) {
+                            java.io.ByteArrayInputStream(bytes)
+                        }
+                    } else {
+                        // 压缩放在 IO 线程：解码 + 缩放 + 重编码是几百毫秒级的重活，放主线程会卡住整个编辑器
+                        val shrunk = com.xiaoke799.pregnancyjournal.data.ImageShrink.shrinkBytes(ctx, bytes, mime)
+                        if (shrunk == null) {
+                            com.xiaoke799.pregnancyjournal.net.UploadSource(bytes.size.toLong()) {
+                                java.io.ByteArrayInputStream(bytes)
+                            }
+                        } else {
+                            shrinkFile = shrunk.file
+                            // 压出来的是 JPEG：扩展名和 content-type 都要跟着换，否则会拿
+                            // 「.png 名字 + JPEG 字节」去服务端存（浏览器能嗅探，但没必要留这个坑）
+                            mime = shrunk.mime
+                            com.xiaoke799.pregnancyjournal.net.UploadSource(shrunk.compressedBytes) {
+                                java.io.FileInputStream(shrunk.file)
+                            }
+                        }
+                    }
+                }
+                source = src
+                if (src.length > app.prefs.diaryMaxBytes()) {
+                    throw IllegalStateException("图片大小不能超过 ${app.prefs.diaryMaxMb}MB")
                 }
                 // 展示名要问系统要：content:// 的 lastPathSegment 常是 `image:28` 这种内部 id，
                 // 队列卡上显示出来没人认得（相册那边第 77 轮踩过同一个坑）
@@ -338,24 +463,27 @@ fun DiaryEditScreen(app: AppContainer, id: String?, onBack: () -> Unit) {
                     // 服务端只认 .jpg/.jpeg/.png/.webp/.heic/.heif，而 photo picker 给的
                     // uri.lastPathSegment 经常是纯数字 id（没有扩展名），必须按 mime 补一个，
                     // 否则会白白吃一个「不支持的图片扩展名」的 200 业务错误。
-                    app.api.uploadDiaryImage(uploadName, mime, bytes, pid)
+                    app.api.uploadDiaryImage(uploadName, mime, src, pid)
                 }
                 val url = res.optString("url")
                 if (url.isBlank()) throw IllegalStateException("服务端没有返回图片地址")
                 insertImageBlock(url)
                 Toast.makeText(ctx, "图片已插入", Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
-                val data = bytes
+                // 第 257 轮真跑踩坑：插图失败只有一条 Toast，logcat 里查不到原因（大图压缩那一步出错时
+                // 尤其难受）。这里补一行日志，只记类型和消息，不记地址。
+                android.util.Log.w("PjDiary", "插入图片失败：${e::class.java.simpleName}: ${e.message}")
+                val src = source
                 // 断网（含组网通道没建好）：图先存手机，正文里写 `pj-pending://<id>` 占位，
                 // 联网后由 sync.onSynced 自动补传并回填真地址（第 78 轮，与相册/报告同一口径）
-                if (data != null && isNetworkFailure(e)) {
-                    val queued = PendingDiaryImages.enqueue(
+                if (src != null && isNetworkFailure(e)) {
+                    val queued = PendingDiaryImages.enqueueSource(
                         ctx = ctx,
                         pregnancyId = app.repo.pregnancyId(),
                         fileName = uploadName,
                         displayName = displayName,
                         mime = mime,
-                        bytes = data,
+                        source = src,
                     )
                     if (queued != null) {
                         sessionPending += queued.id
@@ -374,6 +502,8 @@ fun DiaryEditScreen(app: AppContainer, id: String?, onBack: () -> Unit) {
                 }
             } finally {
                 uploading = false
+                // 压缩临时文件用完即删：入队的那份已经被 PendingDiaryImages 拷进私有目录了
+                shrinkFile?.delete()
             }
         }
     }
@@ -386,21 +516,65 @@ fun DiaryEditScreen(app: AppContainer, id: String?, onBack: () -> Unit) {
     }
 
     Column(Modifier.fillMaxSize().imePadding()) {
-        // 顶栏：取消 / 标题 / 保存（网页端弹窗 footer 的「取消 / 保存日记」）
+        // 弹窗头（第 202 轮按 430 宽实测 `.n-card-header`：h88 / padding 24 / 标题 18·28.8·600 / ✕ 18×40 br10 靠右）。
+        // 原来是「取消 / 居中标题 / 保存」三件套顶栏，与网页端弹窗（标题在头、按钮在底）不是同一套结构。
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            Modifier
+                .fillMaxWidth()
+                .height(88.dp)
+                .padding(start = 24.dp, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(onClick = { requestBack() }) { Text("取消") }
             Text(
                 if (id == null) "写日记" else "编辑日记",
-                fontSize = 16.sp,
+                fontSize = 18.sp,
+                lineHeight = 28.8.sp,
                 fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f),
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             )
-            TextButton(onClick = { save() }, enabled = !uploading) {
-                Text(if (uploading) "图片上传中…" else if (id == null) "保存日记" else "保存修改")
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { requestBack() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("✕", fontSize = 18.sp, color = Pj.c(0xFF666666))
+            }
+        }
+
+        // 第 271 轮：草稿恢复提示条（只在「新建日记」且从 meta 恢复出正文时出现，保存/放弃后消失）
+        draftBanner?.let { at ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .padding(horizontal = 24.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "已恢复 $at 自动存的草稿",
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
+                    color = Pj.c(0xFF5C5275),
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    Modifier
+                        .height(48.dp)
+                        .clickable {
+                            app.store.setMeta(DIARY_DRAFT_META, null)
+                            draftBanner = null
+                            title = ""
+                            dateStr = Dates.todayStr()
+                            mood = 3
+                            blocks = listOf(EditBlock(bumpKey(), DKind.P, TextFieldValue("")))
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("丢弃草稿", fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
+                }
             }
         }
 
@@ -409,45 +583,90 @@ fun DiaryEditScreen(app: AppContainer, id: String?, onBack: () -> Unit) {
                 .fillMaxWidth()
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+                // 内容区左右 24（实测 form x=35.8 = 弹窗 11.8 + 24）
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
             FormLabel("日期")
+            Spacer(Modifier.height(6.dp))
             Surface(
                 shape = RoundedCornerShape(8.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-                color = MaterialTheme.colorScheme.surface,
+                color = Pj.c(0xFFFFFFFF),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .height(48.dp)
                     .clickable {
                         datePick = true
                     },
             ) {
-                Text(
-                    fullDateText(dateStr),
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
-                )
+                // `.diary-date-input { padding:10px 12px; border-radius:8px; font-size:14px }`
+                // 但 `global.css` 手机档把 `input{font-size:16px!important}` 顶上去 ⇒ 430 宽实测 48 高、字 16。
+                Box(Modifier.fillMaxSize().padding(horizontal = 12.dp), contentAlignment = Alignment.CenterStart) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            fullDateText(dateStr),
+                            lineHeight = 25.6.sp, fontSize = 16.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        // `<input type="date">` 在 Chrome/Edge 的右侧自带日期图标（点哪都能开日历），
+                        // App 用自绘日期框，补同一个图标，别让人以为这块只能看不能点。
+                        Text("📅", fontSize = 16.sp)
+                    }
+                }
             }
 
+            Spacer(Modifier.height(16.dp))
+            FormLabel("标题（可选）")
             Spacer(Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                FormLabel("标题（可选）", Modifier.weight(1f))
-                Text("${title.length}/80", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            OutlinedTextField(
-                value = title,
-                onValueChange = { if (it.length <= 80) title = it },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                placeholder = { Text("给今天起个标题...") },
+            // 网页端是 `n-input`（默认档高 34px、圆角 3px、字号 14，`show-count` 的「0/80」在框内右侧）。
+            // 原来用 OutlinedTextField：56dp 高、计数在标签行上，跟日期框一对比就明显不是同一套控件。
+            // 430 宽实测：`n-input` **40 高 / br8 / 底 #FFFAFD**，框内文字被手机档媒体查询顶到 **16**，
+            // 计数「0/80」14（`.n-input__suffix`）。之前按桌面档画成 34 高 / br3，比日期框(48)矮一截，
+            // 三个字段看起来不像同一套控件。
+            var titleFocused by remember { mutableStateOf(false) }
+            Surface(
                 shape = RoundedCornerShape(8.dp),
-                textStyle = MaterialTheme.typography.bodyMedium,
-            )
+                border = BorderStroke(
+                    1.dp,
+                    if (titleFocused) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+                ),
+                color = Pj.c(0xFFFFFAFD),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.weight(1f)) {
+                        if (title.isEmpty()) {
+                            Text(
+                                "给今天起个标题...",
+                                lineHeight = 25.6.sp, fontSize = 16.sp,
+                                color = Pj.c(0xFFC2C2C2),
+                            )
+                        }
+                        BasicTextField(
+                            value = title,
+                            onValueChange = { if (it.length <= 80) title = it },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { titleFocused = it.isFocused },
+                            singleLine = true,
+                            textStyle = TextStyle(fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurface),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        )
+                    }
+                    Text("${title.length}/80", lineHeight = 22.4.sp, fontSize = 14.sp, color = Pj.c(0xFF5C5275))
+                }
+            }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(16.dp))
             FormLabel("日记内容")
+            Spacer(Modifier.height(6.dp))
             EditorToolbar(
                 focused = focusedKey?.let { key -> blocks.firstOrNull { it.key == key } },
                 uploading = uploading,
@@ -496,7 +715,7 @@ fun DiaryEditScreen(app: AppContainer, id: String?, onBack: () -> Unit) {
             ) {
                 Column(
                     Modifier
-                        .heightIn(min = 220.dp, max = 460.dp)
+                        .heightIn(min = 220.dp, max = 420.dp)
                         .verticalScroll(rememberScrollState())
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -523,19 +742,45 @@ fun DiaryEditScreen(app: AppContainer, id: String?, onBack: () -> Unit) {
                                     }
                                 }
                             },
+                            canDelete = blocks.size > 1 || b.tf.text.isNotEmpty() || b.kind != DKind.P,
                             registerFocuser = { fr -> focusers[b.key] = fr },
                         )
                     }
                     TextButton(
                         onClick = { addBlock(blocks.lastOrNull()?.key) },
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp),
-                    ) { Text("+ 添加段落", fontSize = 13.sp) }
+                    ) { Text("+ 添加段落", lineHeight = 20.8.sp, fontSize = 13.sp) }
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(16.dp))
             FormLabel("心情")
+            Spacer(Modifier.height(6.dp))
             MoodSelector(mood) { mood = it }
+        }
+
+        // 页脚（第 202 轮实测 `.n-card__action`：h88 / padding 24 / 底 #FFF5FA / 按钮 40 高 br8
+        // · 14px·600 / **左对齐**：取消 64、保存 92，两者挨着没有间隔）。
+        // 网页端把「取消 / 保存日记」放在弹窗底部而不是顶栏，App 之前放在顶栏右上角，位置与视觉都不同。
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(88.dp)
+                .background(Pj.c(0xFFFFF5FA))
+                .padding(horizontal = 24.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DiaryActionButton(
+                label = "取消",
+                primary = false,
+                onClick = { requestBack() },
+            )
+            DiaryActionButton(
+                label = if (uploading) "图片上传中…" else if (id == null) "保存日记" else "保存修改",
+                primary = true,
+                enabled = !uploading,
+                onClick = { save() },
+            )
         }
     }
 
@@ -551,10 +796,12 @@ fun DiaryEditScreen(app: AppContainer, id: String?, onBack: () -> Unit) {
             onDismissRequest = { confirmDiscard = false },
             containerColor = MaterialTheme.colorScheme.surface,
             title = { Text("放弃这篇日记？") },
-            text = { Text("现在关掉的话，这次写的内容不会保存。") },
+            text = { Text("现在关掉的话，这次写的内容和自动存的草稿都会清掉，回来不会恢复。") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDiscard = false
+                    // 明确放弃：草稿也清掉，免得下次进来又「恢复」出一篇用户已经否掉的正文
+                    if (id == null) app.store.setMeta(DIARY_DRAFT_META, null)
                     // 放弃这篇：本次入队的插图字节一起作废（正文没保存，没人会再回填它们）
                     discardSessionPending()
                     onBack()
@@ -610,13 +857,42 @@ private fun weeksAt(app: AppContainer, dateStr: String): Int? {
 
 @Composable
 private fun FormLabel(text: String, modifier: Modifier = Modifier) {
+    // `.form-group label { font-size:13px; font-weight:600; color:#5c5275 }`，430 宽实测 13/20.8/600
     Text(
         text,
         fontSize = 13.sp,
+        lineHeight = 20.8.sp,
         fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        color = Pj.c(0xFF5C5275),
         modifier = modifier,
     )
+}
+
+/**
+ * 弹窗页脚按钮（`.n-button`：40 高 / br8 / padding 0 18 / 14·600；主按钮实心 `#C44680` 白字、
+ * 次按钮透明 `#5C5275` 字）。与 `MetricEdit.kt` 里记录弹窗的 `DialogActionButton` 同源，
+ * 但那边是 private，这里各留一份实现（两处都在自己的文件里定义，避免为一个 20 行的按钮改公共组件）。
+ */
+@Composable
+private fun DiaryActionButton(
+    label: String,
+    primary: Boolean,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val bg = if (primary) MaterialTheme.colorScheme.primary else Color.Transparent
+    val ink = if (primary) Color.White else Pj.c(0xFF5C5275)
+    Box(
+        Modifier
+            .height(40.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 18.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = ink, lineHeight = 14.sp)
+    }
 }
 
 @Composable
@@ -655,18 +931,32 @@ private fun ToolButton(
 ) {
     Surface(
         shape = RoundedCornerShape(8.dp),
-        color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            1.dp,
+            if (active) MaterialTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+        ),
         modifier = Modifier.clickable(onClick = onClick),
     ) {
-        Text(
-            label,
-            fontSize = 12.sp,
-            fontWeight = if (bold) FontWeight.Bold else if (active) FontWeight.SemiBold else FontWeight.Normal,
-            fontStyle = if (italic) androidx.compose.ui.text.font.FontStyle.Italic else androidx.compose.ui.text.font.FontStyle.Normal,
-            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-        )
+        // 430 宽实测 `.diary-toolbar .n-button`：32×40 / br8 / padding 0 8 / 12px·600 / min-width 32。
+        // （`global.css` 的 `button{min-height:40px}` 把 size="tiny" 抬到 40 高，App 原先是 24 高的矮按钮）
+        Box(
+            Modifier
+                .height(40.dp)
+                .defaultMinSize(minWidth = 32.dp)
+                .padding(horizontal = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                label,
+                fontSize = 12.sp,
+                lineHeight = 12.sp,
+                fontWeight = if (active || bold) FontWeight.SemiBold else FontWeight.Normal,
+                fontStyle = if (italic) androidx.compose.ui.text.font.FontStyle.Italic else androidx.compose.ui.text.font.FontStyle.Normal,
+                color = if (active) Color.White else Pj.c(0xFF5C5275),
+            )
+        }
     }
 }
 
@@ -679,6 +969,7 @@ private fun BlockRow(
     onChange: (TextFieldValue) -> Unit,
     onFocus: () -> Unit,
     onDelete: () -> Unit,
+    canDelete: Boolean = true,
     registerFocuser: (FocusRequester) -> Unit,
 ) {
     val fr = remember(block.key) { FocusRequester() }
@@ -733,7 +1024,7 @@ private fun BlockRow(
         if (marker != null) {
             Text(
                 marker,
-                fontSize = 14.sp,
+                lineHeight = 22.4.sp, fontSize = 14.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.width(if (block.kind == DKind.OL && ordinal >= 10) 26.dp else 16.dp).padding(top = 3.dp),
             )
@@ -762,13 +1053,19 @@ private fun BlockRow(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Default),
             )
         }
-        IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
-            Icon(
-                Icons.Outlined.Close,
-                contentDescription = "删除这一段",
-                modifier = Modifier.size(14.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-            )
+        // 只剩一个空段落时不画删除 ✕：网页端编辑器里没有「删段」入口，
+        // App 保留它是为了能删掉多余段落，但空白编辑器上挂一个 ✕ 会让人以为能关掉整个弹窗。
+        if (canDelete) {
+            IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
+                Icon(
+                    Icons.Outlined.Close,
+                    contentDescription = "删除这一段",
+                    modifier = Modifier.size(14.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                )
+            }
+        } else {
+            Spacer(Modifier.size(30.dp))
         }
     }
 }
@@ -794,7 +1091,7 @@ private fun MoodSelector(mood: Int, onPick: (Int) -> Unit) {
             ) {
                 Text(
                     "$emoji $label",
-                    fontSize = 13.sp,
+                    lineHeight = 20.8.sp, fontSize = 13.sp,
                     color = if (active) androidx.compose.ui.graphics.Color.White else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                 )
@@ -803,17 +1100,9 @@ private fun MoodSelector(mood: Int, onPick: (Int) -> Unit) {
     }
 }
 
-// 心情分值 → emoji 的唯一真源在网页端 `utils/format.ts`（MOOD_EMOJIS）；
+// 心情分值 → emoji / 文案：唯一真源在网页端 `utils/format.ts`（MOOD_EMOJIS），
 // 这里必须逐字对齐，否则同一个心情分在日记页和首页会是两张脸。
-internal fun moodEmojiOf(mood: Int): String = when (mood) {
-    1 -> "😢"
-    2 -> "😔"
-    3 -> "😐"
-    4 -> "😊"
-    5 -> "😄"
-    else -> ""
-}
-
+// 本文件内 MOOD_OPTIONS 是唯一清单；moodEmojiOf 按分值反查，不再另写一份 emoji 字面量（CS-03）。
 internal val MOOD_OPTIONS = listOf(
     Triple(1, "😢", "很差"),
     Triple(2, "😔", "不好"),
@@ -821,3 +1110,6 @@ internal val MOOD_OPTIONS = listOf(
     Triple(4, "😊", "不错"),
     Triple(5, "😄", "很好"),
 )
+
+internal fun moodEmojiOf(mood: Int): String =
+    MOOD_OPTIONS.firstOrNull { it.first == mood }?.second ?: ""

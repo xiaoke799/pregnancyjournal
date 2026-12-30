@@ -3,6 +3,11 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- 第 262 轮：开机补推（手机重启后不打开 App 也能把 outbox 里的改动推上去） -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- 第 414 轮（孪生）：开机补推改用前台短服务承载（真重启时普通接收器进程 367ms 被 LMK 掐掉）。
+         `shortService` 类型只要求 FOREGROUND_SERVICE 这一个权限，不引任何调度库。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 
     <application
         android:name=".PjApp"
@@ -25,6 +30,24 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- 第 262 轮：开机补推。exported=false 仍能收到系统受保护广播；只接这三个 action。 -->
+        <receiver
+            android:name=".BootSyncReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 第 414 轮（孪生）：承载开机补推的前台短服务（跑完自己 stopSelf，最多 20 秒） -->
+        <service
+            android:name=".BootSyncService"
+            android:exported="false"
+            android:foregroundServiceType="shortService" />
     </application>
 
 </manifest>

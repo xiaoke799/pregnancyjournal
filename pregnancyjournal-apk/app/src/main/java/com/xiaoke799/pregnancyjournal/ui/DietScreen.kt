@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,7 +26,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -50,17 +53,22 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xiaoke799.pregnancyjournal.data.AppContainer
+import com.xiaoke799.pregnancyjournal.net.failHint
+import com.xiaoke799.pregnancyjournal.net.failKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -100,30 +108,48 @@ fun DietScreen(app: AppContainer) {
     }
 }
 
-/** naive-ui 的 `n-tabs type="line"`：文字 + 选中下划线，下面一条整宽细线。 */
+/**
+ * naive-ui 的 `n-tabs type="line"`（第 115 轮按 448 宽真渲染逐值核对）：
+ * tab 不拉伸、不居中，按「文字宽度 + 左右各 18px」排版，彼此间距 `--n-tab-gap` 36px，
+ * tab 盒高 41（文字 21 + 上下 10）、字号 14/21，选中 600 未选中 400；
+ * 指示条 2px、宽度 = **tab 盒宽（含左右 padding）**，不是文字宽 —— 网页 `.n-tabs-bar` 量出来 106，
+ * 正好等于「今日吃什么」5 字 70 + 36；文字色未选中是正文墨 `#1F1730`，不是次要灰。
+ */
 @Composable
 private fun DietTabBar(current: DietTab, onChange: (DietTab) -> Unit) {
-    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
-        Row(Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(start = 12.dp, end = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(36.dp),
+        ) {
             DietTab.entries.forEach { t ->
                 val active = t == current
                 Column(
                     Modifier
-                        .weight(1f)
+                        .width(IntrinsicSize.Max)
                         .clickable { onChange(t) },
-                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text(
-                        t.label,
-                        fontSize = 13.5.sp,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                        color = if (active) MaterialTheme.colorScheme.primary else DietColors.TextSecondary,
-                        maxLines = 1,
-                        modifier = Modifier.padding(top = 13.dp, bottom = 10.dp),
-                    )
+                    Box(
+                        Modifier.height(40.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            t.label,
+                            fontSize = 14.sp,
+                            lineHeight = 21.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (active) MaterialTheme.colorScheme.primary else Pj.c(0xFF1F1730),
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 18.dp),
+                        )
+                    }
+                    // 指示条宽度 = tab 盒宽（含 18 的左右内边距）
                     Box(
                         Modifier
-                            .fillMaxWidth(if (active) 0.72f else 0f)
+                            .fillMaxWidth()
                             .height(2.dp)
                             .background(if (active) MaterialTheme.colorScheme.primary else Color.Transparent),
                     )
@@ -156,20 +182,26 @@ private fun SpinTab(app: AppContainer) {
     val scope = rememberCoroutineScope()
     var recipes by remember { mutableStateOf<List<Recipe>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
-    var failed by remember { mutableStateOf(false) }
+    // 第 286 轮：原来只有一个 `failed: Boolean`，界面上是「食谱数据加载失败 / 重试」——
+    // 手机没网、NAS 没开机、令牌过期三种情况长得一模一样，用户不知道该去检查什么。
+    // 改成留住 throwable，交给 `FailLine` 按 `failKind()` 分档出文案（与首页看板/相册/对账同一套）。
+    var fail by remember { mutableStateOf<Throwable?>(null) }
     var reload by remember { mutableIntStateOf(0) }
+    // 食谱是服务端数据（本地只留上次缓存）：断网进来退到缓存/失败态后，
+    // 网络恢复要自己再拉一次，否则停在这个 tab 上永远是旧的（第 163 轮）
+    val netEpoch = rememberNetworkRestart()
     var meals by remember { mutableStateOf(emptyList<Meal>()) }
     val recent = remember { mutableStateListOf<String>() }
 
     // 打开页面：先吃本地缓存（上次打开留下的），再打服务端刷新。
-    LaunchedEffect(reload) {
+    LaunchedEffect(reload, netEpoch) {
         if (recipes.isEmpty()) {
             runCatching { File(ctx.filesDir, "diet_recipes.json").readText() }.onSuccess { raw ->
                 recipes = runCatching { parseRecipes(JSONArray(raw)) }.getOrDefault(emptyList())
             }
         }
         loading = recipes.isEmpty()
-        failed = false
+        fail = null
         runCatching { withContext(Dispatchers.IO) { app.api.dietRecipes() } }
             .onSuccess { arr ->
                 recipes = parseRecipes(arr)
@@ -177,13 +209,13 @@ private fun SpinTab(app: AppContainer) {
                     runCatching { File(ctx.filesDir, "diet_recipes.json").writeText(arr.toString()) }
                 }
             }
-            .onFailure { failed = true }
+            .onFailure { fail = it }
         loading = false
     }
 
     fun pickNow() {
         val week = app.repo.gestation().weeks
-        val list = pickMeals(recipes, stageKeyOfWeek(week), recent)
+        val list = pickMeals(recipes, dietStageOfWeek(week), recent)
         meals = list
         if (list.isEmpty()) {
             android.widget.Toast.makeText(
@@ -200,37 +232,55 @@ private fun SpinTab(app: AppContainer) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         item {
+            // .spin-section { padding: 20px 0 }：pane 顶部 12 + 这 20
+            Spacer(Modifier.height(20.dp))
             // random-area：奶油到粉的渐变卡（网页 max-width:400px）
             Column(
                 Modifier
                     .widthIn(max = 400.dp)
                     .fillMaxWidth()
                     .background(
-                        Brush.linearGradient(listOf(Pj.c(0xFFFEF3C7), Pj.c(0xFFFCE7F3))),
+                        // `.random-area { background: linear-gradient(135deg, var(--bg-tint-cream,#fef3c7),
+                        //  var(--bg-tint-pink,#fce7f3)) }` —— 两端都得用**令牌真值**：
+                        // cream #FFF9EC（本来就是）、pink #FFF5FA（第 218 轮改，之前抄的是兜底 #FCE7F3，
+                        // 浅色偏粉、深色还会被 adapt() 折成中性灰；令牌深色是 #2A1E2D 紫调）。
+                        Brush.linearGradient(listOf(Pj.c(0xFFFFF9EC), Pj.c(0xFFFFF5FA))),
                         RoundedCornerShape(16.dp),
                     )
                     .padding(horizontal = 16.dp, vertical = 32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text("🍳", fontSize = 48.sp)
+                // .random-icon { font-size:48px（手机档覆盖）/ line-height:76.8px; margin-bottom:12px }
+                // 网页的行盒是 76.8（64*1.2 被手机档只改了字号、没改行高），emoji 垂直居中；
+                // Compose 按字体度量只有 ~56，直接写 Text 会让整卡矮 20dp。
+                Box(Modifier.height(76.dp), contentAlignment = Alignment.Center) {
+                    Text("🍳", fontSize = 48.sp, lineHeight = 76.sp)
+                }
+                Spacer(Modifier.height(12.dp))
                 Text(
                     "不知道吃啥？",
                     fontSize = 18.sp,
+                    lineHeight = 28.8.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = DietColors.TextSecondary,
-                    modifier = Modifier.padding(top = 12.dp, bottom = 20.dp),
+                    modifier = Modifier.padding(bottom = 20.dp),
                 )
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.clickable { if (recipes.isNotEmpty()) pickNow() else scope.launch { reload++ } },
+                // 网页 `<n-button size="large" round>`：global.css 的 `.n-button{border-radius:8px}`
+                // 把 round 压回 8，实测 158×40 / radius 8 / 0 22 / 15px·600
+                Box(
+                    Modifier
+                        .height(40.dp)
+                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp))
+                        .clickable { if (recipes.isNotEmpty()) pickNow() else scope.launch { reload++ } }
+                        .padding(horizontal = 22.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         "🎲 推荐今日三餐",
-                        fontSize = 16.sp,
+                        fontSize = 15.sp,
+                        lineHeight = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White,
-                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 11.dp),
                     )
                 }
             }
@@ -246,10 +296,10 @@ private fun SpinTab(app: AppContainer) {
                 ) {
                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(8.dp))
-                    Text("食谱数据加载中...", fontSize = 14.sp, color = DietColors.TextHint)
+                    Text("食谱数据加载中...", lineHeight = 22.4.sp, fontSize = 14.sp, color = DietColors.TextHint)
                 }
             }
-        } else if (failed && recipes.isEmpty()) {
+        } else if (fail != null && recipes.isEmpty()) {
             item {
                 Column(
                     Modifier
@@ -258,21 +308,45 @@ private fun SpinTab(app: AppContainer) {
                         .padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text("食谱数据加载失败", fontSize = 14.sp, color = DietColors.TextHint)
-                    TextButton(onClick = { reload++ }) { Text("重试") }
+                    // 断网 / NAS 没开机 / 令牌过期 分档出句（第 286 轮，与首页看板同一套 `failHint`）
+                    FailLine(
+                        kind = fail?.failKind(),
+                        subject = "今日食谱",
+                        detail = fail?.failHint("今日食谱"),
+                        onRetry = { reload++ },
+                    )
                 }
             }
-        } else if (meals.isEmpty()) {
+        } else if (fail != null) {
+            // 走到这里说明 recipes 非空（缓存命中），提示一句即可，后面照常渲染三餐
             item {
                 Text(
-                    "点击按钮推荐今日三餐",
-                    fontSize = 14.sp,
+                    "现在显示的是上次联网存下的食谱缓存，联网后会自动更新。",
+                    fontSize = 12.sp,
+                    lineHeight = 19.2.sp,
                     color = DietColors.TextHint,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
-                        .padding(vertical = 24.dp),
+                        .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+                        .padding(12.dp),
+                )
+            }
+        }
+        if (meals.isEmpty()) {
+            item {
+                // .no-meals-hint { padding:24px; font 14/22.4; bg #fff; radius 12; margin-top:16px }
+                // spin-section 是 flex 列 + align-items:center，所以这块**只有文字那么宽**（实测 188），
+                // 不是整行宽白条。
+                Text(
+                    "点击按钮推荐今日三餐",
+                    fontSize = 14.sp,
+                    lineHeight = 22.4.sp,
+                    color = DietColors.TextHint,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier
+                        .padding(top = 16.dp)
+                        .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
+                        .padding(24.dp),
                 )
             }
         } else {
@@ -281,8 +355,29 @@ private fun SpinTab(app: AppContainer) {
                 Spacer(Modifier.height(12.dp))
             }
             item {
-                TextButton(onClick = { pickNow() }, modifier = Modifier.fillMaxWidth()) {
-                    Text("🔄 换一组推荐", fontSize = 14.sp)
+                // 网页 `<n-button block tertiary round>`：
+                //  - block  → 整行宽；tertiary → 浅灰底 + 深灰字（不是透明文字按钮）
+                //  - round  → 被 global.css 的 `.n-button{border-radius: var(--radius-sm)}` 压回 8
+                //  - 中号按钮高 34、字 14、全局 600 字重；`.refresh-btn{margin-top:12px}` 与
+                //    `.meals-result` 的 gap:12 叠加 ⇒ 距上一张卡 24
+                // 底色是 naive-ui tertiary 的 rgba(46,51,56,.05) 叠在 #FDFAF7 上（≈#F2F0ED），
+                // 字色是 naive-ui 基础文字 rgba(51,54,57,1)。两处都是库默认值，没有项目令牌。
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp)
+                        .height(34.dp)
+                        .background(Pj.c(0xFFF2F0ED), RoundedCornerShape(8.dp))
+                        .clickable { pickNow() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "🔄 换一组推荐",
+                        fontSize = 14.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Pj.c(0xFF333639),
+                    )
                 }
             }
         }
@@ -295,7 +390,7 @@ private fun MealCard(meal: Meal) {
         Modifier
             .fillMaxWidth()
             .height(IntrinsicSize.Min)
-            .shadow(2.dp, RoundedCornerShape(12.dp))
+            .shadow(1.dp, RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp)),
     ) {
         Box(Modifier.width(4.dp).fillMaxHeight().background(MaterialTheme.colorScheme.primary))
@@ -303,11 +398,13 @@ private fun MealCard(meal: Meal) {
             Text(
                 meal.label,
                 fontSize = 15.sp,
+                // `.meal-label` 只给了 font-size:15px，行高继承 body 的 1.6 ⇒ 24
+                lineHeight = 24.sp,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 10.dp),
+                    .padding(bottom = 6.dp),
             )
             DashLine(Modifier.fillMaxWidth().padding(bottom = 10.dp))
             meal.slots.forEach { slot ->
@@ -315,6 +412,8 @@ private fun MealCard(meal: Meal) {
                     Text(
                         "${slot.icon}${slot.type}",
                         fontSize = 12.sp,
+                        // 12 × 1.6 = 19.2（网页没给 .combo-tag 行高，继承 body）
+                        lineHeight = 19.2.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White,
                         modifier = Modifier
@@ -327,6 +426,7 @@ private fun MealCard(meal: Meal) {
                     Text(
                         slot.recipe.name,
                         fontSize = 15.sp,
+                        lineHeight = 24.sp,
                         fontWeight = FontWeight.Bold,
                         color = DietColors.TextMain,
                         modifier = Modifier.weight(1f),
@@ -339,7 +439,9 @@ private fun MealCard(meal: Meal) {
 
 @Composable
 private fun DashLine(modifier: Modifier = Modifier) {
-    val color = Pj.c(0xFFF3E8F0)
+    // `.meal-label { border-bottom: 1px dashed var(--border-color, #f3e8f0) }`：
+    // 真值是令牌 `--border-color` #EFE7EF，`#f3e8f0` 只是 CSS 兜底值（第 115 轮同一类坑）
+    val color = Pj.c(0xFFEFE7EF)
     Canvas(modifier.height(1.dp)) {
         drawLine(
             color = color,
@@ -381,6 +483,23 @@ private fun deriveMeals(category: String, name: String): List<String> = when (ca
     else listOf("早餐", "午餐", "晚餐")
     "荤菜", "素菜", "汤品" -> listOf("午餐", "晚餐")
     else -> listOf("早餐", "午餐", "晚餐")
+}
+
+/**
+ * 网页 `doPick()` 取阶段的口径（DietView.vue `currentStage`）：
+ * `w<=0 → preparing` / `<=13 early` / `<=27 mid` / `<=42 late` / 其余 `nursing`。
+ *
+ * ⚠️ 别复用 `stageKeyOfWeek()`：那套键是 `preconception` / `postpartum`（给孕周卡片的中文阶段用），
+ * 而食谱数据 `suitable_stage` 用的是 `preparing / early / mid / late / nursing`。
+ * 两套词表混用时 `filter{ stages.contains(key) }` 恒为空 ⇒ 池子直接落到「用全量」，
+ * 表面能出餐，阶段过滤其实整段失效（第 116 轮发现）。
+ */
+internal fun dietStageOfWeek(weeks: Int): String = when {
+    weeks <= 0 -> "preparing"
+    weeks <= 13 -> "early"
+    weeks <= 27 -> "mid"
+    weeks <= 42 -> "late"
+    else -> "nursing"
 }
 
 /**
@@ -491,29 +610,56 @@ private fun safetyText(level: String): String = when (level) {
     "caution" -> "适量吃"
     "unsafe" -> "不建议"
     "limit" -> "少吃"
-    else -> "谨慎"
+    "avoid" -> "避免"
+    else -> "待确认"
 }
 
 private fun safetyColor(level: String): Color = when (level) {
     "safe" -> Pj.c(0xFF52C41A)
     "unsafe" -> Pj.c(0xFFFF4D4F)
     "limit" -> Pj.c(0xFFFF9800)
+    "avoid" -> Pj.c(0xFFCF1322)
     else -> Pj.c(0xFFFAAD14)
 }
 
 private fun miniIcon(level: String): String = when (level) {
     "safe" -> "●"
-    "unsafe" -> "✕"
+    "unsafe", "avoid" -> "✕"
     "limit" -> "◑"
     else -> "◐"
 }
 
+/** 徽章底色（FoodSafetyCard.vue 的 .badge-* / .mini-*） */
+private fun badgeBg(level: String): Color = when (level) {
+    // 430 实测：`.cell-status` 底 rgb(241,250,244) = 令牌 --bg-tint-mint，其余同理
+    "safe" -> Pj.c(0xFFF1FAF4)
+    "limit", "caution" -> Pj.c(0xFFFFF9EC)
+    // 网页 .badge-unsafe / .badge-avoid 都取 --bg-tint-danger（#FFF2F0），avoid 的字色单独是 #CF1322
+    "unsafe", "avoid" -> Pj.c(0xFFFFF2F0)
+    else -> Pj.c(0xFFFFF9EC)
+}
+
+/** mini 标签的文字色：caution 比 badge 更深（#D48806 vs #FAAD14） */
+private fun miniInk(level: String): Color = when (level) {
+    "safe" -> Pj.c(0xFF52C41A)
+    "caution" -> Pj.c(0xFFD48806)
+    "unsafe" -> Pj.c(0xFFFF4D4F)
+    "avoid" -> Pj.c(0xFFCF1322)
+    else -> Pj.c(0xFFFF9800)
+}
+
 /** FoodSafetyCard.vue 的 `.bg-<level>`：135° 双色渐变。 */
+/**
+ * 第 219 轮：网页四个 `.bg-*` 里只有 `.bg-unsafe` 的次色是字面量（`#FFCCC7`），
+ * 其余三档**两端都取同一个 tint 令牌**（`linear-gradient(135deg, var(--bg-tint-X,#hex),
+ * var(--bg-tint-X,#hex))`），令牌有定义 ⇒ 兜底不生效 ⇒ 实际渲染是**纯色**，不是渐变。
+ * 原来把两端的兜底各抄一个（#D9F7BE / #FFE7BA / #FFF1B8）画出了网页根本没有的渐变。
+ */
 private fun verdictGradient(level: String): List<Color> = when (level) {
-    "safe" -> listOf(Pj.c(0xFFF6FFED), Pj.c(0xFFD9F7BE))
-    "unsafe" -> listOf(Pj.c(0xFFFFF2F0), Pj.c(0xFFFFCCC7))
-    "limit" -> listOf(Pj.c(0xFFFFF7E6), Pj.c(0xFFFFE7BA))
-    else -> listOf(Pj.c(0xFFFFFBE6), Pj.c(0xFFFFF1B8))
+    "safe" -> listOf(Pj.c(0xFFF1FAF4), Pj.c(0xFFF1FAF4))
+    "unsafe", "avoid" -> listOf(Pj.c(0xFFFFF2F0), Pj.c(0xFFFFCCC7))
+    "limit" -> listOf(Pj.c(0xFFFFF9EC), Pj.c(0xFFFFF9EC))
+    else -> listOf(Pj.c(0xFFFFF9EC), Pj.c(0xFFFFF9EC))
 }
 
 @Composable
@@ -522,22 +668,25 @@ private fun SafetyTab(app: AppContainer) {
     val scope = rememberCoroutineScope()
     var cats by remember { mutableStateOf<List<FoodCat>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
-    var failed by remember { mutableStateOf(false) }
+    // 第 286 轮：同 SpinTab —— 留住 throwable 交给 `FailLine` 分档
+    var fail by remember { mutableStateOf<Throwable?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     var active by remember { mutableStateOf("") }
     var keyword by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<FoodItem>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var searchDone by remember { mutableStateOf(false) }
+    // 食物安全同样是服务端数据 + 本地缓存，断网进来后要能自己重拉（第 163 轮）
+    val netEpoch = rememberNetworkRestart()
 
-    LaunchedEffect(reload) {
+    LaunchedEffect(reload, netEpoch) {
         if (cats.isEmpty()) {
             runCatching { File(ctx.filesDir, "diet_safety.json").readText() }.onSuccess { raw ->
                 cats = runCatching { parseCats(JSONArray(raw)) }.getOrDefault(emptyList())
             }
         }
         loading = cats.isEmpty()
-        failed = false
+        fail = null
         runCatching { withContext(Dispatchers.IO) { app.api.dietFoodSafety() } }
             .onSuccess { arr ->
                 cats = parseCats(arr)
@@ -546,7 +695,7 @@ private fun SafetyTab(app: AppContainer) {
                     runCatching { File(ctx.filesDir, "diet_safety.json").writeText(arr.toString()) }
                 }
             }
-            .onFailure { failed = true }
+            .onFailure { fail = it }
         if (active.isBlank() && cats.isNotEmpty()) active = cats.first().name
         loading = false
     }
@@ -569,65 +718,92 @@ private fun SafetyTab(app: AppContainer) {
         }
     }
 
-    val currentStage = stageKeyOfWeek(app.repo.gestation().weeks).let { if (it == "postpartum") "nursing" else it }
+    // FoodSafetyCard 的阶段键是 preparing/early/mid/late/nursing（DietView.vue:591 currentStage），
+    // 必须用 dietStageOfWeek；stageKeyOfWeek 是 preconception/postpartum 体系（GuideTab 横幅用），
+    // 混用会让备孕期（weeks<=0）落到 "preconception"，不在 FOOD_STAGES 里取标签直接崩。
+    val currentStage = dietStageOfWeek(app.repo.gestation().weeks)
     val activeCat = cats.firstOrNull { it.name == active }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        // .safety-section { padding-top: 8px } + pane 顶部 12
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 20.dp, bottom = 12.dp),
     ) {
         item {
-            OutlinedTextField(
-                value = keyword,
-                onValueChange = { keyword = it; if (it.isEmpty()) { results = emptyList(); searchDone = false } },
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = {
-                    Text(
-                        "搜索 1000+ 种食物（如：螃蟹、咖啡、山楂）",
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                    )
-                },
-                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, tint = DietColors.TextHint) },
-                trailingIcon = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (keyword.isNotEmpty()) {
-                            Text(
-                                "搜索",
-                                fontSize = 12.5.sp,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier
-                                    .clickable { doSearch() }
-                                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                            )
-                            IconButton(onClick = { keyword = ""; results = emptyList(); searchDone = false }, modifier = Modifier.size(32.dp)) {
-                                Icon(Icons.Outlined.Close, contentDescription = "清空", tint = DietColors.TextHint, modifier = Modifier.size(16.dp))
-                            }
-                        }
+            // 真渲染：.n-input 424×40、radius 8、底 #FFFAFD（--bg-elev）、**无边框**、文字 14/21
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(40.dp)
+                    .background(Pj.c(0xFFFFFAFD), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Outlined.Search,
+                    contentDescription = null,
+                    tint = DietColors.TextHint,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.weight(1f)) {
+                    if (keyword.isEmpty()) {
+                        Text(
+                            "搜索 1000+ 种食物（如：螃蟹、咖啡、山楂）",
+                            fontSize = 16.sp,
+                            lineHeight = 40.sp,
+                            color = DietColors.TextHint,
+                            maxLines = 1,
+                        )
                     }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(10.dp),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { doSearch() }),
-            )
+                    BasicTextField(
+                        value = keyword,
+                        onValueChange = { keyword = it; if (it.isEmpty()) { results = emptyList(); searchDone = false } },
+                        singleLine = true,
+                        textStyle = TextStyle(fontSize = 16.sp, lineHeight = 40.sp, color = DietColors.TextMain),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { doSearch() }),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (keyword.isNotEmpty()) {
+                    Text(
+                        "搜索",
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clickable { doSearch() }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    )
+                    Icon(
+                        Icons.Outlined.Close,
+                        contentDescription = "清空",
+                        tint = DietColors.TextHint,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clickable { keyword = ""; results = emptyList(); searchDone = false },
+                    )
+                }
+            }
         }
 
         item {
             @OptIn(ExperimentalLayoutApi::class)
             FlowRow(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                // .category-tabs { margin: 16px 0; gap: 6px }
+                modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 cats.forEach { cat ->
                     val on = cat.name == active
-                    Text(
-                        "${cat.icon} ${cat.name}",
-                        fontSize = 12.sp,
-                        color = if (on) Color.White else DietColors.TextSecondary,
-                        modifier = Modifier
-                            .background(if (on) DietColors.Cyan else Pj.c(0xFFF8FAFC), RoundedCornerShape(20.dp))
+                    // .category-tab：手机档 padding 4px 10px、font 12、radius 20
+                    Box(
+                        Modifier
+                            .height(29.dp)
+                            .background(if (on) DietColors.Cyan else Pj.c(0xFFFDFAF7), RoundedCornerShape(20.dp))
                             .border(1.dp, if (on) DietColors.Cyan else DietColors.Line, RoundedCornerShape(20.dp))
                             .clickable {
                                 active = cat.name
@@ -635,8 +811,16 @@ private fun SafetyTab(app: AppContainer) {
                                 keyword = ""
                                 searchDone = false
                             }
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
+                            .padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "${cat.icon} ${cat.name}",
+                            fontSize = 12.sp,
+                            lineHeight = 19.sp,
+                            color = if (on) Color.White else DietColors.TextSecondary,
+                        )
+                    }
                 }
             }
         }
@@ -645,21 +829,44 @@ private fun SafetyTab(app: AppContainer) {
             item {
                 Column(Modifier.fillMaxWidth().padding(vertical = 50.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 3.dp)
-                    Text("食物安全数据加载中...", fontSize = 14.sp, color = DietColors.TextHint, modifier = Modifier.padding(top = 12.dp))
+                    Text("食物安全数据加载中...", lineHeight = 22.4.sp, fontSize = 14.sp, color = DietColors.TextHint, modifier = Modifier.padding(top = 12.dp))
                 }
             }
-        } else if (failed && cats.isEmpty()) {
+        } else if (fail != null && cats.isEmpty()) {
             item {
                 Column(Modifier.fillMaxWidth().padding(vertical = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("食物安全数据加载失败", fontSize = 14.sp, color = DietColors.TextHint)
-                    TextButton(onClick = { reload++ }) { Text("重试") }
+                    FailLine(
+                        kind = fail?.failKind(),
+                        subject = "食物安全数据",
+                        detail = fail?.failHint("食物安全数据"),
+                        onRetry = { reload++ },
+                    )
                 }
             }
-        } else if (searching) {
-            item { Text("搜索中…", fontSize = 14.sp, color = DietColors.TextHint, modifier = Modifier.padding(vertical = 20.dp)) }
+        }
+        // 缓存命中（cats 非空）时只加一句提示，不挡下面的分类与条目 —— 所以放在链外
+        if (fail != null && cats.isNotEmpty()) {
+            item {
+                Text(
+                    "现在显示的是上次联网存下的食物安全缓存，联网后会自动更新。",
+                    fontSize = 12.sp,
+                    lineHeight = 19.2.sp,
+                    color = DietColors.TextHint,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+                        .padding(12.dp),
+                )
+            }
+        }
+
+        // `searching` 起另起一条链：上面的 loading / 失败 / 缓存提示是「页头」，
+        // 结果与分类是「内容」，两者不能互相顶掉（否则缓存命中时整块内容消失）。
+        if (searching) {
+            item { Text("搜索中…", fontSize = 14.sp, lineHeight = 20.sp, color = DietColors.TextHint, modifier = Modifier.padding(vertical = 20.dp)) }
         } else if (results.isNotEmpty()) {
             item {
-                Text("搜索结果", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = DietColors.TextMain, modifier = Modifier.padding(bottom = 12.dp))
+                Text("搜索结果", fontSize = 16.sp, lineHeight = 25.6.sp, fontWeight = FontWeight.Bold, color = DietColors.TextMain, modifier = Modifier.padding(bottom = 12.dp))
             }
             items(results) { item -> FoodSafetyCard(item, currentStage) }
         } else if (activeCat != null) {
@@ -667,17 +874,68 @@ private fun SafetyTab(app: AppContainer) {
                 Text(
                     "${activeCat.icon} ${activeCat.name}",
                     fontSize = 16.sp,
+                    lineHeight = 25.6.sp,
                     fontWeight = FontWeight.Bold,
                     color = DietColors.TextMain,
                     modifier = Modifier.padding(bottom = 12.dp),
                 )
             }
             items(activeCat.items) { item -> FoodSafetyCard(item, currentStage) }
+        } else if (searchDone) {
+            // 第 427 轮（L-734）：搜完没命中时，上面那些「分类标题 / 结果卡 / 分类 chip」全都还在，
+            // 只有一句「没有找到匹配的食物」孤零零挂在中间 —— 既没说「这是搜索结果」，
+            // 也没告诉用户下一步怎么办（换个词？点分类？）。网页版 DietView.vue 这一支同样只剩
+            // 「请选择分类或搜索食物」一句，但那是分类和搜索都没动过的初始态文案，照搬到「搜过了」这一支
+            // 会让人以为搜索没生效。所以这里补三件：结果标题（与命中支同款）+ 命中词原样回显 +
+            // 一个 48dp 的「清空搜索」出口（点完回到分类浏览，和点分类 chip 的复位口径一致）。
+            item {
+                Text(
+                    "搜索结果",
+                    fontSize = 16.sp,
+                    lineHeight = 25.6.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = DietColors.TextMain,
+                    modifier = Modifier.padding(bottom = 12.dp),
+                )
+            }
+            item {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                ) {
+                    Text(
+                        "没有找到「${keyword.trim()}」",
+                        fontSize = 14.sp,
+                        lineHeight = 22.sp,
+                        color = DietColors.TextSecondary,
+                    )
+                    Text(
+                        "换个说法再搜（比如只写「蟹」），或者点上面的分类继续浏览。",
+                        fontSize = 12.sp,
+                        lineHeight = 19.2.sp,
+                        color = DietColors.TextHint,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                    Text(
+                        "清空搜索",
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .padding(top = 10.dp)
+                            .clickable { keyword = ""; results = emptyList(); searchDone = false }
+                            .padding(horizontal = 2.dp, vertical = 15.dp),
+                    )
+                }
+            }
         } else {
             item {
                 Text(
-                    if (searchDone) "没有找到匹配的食物" else "请选择分类或搜索食物",
+                    "请选择分类或搜索食物",
                     fontSize = 14.sp,
+                    lineHeight = 20.sp,
                     color = DietColors.TextHint,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp),
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
@@ -729,14 +987,15 @@ private fun FoodSafetyCard(item: FoodItem, currentStage: String) {
     val level = item.safety[currentStage]?.takeIf { it.isNotBlank() } ?: "caution"
     val accent = safetyColor(level)
     val others = FOOD_STAGES.filter { it.key != currentStage }
-    val stageLabel = FOOD_STAGES.first { it.key == currentStage }.label
+    val stageLabel = FOOD_STAGES.firstOrNull { it.key == currentStage }?.label ?: "孕期"
 
     Column(
         Modifier
             .fillMaxWidth()
             .padding(bottom = 10.dp)
-            .shadow(2.dp, RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp)),
+            // `.food-safety-card{border-radius:14px}`（430 宽真值；之前按 12 画）
+            .shadow(1.dp, RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(14.dp)),
     ) {
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
             // 网页端是 border-left:4px，按当前阶段安全等级取色；这里用等高色条还原
@@ -749,19 +1008,20 @@ private fun FoodSafetyCard(item: FoodItem, currentStage: String) {
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(item.name, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = DietColors.TextMain)
-                        Spacer(Modifier.width(8.dp))
+                        Text(item.name, fontSize = 14.sp, lineHeight = 22.4.sp, fontWeight = FontWeight.Bold, color = DietColors.TextMain)
+                        Spacer(Modifier.width(10.dp))
                         Text(
                             "$stageLabel: ${safetyText(level)}",
                             fontSize = 11.sp,
+                            lineHeight = 17.6.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = accent,
                             modifier = Modifier
-                                .background(accent.copy(alpha = 0.10f), RoundedCornerShape(8.dp))
-                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                                .background(badgeBg(level), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 10.dp, vertical = 2.dp),
                         )
                         Spacer(Modifier.weight(1f))
-                        Text(if (expanded) "▲" else "▼", fontSize = 10.sp, color = DietColors.TextHint)
+                        Text(if (expanded) "▲" else "▼", fontSize = 10.sp, lineHeight = 16.sp, color = DietColors.TextHint)
                     }
                     if (!item.category.isNullOrBlank() || item.aliases.isNotEmpty()) {
                         Text(
@@ -770,30 +1030,36 @@ private fun FoodSafetyCard(item: FoodItem, currentStage: String) {
                                 item.aliases.takeIf { it.isNotEmpty() }?.joinToString("、", prefix = "别名："),
                             ).joinToString(" · "),
                             fontSize = 11.sp,
+                            lineHeight = 15.sp,
                             color = DietColors.TextHint,
                             maxLines = 1,
                             modifier = Modifier.padding(top = 4.dp),
                         )
                     }
-                    // 手机端网页把「其他阶段」放到第二行、左对齐
-                    Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    // 手机端网页把「其他阶段」放到第二行、左对齐（.stage-mini-list{order:3;width:100%;margin-top:6px}）
+                    Row(
+                        // 实测：名字行与 mini 行之间 16（row-gap 10 + margin-top 6 叠加）
+                        Modifier.padding(top = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
                         others.forEach { s ->
                             val lv = item.safety[s.key] ?: "caution"
                             Text(
                                 s.short + miniIcon(lv),
                                 fontSize = 10.sp,
+                                lineHeight = 16.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = safetyColor(lv),
+                                color = miniInk(lv),
                                 modifier = Modifier
-                                    .background(safetyColor(lv).copy(alpha = 0.10f), RoundedCornerShape(4.dp))
-                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    .background(badgeBg(lv), RoundedCornerShape(4.dp))
+                                    .padding(horizontal = 5.dp, vertical = 2.dp),
                             )
                         }
                     }
                 }
 
                 if (expanded) {
-                    Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 14.dp)) {
                         // 当前阶段结论大卡：网页端是 135° 双色渐变（bg-<level>）
                         Row(
                             Modifier
@@ -805,40 +1071,45 @@ private fun FoodSafetyCard(item: FoodItem, currentStage: String) {
                             Text(
                                 when (level) {
                                     "safe" -> "✅"
-                                    "unsafe" -> "🚫"
+                                    "unsafe", "avoid" -> "🚫"
                                     "limit" -> "🔶"
                                     else -> "⚠️"
                                 },
                                 fontSize = 26.sp,
                             )
-                            Spacer(Modifier.width(10.dp))
+                            Spacer(Modifier.width(12.dp))
                             Column {
-                                Text("${stageLabel}结论", fontSize = 13.sp, color = DietColors.TextSecondary)
+                                Text("${stageLabel}结论", fontSize = 13.sp, lineHeight = 20.8.sp, fontWeight = FontWeight.Medium, color = DietColors.TextSecondary)
                                 Text(
+                                    // 逐字对齐 FoodSafetyCard.vue 的 safetyVerdict（第 243 轮 90196d6 后）
                                     when (level) {
-                                        "safe" -> "✅ 可以放心食用"
-                                        "caution" -> "⚠️ 可以适量食用，注意控制量"
-                                        "unsafe" -> "❌ 建议避免食用"
-                                        "limit" -> "🔶 偶尔少量可以，不宜多吃"
-                                        else -> "⚠️ 请咨询医生"
+                                        "safe" -> "✅ 可以吃，注意适量与卫生"
+                                        "caution" -> "⚠️ 可以适量吃，留意备注里的注意点"
+                                        "limit" -> "🔶 需要限制食用量，按备注提示控制频次与分量"
+                                        "avoid" -> "🚫 建议避免食用"
+                                        "unsafe" -> "🚫 该阶段不建议食用"
+                                        else -> "❓ 暂无明确结论，请咨询医生"
                                     },
                                     fontSize = 15.sp,
+                                    lineHeight = 24.sp,
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = Pj.c(0xFF1E293B),
+                                    color = DietColors.TextMain,
                                 )
                             }
                         }
                         Spacer(Modifier.height(14.dp))
 
-                        // 五个阶段（手机端单列）
-                        FOOD_STAGES.forEach { s ->
+                        // 五个阶段（手机端单列，gap 8）
+                        FOOD_STAGES.forEachIndexed { idx, s ->
                             val lv = item.safety[s.key] ?: "caution"
+                            if (idx > 0) Spacer(Modifier.height(8.dp))
                             Column(
                                 Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 4.dp)
                                     .background(
-                                        if (s.key == currentStage) MaterialTheme.colorScheme.surface else DietColors.BgSoft,
+                                        // 网页 `.detail-stage-cell.is-current{background:var(--bg-elev,#ffffff)}`
+                                        // → 真令牌 `--bg-elev #FFFAFD`（不是纯白）；写满 8 位 alpha
+                                        if (s.key == currentStage) Pj.c(0xFFFFFAFD) else DietColors.BgSoft,
                                         RoundedCornerShape(8.dp),
                                     )
                                     .border(
@@ -846,38 +1117,39 @@ private fun FoodSafetyCard(item: FoodItem, currentStage: String) {
                                         if (s.key == currentStage) MaterialTheme.colorScheme.primary else Color.Transparent,
                                         RoundedCornerShape(8.dp),
                                     )
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(s.label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Pj.c(0xFF334155))
+                                    Text(s.label, fontSize = 12.sp, lineHeight = 19.2.sp, fontWeight = FontWeight.SemiBold, color = Pj.c(0xFF1F1730))
                                     Spacer(Modifier.weight(1f))
                                     Text(
                                         safetyText(lv),
                                         fontSize = 10.sp,
+                                        lineHeight = 14.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = safetyColor(lv),
+                                        color = miniInk(lv),
                                         modifier = Modifier
-                                            .background(safetyColor(lv).copy(alpha = 0.10f), RoundedCornerShape(6.dp))
+                                            .background(badgeBg(lv), RoundedCornerShape(6.dp))
                                             .padding(horizontal = 7.dp, vertical = 1.dp),
                                     )
                                 }
                                 Text(
-                                    stageAdvice(item.name, s.key, lv),
+                                    stageAdvice(lv),
                                     fontSize = 11.sp,
                                     color = DietColors.TextSecondary,
-                                    lineHeight = 17.sp,
+                                    lineHeight = 17.6.sp,
                                     modifier = Modifier.padding(top = 4.dp),
                                 )
                             }
                         }
 
                         if (item.note.isNotBlank()) {
-                            Text("备注", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Pj.c(0xFF475569), modifier = Modifier.padding(top = 12.dp))
+                            Text("备注", fontSize = 12.sp, lineHeight = 19.2.sp, fontWeight = FontWeight.Bold, color = Pj.c(0xFF5C5275), modifier = Modifier.padding(top = 14.dp))
                             Text(
                                 item.note,
                                 fontSize = 13.sp,
                                 color = DietColors.TextSecondary,
-                                lineHeight = 21.sp,
+                                lineHeight = 22.sp,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(top = 4.dp)
@@ -886,7 +1158,7 @@ private fun FoodSafetyCard(item: FoodItem, currentStage: String) {
                             )
                         }
 
-                        val tips = eatingTips(item.name, level)
+                        val tips = eatingTips(level)
                         if (tips.isNotEmpty()) {
                             // 网页 detail-tips：浅蓝底 + 左侧 3px #4FC3F7 色条
                             Row(
@@ -894,13 +1166,14 @@ private fun FoodSafetyCard(item: FoodItem, currentStage: String) {
                                     .fillMaxWidth()
                                     .padding(top = 12.dp)
                                     .height(IntrinsicSize.Min)
-                                    .background(Pj.c(0xFFEFF6FF), RoundedCornerShape(8.dp)),
+                                    .background(Pj.c(0xFFF4F8FF), RoundedCornerShape(8.dp)),
                             ) {
                                 Box(Modifier.width(3.dp).fillMaxHeight().background(Pj.c(0xFF4FC3F7)))
                                 Column(Modifier.padding(start = 9.dp, end = 12.dp, top = 10.dp, bottom = 10.dp)) {
-                                    Text("食用建议", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Pj.c(0xFF0369A1))
+                                    Text("食用建议", fontSize = 12.sp, lineHeight = 19.2.sp, fontWeight = FontWeight.Bold, color = Pj.c(0xFF17709B))
                                     tips.forEach { t ->
-                                        Text("• $t", fontSize = 12.sp, color = Pj.c(0xFF475569), lineHeight = 19.sp, modifier = Modifier.padding(top = 4.dp))
+                                        // 网页 `.tips-list{padding-left:18px}`：项目符号从 18 起
+                                        Text("• $t", fontSize = 12.sp, color = Pj.c(0xFF5C5275), lineHeight = 21.6.sp, modifier = Modifier.padding(start = 9.dp, top = 2.dp))
                                     }
                                 }
                             }
@@ -913,65 +1186,48 @@ private fun FoodSafetyCard(item: FoodItem, currentStage: String) {
 }
 
 
-/** 与 FoodSafetyCard.vue 的 stageAdvice 文案逐字一致。 */
-private fun stageAdvice(name: String, stage: String, level: String): String {
-    if (level == "safe") {
-        return when (stage) {
-            "preparing" -> "${name}营养丰富，备孕期间可正常食用。"
-            "early" -> "孕早期${name}是很好的营养来源，有助于补充叶酸和维生素。"
-            "mid" -> "孕中期${name}能提供优质营养，建议每周食用2-3次。"
-            "late" -> "孕晚期${name}有助于胎儿发育和母体健康，可放心食用。"
-            "nursing" -> "哺乳期${name}富含营养，对产后恢复和母乳质量都有帮助。"
-            else -> "${name}此阶段可以正常食用。"
-        }
-    }
-    if (level == "caution") {
-        return when (stage) {
-            "preparing" -> "备孕期间${name}可少量食用，不必完全避免。"
-            "early" -> "孕早期建议减少${name}的摄入量，或选择替代食物。"
-            "mid" -> "孕中期${name}可以吃，但注意不要过量，每周1-2次为宜。"
-            "late" -> "孕晚期${name}要控制摄入量，避免影响分娩。"
-            "nursing" -> "哺乳期${name}基本无碍，但要注意观察宝宝反应。"
-            else -> "${name}此阶段需谨慎，建议咨询医生后决定。"
-        }
-    }
-    if (level == "unsafe") {
-        return when (stage) {
-            "preparing" -> "备孕期间尽量避免${name}，选择更安全的替代品。"
-            "early" -> "⛔ 孕早期${name}可能影响胚胎发育，强烈建议避免！"
-            "mid" -> "孕中期${name}风险较高，建议用其他食物替代。"
-            "late" -> "孕晚期${name}可能引发宫缩或其他问题，请勿食用。"
-            "nursing" -> "哺乳期${name}可能通过母乳影响宝宝，建议暂停食用。"
-            else -> "${name}此阶段不建议食用，请遵医嘱。"
-        }
-    }
-    return when (stage) {
-        "preparing" -> "备孕期间${name}偶尔少量即可，不要经常吃。"
-        "early" -> "孕早期${name}每月不超过1-2次，每次少量。"
-        "mid" -> "孕中期${name}每周最多1次，注意分量控制。"
-        "late" -> "孕晚期尽量不吃${name}，如需食用务必极少。"
-        "nursing" -> "哺乳期${name}应严格限制摄入量。"
-        else -> "${name}此阶段需要限制摄入量。"
-    }
+/**
+ * 逐字对齐 FoodSafetyCard.vue 的 stageAdvice（第 243 轮跟 90196d6）。
+ *
+ * 网页已明确：**不按阶段编造功效**（补叶酸 / 助发育 / 母乳质量），也**不自造频率与后果**
+ * （每周 2-3 次 / 影响分娩 / 引发宫缩）——这些在 90196d6 里全删了；
+ * 具体吃什么、吃多少、怎么处理，以数据里的 note（备注）为准。
+ */
+private fun stageAdvice(level: String): String = when (level) {
+    "safe" -> "可按日常习惯适量食用，注意食材多样与卫生。"
+    "caution" -> "可以少量吃，具体注意点见下方备注。"
+    "limit" -> "需要限制食用量，具体限量与频次以备注为准。"
+    "avoid" -> "此阶段建议避免食用，具体原因见备注。"
+    "unsafe" -> "此阶段不建议食用，具体风险见备注。"
+    else -> "资料未给出该阶段的明确结论，请咨询医生。"
 }
 
-private fun eatingTips(name: String, level: String): List<String> = when (level) {
+/** 食用建议：同样不编造限量数字，只给可执行原则 + 引导看备注（逐字对齐网页）。 */
+private fun eatingTips(level: String): List<String> = when (level) {
     "caution" -> listOf(
-        "每次食用${name}控制在合理份量内",
-        "如有不适（腹痛、过敏等）立即停止",
-        "优先选择新鲜、卫生的${name}",
-        "烹饪时充分加热，避免生食",
-    )
-    "unsafe" -> listOf(
-        "当前阶段请完全避免${name}",
-        "可以用以下替代：根据个人情况选择同类安全食材",
-        "如果误食无需过度紧张，观察身体反应",
-        "有疑问请及时咨询产科医生",
+        "先看备注里这条的具体提醒（限量、处理方式、哪些人少吃）",
+        "每次少量，不因为「适量」就放开吃",
+        "优先选新鲜、卫生的食材；备注要求熟食或焯水的，按备注处理",
+        "吃完如有不适（腹痛、过敏等）停止食用，持续不适应就医",
     )
     "limit" -> listOf(
-        "${name}虽好但不可贪多",
-        "控制频率：每两周最多一次",
-        "搭配其他均衡饮食一起食用",
+        "按备注提示控制频次与分量，别连续多日大量吃",
+        "搭配其他食材轮换，不替代正餐与均衡饮食",
+        "有妊娠期糖尿病、高血压等合并症时，先问过医生再吃",
+    )
+    "avoid" -> listOf(
+        "当前阶段请避免食用",
+        "可在同类中选择等级为「可以吃」的食材替代",
+        "已误食不必恐慌，留意身体反应；有不适及时咨询产科医生",
+    )
+    "unsafe" -> listOf(
+        "当前阶段请避免食用",
+        "可在同类中选择等级为「可以吃」的食材替代",
+        "如已误食且出现不适，请及时就医并告知医生",
+    )
+    "unknown" -> listOf(
+        "资料未给出该阶段的明确结论",
+        "请咨询产科医生或营养师后再决定是否食用",
     )
     else -> emptyList()
 }
@@ -991,7 +1247,8 @@ private fun GuideTab(app: AppContainer) {
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+        // .guide-body { padding: 4px 0 24px } + pane 顶部 12
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 16.dp, bottom = 36.dp),
     ) {
         item { StageBanner(stageKey) }
         itemsIndexed(guide.pregnancy) { i, s ->
@@ -999,7 +1256,7 @@ private fun GuideTab(app: AppContainer) {
                 s = s,
                 expanded = openIdx == i,
                 onToggle = { openIdx = if (openIdx == i) -1 else i },
-                accent = MaterialTheme.colorScheme.primary,
+                showTopDivider = i > 0,
             )
         }
     }
@@ -1013,7 +1270,7 @@ private fun BabyTab(app: AppContainer) {
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 16.dp, bottom = 36.dp),
     ) {
         itemsIndexed(guide.baby) { i, s ->
             val isBoost = s.title.contains("催奶")
@@ -1021,83 +1278,127 @@ private fun BabyTab(app: AppContainer) {
                 s = s,
                 expanded = openIdx == i,
                 onToggle = { openIdx = if (openIdx == i) -1 else i },
-                accent = Pj.c(0xFF22D3EE),
+                showTopDivider = i > 0,
                 boost = if (isBoost) guide.boost else null,
             )
         }
     }
 }
 
+/**
+ * 网页端是 naive-ui 的 `n-collapse`（accordion 模式）——**不是卡片**：
+ * 每段只有一条标题行（15px 加粗、padding 12px 4px）、上面一条 1px 分隔线，
+ * 展开后内容 padding 4px 0 16px。原来的圆角卡 + 边框是照桌面档臆造的。
+ */
 @Composable
 private fun AccordionSection(
     s: GSectionBlock,
     expanded: Boolean,
     onToggle: () -> Unit,
-    accent: Color,
+    showTopDivider: Boolean = false,
     boost: GBoost? = null,
 ) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(bottom = 8.dp)
-            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
-            .border(1.dp, Pj.c(0xFFF1F1F1), RoundedCornerShape(12.dp)),
-    ) {
+    Column(Modifier.fillMaxWidth()) {
+        if (showTopDivider) {
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Pj.c(0xFFEFEFEF)))
+        }
+        // 430 宽真值：header 48 高 = padding 12/4 + 24 行盒，标题 **15px / 700**（
+        // `:deep(.n-collapse-item__header){font-size:15px!important;font-weight:700!important}`），
+        // 箭头在**左边**（naive-ui n-collapse 默认），宽度 12，收起时「›」、展开时转 90°。
         Row(
             Modifier
                 .fillMaxWidth()
                 .clickable { onToggle() }
-                .padding(horizontal = 14.dp, vertical = 13.dp),
+                .padding(horizontal = 4.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Box(Modifier.width(12.dp), contentAlignment = Alignment.Center) {
+                Text(
+                    "›",
+                    fontSize = 16.sp,
+                    lineHeight = 24.sp,
+                    color = DietColors.TextHint,
+                    modifier = Modifier.rotate(if (expanded) 90f else 0f),
+                )
+            }
             Text(
                 s.title,
-                fontSize = 14.5.sp,
+                fontSize = 15.sp,
+                lineHeight = 24.sp,
                 fontWeight = FontWeight.Bold,
-                color = Pj.c(0xFF334155),
+                color = Pj.c(0xFF1F1730),
                 modifier = Modifier.weight(1f),
             )
-            Text(if (expanded) "▲" else "▼", fontSize = 11.sp, color = DietColors.TextHint)
         }
         if (expanded) {
-            Column(Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
+            Column(Modifier.padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 16.dp)) {
                 if (boost != null) BoostBlock(boost) else GuideBlocks(s.blocks)
-                Spacer(Modifier.height(12.dp))
             }
         }
     }
 }
 
-/** 催奶食谱大全：5 个分类 chip + 当前分类的卡片（对齐网页的 n-radio-group）。 */
+/** 催奶食谱大全：naive-ui `n-radio-group` + `n-radio-button` —— 连体分段按钮，不是独立 chip。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BoostBlock(boost: GBoost) {
     var key by remember { mutableStateOf(boost.cats.firstOrNull()?.key ?: "") }
+    val last = boost.cats.lastIndex
     Column(Modifier.fillMaxWidth()) {
+        // 网页 `.boost-cats{margin:14px 0 10px}`，里面是 inline-flex 的 n-radio-group —— 不是占满整行
         FlowRow(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(0.dp),
         ) {
-            boost.cats.forEach { c ->
+            boost.cats.forEachIndexed { i, c ->
                 val on = c.key == key
-                Text(
-                    c.label,
-                    fontSize = 12.sp,
-                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (on) Color.White else DietColors.TextSecondary,
-                    modifier = Modifier
-                        .background(if (on) MaterialTheme.colorScheme.primary else DietColors.BgSoft, RoundedCornerShape(6.dp))
-                        .border(1.dp, if (on) MaterialTheme.colorScheme.primary else DietColors.Line, RoundedCornerShape(6.dp))
-                        .clickable { key = c.key }
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                )
+                // n-radio-button 真值：高 28、左右 14、字 14、两端圆角 10（中间 0）；
+                // 选中态是**白底 + 主色字 + 主色 1px 描边**（不是主色实底白字）
+                val shape = when {
+                    last == 0 -> RoundedCornerShape(10.dp)
+                    i == 0 -> RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp)
+                    i == last -> RoundedCornerShape(topEnd = 10.dp, bottomEnd = 10.dp)
+                    else -> RoundedCornerShape(0.dp)
+                }
+                // 第 341 轮：视觉仍是 28dp 的 n-radio-button，命中区撑到 48dp（原先 28dp 就是全部触控范围）。
+                Box(
+                    Modifier.heightIn(min = 48.dp).clickable { key = c.key },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier
+                            .height(28.dp)
+                            .background(MaterialTheme.colorScheme.surface, shape)
+                            .border(1.dp, if (on) MaterialTheme.colorScheme.primary else Pj.c(0xFFD9D9D9), shape)
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            c.label,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = FontWeight.Normal,
+                            color = if (on) MaterialTheme.colorScheme.primary else DietColors.TextSecondary,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
         }
         boost.cats.firstOrNull { it.key == key }?.let { c ->
-            GuideBlocks(c.blocks)
+            // 催奶食谱的 n-tag 类型按分类写死：猪蹄 warning / 鱼类 info / 禽肉 success / 素食 default
+            GuideBlocks(c.blocks, recipeTagType = boostTagType(c.key))
         }
     }
+}
+
+/** DietView.vue 里催奶四类食谱的 `n-tag` 类型是模板写死的，不是数据里的字段。 */
+private fun boostTagType(catKey: String): String? = when (catKey) {
+    "pig" -> "warning"
+    "fish" -> "info"
+    "chicken" -> "success"
+    "veg" -> "default"
+    else -> null
 }
 
 private fun stageIndexOf(title: String): String? = when {
@@ -1108,3 +1409,5 @@ private fun stageIndexOf(title: String): String? = when {
     title.startsWith("月子餐") -> "postpartum"
     else -> null
 }
+
+

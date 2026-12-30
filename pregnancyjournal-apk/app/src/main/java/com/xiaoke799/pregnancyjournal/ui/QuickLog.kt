@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -42,6 +43,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -99,7 +102,18 @@ data class QuickLogForm(
     val note: String = "",
 )
 
-private fun parseNum(s: String?): Double? = s?.trim()?.takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+/**
+ * 手填数字的解析 —— 第 254 轮起交给 [Clinical.strictNumber]（与网页端 `quick-log.ts` 的 `amount()`
+ * 同一套严格口径）：只认有限 number 与纯十进制串，`"1e1"` / `"0x40"` / 空白 / bool 一律按没填。
+ * 原来用 `String.toDoubleOrNull()`，它认 `1e1`（=10），粘进来会直接写进当天记录。
+ */
+private fun parseNum(s: String?): Double? = Clinical.strictNumber(s)
+
+/** 次数：0 是用户明确表达的事实（合法），负数/非法按没填 */
+private fun numCount(s: String?): Double? = parseNum(s)?.takeIf { it >= 0 }
+
+/** 时长/间隔：0 与负数都按没填（不能拿 0 秒宫缩当一次宫缩，也不能拿 0 分钟间隔去判规律） */
+private fun numPos(s: String?): Double? = parseNum(s)?.takeIf { it > 0 }
 
 /** 6.0 → "6"，6.5 → "6.5"（与网页端 JS 数字字面量一致，别显示出 "6.0"） */
 internal fun trimNumber(v: Double): String =
@@ -129,9 +143,9 @@ fun buildQuickLogFields(
 ): JSONObject {
     val ex = existing ?: QuickLogExisting()
     val append = mode == QuickLogMode.APPEND
-    val count = parseNum(form.count)
-    val duration = parseNum(form.duration)
-    val interval = parseNum(form.interval)
+    val count = numCount(form.count)
+    val duration = numPos(form.duration)
+    val interval = numPos(form.interval)
     val out = JSONObject()
 
     if (type == QuickLogType.FETAL) {
@@ -163,11 +177,12 @@ fun describeExisting(type: QuickLogType, existing: QuickLogExisting?): String {
     val parts = mutableListOf<String>()
     if (type == QuickLogType.FETAL) {
         ex.count?.let { parts += "${trimNumber(it)} 次" }
-        ex.duration?.let { parts += "用时 ${trimNumber(it)} 分钟" }
+        ex.duration?.takeIf { it > 0 }?.let { parts += "用时 ${trimNumber(it)} 分钟" }
     } else {
         ex.count?.let { parts += "${trimNumber(it)} 次" }
-        ex.duration?.let { parts += "持续 ${trimNumber(it)} 秒" }
-        ex.interval?.let { parts += "间隔 ${trimNumber(it)} 分钟" }
+        ex.duration?.takeIf { it > 0 }?.let { parts += "持续 ${trimNumber(it)} 秒" }
+        // 第 254 轮：≤0 的时长/间隔按「没填」（与 Clinical 判读、保存校验同一口径）；脏数据不再显示成「间隔 -5 分钟」
+        ex.interval?.takeIf { it > 0 }?.let { parts += "间隔 ${trimNumber(it)} 分钟" }
         normalizePain(ex.pain).takeIf { it.isNotBlank() }?.let { parts += "疼痛 $it" }
     }
     return parts.joinToString(" · ")
@@ -183,7 +198,7 @@ fun previewQuickLog(
     val ex = existing ?: QuickLogExisting()
     val unit = if (type == QuickLogType.FETAL) "次胎动" else "次宫缩"
     val fields = buildQuickLogFields(type, mode, form, ex)
-    if (type == QuickLogType.FETAL && parseNum(form.count) == null) {
+    if (type == QuickLogType.FETAL && numCount(form.count) == null) {
         // 只填了用时：次数不动，说清楚次数保持原样
         return ex.count?.let { "胎动次数保持 ${trimNumber(it)} 次" } ?: ""
     }
@@ -193,7 +208,7 @@ fun previewQuickLog(
     )
     if (next.isNaN()) return ""
     val base = ex.count ?: 0.0
-    val filledNow = parseNum(form.count) != null || parseNum(form.duration) != null
+    val filledNow = numCount(form.count) != null || numPos(form.duration) != null
     if (mode == QuickLogMode.APPEND && base > 0 && filledNow) {
         return "${trimNumber(base)} + ${trimNumber(next - base)} = ${trimNumber(next)} $unit"
     }
@@ -206,12 +221,12 @@ fun entryPreview(type: QuickLogType, row: Row?): String {
     return if (type == QuickLogType.FETAL) {
         val parts = mutableListOf<String>()
         d.num("fetal_movement_count")?.let { parts += "${trimNumber(it)}次" }
-        d.num("fetal_movement_duration")?.let { parts += "${trimNumber(it)}min" }
+        d.num("fetal_movement_duration")?.takeIf { it > 0 }?.let { parts += "${trimNumber(it)}min" }
         parts.joinToString(" · ")
     } else {
         val parts = mutableListOf<String>()
-        d.num("contraction_duration")?.let { parts += "${trimNumber(it)}s" }
-        d.num("contraction_interval")?.let { parts += "${trimNumber(it)}min间隔" }
+        d.num("contraction_duration")?.takeIf { it > 0 }?.let { parts += "${trimNumber(it)}s" }
+        d.num("contraction_interval")?.takeIf { it > 0 }?.let { parts += "${trimNumber(it)}min间隔" }
         normalizePain(d.str("contraction_pain")).takeIf { it.isNotBlank() }?.let { parts += it }
         parts.joinToString(" · ")
     }
@@ -267,7 +282,7 @@ private fun EntryRow(type: QuickLogType, preview: String, sessions: Int, onTap: 
                 .size(32.dp)
                 .background(tint.copy(alpha = 0.10f), CircleShape),
             contentAlignment = Alignment.Center,
-        ) { Text(type.emoji, fontSize = 15.sp) }
+        ) { Text(glyph(type.emoji), lineHeight = 24.sp, fontSize = 15.sp) }
         Spacer(Modifier.width(10.dp))
         Text(type.label, style = MaterialTheme.typography.bodyMedium)
         Spacer(Modifier.weight(1f))
@@ -299,8 +314,15 @@ private fun EntryRow(type: QuickLogType, preview: String, sessions: Int, onTap: 
 /**
  * 「快捷记一笔」弹窗（胎动 / 宫缩共用）。
  *
- * 与网页端一致：日期固定为记录页当前选中的那天（网页端首页锁日用同一套静态日期行），
- * 先显示「这一天已记 …」，再让用户选「追加 / 改为」，最后给出「保存后：…」预览。
+ * 与网页端一致（`QuickLogDialog.vue` 的 `lockDate`）：首页进来锁「今天」，只给一行静态说明；
+ * 记录页进来日期**可改**（网页端那里就是一个 `n-date-picker`），改完要
+ * ① 把那一天的「已记 …」与备注取回来（`daily_record.note` 是按天共享的一列，
+ *    拿着这天的备注去写那天会**覆盖**掉原来写的东西），② 提示「补记到哪天、当前这天不动」。
+ *
+ * 第 194 轮修掉的两个坑：
+ *   · 旧实现无论从哪进都写死「记到今天」，而记录页传进来的可能是 12-19，
+ *     于是同一行里同时出现「记到今天」和「12月19日」（自相矛盾）；
+ *   · App 根本没法改日期 —— 网页端记录页可以，功能不对齐。
  */
 @Composable
 fun QuickLogDialog(
@@ -309,27 +331,57 @@ fun QuickLogDialog(
     dateStr: String,
     existing: QuickLogExisting?,
     note: String,
+    lockDate: Boolean,
     onDismiss: () -> Unit,
 ) {
     val ctx = LocalContext.current
+    val version by app.store.changes.collectAsStateWithLifecycle()
+    /** 要写进哪一天：默认就是调用方那一天，记录页里可以改 */
+    var date by remember { mutableStateOf(dateStr) }
+    var datePick by remember { mutableStateOf(false) }
+    // 第 228 轮：日期气泡要贴着「日期」框下沿弹出 ⇒ 记住本框的窗口坐标
+    var dateAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var form by remember { mutableStateOf(QuickLogForm(note = note)) }
+    /** 上一次自动填进备注框的值：只有「备注框还是我填的那句」时才跟着日期换，不抹掉用户自己敲的字 */
+    var noteSeed by remember { mutableStateOf(note) }
     // 每次打开都回到「追加」：覆盖是有风险的操作，不能顺手留着
     var mode by remember { mutableStateOf(QuickLogMode.APPEND) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    val existingText = remember(existing) { describeExisting(type, existing) }
+    val today = Dates.todayStr()
+    val isToday = date == today
+
+    // 日期改了：备注跟着换到那一天原有的（note 是按天共享的一列）
+    LaunchedEffect(date) {
+        if (date == dateStr) return@LaunchedEffect
+        val dayNote = app.repo.daily(date)?.data?.str("note").orEmpty()
+        if (form.note == noteSeed) {
+            form = form.copy(note = dayNote)
+            noteSeed = dayNote
+        }
+    }
+
+    // 「这一天已记…」必须是弹窗里当前那天的数字：改了日期还用原来那天的值去累加，
+    // 等于把 A 天的次数加到 B 天上（第 194 轮：网页端旧实现这里直接给 null，宫缩次数被算成 0+1）。
+    val activeExisting: QuickLogExisting? = remember(version, date, existing) {
+        if (date == dateStr) existing else quickLogExisting(type, app.repo.daily(date))
+    }
+
+    val existingText = remember(type, activeExisting) { describeExisting(type, activeExisting) }
     val canPickMode = existingText.isNotBlank()
-    val preview = remember(type, mode, form, existing) { previewQuickLog(type, mode, form, existing) }
-    val dateLabel = Dates.parseDate(dateStr)?.let { Dates.md(it) } ?: dateStr
+    val preview = remember(type, mode, form, activeExisting) {
+        previewQuickLog(type, mode, form, activeExisting)
+    }
+    val dateLabel = Dates.parseDate(date)?.let { Dates.md(it) } ?: date
 
     fun save() {
         if (saving) return
-        if (type == QuickLogType.FETAL && parseNum(form.count) == null && (existing?.count ?: 0.0) <= 0.0) {
+        if (type == QuickLogType.FETAL && numCount(form.count) == null && (activeExisting?.count ?: 0.0) <= 0.0) {
             error = "请填写本次胎动次数"
             return
         }
-        val fields = buildQuickLogFields(type, mode, form, existing)
+        val fields = buildQuickLogFields(type, mode, form, activeExisting)
         if (fields.length() == 0) {
             error = if (type == QuickLogType.CONTRACTION) "请填写持续时间或间隔时间" else "请填写本次胎动次数"
             return
@@ -338,10 +390,14 @@ fun QuickLogDialog(
         runCatching {
             app.repo.pregnancyId()
             fields.put("note", form.note.ifBlank { JSONObject.NULL })
-            app.repo.saveDaily(dateStr, fields)
+            app.repo.saveDaily(date, fields)
         }.onSuccess {
             saving = false
-            Toast.makeText(ctx, "已保存，正在同步", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                ctx,
+                if (isToday) "已保存，正在同步" else "已补记到 $date，正在同步",
+                Toast.LENGTH_SHORT,
+            ).show()
             onDismiss()
         }.onFailure {
             saving = false
@@ -350,10 +406,20 @@ fun QuickLogDialog(
     }
 
     Dialog(
-        onDismissRequest = { if (!saving) onDismiss() },
+        // 第 228 轮：日期气泡与弹窗在同一个窗口里，返回键先收气泡、再收弹窗
+        onDismissRequest = {
+            if (datePick) datePick = false else if (!saving) onDismiss()
+        },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        Box(
+        Box(Modifier.fillMaxSize()) {
+        // 🔴 第 194 轮实测踩到的坑：这里是 `decorFitsSystemWindows=false` + 自己算 imePadding，
+        //    弹窗高度原先是写死的 `heightIn(max = 620.dp)`。加了「日期」行 + 提示行之后内容变高，
+        //    620dp 在数字键盘顶起时**比键盘上方的可用高度还高**：底部的取消/保存整排被键盘盖住，
+        //    肉眼看着像「点了保存没反应」，实测点下去还打到了键盘工具栏（Gboard 的设置页被弹了出来）。
+        //    改成用 BoxWithConstraints 把 Surface 的高度**夹在键盘上方的实测可用高度**里，
+        //    内容列本来就能滚动，按钮行永远留在可见区域。
+        BoxWithConstraints(
             Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
@@ -362,13 +428,14 @@ fun QuickLogDialog(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             contentAlignment = Alignment.Center,
         ) {
+            val maxH = this.maxHeight
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
                 modifier = Modifier.fillMaxWidth().widthIn(max = 420.dp),
             ) {
-                Column(Modifier.heightIn(max = 620.dp)) {
+                Column(Modifier.heightIn(max = maxH)) {
                     Row(
                         Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -391,17 +458,67 @@ fun QuickLogDialog(
                             .padding(horizontal = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        // 记到哪天：记录页已经是「某一天」的上下文，这里只做静态说明
-                        Surface(
-                            color = Pj.c(0xFFFDF1F5),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-                                // 网页端 `.qf-static-date` 左列文案就是「记到今天」（首页 lock-date 时）
-                                Text("记到今天", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Spacer(Modifier.weight(1f))
-                                Text(dateLabel, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                        // 记到哪天：首页只写今天 ⇒ 静态说明；记录页 ⇒ 可改日期（网页端同一处是可改的）
+                        if (lockDate) {
+                            Surface(
+                                // 网页 `.qf-static-date { background: var(--bg-tint-pink,#fdf1f5) }` → 真值 #FFF5FA
+                                color = Pj.c(0xFFFFF5FA),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                                    // 网页端 `.qf-static-date` 左列文案就是「记到今天」（首页 lockDate 时）
+                                    Text("记到今天", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Spacer(Modifier.weight(1f))
+                                    Text(dateLabel, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        } else {
+                            Text("日期", style = MaterialTheme.typography.labelLarge)
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    // 第 228 轮：把本框的窗口坐标交给日期气泡，让它贴着本框下沿弹出
+                                    .onGloballyPositioned { dateAnchor = it.boundsInWindow() }
+                                    .clickable { datePick = true },
+                            ) {
+                                Row(
+                                    Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        if (isToday) "$date（今天）" else date,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Spacer(Modifier.weight(1f))
+                                    Text(
+                                        "更改",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                            if (!isToday) {
+                                // 说清这条写进哪一天 —— 否则用户以为在补今天，其实写进了另一天
+                                Surface(
+                                    color = Pj.c(0xFFFFF7E6),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        "补记到 $date：汇总写在那一天，今天不动",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        // 网页 `.qf-date-hint { color: var(--warning-ink,#8a5a00) }` → 真值 #7D4F0D
+                                        // （底色那行的 `--bg-tint-amber` 在 variables.css 里**没有定义**，
+                                        //  所以 `#fff7e6` 是真正生效的值，不能改）
+                                        color = Pj.c(0xFF7D4F0D),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    )
+                                }
                             }
                         }
 
@@ -465,6 +582,11 @@ fun QuickLogDialog(
                                 selected = form.pain.ifBlank { null },
                                 onSelect = { form = form.copy(pain = if (form.pain == it) "" else it) },
                             )
+                            Text(
+                                "孕晚期偶发、不规律、无痛的发紧多为假性宫缩；若宫缩规律（如每 5~6 分钟一次、每次持续 30 秒以上），或伴腹痛加重、见红、阴道流液，请立即就医",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
 
                         if (canPickMode) {
@@ -483,8 +605,9 @@ fun QuickLogDialog(
                         }
 
                         if (preview.isNotBlank()) {
+                            // 网页 `.qf-preview { background: var(--bg-tint-mint,#eefaf3) }` → 真值 #F1FAF4
                             Surface(
-                                color = Pj.c(0xFFEEFAF3),
+                                color = Pj.c(0xFFF1FAF4),
                                 shape = RoundedCornerShape(8.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
@@ -492,7 +615,8 @@ fun QuickLogDialog(
                                     "保存后：$preview",
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = Pj.c(0xFF2F7A54),
+                                    // `--success-ink` 真值 #3F7F42（`#2f7a54` 只是兜底）
+                                    color = Pj.c(0xFF3F7F42),
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                 )
                             }
@@ -506,7 +630,8 @@ fun QuickLogDialog(
                         )
 
                         error?.let {
-                            Text(it, style = MaterialTheme.typography.bodySmall, color = Pj.c(0xFFC62828))
+                            // 弹窗内校验错误：网页 `.qf-error` 走 `--error-ink` → 真值 #B32D2D
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = Pj.c(0xFFB32D2D))
                         }
                     }
 
@@ -526,6 +651,19 @@ fun QuickLogDialog(
                     }
                 }
             }
+        }
+        // 第 362 轮：换成 Material3 日期弹窗（收掉最后一个自绘 `PjDateBubble`）
+        if (datePick) {
+            PjDatePopup(
+                value = date,
+                onDismiss = { datePick = false },
+                onPick = { picked ->
+                    date = picked
+                    datePick = false
+                    error = null
+                },
+            )
+        }
         }
     }
 }
@@ -581,10 +719,15 @@ fun SessionDetailDialog(
 ) {
     val version by app.store.changes.collectAsStateWithLifecycle()
     var sessions by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
+    /** 第 182 轮：服务端算好的「当天记录 vs 会话合计」（老服务端没有这一块 ⇒ 保持 null 不显示） */
+    var summary by remember { mutableStateOf<JSONObject?>(null) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
+    // 第 162 轮：断网时点「查看」会进到这里并如实报「明细读取失败」；网络一回来就自己重读一次，
+    // 不用关掉再点开（与记录页/相册页同一个 `rememberNetworkRestart()`）。
+    val netEpoch = rememberNetworkRestart()
 
-    LaunchedEffect(dateStr, type, version) {
+    LaunchedEffect(dateStr, type, version, netEpoch) {
         loading = true
         error = null
         val result = withContext(Dispatchers.IO) {
@@ -592,15 +735,38 @@ fun SessionDetailDialog(
                 val pid = app.repo.pregnancyId()
                 val data = app.api.sessionDetail(pid, dateStr)
                 val arr = data.optJSONArray(if (type == QuickLogType.FETAL) "fetal_movement" else "contraction")
-                arr?.objects().orEmpty().filter { (it.num("count") ?: 0.0) > 0.0 }
+                val list = arr?.objects().orEmpty().filter { (it.num("count") ?: 0.0) > 0.0 }
+                list to data.optJSONObject("summary")
             }
         }
         result
-            .onSuccess { sessions = it; loading = false }
-            .onFailure { error = it.message ?: "读取失败"; sessions = emptyList(); loading = false }
+            .onSuccess { (list, sum) -> sessions = list; summary = sum; loading = false }
+            .onFailure { error = it.message ?: "读取失败"; sessions = emptyList(); summary = null; loading = false }
     }
 
     val isFm = type == QuickLogType.FETAL
+
+    /**
+     * 第 182 轮：同一天的次数有两份出处 —— 会话明细（本弹窗 / 统计曲线）与
+     * `daily_record` 汇总列（首页卡片 / 记录页行 / CSV）。记录页「记一笔 · 追加」补的
+     * 几次只进汇总列，没有会话行、没有计时；不说明就会像「弹窗漏了几条」。
+     * 两个数字的差值由服务端 `daily-rollup.manualDiff()` 算好（与网页端同一个函数）。
+     */
+    val recap: String? = summary
+        ?.optJSONObject(if (isFm) "fetal_movement" else "contraction")
+        ?.let { s ->
+            val rec = s.optDouble("record_count", Double.NaN)
+            if (rec.isNaN()) return@let null
+            val ses = s.optDouble("session_total", 0.0)
+            val man = s.optDouble("manual_count", 0.0)
+            val unit = if (isFm) "次" else "条"
+            fun t(v: Double) = if (v % 1.0 == 0.0) v.toInt().toString() else v.toString()
+            when {
+                man > 0 -> "当天记录共 ${t(rec)} $unit · 会话明细 ${t(ses)} $unit · 另 ${t(man)} ${unit}是手填/追加补记的（没有计时明细）"
+                rec < ses -> "当天记录为 ${t(rec)} $unit · 会话明细合计 ${t(ses)} $unit（记录页把数值改小了）"
+                else -> null
+            }
+        }
     val stdText =
         if (isFm) {
             "参考：孕 ${Clinical.FmStandard.startWeek} 周起每天早、中、晚各数 1 小时，" +
@@ -660,7 +826,8 @@ fun SessionDetailDialog(
                         error != null -> Text(
                             "明细读取失败：$error（汇总数字仍在记录里）",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Pj.c(0xFFC62828),
+                            // 网页 `.states-error` 系走 `--error-ink` → 真值 #B32D2D
+                            color = Pj.c(0xFFB32D2D),
                             modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
                         )
                         sessions.isEmpty() -> Column(Modifier.fillMaxWidth().padding(vertical = 14.dp)) {
@@ -686,6 +853,23 @@ fun SessionDetailDialog(
                             sessions.forEach { s ->
                                 SessionRow(s, isFm)
                             }
+                        }
+                    }
+
+                    // 口径说明（第 182 轮）：只在两份数字真的对不上时出现，正常记完的日子不加噪音
+                    if (!loading && error == null && recap != null) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, Pj.c(0xFFF59E0B).copy(alpha = 0.55f)),
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        ) {
+                            Text(
+                                recap,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
                         }
                     }
 

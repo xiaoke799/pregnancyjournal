@@ -68,21 +68,31 @@ import com.xiaoke799.pregnancyjournal.ui.theme.Pj
 // 整库覆盖的「一键恢复」仍在网页端，理由见 README 第 44 轮）与 `数据导出`（四个下载）。
 
 /** 网页端 `.backup-card` / `.backup-result` / `.backup-path-hint` 的那几个色 */
-private val BkCardBg: Color get() = Pj.c(0xFFF8FAFC)
-private val BkCardBorder: Color get() = Pj.c(0xFFE2E8F0)
-private val BkTitleInk: Color get() = Pj.c(0xFF1E293B)
-private val BkHintInk: Color get() = Pj.c(0xFF94A3B8)
-private val BkPathInk: Color get() = Pj.c(0xFF64748B)
-private val BkCodeBg: Color get() = Pj.c(0xFFF1F5F9)
-private val BkOkBg: Color get() = Pj.c(0xFFF0FDF4)
-private val BkOkInk: Color get() = Pj.c(0xFF166534)
-private val BkOkBorder: Color get() = Pj.c(0xFFBBF7D0)
-private val BkErrBg: Color get() = Pj.c(0xFFFEF2F2)
-private val BkErrInk: Color get() = Pj.c(0xFF991B1B)
+// 第 220 轮：`.backup-card { background: var(--bg-color-2, #f8fafc); border: 1px solid var(--border-color) }`
+// 和 `.backup-card-title { color: var(--text-color, #1e293b) }` —— 两个令牌都有真值
+// （--bg-color-2 #F6F1EE / --text-color #1F1730），原来抄的是兜底 #F8FAFC / #1E293B。
+private val BkCardBg: Color get() = Pj.c(0xFFF6F1EE)
+private val BkCardBorder: Color get() = Pj.c(0xFFEFE7EF)
+private val BkTitleInk: Color get() = Pj.c(0xFF1F1730)
+// 第 213 轮：网页端 `.setting-hint` / `.backup-card-desc` 写的都是 `color: var(--text-hint, #94a3b8)`，
+// 括号里的 #94A3B8 只是 CSS 兜底，430 宽实量取到令牌真值是 rgb(107,100,128) = #6B6480（同 L-320）。
+private val BkHintInk: Color get() = Pj.c(0xFF6B6480)
+private val BkPathInk: Color get() = Pj.c(0xFF5C5275)
+private val BkCodeBg: Color get() = Pj.c(0xFFF6F0F6)
+// 第 219 轮：下面七个值原来抄的是 SettingsView.vue 里 `var(--tok, #hex)` 的兜底 hex。
+// 这些令牌在 `:root` 都有定义，兜底永不生效，真值见行尾注释：
+//   `.backup-result.success` = var(--bg-tint-mint) #F1FAF4 + var(--success-ink) #3F7F42 + 边框同一个 tint
+//   `.backup-result.error`   = var(--bg-tint-danger) #FDF2F2 + var(--error-ink) #B32D2D + 边框字面量 #fecaca
+//   `.backup-stale-hint` / `.restore-confirm` = var(--bg-color-2) #F6F1EE + var(--warning-color) #F0A020
+private val BkOkBg: Color get() = Pj.c(0xFFF1FAF4)
+private val BkOkInk: Color get() = Pj.c(0xFF3F7F42)
+private val BkOkBorder: Color get() = Pj.c(0xFFF1FAF4)
+private val BkErrBg: Color get() = Pj.c(0xFFFDF2F2)
+private val BkErrInk: Color get() = Pj.c(0xFFB32D2D)
 private val BkErrBorder: Color get() = Pj.c(0xFFFECACA)
-private val BkWarnBg: Color get() = Pj.c(0xFFFFFBEB)
-private val BkWarnBorder: Color get() = Pj.c(0xFFF59E0B)
-private val BkWarnInk: Color get() = Pj.c(0xFFB45309)
+private val BkWarnBg: Color get() = Pj.c(0xFFF6F1EE)
+private val BkWarnBorder: Color get() = Pj.c(0xFFF0A020)
+private val BkWarnInk: Color get() = Pj.c(0xFFF0A020)
 private val InfoBtnBlue: Color get() = Pj.c(0xFF2080F0)
 
 /**
@@ -124,7 +134,12 @@ fun BackupSection(app: AppContainer) {
     val disk = storage?.optJSONObject("disk")
     val defaultDir = storage?.str("default_backup_dir").orEmpty()
 
-    SectionCard(title = "数据备份") {
+    // 标题照抄网页端「数据备份与恢复」；恢复整段（恢复码 + 整库覆盖）手机端不做，
+    // 所以用小字把这条边界写在标题下面 —— 标题一致、又不假装这儿有恢复按钮。
+    SectionCard(
+        title = "数据备份与恢复",
+        subtitle = "备份在手机上一键完成；整库覆盖的「一键恢复」要输入恢复码，只在 NAS 网页端提供。",
+    ) {
         Surface(
             shape = RoundedCornerShape(10.dp),
             color = BkCardBg,
@@ -136,7 +151,7 @@ fun BackupSection(app: AppContainer) {
                     Text("💾", fontSize = 28.sp)
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("创建备份", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = BkTitleInk)
+                        Text("创建备份", lineHeight = 24.sp, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = BkTitleInk)
                         Spacer(Modifier.height(2.dp))
                         Text(
                             // 网页端 desc 里那句加粗的是重点：历史备份不覆盖，只增不减
@@ -154,7 +169,7 @@ fun BackupSection(app: AppContainer) {
 
                         if (loading && storage == null) {
                             Spacer(Modifier.height(6.dp))
-                            Text("正在读取保存位置…", fontSize = 12.sp, color = BkPathInk)
+                            Text("正在读取保存位置…", lineHeight = 19.2.sp, fontSize = 12.sp, color = BkPathInk)
                         }
                         if (defaultDir.isNotBlank()) {
                             Spacer(Modifier.height(6.dp))
@@ -244,7 +259,7 @@ fun BackupSection(app: AppContainer) {
                     if (backingUp) {
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                         Spacer(Modifier.width(8.dp))
-                        Text("正在备份…", fontSize = 12.sp, color = BkPathInk)
+                        Text("正在备份…", lineHeight = 19.2.sp, fontSize = 12.sp, color = BkPathInk)
                         Spacer(Modifier.width(12.dp))
                     }
                     Button(
@@ -289,13 +304,13 @@ fun BackupSection(app: AppContainer) {
 
         loadError?.let {
             Spacer(Modifier.height(8.dp))
-            Text(it, fontSize = 12.sp, color = androidx.compose.material3.MaterialTheme.colorScheme.error)
+            Text(it, lineHeight = 19.2.sp, fontSize = 12.sp, color = androidx.compose.material3.MaterialTheme.colorScheme.error)
         }
 
         Spacer(Modifier.height(10.dp))
         Text(
             "备份写到 NAS 上的「保存位置」里，不动当前数据；手机只是替你按下网页端那个按钮。",
-            fontSize = 12.sp,
+            lineHeight = 19.2.sp, fontSize = 12.sp,
             color = BkHintInk,
         )
 
@@ -483,7 +498,7 @@ private fun ExportBackupCard(app: AppContainer, storage: JSONObject?, onChanged:
                 Text("📤", fontSize = 28.sp)
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("导出备份到指定位置", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = BkTitleInk)
+                    Text("导出备份到指定位置", lineHeight = 24.sp, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = BkTitleInk)
                     Spacer(Modifier.height(2.dp))
                     Text(
                         "把完整备份（数据库 + 照片 + 检查报告）另存到你指定的目录，方便同步到别的硬盘或网盘。",
@@ -499,7 +514,7 @@ private fun ExportBackupCard(app: AppContainer, storage: JSONObject?, onChanged:
                     // 按钮另起一行靠右。
                     Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Text("导出到：", fontSize = 12.sp, color = BkPathInk)
+                        Text("导出到：", lineHeight = 19.2.sp, fontSize = 12.sp, color = BkPathInk)
                         Text(
                             if (exportDir.isBlank()) "尚未选择" else "已选（见下方路径）",
                             fontSize = 12.sp,
@@ -537,7 +552,7 @@ private fun ExportBackupCard(app: AppContainer, storage: JSONObject?, onChanged:
 
                     // ---- 或直接填路径：交给 /trust-dir 真写测试 ----
                     Spacer(Modifier.height(8.dp))
-                    Text("或直接填路径：", fontSize = 12.sp, color = BkPathInk)
+                    Text("或直接填路径：", lineHeight = 19.2.sp, fontSize = 12.sp, color = BkPathInk)
                     Spacer(Modifier.height(4.dp))
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         OutlinedTextField(
@@ -545,7 +560,7 @@ private fun ExportBackupCard(app: AppContainer, storage: JSONObject?, onChanged:
                             onValueChange = { manualDir = it },
                             singleLine = true,
                             // 与网页端 placeholder 同一句；服务端回「不存在 / 不是目录 / 无写权限」时原样提示
-                            placeholder = { Text("/vol1/1000/备份", fontSize = 12.sp, color = BkHintInk) },
+                            placeholder = { Text("/vol1/1000/备份", lineHeight = 19.2.sp, fontSize = 12.sp, color = BkHintInk) },
                             textStyle = androidx.compose.ui.text.TextStyle(fontSize = 12.sp),
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.weight(1f),
@@ -606,7 +621,7 @@ private fun ExportBackupCard(app: AppContainer, storage: JSONObject?, onChanged:
                     if (showBrowser) {
                         Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
                             if (roots.isNotEmpty()) {
-                                Text("推荐位置", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = BkPathInk)
+                                Text("推荐位置", lineHeight = 19.2.sp, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = BkPathInk)
                                 Spacer(Modifier.height(4.dp))
                                 roots.take(8).forEach { r ->
                                     val path = r.str("path").orEmpty()
@@ -632,14 +647,14 @@ private fun ExportBackupCard(app: AppContainer, storage: JSONObject?, onChanged:
                                         Column(Modifier.weight(1f)) {
                                             Text(
                                                 label,
-                                                fontSize = 12.5.sp,
+                                                lineHeight = 20.sp, fontSize = 12.5.sp,
                                                 color = if (canRW) BkTitleInk else BkHintInk,
                                                 maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                             Text(
                                                 (semantic[path] ?: r.str("semantic") ?: path) + if (canRW) "" else "（只读）",
-                                                fontSize = 11.sp,
+                                                lineHeight = 17.6.sp, fontSize = 11.sp,
                                                 color = BkHintInk,
                                                 maxLines = 2,
                                             )
@@ -661,7 +676,7 @@ private fun ExportBackupCard(app: AppContainer, storage: JSONObject?, onChanged:
                                     if (currentCanRW != null) {
                                         Text(
                                             if (currentCanRW == true) "可写" else "只读，无法导出到这里",
-                                            fontSize = 11.sp,
+                                            lineHeight = 17.6.sp, fontSize = 11.sp,
                                             color = if (currentCanRW == true) BkOkInk else BkErrInk,
                                         )
                                     }
@@ -670,8 +685,8 @@ private fun ExportBackupCard(app: AppContainer, storage: JSONObject?, onChanged:
 
                             Spacer(Modifier.height(4.dp))
                             when {
-                                dirLoading -> Text("加载中…", fontSize = 12.sp, color = BkHintInk, modifier = Modifier.padding(vertical = 6.dp))
-                                items.isEmpty() -> Text("该目录下没有子文件夹", fontSize = 12.sp, color = BkHintInk, modifier = Modifier.padding(vertical = 6.dp))
+                                dirLoading -> Text("加载中…", lineHeight = 19.2.sp, fontSize = 12.sp, color = BkHintInk, modifier = Modifier.padding(vertical = 6.dp))
+                                items.isEmpty() -> Text("该目录下没有子文件夹", lineHeight = 19.2.sp, fontSize = 12.sp, color = BkHintInk, modifier = Modifier.padding(vertical = 6.dp))
                                 else -> items.forEach { it ->
                                     val path = it.str("path").orEmpty()
                                     val canRW = it.optBoolean("canRW", true)
@@ -694,7 +709,7 @@ private fun ExportBackupCard(app: AppContainer, storage: JSONObject?, onChanged:
                                         Spacer(Modifier.width(8.dp))
                                         Text(
                                             it.str("name") ?: path,
-                                            fontSize = 12.5.sp,
+                                            lineHeight = 20.sp, fontSize = 12.5.sp,
                                             color = if (canRW) BkTitleInk else BkHintInk,
                                         )
                                     }
@@ -719,7 +734,7 @@ private fun ExportBackupCard(app: AppContainer, storage: JSONObject?, onChanged:
                             }
                             Text(
                                 "点一下进入该目录，再按「用这个目录」确认",
-                                fontSize = 11.sp,
+                                lineHeight = 17.6.sp, fontSize = 11.sp,
                                 color = BkHintInk,
                                 modifier = Modifier.padding(top = 4.dp),
                             )
@@ -731,7 +746,7 @@ private fun ExportBackupCard(app: AppContainer, storage: JSONObject?, onChanged:
                         if (exporting) {
                             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                             Spacer(Modifier.width(8.dp))
-                            Text("正在导出…", fontSize = 12.sp, color = BkPathInk)
+                            Text("正在导出…", lineHeight = 19.2.sp, fontSize = 12.sp, color = BkPathInk)
                             Spacer(Modifier.width(12.dp))
                         }
                         Button(
@@ -766,7 +781,7 @@ private fun BkSmallButton(label: String, enabled: Boolean = true, onClick: () ->
         border = BorderStroke(1.dp, BkCardBorder),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 4.dp),
     ) {
-        Text(label, fontSize = 12.sp, maxLines = 1, color = if (enabled) BkPathInk else BkHintInk)
+        Text(label, lineHeight = 19.2.sp, fontSize = 12.sp, maxLines = 1, color = if (enabled) BkPathInk else BkHintInk)
     }
 }
 
@@ -883,14 +898,17 @@ fun ExportSection(app: AppContainer, pregnancyId: String?) {
     }
 
     SectionCard(title = "数据导出") {
+        // 第 213 轮按 430 宽真值改版式：网页端是 `.setting-item{display:flex;flex-wrap:wrap;gap:10px}`
+        // 里塞四个 `.n-button`，按钮**内容宽**（164.3 / 122.2…）、放不下才折行，不是 App 原来的
+        // 「每行两个、各占一半」。所以这里去掉 weight(1f)，固定 40 高（网页 min-height:40px）。
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-            ExportButton(app, EXPORTS[0], busy, progress, Modifier.weight(1f)) { startExport(it) }
-            ExportButton(app, EXPORTS[1], busy, progress, Modifier.weight(1f)) { startExport(it) }
+            ExportButton(app, EXPORTS[0], busy, progress, Modifier.height(40.dp)) { startExport(it) }
+            ExportButton(app, EXPORTS[1], busy, progress, Modifier.height(40.dp)) { startExport(it) }
         }
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-            ExportButton(app, EXPORTS[2], busy, progress, Modifier.weight(1f)) { startExport(it) }
-            ExportButton(app, EXPORTS[3], busy, progress, Modifier.weight(1f)) { startExport(it) }
+            ExportButton(app, EXPORTS[2], busy, progress, Modifier.height(40.dp)) { startExport(it) }
+            ExportButton(app, EXPORTS[3], busy, progress, Modifier.height(40.dp)) { startExport(it) }
         }
 
         result?.let { (ok, msg) ->
@@ -898,26 +916,31 @@ fun ExportSection(app: AppContainer, pregnancyId: String?) {
             ResultBlock(ok, msg)
         }
 
-        Spacer(Modifier.height(10.dp))
+        // 网页 `.setting-hint{font-size:12px; line-height:19.2px; padding:4px 0 0 84px; margin-top:4px}`：
+        // 提示文字**左缩进 84**（= label 的 min-width 72 + gap 12），整页所有卡都是这个对齐。
+        Spacer(Modifier.height(8.dp))
         Text(
             "CSV 包含所有健康指标数据，可用 Excel 打开；日记和相册导出为 PDF 文件。",
             fontSize = 12.sp,
-            lineHeight = 17.sp,
+            lineHeight = 19.2.sp,
             color = BkHintInk,
+            modifier = Modifier.padding(start = 84.dp),
         )
         Text(
             "「相册按孕周分册」按每个孕周各出一本 PDF、每 4 孕周一个文件夹打成一个 ZIP，照片多时会逐本生成。",
             fontSize = 12.sp,
-            lineHeight = 17.sp,
+            lineHeight = 19.2.sp,
             color = BkHintInk,
+            modifier = Modifier.padding(start = 84.dp),
         )
         // 网页端这句是「点一下交给浏览器下载」；手机端没有浏览器下载列表，落到系统「下载」目录，
         // 所以这句按真实落点写（主动偏差，见 README）。
         Text(
             "导出文件会存到手机的「下载/孕程记」，可在「文件」应用里找到。",
             fontSize = 12.sp,
-            lineHeight = 17.sp,
+            lineHeight = 19.2.sp,
             color = BkHintInk,
+            modifier = Modifier.padding(start = 84.dp),
         )
     }
 }
@@ -935,7 +958,8 @@ private fun ExportButton(
     val content: @Composable () -> Unit = {
         Icon(ex.icon, contentDescription = null, modifier = Modifier.size(15.dp))
         Spacer(Modifier.width(6.dp))
-        Text(label, fontSize = 12.sp, maxLines = 1)
+        // 网页 `.n-button` 的默认字号/字重是 14px / 600（App 原来写的是 12sp / 默认 500）
+        Text(label, lineHeight = 22.4.sp, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
     // 与网页端按钮配色一致：primary / info / default / default
     when (ex.tone) {
@@ -944,7 +968,7 @@ private fun ExportButton(
             enabled = busy == null && app.prefs.isPaired,
             modifier = modifier,
             shape = RoundedCornerShape(8.dp),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 18.dp, vertical = 0.dp),
         ) { content() }
 
         "info" -> Button(
@@ -953,7 +977,7 @@ private fun ExportButton(
             modifier = modifier,
             shape = RoundedCornerShape(8.dp),
             colors = ButtonDefaults.buttonColors(containerColor = InfoBtnBlue),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 18.dp, vertical = 0.dp),
         ) { content() }
 
         else -> OutlinedButton(
@@ -968,7 +992,7 @@ private fun ExportButton(
                 disabledContentColor = Pj.c(0xFF333333).copy(alpha = 0.4f),
             ),
             border = BorderStroke(1.dp, Pj.c(0xFFD9D9D9)),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 18.dp, vertical = 0.dp),
         ) { content() }
     }
 }
@@ -1036,12 +1060,12 @@ private fun ResultBlock(ok: Boolean, message: String) {
 @Composable
 private fun HintLine(label: String, value: String) {
     Column(Modifier.fillMaxWidth()) {
-        Text(label, fontSize = 12.sp, color = BkPathInk)
+        Text(label, lineHeight = 19.2.sp, fontSize = 12.sp, color = BkPathInk)
         Spacer(Modifier.height(2.dp))
         Surface(shape = RoundedCornerShape(4.dp), color = BkCodeBg) {
             Text(
                 value,
-                fontSize = 11.5.sp,
+                lineHeight = 18.4.sp, fontSize = 11.5.sp,
                 color = BkPathInk,
                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
             )
@@ -1072,10 +1096,11 @@ private fun trimNum(d: Double): String =
 /** 快照时间：服务端给 UTC ISO，按手机本地时区显示 `YYYY-MM-DD HH:mm`（网页端 fmtBackupTime） */
 internal fun fmtBackupTime(iso: String?): String {
     if (iso.isNullOrBlank()) return "时间未知"
+    val raw = iso
     return runCatching {
-        Instant.parse(iso).atZone(ZoneId.systemDefault())
+        Instant.parse(raw).atZone(ZoneId.systemDefault())
             .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
-    }.getOrDefault(iso!!)
+    }.getOrDefault(raw)
 }
 
 /** 距今多少天（网页端 latestBackupAgeDays，≥7 天按「旧快照」显眼提示） */

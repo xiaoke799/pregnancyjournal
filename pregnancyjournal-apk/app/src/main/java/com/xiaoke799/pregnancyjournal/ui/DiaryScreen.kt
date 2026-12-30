@@ -2,6 +2,7 @@ package com.xiaoke799.pregnancyjournal.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Edit
@@ -28,7 +30,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -42,9 +43,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,6 +65,7 @@ import com.xiaoke799.pregnancyjournal.data.Row as DataRow
 import com.xiaoke799.pregnancyjournal.data.intOrNull
 import com.xiaoke799.pregnancyjournal.data.str
 import com.xiaoke799.pregnancyjournal.util.diaryPlain
+import com.xiaoke799.pregnancyjournal.ui.theme.Pj
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -114,7 +119,7 @@ fun DiaryScreen(app: AppContainer, onOpen: (String?) -> Unit, onNew: () -> Unit)
         var pendingTick by remember { mutableIntStateOf(0) }
         val pendingImgs = remember(version, pendingEpoch, pendingTick) { PendingDiaryImages.list(ctx) }
         if (pendingImgs.isNotEmpty()) {
-            Box(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 4.dp)) {
+            Box(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 4.dp)) {
                 PendingDiaryImagesCard(
                     files = pendingImgs,
                     onFlush = {
@@ -148,6 +153,25 @@ fun DiaryScreen(app: AppContainer, onOpen: (String?) -> Unit, onNew: () -> Unit)
                 shown = PAGE
             },
         )
+        // 第 308 轮：日记页此前对「写了但还没到 NAS」一个字都没有 —— 正文还是加密字段，
+        // 本地落盘是密文、上行前才解回明文，用户更没有理由知道攒了几条。这里挂与设置页同一份
+        // `SyncStatus` 的 PendingBar（不另立账），只在 pending>0 时出现，传完自动消失。
+        PendingBar(app, "日记", Modifier.padding(start = 12.dp, end = 12.dp, bottom = 4.dp))
+
+        // 第 376 轮（L-653）：解不开的密文行会被摘出 sync_row，于是这一页退化成「还没有日记」这种
+        // **正常空态** —— 用户翻到日记页只会以为日记被删了（R375 实测）。列表页自己报一句，
+        // 别让人跑到设置页才看见真相；计数仍取 meta 里那份记账（不另立账）。
+        val unreadDiary = remember(version) { app.store.unreadableCountOf("diary_entry") }
+        UnreadRowsBanner(
+            count = unreadDiary,
+            what = "篇日记",
+            modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 6.dp),
+            onRepull = {
+                app.store.dropUnreadableRows()
+                app.sync.syncNow()
+            },
+            lastRepull = app.store.meta(com.xiaoke799.pregnancyjournal.data.META_UNREAD_REPULL_LAST),
+        )
 
         when {
             list.isEmpty() -> Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
@@ -174,7 +198,7 @@ fun DiaryScreen(app: AppContainer, onOpen: (String?) -> Unit, onNew: () -> Unit)
             }
             else -> LazyColumn(
                 modifier = Modifier.fillMaxWidth().weight(1f),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 20.dp),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 0.dp, bottom = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 items(minOf(filtered.size, shown)) { index ->
@@ -227,22 +251,46 @@ fun DiaryScreen(app: AppContainer, onOpen: (String?) -> Unit, onNew: () -> Unit)
     pendingDelete?.let { row ->
         val whenText = fullDate(row.data.str("entry_date"))
         val titleText = row.data.str("title")?.takeIf { it.isNotBlank() }?.let { "《$it》" } ?: ""
+        // 第 173 轮：删除确认框要把「插图会跟着消失」说清 —— 服务端删日记时会连文件一起删
+        // （services/diary-images.js 的 cleanupUnused），原来只说「无法恢复」，用户不会想到相册里也少了几张。
+        val (nasImgs, localImgs) = diaryImageCounts(row.data.str("content"), row.data.str("image_urls"))
+        val extra = buildString {
+            if (nasImgs > 0) append("\n\n正文里的 $nasImgs 张插图也会一起从 NAS 删除。")
+            if (localImgs > 0) append("\n\n另有 $localImgs 张还没传上去的插图会从手机上丢弃。")
+        }
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             containerColor = MaterialTheme.colorScheme.surface,
             title = { Text("删除这篇日记？") },
-            text = { Text("$whenText$titleText 的日记删除后无法恢复。") },
+            text = { Text("$whenText$titleText 的日记删除后无法恢复。$extra") },
             confirmButton = {
                 TextButton(onClick = {
-                    pendingDelete = null
                     // 这篇正文里若还有「待上传」占位，字节也一起清（删掉正文后没人会再补传它）
                     val queued = PendingDiaryImages.placeholderIdsIn(row.data.str("content"))
-                    app.repo.deleteDiary(row.id)
+                    // 第 314 轮：`deleteDiary` 只动本机（删行 + 往 outbox 排一条 delete op），原来没有失败分支 ——
+                    // 本地写失败时异常直接把界面崩掉，而 Toast 已经写了「日记已删除」，用户会以为删掉了。
+                    // 现在失败就把行留在库里并明说；成功也不再说「已删除」了事，而是交代「手机上删了、稍后同步」，
+                    // 断网删的情况与在线的结果一致，不会给一句到时候对不上的话（L-553 同一条道理）。
+                    val res = runCatching { app.repo.deleteDiary(row.id) }
+                    pendingDelete = null
+                    if (res.isFailure) {
+                        // 不超过两行、每行 ≤30 字（L-553：长 Toast 会被截尾）
+                        android.widget.Toast.makeText(
+                            ctx,
+                            "没删掉：手机本地存储写入失败，这篇日记还在",
+                            android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                        return@TextButton
+                    }
                     if (queued.isNotEmpty()) {
                         for (qid in queued) PendingDiaryImages.discard(ctx, qid)
                         app.pendingDiaryImageChanges.value += 1
                     }
-                    android.widget.Toast.makeText(ctx, "日记已删除", android.widget.Toast.LENGTH_SHORT).show()
+                    android.widget.Toast.makeText(
+                        ctx,
+                        "已在手机上删除，稍后自动同步到 NAS",
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
                 }) { Text("删除", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
@@ -252,40 +300,74 @@ fun DiaryScreen(app: AppContainer, onOpen: (String?) -> Unit, onNew: () -> Unit)
     }
 }
 
+/**
+ * 正文里的插图分两类（第 173 轮）：`first` = 已经在 NAS 上的（http 地址，删日记时服务端连文件一起删），
+ * `second` = 还是 `pj-pending://` 占位的（只在手机队列里，删日记时本地丢弃）。
+ * 两处一起认：`image_urls`（JSON 数组）与正文里的 `<img src>`，按文件名去重（同一张图两处存的名字相同）。
+ */
+private fun diaryImageCounts(content: String?, imageUrls: String?): Pair<Int, Int> {
+    val nas = HashSet<String>()
+    val local = HashSet<String>()
+    fun take(src: String) {
+        val s = src.substringBefore('?').substringBefore('#').trim()
+        if (s.isEmpty()) return
+        val base = s.substringAfterLast('/')
+        if (s.startsWith("pj-pending://")) {
+            if (base.isNotEmpty()) local.add(base)
+        } else if (base.isNotEmpty()) nas.add(base)
+    }
+    if (!imageUrls.isNullOrBlank()) {
+        runCatching {
+            val arr = org.json.JSONArray(imageUrls)
+            for (i in 0 until arr.length()) take(arr.optString(i))
+        }
+    }
+    val re = Regex("<img\\b[^>]*\\bsrc\\s*=\\s*(\"([^\"]*)\"|'([^']*)')", RegexOption.IGNORE_CASE)
+    re.findAll(content ?: "").forEach { m ->
+        val s = m.groupValues[2].ifBlank { m.groupValues[3] }
+        if (s.isNotBlank()) take(s)
+    }
+    return nas.size to local.size
+}
+
 private const val PAGE = 20
 
 @Composable
 private fun DiaryHeader(subtitle: String?, onNew: () -> Unit) {
+    // 手机档 `.diary-view { padding: 12px }` + `.diary-header { margin-bottom: 24px }`、
+    // `.diary-header-left { gap: 4px }`、`h2 { font-size: 18px }`（桌面档是 22px）
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 10.dp),
+            .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 24.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             Text(
                 "孕期日记",
-                fontSize = 18.sp,
+                lineHeight = 28.8.sp, fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
             )
             if (subtitle != null) {
-                Spacer(Modifier.height(3.dp))
+                Spacer(Modifier.height(4.dp))
                 Text(
                     subtitle,
-                    fontSize = 13.sp,
+                    lineHeight = 20.8.sp, fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.primary,
                 )
             }
         }
         Surface(
-            shape = RoundedCornerShape(50),
+            // 第 114 轮真渲染：`n-button round` 被 `global.css` 的 `.n-button{border-radius:8px}`
+            // 压掉了 round，实测 102×40 / radius 8 / padding 0 18 / 14px·600。之前按 round 画成胶囊。
+            shape = RoundedCornerShape(8.dp),
             color = MaterialTheme.colorScheme.primary,
             modifier = Modifier.clickable(onClick = onNew),
         ) {
             Row(
-                Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                Modifier.height(40.dp).padding(horizontal = 18.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
@@ -294,8 +376,13 @@ private fun DiaryHeader(subtitle: String?, onNew: () -> Unit) {
                     tint = Color.White,
                     modifier = Modifier.size(16.dp),
                 )
-                Spacer(Modifier.width(5.dp))
-                Text("写日记", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "写日记",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
     }
@@ -309,20 +396,60 @@ private fun DiaryToolbar(
     onMood: (Int) -> Unit,
     onClearMood: () -> Unit,
 ) {
-    Column(Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
-        OutlinedTextField(
-            value = keyword,
-            onValueChange = onKeyword,
+    // 真源：`.diary-view` 12px 页边距 + `.diary-toolbar { gap: 8px; margin-bottom: 12px }`，
+    // 搜索框是 `n-input size="small"`（高 28px、字号 13、圆角 3px、前缀 🔍），
+    // 心情 chip 是 `.mood-chip { height: 28px; padding: 0 10px; border-radius: 14px; font-size: 13px }`。
+    // 原来搜索框用 OutlinedTextField（56dp 高、放大镜占一整格），比网页端高出一倍，整块挤压列表首屏。
+    val focused = remember { mutableStateOf(false) }
+    Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
+        Surface(
             modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-            leadingIcon = { Text("🔍", fontSize = 13.sp) },
-            placeholder = { Text("搜索标题或正文", fontSize = 13.sp) },
-            trailingIcon = if (keyword.isNotEmpty()) {
-                { Text("✕", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.clickable { onKeyword("") }.padding(8.dp)) }
-            } else null,
-            shape = RoundedCornerShape(12.dp),
-        )
+            // 第 114 轮真渲染：`n-input size="small"` 实测 424×28 / radius **8** / bg **#FFFAFD** / 无边框，
+            // 聚焦才出主色描边。之前照 base css 写成 radius 3 + 灰描边（那是桌面档的 n-input 外观）。
+            shape = RoundedCornerShape(8.dp),
+            color = Pj.c(0xFFFFFAFD),
+            border = if (focused.value) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
+        ) {
+            Row(
+                Modifier.fillMaxWidth().height(28.dp).padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("🔍", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
+                Spacer(Modifier.width(6.dp))
+                Box(Modifier.weight(1f)) {
+                    BasicTextField(
+                        value = keyword,
+                        onValueChange = onKeyword,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { focused.value = it.isFocused },
+                        singleLine = true,
+                        textStyle = TextStyle(fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        decorationBox = { inner ->
+                            if (keyword.isEmpty()) {
+                                Text(
+                                    "搜索标题或正文",
+                                    lineHeight = 22.4.sp, fontSize = 14.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                    maxLines = 1,
+                                )
+                            }
+                            inner()
+                        },
+                    )
+                }
+                if (keyword.isNotEmpty()) {
+                    // n-input 的 clearable：有值才出现的 ✕
+                    Text(
+                        "✕",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.clickable { onKeyword("") }.padding(start = 6.dp),
+                    )
+                }
+            }
+        }
         Spacer(Modifier.height(8.dp))
         Row(
             Modifier
@@ -331,33 +458,38 @@ private fun DiaryToolbar(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             MoodChip(label = "全部", active = mood == null, onClick = onClearMood)
-            MOODS.forEach { (value, emoji) ->
-                MoodChip(label = emoji, active = mood == value, title = MOOD_LABELS[value] ?: "") { onMood(value) }
+            (1..5).forEach { value ->
+                MoodChip(label = moodEmojiOf(value), active = mood == value) { onMood(value) }
             }
         }
-        Spacer(Modifier.height(6.dp))
     }
 }
 
 @Composable
-private fun MoodChip(label: String, active: Boolean, title: String = "", onClick: () -> Unit) {
+private fun MoodChip(label: String, active: Boolean, onClick: () -> Unit) {
+    // 第 114 轮真渲染：`.mood-chip` 实际 40 高（base CSS 写的是 28，被 `global.css` 手机档的
+    // `button{min-height:40px}` 抬上去了）、radius 14、padding 0 10、13/26、选中底 `#FFF5FA`。
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+        color = if (active) Pj.c(0xFFFFF5FA) else MaterialTheme.colorScheme.surface,
         border = BorderStroke(
             1.dp,
             if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
         ),
         modifier = Modifier.clickable(onClick = onClick),
     ) {
-        Text(
-            if (title.isNotEmpty()) "$label " else label,
-            fontSize = 13.sp,
-            lineHeight = 14.sp,
-            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-        )
+        Box(
+            Modifier.height(40.dp).padding(horizontal = 10.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                label,
+                fontSize = 13.sp,
+                lineHeight = 26.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 
@@ -382,11 +514,15 @@ private fun DiaryCard(
         shadowElevation = 1.dp,
         modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen),
     ) {
+        // 真源 `.diary-card { padding: 20px }`，但第 202 轮在 430 宽实测是 **16px**
+        // （`@media (max-width:768px){ .diary-card{padding:16px} }`，量出来 x=28 = 12+16）。
+        // 之前按桌面档 20 画，卡片四周各宽 4px、正文行宽少 8px。
         Column(Modifier.padding(16.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     fullDate(row.data.str("entry_date")),
-                    fontSize = 14.sp,
+                    // 手机档 `.date-text { font-size: 14px }`（桌面档 15px）
+                    lineHeight = 22.4.sp, fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
@@ -397,23 +533,25 @@ private fun DiaryCard(
                 }
                 WeekBadge(weekLabel(lmp, row.data.str("entry_date")))
             }
-            Spacer(Modifier.height(6.dp))
-            DashedDivider()
-            Spacer(Modifier.height(8.dp))
 
+            // `.diary-date-header`：日期行 + 标题都在虚线**上面**（gap 6、padding-bottom 8），
+            // 虚线下面是正文（margin-bottom 12）。原来把虚线夹在日期行和标题之间，等于把标题挤到正文区去了。
             val title = row.data.str("title")
             if (!title.isNullOrBlank()) {
+                Spacer(Modifier.height(6.dp))
                 Text(
                     title,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
-                    lineHeight = 22.sp,
+                    lineHeight = 22.5.sp,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(6.dp))
             }
+            Spacer(Modifier.height(8.dp))
+            DashedDivider()
+            Spacer(Modifier.height(12.dp))
 
             Column(
                 Modifier
@@ -442,27 +580,76 @@ private fun DiaryCard(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     diaryTime(row.data.str("created_at")),
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    lineHeight = 19.2.sp, fontSize = 12.sp,
+                    // `.diary-time { color: var(--text-hint, #94a3b8) }`，第 202 轮 430 宽实测 rgb(107,100,128)
+                    // = #6B6480（本工程 `Pj` 里的 hint 色）。原来是 onSurfaceVariant 再加 0.7 透明度，
+                    // 深色主题下会被二次压暗，跟日期行的对比拉开太多。
+                    color = Pj.c(0xFF6B6480),
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = onEdit, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
-                    Text("编辑", fontSize = 12.sp)
-                }
-                TextButton(onClick = onDelete, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
-                    Text("删除", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
-                }
+                // 真渲染：`n-button size="tiny" quaternary` 实测 36×40 / radius 8 / padding 0 6 /
+                // 12px·600（`global.css` 的 `button{min-height:40px}` 把 tiny 抬到 40 高）。
+                // 之前用 TextButton 默认最小宽度 48 + 字重 400，两个按钮比网页宽 20dp、字也偏细。
+                DiaryFooterButton("编辑", Pj.c(0xFF5C5275), onEdit)
+                DiaryFooterButton("删除", Pj.c(0xFFE64646), onDelete)
             }
         }
     }
 }
 
+/** 预览弹窗页脚按钮（`.n-button` 默认档：40 高 / br8 / padding 0 18 / 14·600；主按钮实心主色白字）
+ *  `bordered` 对「关闭」这类 default 型按钮补 1px 描边（网页端 `default 型 n-button` 有边框，quaternary 没有）。 */
+@Composable
+private fun DiaryDialogButton(
+    label: String,
+    color: Color,
+    filled: Boolean,
+    bordered: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier
+            .height(40.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (filled) MaterialTheme.colorScheme.primary else Color.Transparent)
+            .then(
+                if (bordered) Modifier.border(
+                    1.dp,
+                    MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+                    RoundedCornerShape(8.dp),
+                ) else Modifier,
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 18.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = color, lineHeight = 14.sp)
+    }
+}
+
+/** 卡片页脚的「编辑 / 删除」（`n-button size="tiny" quaternary`：36×40 / radius 8 / 12·600 / 透明底） */
+@Composable
+private fun DiaryFooterButton(label: String, color: Color, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .height(40.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = color, lineHeight = 12.sp)
+    }
+}
+
 @Composable
 private fun WeekBadge(text: String) {
-    Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+    // 真源 `.week-text { background: var(--bg-tint-pink,#fdf4ff) }`。第 219 轮：`#fdf4ff` 只是兜底，
+    // 令牌真值 #FFF5FA（深色 #2A1E2D，DARK_OVERRIDE 已覆盖），原来抄兜底会让浅色偏紫、深色走 adapt 折算。
+    Surface(shape = RoundedCornerShape(8.dp), color = Pj.c(0xFFFFF5FA)) {
         Text(
             text,
-            fontSize = 12.sp,
+            lineHeight = 19.2.sp, fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.primary,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
@@ -490,24 +677,45 @@ private fun DiaryEmpty(icon: String, title: String, desc: String, action: String
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
         shadowElevation = 1.dp,
-        modifier = Modifier.fillMaxWidth().padding(16.dp),
+        modifier = Modifier.fillMaxWidth().padding(12.dp),
     ) {
+        // `.diary-empty { padding: 80px 20px }`、`.empty-icon { margin-bottom: 16px }`、
+        // `h3 { margin: 0 0 8px }`、`p { margin: 0 0 24px }`
         Column(
-            Modifier.padding(vertical = 56.dp, horizontal = 20.dp),
+            Modifier.padding(vertical = 80.dp, horizontal = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(icon, fontSize = 64.sp)
-            Spacer(Modifier.height(12.dp))
-            Text(title, fontSize = 20.sp, color = MaterialTheme.colorScheme.onSurface)
+            // 真渲染 `.empty-icon { font-size:64px; line-height:102.4px }` —— line box 是 102.4，
+            // emoji 只占中间那段；Compose 里 Text 的行高按字体撑成 ~59dp，整卡会矮 44dp（实测 356 vs 400）。
+            Box(Modifier.height(102.dp), contentAlignment = Alignment.Center) {
+                Text(icon, fontSize = 64.sp, lineHeight = 102.sp)
+            }
+            Spacer(Modifier.height(16.dp))
+            Text(
+                title,
+                fontSize = 20.sp,
+                lineHeight = 26.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
             Spacer(Modifier.height(8.dp))
             Text(
                 desc,
-                fontSize = 14.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 14.5.sp,
+                lineHeight = 23.2.sp,
+                color = Pj.c(0xFF6B6480),
                 textAlign = TextAlign.Center,
             )
-            Spacer(Modifier.height(20.dp))
-            Button(onClick = onAction, shape = RoundedCornerShape(20.dp)) { Text(action) }
+            Spacer(Modifier.height(24.dp))
+            // 真渲染：120×40 / radius 8 / padding 0 18 / 14·600（round 被 global.css 压成 8）
+            Button(
+                onClick = onAction,
+                shape = RoundedCornerShape(8.dp),
+                contentPadding = PaddingValues(horizontal = 18.dp),
+                modifier = Modifier.height(40.dp),
+            ) {
+                Text(action, lineHeight = 22.4.sp, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
         }
     }
 }
@@ -532,22 +740,36 @@ private fun DiaryPreviewDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(
-            shape = RoundedCornerShape(24.dp),
+            // 网页端 `style="max-width:640px; width:95vw"` + `.n-modal br18`，430 宽实测 408.5×…/br18。
+            // 原先是 0.94 宽 + 圆角 24，比网页端窄 6px、圆角大一号。
+            shape = RoundedCornerShape(18.dp),
             color = MaterialTheme.colorScheme.surface,
             modifier = Modifier
-                .fillMaxWidth(0.94f)
+                .fillMaxWidth(0.95f)
                 .padding(vertical = 24.dp),
         ) {
-            Column(Modifier.padding(20.dp)) {
+            Column(Modifier.padding(24.dp)) {
+                // 头部 `.n-card-header h88 / padding 24` 里只有「日期 + 孕周」，日期 14·700、孕周 12·600 粉底
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         fullDate(row.data.str("entry_date")),
-                        fontSize = 15.sp,
+                        lineHeight = 22.4.sp, fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f),
                     )
                     WeekBadge(weekLabel(lmp, row.data.str("entry_date")))
+                    // `.n-modal closable` 自带的右上 ✕（18 宽 × 40 高、点区 40）：网页端点它等于「关闭」
+                    Box(
+                        Modifier
+                            .padding(start = 12.dp)
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onClose),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("✕", fontSize = 18.sp, color = Pj.c(0xFF666666))
+                    }
                 }
                 Spacer(Modifier.height(10.dp))
                 val title = row.data.str("title")
@@ -556,7 +778,7 @@ private fun DiaryPreviewDialog(
                         title,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
-                        lineHeight = 25.sp,
+                        lineHeight = 25.5.sp,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Spacer(Modifier.height(6.dp))
@@ -566,13 +788,13 @@ private fun DiaryPreviewDialog(
                         Text(
                             "${moodEmojiOf(mood)} ${MOOD_LABELS[mood] ?: ""}",
                             fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = Pj.c(0xFF5C5275),
                         )
                     }
                     Text(
                         diaryTime(row.data.str("created_at")),
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        lineHeight = 19.2.sp, fontSize = 12.sp,
+                        color = Pj.c(0xFF5C5275),
                     )
                 }
                 Spacer(Modifier.height(8.dp))
@@ -585,19 +807,19 @@ private fun DiaryPreviewDialog(
                     DiaryRichBody(
                         blocks = blocks,
                         api = api,
-                        textColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textColor = Pj.c(0xFF5C5275),
                         onImageClick = onImage,
                     )
                 }
                 Spacer(Modifier.height(12.dp))
+                // `.preview-footer`：删除（红字次按钮）— 弹性空白 — 关闭 — 编辑（主色实心），
+                // 三个按钮都是 n-button 默认档 40 高 / br8 / 14·600。
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onDelete, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                        Text("删除", color = MaterialTheme.colorScheme.error)
-                    }
+                    DiaryDialogButton("删除", Pj.c(0xFFE64646), false, onClick = onDelete)
                     Spacer(Modifier.weight(1f))
-                    TextButton(onClick = onClose) { Text("关闭") }
-                    Spacer(Modifier.width(4.dp))
-                    Button(onClick = onEdit, shape = RoundedCornerShape(12.dp)) { Text("编辑") }
+                    DiaryDialogButton("关闭", Pj.c(0xFF5C5275), false, bordered = true, onClick = onClose)
+                    Spacer(Modifier.width(8.dp))
+                    DiaryDialogButton("编辑", Color.White, true, onClick = onEdit)
                 }
             }
         }
@@ -634,7 +856,6 @@ private fun ImageViewerDialog(src: String, api: com.xiaoke799.pregnancyjournal.n
 
 // ---------------------------------------------------------------- 文案 / 口径
 
-private val MOODS = listOf(1 to "😢", 2 to "😔", 3 to "😐", 4 to "😊", 5 to "😄")
 private val MOOD_LABELS = mapOf(1 to "很差", 2 to "不好", 3 to "一般", 4 to "不错", 5 to "很好")
 
 private fun gestationSubtitle(g: com.xiaoke799.pregnancyjournal.data.Gestation): String? {
@@ -658,7 +879,7 @@ private fun fullDate(s: String?): String {
  */
 private fun weekLabel(lmp: String?, dateStr: String?): String {
     val l = Dates.parseDate(lmp) ?: return "--"
-    val d = Dates.parseDate(dateStr) ?: LocalDate.now()
+    val d = Dates.parseDate(dateStr) ?: Dates.today()
     val days = ChronoUnit.DAYS.between(l, d)
     if (days < 0) return "孕前"
     return "孕${days / 7}周"
@@ -709,11 +930,11 @@ private fun PendingDiaryImagesCard(
                     color = CkAttnInk,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = onFlush) { Text("立即上传", fontSize = 12.sp, color = CkAttnInk) }
+                TextButton(onClick = onFlush) { Text("立即上传", lineHeight = 19.2.sp, fontSize = 12.sp, color = CkAttnInk) }
             }
             Text(
                 "断网时这张图先存在手机上，正文里显示为「待上传」；同步一连通就自动补传，并把正文换成真地址",
-                fontSize = 11.sp,
+                lineHeight = 17.6.sp, fontSize = 11.sp,
                 color = CkAttnInk,
             )
             files.forEach { p ->
@@ -732,7 +953,7 @@ private fun PendingDiaryImagesCard(
                         )
                         Text(
                             p.lastError?.let { "上次失败：$it" } ?: p.createdAt,
-                            fontSize = 11.sp,
+                            lineHeight = 17.6.sp, fontSize = 11.sp,
                             color = CkInk3,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -750,3 +971,5 @@ private fun diarySizeText(size: Long): String {
     val mb = size / 1024.0 / 1024.0
     return if (mb >= 1) String.format("%.1f MB", mb) else "${maxOf(1, Math.round(size / 1024.0)).toLong()} KB"
 }
+
+

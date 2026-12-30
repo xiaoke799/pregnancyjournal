@@ -589,9 +589,38 @@ fun DiaryRichImage(
     contentScale: ContentScale = ContentScale.Fit,
 ) {
     val ctx = LocalContext.current
-    var bmp by remember(src) { mutableStateOf(DiaryImages.cached(src)) }
-    LaunchedEffect(src) {
-        if (bmp == null) bmp = DiaryImages.load(ctx, api, src)
+    // 网络恢复一次就重试一次（第 164 轮）：断网时正文里的图拉不下来，只剩破图标；
+    // 以前只在进页面时试一次，网回来了图也还是裂的，得杀掉重进。插图只在 NAS 上，
+    // 手机侧只有 cacheDir 里的副本，所以没有「本地兜底」这条路可走。
+    val netEpoch = rememberNetworkRestart()
+    var bmp by remember(src) { mutableStateOf<Bitmap?>(null) }
+    // 手动重试计数：断网进来只剩破图时，162/164 那套「网络恢复自动重拉」救不了
+    // 「网一直通、只是这张图在 NAS 上没了」；给用户一个能自己点的入口（第 175 轮）
+    var retry by remember(src) { mutableStateOf(0) }
+    // 「NAS 上已经没了，但手机上还有一份副本」（第 177 轮）：缓存副本只负责**显示**，
+    // 不能当成「NAS 上还在」的证据 —— 用户看到图就会以为它安全躺在家里的 NAS 上。
+    var nasMissing by remember(src) { mutableStateOf(false) }
+    var firstPass by remember(src) { mutableStateOf(true) }
+    LaunchedEffect(src, netEpoch, retry) {
+        // 第一眼先用缓存副本出画面（内存 → 磁盘），同时把「还在吗」问出来
+        if (firstPass) {
+            firstPass = false
+            bmp = DiaryImages.cached(src) ?: DiaryImages.fromDisk(ctx, src)
+        }
+        var fetchedNow = false
+        if (bmp == null) {
+            bmp = DiaryImages.load(ctx, api, src)
+            fetchedNow = bmp != null
+        }
+        if (fetchedNow) {
+            // 刚联网取回来的就是最新的，不用再问一遍
+            nasMissing = false
+        } else {
+            // 有副本（或这次根本没取到）就问一句：还在一律 304，不重下整张图
+            val v = DiaryImages.recheck(ctx, api, src, force = retry > 0)
+            if (v.state != NasState.UNKNOWN) nasMissing = v.state == NasState.GONE
+            v.bmp?.let { bmp = it }
+        }
     }
     val image = bmp
     if (image != null) {
@@ -617,17 +646,51 @@ fun DiaryRichImage(
                     )
                 }
             }
+            // 副本还在、NAS 上已经没了：把这件事写在图上，点一下就去问一次
+            if (nasMissing) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.94f),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier
+                        .padding(6.dp)
+                        .align(Alignment.BottomStart)
+                        .clickable { retry++ },
+                ) {
+                    Text(
+                        "NAS 上已没有这张 · 手机上留着副本，点一下重取",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                    )
+                }
+            }
         }
     } else {
-        Box(
-            modifier.background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
-            contentAlignment = Alignment.Center,
+        // 破图不能只给一个图标：是断网、还是 NAS 上那张确实没了，用户从图标上看不出来，
+        // 也没有任何办法自救。写成一句话 + 可点重试（文案不承诺是哪一种原因）。
+        Column(
+            modifier
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                .clickable { bmp = null; retry++ },
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Icon(
                 Icons.Outlined.BrokenImage,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                modifier = Modifier.fillMaxSize(0.3f),
+                modifier = Modifier.size(28.dp),
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                if (nasMissing) "NAS 上已没有这张图" else "这张图没取到",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                if (nasMissing) "网页端「数据对账」里可以从备份补回 · 点一下重试" else "断网或 NAS 上已不在 · 点一下重试",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
             )
         }
     }
@@ -636,18 +699,67 @@ fun DiaryRichImage(
 /**
  * 日记插图的下载 + 解码 + 缓存。与 `PhotoImages` 同一套路，但地址是正文里的
  * `/api/v1/daily-records/diary/<file>`（不是照片 id），所以按 src 字符串做 key。
+ *
+ * 第 177 轮加了「缓存校验」：副本只是显示用的副本。以前只要 `cacheDir` 里还有这个文件，
+ * 进页面一次网络都不发 —— NAS 上那张真没了，手机上还一直显示得好好的，用户以为
+ * 它已经安全躺在家里的 NAS 上（第 175 轮只修了「没有副本时」的破图）。
+ * 现在用服务端 `sendFile` 自带的 ETag 做条件请求：还在就 304（几百字节），
+ * 不在就 404 —— 与网页端浏览器完全同一套口径。
  */
 object DiaryImages {
     private val mem = object : LruCache<String, Bitmap>(6 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
+
+    /** 超过这个字节数就不落盘也不解码（视频之类的误引用） */
+    private const val MAX_BYTES = 12 * 1024 * 1024
 
     fun cached(src: String): Bitmap? = mem.get(src)
 
+    private fun nameOf(src: String): String =
+        src.substringAfterLast('/').replace(Regex("[^A-Za-z0-9_.-]"), "_").ifBlank { "img" }
+
+    private fun dirOf(ctx: Context): File = File(ctx.cacheDir, "diary").apply { if (!exists()) mkdirs() }
+
+    private fun fileOf(ctx: Context, src: String): File = File(dirOf(ctx), nameOf(src))
+
+    private fun etagFileOf(ctx: Context, src: String): File =
+        File(dirOf(ctx), nameOf(src) + ".etag")
+
+    private fun etagOf(ctx: Context, src: String): String? =
+        runCatching { etagFileOf(ctx, src).takeIf { it.exists() }?.readText()?.trim() }
+            .getOrNull()?.takeIf { !it.isNullOrBlank() }
+
+    private fun writeEtag(ctx: Context, src: String, etag: String?) {
+        val f = etagFileOf(ctx, src)
+        runCatching {
+            if (etag.isNullOrBlank()) {
+                if (f.exists()) f.delete()
+            } else {
+                f.writeText(etag)
+            }
+        }
+    }
+
+    /** 只读磁盘副本（不联网）：进页面第一眼先有画面 */
+    suspend fun fromDisk(ctx: Context, src: String, maxDim: Int = 1400): Bitmap? =
+        withContext(Dispatchers.IO) {
+            if (src.isBlank() || src.startsWith(PENDING_IMAGE_SCHEME)) return@withContext null
+            cached(src)?.let { return@withContext it }
+            val file = fileOf(ctx, src)
+            if (!file.exists() || file.length() <= 0) return@withContext null
+            val bmp = decode(file.readBytes(), maxDim) ?: run {
+                runCatching { file.delete() }
+                return@withContext null
+            }
+            mem.put(src, bmp)
+            bmp
+        }
+
+    /** 联网取一份（本机没有副本时走这条） */
     suspend fun load(ctx: Context, api: ApiClient?, src: String, maxDim: Int = 1400): Bitmap? =
         withContext(Dispatchers.IO) {
             if (src.isBlank()) return@withContext null
-            cached(src)?.let { return@withContext it }
             // 断网时插进来的图：正文里是 `pj-pending://<队列 id>`，直接读队列里的原文件（第 78 轮）
             if (src.startsWith(PENDING_IMAGE_SCHEME)) {
                 val queued = src.removePrefix(PENDING_IMAGE_SCHEME).trim()
@@ -659,27 +771,58 @@ object DiaryImages {
                 return@withContext bmp
             }
             val client = api ?: return@withContext null
-            val dir = File(ctx.cacheDir, "diary").apply { if (!exists()) mkdirs() }
-            val name = src.substringAfterLast('/').replace(Regex("[^A-Za-z0-9_.-]"), "_").ifBlank { "img" }
-            val file = File(dir, name)
-            val bytes = try {
-                if (file.exists() && file.length() > 0) file.readBytes()
-                else {
-                    val fetched = client.diaryImage(src)
-                    if (fetched.size > 12 * 1024 * 1024) return@withContext null
-                    runCatching { file.writeBytes(fetched) }
-                    fetched
-                }
+            // 用条件请求那条路（不带 If-None-Match）：顺带把服务端给的 ETag 留下来，
+            // 下次校验就能只花一个 304
+            val result = try {
+                client.diaryImageCheck(src, etag = null)
             } catch (e: Exception) {
                 return@withContext null
             }
-            val bmp = decode(bytes, maxDim) ?: run {
-                runCatching { file.delete() }
-                return@withContext null
-            }
+            val fresh = result as? ApiClient.BinaryCheck.Fresh ?: return@withContext null
+            if (fresh.bytes.size > MAX_BYTES) return@withContext null
+            val bmp = decode(fresh.bytes, maxDim) ?: return@withContext null
+            runCatching { fileOf(ctx, src).writeBytes(fresh.bytes) }
+            writeEtag(ctx, src, fresh.etag)
             mem.put(src, bmp)
             bmp
         }
+
+    /**
+     * 「NAS 上这张还在吗」—— 有副本时由界面调用。
+     * `force = true` 表示用户点了「重取」：不带校验器，真去要一份（补回之后能立刻看到）。
+     */
+    suspend fun recheck(
+        ctx: Context,
+        api: ApiClient?,
+        src: String,
+        force: Boolean = false,
+        maxDim: Int = 1400,
+    ): NasVerdict = withContext(Dispatchers.IO) {
+        if (src.isBlank()) return@withContext NasVerdict(NasState.UNKNOWN)
+        // 待上传的副本本来就不在 NAS 上，别把它误判成「已删除」
+        if (src.startsWith(PENDING_IMAGE_SCHEME)) return@withContext NasVerdict(NasState.OK)
+        val client = api ?: return@withContext NasVerdict(NasState.UNKNOWN)
+        val etag = if (force) null else etagOf(ctx, src)
+        val result = try {
+            client.diaryImageCheck(src, etag)
+        } catch (e: Exception) {
+            // 断网 / 5xx：这次不知道，保持现状（不能因为「问不到」就说人家删了）
+            return@withContext NasVerdict(NasState.UNKNOWN)
+        }
+        when (result) {
+            is ApiClient.BinaryCheck.NotModified -> NasVerdict(NasState.OK)
+            is ApiClient.BinaryCheck.Gone -> NasVerdict(NasState.GONE)
+            is ApiClient.BinaryCheck.Fresh -> {
+                if (result.bytes.size > MAX_BYTES) return@withContext NasVerdict(NasState.UNKNOWN)
+                val bmp = decode(result.bytes, maxDim)
+                    ?: return@withContext NasVerdict(NasState.UNKNOWN)
+                runCatching { fileOf(ctx, src).writeBytes(result.bytes) }
+                writeEtag(ctx, src, result.etag)
+                mem.put(src, bmp)
+                NasVerdict(NasState.OK, bmp)
+            }
+        }
+    }
 
     private fun decode(bytes: ByteArray, maxDim: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

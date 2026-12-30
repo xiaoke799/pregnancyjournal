@@ -17,6 +17,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xiaoke799.pregnancyjournal.data.AppContainer
 import kotlinx.coroutines.delay
@@ -66,6 +68,7 @@ fun AppRoot(app: AppContainer) {
     }
 
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
+    var enterStats by remember { mutableStateOf(false) }
 
     // 冷启动先把 cacheDir 里「可随时清」的临时副本按上限收一遍（第 42 轮）：
     // 视频缓存 200MB / 8 段、视频卡片封面 40 张。之前只在「又下了一段视频」时才淘汰，
@@ -75,6 +78,18 @@ fun AppRoot(app: AppContainer) {
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             runCatching { pruneVideoCache(ctx) }
             runCatching { VideoPosters.prune(ctx) }
+            // 第 249 轮（§5）：三道水位（库 40 MB / 行 15000 / 图片缓存 250 MB）超了就按固定顺序清：
+            // 图片副本 → 超期已同步行 → VACUUM。没超水位时这一步只算一次水位，不动任何数据。
+            runCatching { com.xiaoke799.pregnancyjournal.data.CacheJanitor.run(ctx, app.store, "启动") }
+            // 第 244 轮（§5）：淘汰完 / 重建完别让库文件把空间占着不放 —— 启动时做一次 VACUUM，
+            // 但不用每次冷启动都做（库才几百 KB 的家庭数据，一周一次足够，别拖慢启动）。
+            runCatching {
+                val last = app.store.meta("vacuum_at")?.toLongOrNull() ?: 0L
+                if (System.currentTimeMillis() - last > 7L * 24 * 3600 * 1000) {
+                    app.store.vacuum()
+                    app.store.setMeta("vacuum_at", System.currentTimeMillis().toString())
+                }
+            }
         }
     }
 
@@ -84,19 +99,64 @@ fun AppRoot(app: AppContainer) {
         app.sync.runSync()
     }
 
-    val mainVisible = TABS.any { it.screen::class == screen::class }
+    // 第 163 轮：网络恢复一次也跑一轮同步。
+    // 之前「离线改完进 outbox」要等下一个节拍（前台 3 分钟）或重进 App 才补传 —— 用户看着
+    // 网络已经回来了却还是「待上传 x」，会以为没同步上。这里只加一个触发点：
+    // runSync 有 Mutex，撞上定时那轮只是排队，不会打两遍。
+    // rememberNetworkRestart 已经吞掉「注册时回报现状」那次回调，所以这里不会把起动那轮再打一遍。
+    val netEpoch = rememberNetworkRestart()
+    LaunchedEffect(netEpoch) {
+        if (netEpoch > 0) app.sync.requestSync()
+    }
+
+    // 网页端「孕周详情」「运动指南」都是 MainLayout 的子路由 ⇒ 底栏一直在，这两页靠切 tab 离开
+    // （没有页头）。App 这边 8 个 tab 之外是「二级页」，之前一律隐藏底栏 + 自带返回顶栏；
+    // 第 111 轮孕周详情、112 轮运动指南按真源去掉顶栏（Vue 模板第一块就是页面自己的内容），
+    // 底栏就得跟着露出来，否则这两页没有任何可见的出口。
+    // 其余二级页（用药 / 产后 / 宫缩 / 胎动 / 日记编辑）仍是「自带顶栏 + 无底栏」，不在改动范围内。
+    val mainVisible = TABS.any { it.screen::class == screen::class } ||
+        screen is Screen.WeeklyDetail || screen is Screen.Exercise
+
+    // 网页端 MainLayout 的 isNavActive() 里，首页的 extraPaths 含 '/exercise-guide'、'/weekly-detail'、
+    // '/dose-plan' —— 进这几个页面时**首页 tab 仍保持高亮**。App 之前这几页是「一个 tab 都不亮」，
+    // 这里补上这条映射，底栏的高亮与网页端一致。
+    val activeTab: Screen = when (screen) {
+        is Screen.WeeklyDetail, is Screen.Exercise -> Screen.Home
+        else -> screen
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
             if (mainVisible) {
                 NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                    // 第 328 轮（§1「360–430dp 宽度自适应 + sp 跟随系统字体缩放」）：
+                    // 8 个 tab 在 360dp 宽下每个只有 45dp，labelMedium(12sp) 一旦乘上系统 1.3x 字阶，
+                    // 两个汉字就宽过 inner 宽度 ⇒ 被压成竖排两行（截图 r328-a/r328-b 里「首/页」「设/置」）。
+                    // 现在：① 单行 + 不换行（宁可整条不折）；② 窄屏/大字阶下改用 10sp；
+                    //        ③ 字阶 ≥1.6 时干脆只留图标（读屏靠 contentDescription 仍念得出名字），
+                    //           避免 45dp 宽里硬塞两个放大的汉字被裁成半个字。
+                    val fontScale = LocalDensity.current.fontScale
+                    val labelSp = if (fontScale >= 1.15f) 10.sp else 12.sp
+                    val showLabel = fontScale < 1.6f
                     TABS.forEach { tab ->
                         NavigationBarItem(
-                            selected = screen::class == tab.screen::class,
-                            onClick = { screen = tab.screen },
-                            icon = { Icon(tab.icon, contentDescription = null) },
-                            label = { Text(tab.label) },
+                            selected = activeTab::class == tab.screen::class,
+                            onClick = { enterStats = false; screen = tab.screen },
+                            icon = {
+                                Icon(tab.icon, contentDescription = if (showLabel) null else tab.label)
+                            },
+                            label = if (!showLabel) null else {
+                                {
+                                    Text(
+                                        tab.label,
+                                        fontSize = labelSp,
+                                        lineHeight = labelSp * 1.2f,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            },
                         )
                     }
                 }
@@ -107,7 +167,8 @@ fun AppRoot(app: AppContainer) {
             when (val s = screen) {
                 is Screen.Home -> TodayScreen(
                     app = app,
-                    onRecord = { screen = Screen.Records },
+                    onRecord = { enterStats = false; screen = Screen.Records },
+                    onStats = { enterStats = true; screen = Screen.Records },
                     onContraction = { screen = Screen.Contraction },
                     onFetal = { screen = Screen.Fetal },
                     onDosePlan = { screen = Screen.DosePlan },
@@ -124,8 +185,11 @@ fun AppRoot(app: AppContainer) {
 
                 is Screen.Records -> RecordsScreen(
                     app = app,
+                    startInStats = enterStats,
                     onFetal = { screen = Screen.Fetal },
                     onContraction = { screen = Screen.Contraction },
+                    // 第 251 轮：统计子标签空态「还没有孕期档案」→ 去设置页填孕周（上游 P3-113 #5）
+                    onSettings = { screen = Screen.Settings },
                 )
 
                 is Screen.Diary -> DiaryScreen(
@@ -134,9 +198,11 @@ fun AppRoot(app: AppContainer) {
                     onNew = { screen = Screen.DiaryEdit(null) },
                 )
 
-                is Screen.Album -> AlbumScreen(app)
+                // 第 247 轮：相册空态里「去首页建档」要能真的切到首页（网页端 `goHome` → router.push('/')）
+                is Screen.Album -> AlbumScreen(app, onHome = { screen = Screen.Home })
 
-                is Screen.Checkup -> CheckupScreen(app)
+                // 第 261 轮：产检页写路径失败（尤其配对失效）需要一条去设置页的出口
+                is Screen.Checkup -> CheckupScreen(app, onSettings = { screen = Screen.Settings })
 
                 is Screen.Diet -> DietScreen(app)
 
@@ -148,9 +214,19 @@ fun AppRoot(app: AppContainer) {
 
                 is Screen.Fetal -> FetalScreen(app, onBack = { screen = Screen.Home })
 
-                is Screen.DosePlan -> DosePlanScreen(app, onBack = { screen = Screen.Home })
+                is Screen.DosePlan -> DosePlanScreen(
+                    app = app,
+                    onBack = { screen = Screen.Home },
+                    // 底部说明里的「去设置 ›」与网页端 router-link 一致，跳到消息推送设置
+                    onSettings = { screen = Screen.Settings },
+                )
 
-                is Screen.Exercise -> ExerciseGuideScreen(app, onBack = { screen = Screen.Home })
+                // 第 249 轮：未设置孕周 / 档案失败时要有出路 —— 「去设置孕周」与网页端 router-link 一致
+                is Screen.Exercise -> ExerciseGuideScreen(
+                    app = app,
+                    onBack = { screen = Screen.Home },
+                    onSettings = { screen = Screen.Settings },
+                )
 
                 // 月子：网页端底部不给 tab（8 个已到极限），首页那张 .pp-entry-card 是唯一入口
                 is Screen.Postpartum -> PostpartumScreen(
@@ -160,10 +236,12 @@ fun AppRoot(app: AppContainer) {
                     onSettings = { screen = Screen.Settings },
                 )
 
+                // 第 250 轮：无档案 / 孕周不全时给「去设置孕周」入口（与网页端 router-link 一致）
                 is Screen.WeeklyDetail -> WeeklyDetailScreen(
                     app = app,
                     initialWeek = s.week,
                     onBack = { screen = Screen.Home },
+                    onSettings = { screen = Screen.Settings },
                 )
 
                 is Screen.DiaryEdit -> DiaryEditScreen(app, id = s.id, onBack = { screen = Screen.Diary })

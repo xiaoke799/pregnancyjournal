@@ -1,8 +1,11 @@
 package com.xiaoke799.pregnancyjournal.data
 
 import android.content.Context
+import android.util.Log
 import com.xiaoke799.pregnancyjournal.net.ApiClient
 import com.xiaoke799.pregnancyjournal.net.ApiException
+import com.xiaoke799.pregnancyjournal.net.UploadSource
+import com.xiaoke799.pregnancyjournal.net.isRetryableTransport
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
@@ -103,11 +106,57 @@ object PendingPhotos {
         tags: String?,
         gestWeek: Int?,
         gestDay: Int?,
+    ): PendingPhoto? = enqueueWithSize(
+        ctx, pregnancyId, photoType, fileName, displayName, mime, mediaType,
+        photoDate, note, tags, gestWeek, gestDay, bytes.size.toLong(),
+    ) { f -> f.writeBytes(bytes) }
+
+    /**
+     * 第 156 轮：字节从 [ApiClient.uploadPhotoStreaming] 用的那个源现读现写。
+     * 原来这里收 `ByteArray`，于是 60MB 视频在「上传失败 → 入队」这一步还要再读一遍整份字节进堆 ——
+     * 修好上传路径之后仍然会在这个兜底里 OOM（同一台机器上第一次跑就是死在整包拼包，第二次就是死在入队）。
+     */
+    fun enqueueSource(
+        ctx: Context,
+        pregnancyId: String,
+        photoType: String,
+        fileName: String,
+        displayName: String,
+        mime: String,
+        source: com.xiaoke799.pregnancyjournal.net.UploadSource,
+        mediaType: String,
+        photoDate: String?,
+        note: String?,
+        tags: String?,
+        gestWeek: Int?,
+        gestDay: Int?,
+    ): PendingPhoto? = enqueueWithSize(
+        ctx, pregnancyId, photoType, fileName, displayName, mime, mediaType,
+        photoDate, note, tags, gestWeek, gestDay, source.length,
+    ) { f ->
+        source.open().use { ins -> java.io.FileOutputStream(f).use { os -> ins.copyTo(os) } }
+    }
+
+    private fun enqueueWithSize(
+        ctx: Context,
+        pregnancyId: String,
+        photoType: String,
+        fileName: String,
+        displayName: String,
+        mime: String,
+        mediaType: String,
+        photoDate: String?,
+        note: String?,
+        tags: String?,
+        gestWeek: Int?,
+        gestDay: Int?,
+        size: Long,
+        write: (File) -> Unit,
     ): PendingPhoto? = runCatching {
         val id = UUID.randomUUID().toString()
         val dir = File(root(ctx), id)
         dir.mkdirs()
-        File(dir, "payload.bin").writeBytes(bytes)
+        write(File(dir, "payload.bin"))
         val now = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).format(Date())
         val p = PendingPhoto(
             id = id,
@@ -125,11 +174,12 @@ object PendingPhotos {
             createdAt = now,
             attempts = 0,
             lastError = null,
-            bytes = bytes.size.toLong(),
+            bytes = size,
         )
         writeMeta(ctx, p, 0, null)
         p
-    }.getOrNull()
+    }.onFailure { Log.w("PjPending", "入队待传照片写盘失败：${it.javaClass.simpleName}") }
+        .getOrNull()
 
     fun discard(ctx: Context, id: String) {
         runCatching { File(root(ctx), id).deleteRecursively() }
@@ -170,8 +220,9 @@ object PendingPhotos {
         }
     }
 
-    private fun isNetworkError(e: Throwable): Boolean =
-        e is java.io.IOException || (e is ApiException && e.httpCode == 0)
+    // 判据统一收在 net/ApiClient.kt 的 isRetryableTransport()（第 84 轮）：断网、网关 5xx、
+    // NAS 暂时写不进去（服务端 retryable:true）都算「等会儿还能成」，只有明确拒收才逐张报原因
+    private fun isNetworkError(e: Throwable): Boolean = e.isRetryableTransport()
 
     /**
      * 把队列里的照片全传一遍：传上去就地写回本地行（与服务端返回的整行对齐，
@@ -187,21 +238,22 @@ object PendingPhotos {
         var done = 0
         for (p in list(ctx)) {
             val payload = File(root(ctx), p.id + "/payload.bin")
-            val bytes = runCatching { payload.readBytes() }.getOrNull()
-            if (bytes == null) {
+            if (!payload.isFile) {
                 discard(ctx, p.id)
                 continue
             }
             try {
-                val saved = api.uploadPhoto(
+                // 第 156 轮：补传也走流式 —— 队列里躺着的可能就是 60MB 视频，
+                // 以前这里 `readBytes()` 一读就把整个文件顶进堆，等于「上传修好了、补传照样崩」
+                val saved = api.uploadPhotoStreaming(
                     pregnancyId = p.pregnancyId,
                     photoType = p.photoType,
                     fileName = p.fileName,
                     mime = p.mime,
-                    bytes = bytes,
+                    source = UploadSource.ofFile(payload),
                     extra = extraOf(p),
                 )
-                repo.applyServerPhoto(saved)
+                repo.applyServerPhoto(saved, force = true)
                 discard(ctx, p.id)
                 done += 1
             } catch (e: Exception) {

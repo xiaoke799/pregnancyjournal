@@ -258,6 +258,33 @@ object Endpoints {
     /** 这条地址是不是"只可能经组网到达"（100.64/10 或 *.ts.net） */
     fun isRemoteAddress(base: String): Boolean = isTailnet(base)
 
+    /**
+     * 配对时判断：这条地址用明文 HTTP 直连，目标是不是"不出本机/内网/组网"的范围。
+     *
+     * 平台限制：Android 的 networkSecurityConfig 只能按域名精确/子域匹配，不支持 CIDR 网段，
+     * 没法在 XML 层把明文限定到私网段；私网/组网的归属判定只能放在代码里。
+     *
+     * 口径：
+     *  · 私网/回环/链路本地（RFC1918、127/8、169.254/16、fe80:/fc:/fd:、localhost/.local/.lan）→ 安全；
+     *  · 组网段（100.64/10、*.ts.net）→ 安全；
+     *  · 域名（非 IP 字面量）与 IPv6 字面量 → 保守放行：自用 NAS 域名 / 家宽 IPv6 归属无法在本机
+     *    判定公私网，不在配对页误杀；
+     *  · 公网 IPv4 字面量（既不在私网也不在组网段）→ 不安全：明文 HTTP 会把令牌/签名密钥与
+     *    孕产数据在公网链路明文暴露，配对页应拦下并提示走 HTTPS。
+     */
+    fun isCleartextSafeTarget(base: String): Boolean {
+        if (isPrivateLanBase(base)) return true
+        if (isTailnet(base)) return true
+        val host = hostOf(base)?.lowercase()?.trim('[', ']') ?: return true
+        if (host.contains(':')) return true // IPv6：保守放行
+        val parts = host.split('.')
+        if (parts.size != 4) return true     // 域名：保守放行
+        parts[0].toIntOrNull() ?: return true
+        parts[1].toIntOrNull() ?: return true
+        // 走到这里是公网 IPv4 字面量：既不在私网/回环/链路本地，也不在组网段
+        return false
+    }
+
     private fun hostOf(base: String): String? = try {
         URI(base).host?.takeIf { it.isNotBlank() }
     } catch (e: Exception) {

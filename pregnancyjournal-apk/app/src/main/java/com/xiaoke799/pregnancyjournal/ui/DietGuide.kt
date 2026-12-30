@@ -24,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
@@ -91,8 +92,8 @@ object DietGuideData {
         val o = runCatching { JSONObject(raw) }.getOrNull() ?: return Guide(emptyList(), emptyList(), null)
         val boostArr = o.optJSONArray("boost")
         val boost = boostArr?.let { arr ->
-            GBoost((0 until arr.length()).map { i ->
-                val c = arr.optJSONObject(i)
+            GBoost((0 until arr.length()).mapNotNull { i ->
+                val c = arr.optJSONObject(i) ?: return@mapNotNull null
                 GBoostCat(
                     key = c.optString("key"),
                     label = c.optString("label"),
@@ -131,26 +132,41 @@ object DietGuideData {
                         strList(o.optJSONArray("rows")?.optJSONArray(r))
                     },
                 )
-                "recipes" -> GRecipes((0 until (o.optJSONArray("items")?.length() ?: 0)).map { r ->
-                    val it = o.optJSONArray("items")!!.optJSONObject(r)
-                    GRecipe(
-                        emoji = it.optString("emoji"),
-                        name = it.optString("name"),
-                        tag = it.optString("tag"),
-                        tagType = it.optString("tagType", "default"),
-                        desc = it.optString("desc"),
-                        ingredients = it.optString("ingredients"),
+                "recipes" -> {
+                    val items = o.optJSONArray("items")
+                    GRecipes(
+                        (0 until (items?.length() ?: 0)).mapNotNull { r ->
+                            val it = items?.optJSONObject(r) ?: return@mapNotNull null
+                            GRecipe(
+                                emoji = it.optString("emoji"),
+                                name = it.optString("name"),
+                                tag = it.optString("tag"),
+                                tagType = it.optString("tagType", "default"),
+                                desc = it.optString("desc"),
+                                ingredients = it.optString("ingredients"),
+                            )
+                        }
                     )
-                })
+                }
                 "bullets" -> GBullets(strList(o.optJSONArray("items")))
-                "twocol" -> GTwoCol((0 until (o.optJSONArray("cols")?.length() ?: 0)).map { c ->
-                    val it = o.optJSONArray("cols")!!.optJSONObject(c)
-                    GCol(it.optString("tone", "pink"), it.optString("title"), strList(it.optJSONArray("items")))
-                })
-                "poscards" -> GPosCards((0 until (o.optJSONArray("items")?.length() ?: 0)).map { p ->
-                    val it = o.optJSONArray("items")!!.optJSONObject(p)
-                    GPosCard(it.optString("title"), it.optString("desc"))
-                })
+                "twocol" -> {
+                    val cols = o.optJSONArray("cols")
+                    GTwoCol(
+                        (0 until (cols?.length() ?: 0)).mapNotNull { c ->
+                            val it = cols?.optJSONObject(c) ?: return@mapNotNull null
+                            GCol(it.optString("tone", "pink"), it.optString("title"), strList(it.optJSONArray("items")))
+                        }
+                    )
+                }
+                "poscards" -> {
+                    val items = o.optJSONArray("items")
+                    GPosCards(
+                        (0 until (items?.length() ?: 0)).mapNotNull { p ->
+                            val it = items?.optJSONObject(p) ?: return@mapNotNull null
+                            GPosCard(it.optString("title"), it.optString("desc"))
+                        }
+                    )
+                }
                 "para" -> GPara(o.optString("text"))
                 else -> continue
             }
@@ -162,8 +178,8 @@ object DietGuideData {
         if (a == null) emptyList() else (0 until a.length()).map { a.optString(it) }
 
     private fun strPairs(a: JSONArray?): List<Pair<String, String>> =
-        if (a == null) emptyList() else (0 until a.length()).map {
-            val o = a.optJSONObject(it)
+        if (a == null) emptyList() else (0 until a.length()).mapNotNull {
+            val o = a.optJSONObject(it) ?: return@mapNotNull null
             o.optString("k") to o.optString("v")
         }
 }
@@ -173,30 +189,45 @@ object DietGuideData {
 internal object DietColors {
     val PrimaryPink: Color get() = Pj.c(0xFFC44680)
     val ComboPink: Color get() = Pj.c(0xFFF8A4C8)
-    val TextMain: Color get() = Pj.c(0xFF1E293B)
-    val TextSecondary: Color get() = Pj.c(0xFF64748B)
-    val TextHint: Color get() = Pj.c(0xFF94A3B8)
-    val Line: Color get() = Pj.c(0xFFE2E8F0)
-    val LineSoft: Color get() = Pj.c(0xFFF1F5F9)
-    val BgSoft: Color get() = Pj.c(0xFFF8FAFC)
+    // 第 115 轮：这一组原来抄的是 Vue 里 `var(--text-color, #1e293b)` 的**兜底值**（tailwind slate），
+    // 而变量在 variables.css 里是真值（暖色调墨），所以整页字色比网页偏蓝、也偏浅。
+    // 现在按 variables.css 逐值对齐：正文 #1F1730、次要 #5C5275、提示 #6B6480、线 #EFE7EF。
+    val TextMain: Color get() = Pj.c(0xFF1F1730)
+    val TextSecondary: Color get() = Pj.c(0xFF5C5275)
+    val TextHint: Color get() = Pj.c(0xFF6B6480)
+    val Line: Color get() = Pj.c(0xFFEFE7EF)
+    val LineSoft: Color get() = Pj.c(0xFFF6F0F6)
+    // FoodSafetyCard 的 `.detail-stage-cell` / `.note-content` 都是 `var(--bg-color-2, #f8fafc)`,
+    // 真令牌是 `--bg-color-2 #F6F1EE`；此前抄的是兜底 `#f8f9fa`（冷灰），深色下会折成中性灰。
+    val BgSoft: Color get() = Pj.c(0xFFF6F1EE)
     val Cyan: Color get() = Pj.c(0xFF4FC3F7)
 }
 
+/**
+ * 第 204 轮：底色/文字色原来抄的是 Vue 里 `var(--bg-tint-*, #fallback)` 的**兜底值**，
+ * 而 variables.css 里这些令牌有真值（浅色档 #f4f8ff / #f1faf4 / #fff9ec / #fdf2f2，
+ * 语义文字色 --info-ink #17709b / --success-ink #3f7f42 / --warning-ink #7d4f0d /
+ * --error-ink #b32d2d / --rose-ink #9d174d）。430 宽实量的 dg-tip-blue 底是 rgb(244,248,255)、
+ * 字是 rgb(23,112,155)，正是令牌值 —— 按令牌对齐后深色档也会跟着 Pj.c() 一起折。
+ */
 private fun tipStyle(tone: String): Triple<Color, Color, Color> = when (tone) {
-    "pink" -> Triple(Pj.c(0xFFFEF3F0), Pj.c(0xFFEC4899), Pj.c(0xFF9D174D))
-    "green" -> Triple(Pj.c(0xFFF0FDF4), Pj.c(0xFF22C55E), Pj.c(0xFF166534))
-    "yellow" -> Triple(Pj.c(0xFFFFFBEB), Pj.c(0xFFEAB308), Pj.c(0xFF854D0E))
-    "blue" -> Triple(Pj.c(0xFFEFF6FF), Pj.c(0xFF3B82F6), Pj.c(0xFF1E40AF))
-    "warn" -> Triple(Pj.c(0xFFFFF7ED), Pj.c(0xFFF97316), Pj.c(0xFF9A3412))
-    "red" -> Triple(Pj.c(0xFFFEF2F2), Pj.c(0xFFEF4444), Pj.c(0xFF991B1B))
-    else -> Triple(Pj.c(0xFFF8FAFC), Pj.c(0xFF64748B), Pj.c(0xFF334155))
+    "pink" -> Triple(Pj.c(0xFFFFF9EC), Pj.c(0xFFEC4899), Pj.c(0xFF9D174D))
+    "green" -> Triple(Pj.c(0xFFF1FAF4), Pj.c(0xFF22C55E), Pj.c(0xFF3F7F42))
+    "yellow" -> Triple(Pj.c(0xFFFFF9EC), Pj.c(0xFFEAB308), Pj.c(0xFF7D4F0D))
+    "blue" -> Triple(Pj.c(0xFFF4F8FF), Pj.c(0xFF3B82F6), Pj.c(0xFF17709B))
+    "warn" -> Triple(Pj.c(0xFFFFF9EC), Pj.c(0xFFF97316), Pj.c(0xFF7D4F0D))
+    "red" -> Triple(Pj.c(0xFFFDF2F2), Pj.c(0xFFEF4444), Pj.c(0xFFB32D2D))
+    // .dg-tip-info 用 var(--bg-color-2,#f8fafc) + var(--text-color,#334155)：底色走令牌 #f6f1ee，
+    // 字色实测 rgb(51,65,85)=#334155（该处 --text-color 未解析，仍是兜底）
+    else -> Triple(Pj.c(0xFFF6F1EE), Pj.c(0xFF5C5275), Pj.c(0xFF334155))
 }
 
-private fun colStyle(tone: String): Pair<Color, Color> = when (tone) {
-    "blue" -> Pj.c(0xFFEFF6FF) to Pj.c(0xFF3B82F6)
-    "green" -> Pj.c(0xFFF0FDF4) to Pj.c(0xFF22C55E)
-    "red" -> Pj.c(0xFFFEF2F2) to Pj.c(0xFFEF4444)
-    else -> Pj.c(0xFFFEF3F0) to Pj.c(0xFFEC4899)
+/** 返回 (底色, 左侧 3px 色条, 文字色)。文字色 = 该 tone 的语义 ink（列表项继承它）。 */
+private fun colStyle(tone: String): Triple<Color, Color, Color> = when (tone) {
+    "blue" -> Triple(Pj.c(0xFFF4F8FF), Pj.c(0xFF3B82F6), Pj.c(0xFF17709B))
+    "green" -> Triple(Pj.c(0xFFF1FAF4), Pj.c(0xFF22C55E), Pj.c(0xFF3F7F42))
+    "red" -> Triple(Pj.c(0xFFFDF2F2), Pj.c(0xFFEF4444), Pj.c(0xFFB32D2D))
+    else -> Triple(Pj.c(0xFFFFF9EC), Pj.c(0xFFEC4899), Pj.c(0xFF9D174D))
 }
 
 /** `**粗体**` 是抽取脚本从 `<strong>` 转过来的；这里还原成 AnnotatedString。 */
@@ -232,14 +263,14 @@ internal fun MdText(
 // ─────────────────────────── 块渲染 ───────────────────────────
 
 @Composable
-fun GuideBlocks(blocks: List<GBlock>) {
+fun GuideBlocks(blocks: List<GBlock>, recipeTagType: String? = null) {
     Column(Modifier.fillMaxWidth()) {
-        blocks.forEach { b -> GuideBlock(b) }
+        blocks.forEach { b -> GuideBlock(b, recipeTagType) }
     }
 }
 
 @Composable
-private fun GuideBlock(b: GBlock) {
+private fun GuideBlock(b: GBlock, recipeTagType: String? = null) {
     when (b) {
         is GTip -> {
             val (bg, bar, ink) = tipStyle(b.tone)
@@ -257,35 +288,47 @@ private fun GuideBlock(b: GBlock) {
                         .fillMaxHeight()
                         .background(bar),
                 )
-                MdText(b.text, 13.5.sp, ink, modifier = Modifier.padding(horizontal = 11.dp, vertical = 10.dp))
+                // .dg-tip { padding:10px 14px; font-size:13.5; line-height:1.55 }
+                MdText(b.text, 13.5.sp, ink, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
             }
         }
 
         is GSubtitle -> Text(
             b.text,
             fontSize = 15.sp,
+            lineHeight = 19.5.sp,
             fontWeight = FontWeight.Bold,
-            color = Pj.c(0xFF334155),
-            modifier = Modifier.padding(top = 18.dp, bottom = 8.dp),
+            color = Pj.c(0xFF1F1730),
+            modifier = Modifier.padding(top = 18.dp, bottom = 10.dp),
         )
 
         is GNutrients -> {
-            // 手机端网页就是两列（media max-width:600 → repeat(2,1fr)）
-            Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                b.items.chunked(2).forEach { row ->
+            // 手机端网页就是两列（media max-width:600 → repeat(2,1fr)），
+            // `.nutrient-grid{margin:12px 0; gap:8px}` —— 网格自己没有额外上下内边距（行内再加 4 会整格变高）
+            Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+                b.items.chunked(2).forEachIndexed { idx, row ->
+                    if (idx > 0) Spacer(Modifier.height(8.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         row.forEach { (k, v) ->
                             Column(
                                 Modifier
                                     .weight(1f)
-                                    .padding(vertical = 4.dp)
-                                    .background(DietColors.BgSoft, RoundedCornerShape(8.dp))
+                                    // .nut-item { background:var(--bg-color-2,#f8fafc); border:1px solid var(--border-color); radius 8; padding:10px 12px }
+                                    .background(Pj.c(0xFFF6F1EE), RoundedCornerShape(8.dp))
                                     .border(1.dp, DietColors.Line, RoundedCornerShape(8.dp))
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 14.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
-                                Text(k, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Pj.c(0xFF334155))
-                                Text(v, fontSize = 11.5.sp, color = DietColors.TextHint, lineHeight = 16.sp)
+                                Text(
+                                    k,
+                                    fontSize = 14.sp,
+                                    lineHeight = 22.4.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Pj.c(0xFF1F1730),
+                                    modifier = Modifier.padding(bottom = 2.dp),
+                                )
+                                // `.nut-item small { color:#94a3b8 }` —— 这处网页端**没**用令牌，保持原值
+                                Text(v, fontSize = 11.5.sp, color = Pj.c(0xFF6B6480), lineHeight = 18.4.sp)
                             }
                         }
                         if (row.size == 1) Spacer(Modifier.weight(1f))
@@ -295,30 +338,35 @@ private fun GuideBlock(b: GBlock) {
         }
 
         is GTable -> FoodTable(b)
-
         is GRecipes -> {
-            // 手机端 recipe-grid 是单列
-            Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                b.items.forEach { r -> RecipeCard(r) }
+            // 手机端 recipe-grid 是单列；`.recipe-grid{margin:8px 0 14px}`
+            Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                b.items.forEach { r -> RecipeCard(r, recipeTagType) }
             }
         }
 
-        is GBullets -> Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-            b.items.forEach { item ->
+        is GBullets -> Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+            // 网页 .plain-list li：padding 6px 0 6px 22px、行间 1px 分隔线（最后一条没有）
+            b.items.forEachIndexed { idx, item ->
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 6.dp),
+                        .padding(start = 8.dp, top = 6.dp, bottom = 6.dp),
                 ) {
-                    Text("•", color = Pj.c(0xFF3B82F6), fontWeight = FontWeight.Bold, fontSize = 13.5.sp, modifier = Modifier.padding(end = 8.dp))
-                    MdText(item, 13.5.sp, Pj.c(0xFF475569))
+                    Text("•", color = Pj.c(0xFF3B82F6), fontWeight = FontWeight.Bold, fontSize = 13.5.sp, lineHeight = 21.sp, modifier = Modifier.padding(end = 8.dp))
+                    // 第 220 轮：网页 `.plain-list li` / `.tips-list li` 都是
+                    // `color: var(--text-secondary, #475569)`，令牌真值 #5C5275；原来抄的是兜底。
+                    MdText(item, 13.5.sp, Pj.c(0xFF5C5275))
+                }
+                if (idx != b.items.lastIndex) {
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(DietColors.LineSoft))
                 }
             }
         }
 
-        is GTwoCol -> Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        is GTwoCol -> Column(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             b.cols.forEach { col ->
-                val (bg, bar) = colStyle(col.tone)
+                val (bg, bar, ink) = colStyle(col.tone)
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -327,11 +375,13 @@ private fun GuideBlock(b: GBlock) {
                 ) {
                     Box(Modifier.width(3.dp).fillMaxHeight().background(bar))
                     Column(Modifier.padding(start = 11.dp, end = 14.dp, top = 12.dp, bottom = 12.dp)) {
-                        Text(col.title, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = bar, modifier = Modifier.padding(bottom = 6.dp))
-                        col.items.forEach { it2 ->
-                            Row(Modifier.padding(vertical = 2.dp)) {
-                                Text("•", color = bar, fontSize = 13.sp, modifier = Modifier.padding(end = 6.dp))
-                                MdText(it2, 13.sp, Pj.c(0xFF475569))
+                        // .col-box strong 没有自己的 color，继承 .col-* 的语义 ink：14/23.1·700、下 6
+                        Text(col.title, fontSize = 14.sp, lineHeight = 23.14.sp, fontWeight = FontWeight.Bold, color = ink, modifier = Modifier.padding(bottom = 6.dp))
+                        // .col-box li 无上下 padding（只有 margin-bottom 2），行高 1.65=21.45；文字色继承 tone ink
+                        col.items.forEachIndexed { idx, it2 ->
+                            Row(Modifier.padding(bottom = if (idx == col.items.lastIndex) 0.dp else 2.dp)) {
+                                Text("•", color = ink, fontSize = 13.sp, lineHeight = 21.45.sp, modifier = Modifier.padding(end = 6.dp))
+                                MdText(it2, 13.sp, ink, lineHeight = 21.45.sp)
                             }
                         }
                     }
@@ -339,17 +389,20 @@ private fun GuideBlock(b: GBlock) {
             }
         }
 
-        is GPosCards -> Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        is GPosCards -> Column(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             b.items.forEach { p ->
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .background(Pj.c(0xFFEFF6FF), RoundedCornerShape(10.dp))
-                        .border(1.dp, Pj.c(0xFFBFDBFE), RoundedCornerShape(10.dp))
+                        // .pos-card{background:var(--bg-tint-blue) → 真令牌 #f4f8ff；
+                        // border:1px var(--border-color) → #efe7ef；radius 10；padding 14}
+                        .background(Pj.c(0xFFF4F8FF), RoundedCornerShape(10.dp))
+                        .border(1.dp, DietColors.Line, RoundedCornerShape(10.dp))
                         .padding(14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text(p.title, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = Pj.c(0xFF1D4ED8))
+                    // strong 13.5/21.6·700，颜色是 --info-ink 真值 #17709b（不是兜底 #1d4ed8）
+                    Text(p.title, fontSize = 13.5.sp, lineHeight = 21.6.sp, fontWeight = FontWeight.Bold, color = Pj.c(0xFF17709B))
                     Text(p.desc, fontSize = 12.sp, color = DietColors.TextSecondary, lineHeight = 18.sp, modifier = Modifier.padding(top = 4.dp))
                 }
             }
@@ -368,8 +421,12 @@ private fun GuideBlock(b: GBlock) {
     }
 }
 
-/** 抽出脚本里没有现成高度；色条高度跟着内容走：这里用 Row + IntrinsicSize.Min。 */
-
+/**
+ * 网页 `.ft-row { display:grid; gap:8px; padding:8px 12px; border-bottom:1px solid }`
+ * 没有写 `grid-template-columns`，所以每个 `<span>` 独占一行、上下 8px 间距 ——
+ * 手机档再叠一条 `.food-table .ft-row span:nth-child(3){display:none}`，第三列直接不显示。
+ * 之前按「2/3 列表格」画的 0.8fr+1.4fr 是臆造，这里改成真值：单元格竖排。
+ */
 @Composable
 private fun FoodTable(t: GTable) {
     val isThree = t.head.size >= 3
@@ -378,73 +435,81 @@ private fun FoodTable(t: GTable) {
     Column(
         Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
+            // `.food-table{margin:8px 0 14px}`
+            .padding(top = 8.dp, bottom = 14.dp),
     ) {
-        Row(
+        Column(
             Modifier
                 .fillMaxWidth()
-                .background(DietColors.LineSoft, RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
+                // .ft-row.ft-head { background:#f6f1ee; radius 6 6 0 0; padding 8 12; font 12.5/20 600; color #5C5275 }
+                .background(Pj.c(0xFFF6F1EE), RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
                 .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            cols.forEachIndexed { i, c ->
+            cols.forEach { c ->
                 Text(
                     t.head.getOrElse(c) { "" },
                     fontSize = 12.5.sp,
+                    lineHeight = 20.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = Pj.c(0xFF475569),
-                    modifier = Modifier.weight(if (i == 0) 0.8f else 1.4f),
+                    color = DietColors.TextSecondary,
                 )
             }
         }
         t.rows.forEach { row ->
-            Row(
+            Column(
                 Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 cols.forEachIndexed { i, c ->
-                    val cell = row.getOrElse(c) { "" }
                     Text(
-                        cell,
-                        fontSize = if (i == 0) 13.sp else 12.5.sp,
+                        row.getOrElse(c) { "" },
+                        fontSize = 13.sp,
                         fontWeight = if (i == 0) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (i == 0) Pj.c(0xFF334155) else DietColors.TextSecondary,
-                        lineHeight = 18.sp,
-                        modifier = Modifier.weight(if (i == 0) 0.8f else 1.4f),
+                        color = Pj.c(0xFF1F1730),
+                        lineHeight = 20.8.sp,
                     )
                 }
             }
-            Box(Modifier.height(1.dp).fillMaxWidth().background(Pj.c(0xFFF8FAFC)))
+            Box(Modifier.height(1.dp).fillMaxWidth().background(DietColors.LineSoft))
         }
     }
 }
 
 @Composable
-private fun RecipeCard(r: GRecipe) {
+private fun RecipeCard(r: GRecipe, tagTypeOverride: String? = null) {
     Column(
         Modifier
             .fillMaxWidth()
-            .background(Pj.c(0xFFFAFAFA), RoundedCornerShape(10.dp))
-            .border(1.dp, Pj.c(0xFFEEEEEE), RoundedCornerShape(10.dp))
+            // .rcp-card { background:var(--bg-color-2,#fafafa) → 真值 #F6F1EE; border 1px --border-color; radius 10; padding 14/16 }
+            .background(Pj.c(0xFFF6F1EE), RoundedCornerShape(10.dp))
+            .border(1.dp, DietColors.Line, RoundedCornerShape(10.dp))
             .padding(horizontal = 16.dp, vertical = 14.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                if (r.emoji.isBlank()) r.name else "${r.emoji} ${r.name}",
-                fontSize = 14.5.sp,
-                fontWeight = FontWeight.Bold,
-                color = DietColors.TextMain,
-                modifier = Modifier.weight(1f),
-            )
-            if (r.tag.isNotBlank()) TagPill(r.tag, r.tagType)
+        // 430 宽真值：`.rcp-name` 独占一行（14.5/23.2·700），**tag 在名字**下方**另起一行**（x 与名字对齐、
+        // 距名字 8、16 高），再下面才是 ingredients / desc —— 不是「名字 + 右侧 tag」的横排。
+        Text(
+            if (r.emoji.isBlank()) r.name else "${r.emoji} ${r.name}",
+            fontSize = 14.5.sp,
+            lineHeight = 23.2.sp,
+            fontWeight = FontWeight.Bold,
+            color = DietColors.TextMain,
+        )
+        if (r.tag.isNotBlank()) {
+            // 催奶食谱的 tag 类型是**模板里按分类写死**的（猪蹄 warning / 鱼类 info / 禽肉 success /
+            // 素食 default），JSON 里没有 tagType，所以由调用方按分类覆盖
+            TagPill(r.tag, tagTypeOverride ?: r.tagType, Modifier.padding(top = 8.dp))
         }
         if (r.ingredients.isNotBlank()) {
             Text(
                 r.ingredients,
                 fontSize = 11.5.sp,
                 color = DietColors.TextHint,
-                lineHeight = 16.sp,
-                modifier = Modifier.padding(top = 3.dp),
+                // 430 宽真值：11.5/18.4，距 tag 下沿 4
+                lineHeight = 18.4.sp,
+                modifier = Modifier.padding(top = 4.dp),
             )
         }
         if (r.desc.isNotBlank()) {
@@ -452,66 +517,76 @@ private fun RecipeCard(r: GRecipe) {
                 r.desc,
                 fontSize = 12.5.sp,
                 color = DietColors.TextSecondary,
-                lineHeight = 19.sp,
+                lineHeight = 19.4.sp,
+                // 网页 .rcp-desc{margin:4px 0 0}
                 modifier = Modifier.padding(top = 4.dp),
             )
         }
     }
 }
 
-/** naive-ui 的 n-tag size=tiny：info 蓝 / success 绿 / warning 橙 / error 红 / default 灰 */
+/** naive-ui 的 n-tag size=tiny：info 蓝 / success 绿 / warning 橙 / error 红 / default 灰。
+ *  430 宽真值：**16 高 / 字 12·500 / 行高 12 / 圆角 8 / 左右 5.33 / 上下 2**，
+ *  底色是「类型色 8% alpha」（`rgba(230,70,70,.08)`），**没有描边**。 */
 @Composable
-internal fun TagPill(text: String, type: String) {
-    val (bg, ink, line) = when (type) {
-        "info" -> Triple(Pj.c(0xFFE8F4FF), Pj.c(0xFF0369A1), Pj.c(0xFFBAE0FF))
-        "success" -> Triple(Pj.c(0xFFF6FFED), Pj.c(0xFF389E0D), Pj.c(0xFFB7EB8F))
-        "warning" -> Triple(Pj.c(0xFFFFF7E6), Pj.c(0xFFD46B08), Pj.c(0xFFFFD591))
-        "error" -> Triple(Pj.c(0xFFFFF2F0), Pj.c(0xFFCF1322), Pj.c(0xFFFFCCC7))
-        else -> Triple(Pj.c(0xFFF5F5F5), Pj.c(0xFF666666), Pj.c(0xFFE0E0E0))
+internal fun TagPill(text: String, type: String, modifier: Modifier = Modifier) {
+    val (bg, ink) = when (type) {
+        "info" -> Pj.c(0x140369A1) to Pj.c(0xFF0369A1)
+        "success" -> Pj.c(0x14389E0D) to Pj.c(0xFF389E0D)
+        "warning" -> Pj.c(0x14D46B08) to Pj.c(0xFFD46B08)
+        "error" -> Pj.c(0x14E64646) to Pj.c(0xFFE64646)
+        else -> Pj.c(0x14666666) to Pj.c(0xFF666666)
     }
     Text(
         text,
-        fontSize = 11.sp,
+        fontSize = 12.sp,
+        lineHeight = 12.sp,
+        fontWeight = FontWeight.Medium,
         color = ink,
-        modifier = Modifier
-            .background(bg, RoundedCornerShape(10.dp))
-            .border(1.dp, line, RoundedCornerShape(10.dp))
-            .padding(horizontal = 8.dp, vertical = 1.dp),
+        modifier = modifier
+            .background(bg, RoundedCornerShape(8.dp))
+            .padding(horizontal = 5.5.dp, vertical = 2.dp),
     )
 }
 
-/** 月子餐里嵌套的 n-collapse-item：默认收起，点标题展开（网页同款两层折叠）。 */
+/**
+ * 月子餐里嵌套的 `n-collapse-item`：网页端 `.n-collapse-item__header` 的 deep 覆写同样作用于嵌套层，
+ * 所以子标题也是 15px 加粗 + 12px 4px 的 padding，没有卡片外壳。
+ */
 @Composable
 private fun NestedSection(s: GSectionBlock) {
     var open by remember(s.title) { mutableStateOf(false) }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp)
-            .background(Pj.c(0xFFFCFCFD), RoundedCornerShape(10.dp))
-            .border(1.dp, DietColors.Line, RoundedCornerShape(10.dp)),
-    ) {
+    Column(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Pj.c(0xFFEFEFEF)))
         Row(
             Modifier
                 .fillMaxWidth()
                 .clickable { open = !open }
-                .padding(horizontal = 12.dp, vertical = 12.dp),
+                .padding(horizontal = 4.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Box(Modifier.width(12.dp), contentAlignment = Alignment.Center) {
+                Text(
+                    "›",
+                    fontSize = 16.sp,
+                    lineHeight = 24.sp,
+                    color = DietColors.TextHint,
+                    modifier = Modifier.rotate(if (open) 90f else 0f),
+                )
+            }
             Text(
                 s.title,
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = Pj.c(0xFF334155),
+                fontSize = 15.sp,
+                lineHeight = 24.sp,
+                fontWeight = FontWeight.Bold,
+                color = Pj.c(0xFF1F1730),
                 modifier = Modifier.weight(1f),
             )
-            Text(if (open) "▲" else "▼", fontSize = 10.sp, color = DietColors.TextHint)
         }
         if (open) {
-            Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+            Column(Modifier.padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 16.dp)) {
                 GuideBlocks(s.blocks)
             }
-            Spacer(Modifier.height(10.dp))
         }
     }
 }
@@ -538,27 +613,47 @@ fun StageBanner(key: String) {
             .padding(horizontal = 20.dp, vertical = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(name, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Color.White)
-        Text(desc, fontSize = 13.sp, color = Color.White.copy(alpha = 0.88f), modifier = Modifier.padding(top = 4.dp))
-        Row(
-            Modifier.padding(top = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
+        // 真渲染里 h3 是**深墨**、p 是白色：`.stage-banner{color:#fff}` 被全局 `h3{color:var(--text-color)}` 压掉
+        Text(
+            name,
+            fontSize = 17.sp,
+            lineHeight = 22.1.sp,
+            fontWeight = FontWeight.Bold,
+            color = Pj.c(0xFF1F1730),
+            modifier = Modifier.padding(bottom = 4.dp),
+        )
+        Text(
+            desc,
+            fontSize = 13.sp,
+            lineHeight = 20.8.sp,
+            color = Color.White.copy(alpha = 0.88f),
+            modifier = Modifier.padding(bottom = 10.dp),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             nutrients.forEach { TagPillWhite(it) }
         }
     }
 }
 
+/** `.stage-tags .n-tag`：22 高、radius 8、底 #FAFAFC、字 12/12·500 `#5C5275`、左右 7.33 */
 @Composable
 private fun TagPillWhite(text: String) {
-    Text(
-        text,
-        fontSize = 11.sp,
-        color = Pj.c(0xFF1F2937),
-        modifier = Modifier
-            .background(Color.White.copy(alpha = 0.92f), RoundedCornerShape(10.dp))
-            .padding(horizontal = 10.dp, vertical = 2.dp),
-    )
+    Box(
+        Modifier
+            .height(22.dp)
+            .background(Color(0xFFFAFAFC), RoundedCornerShape(8.dp))
+            .padding(horizontal = 7.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text,
+            fontSize = 12.sp,
+            lineHeight = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = Color(0xFF5C5275),
+            maxLines = 1,
+        )
+    }
 }
 
 /** 与 DietView.vue 的 currentDietStage 一致（只按周数取档）。 */
@@ -571,13 +666,18 @@ internal fun stageKeyOfWeek(weeks: Int): String = when {
 }
 
 internal fun stageInfo(key: String): Triple<String, String, List<String>> = when (key) {
+    // 第 242 轮：跟着上游 301c756（P3-95）的 currentDietStage 改口径 ——
+    // 备孕把「黑豆」换成「碘」，孕晚去「维K/锌」改「碘/DHA」，产后去「胶原蛋白」改「纤维」，
+    // 文案里也不再出现「科学调理」这类功效承诺。
     "preconception" -> Triple(
         "备孕期",
         "为受孕和胎儿早期发育打下坚实基础",
-        listOf("叶酸", "铁", "蛋白质", "黑豆"),
+        listOf("叶酸", "铁", "蛋白质", "碘"),
     )
     "early" -> Triple("孕早期（1-12周）", "器官分化关键期，重点叶酸/DHA/碘", listOf("叶酸", "DHA", "碘", "碳水"))
-    "late" -> Triple("孕晚期（29-40周）", "冲刺待产，重点钙/铁/锌/维K", listOf("钙", "铁", "锌", "维K", "纤维"))
-    "postpartum" -> Triple("月子期", "四阶段科学调理恢复身体", listOf("蛋白质", "钙", "铁", "胶原蛋白"))
+    "late" -> Triple("孕晚期（29-40周）", "冲刺待产，重点钙/铁/碘/DHA", listOf("钙", "铁", "碘", "DHA", "纤维"))
+    "postpartum" -> Triple("月子期", "四阶段饮食参考，均衡恢复", listOf("蛋白质", "钙", "铁", "纤维"))
     else -> Triple("孕中期（13-28周）", "快速增长期，重点铁/钙/DHA/蛋白质", listOf("铁", "钙", "DHA", "蛋白质", "纤维"))
 }
+
+

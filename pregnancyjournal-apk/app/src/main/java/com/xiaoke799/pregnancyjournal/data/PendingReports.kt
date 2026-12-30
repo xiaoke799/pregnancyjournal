@@ -1,8 +1,10 @@
 package com.xiaoke799.pregnancyjournal.data
 
 import android.content.Context
+import android.util.Log
 import com.xiaoke799.pregnancyjournal.net.ApiClient
 import com.xiaoke799.pregnancyjournal.net.ApiException
+import com.xiaoke799.pregnancyjournal.net.isRetryableTransport
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
@@ -71,9 +73,11 @@ object PendingReports {
 
     /**
      * 断网时把一份报告存进队列。
+     *
+     * 第 157 轮：改吃 [UploadSource]，边读边写盘 —— 50MB 的报告以前要「读整份 + 写整份」两份内存。
      * @return 入队后的记录（写盘失败返回 null，调用方仍按「没传上去」报给用户）
      */
-    fun enqueue(
+    fun enqueueSource(
         ctx: Context,
         checkupId: String,
         checkupType: String,
@@ -81,12 +85,14 @@ object PendingReports {
         subItem: String?,
         fileName: String,
         mime: String,
-        bytes: ByteArray,
+        source: com.xiaoke799.pregnancyjournal.net.UploadSource,
     ): PendingReport? = runCatching {
         val id = UUID.randomUUID().toString()
         val dir = File(root(ctx), id)
         dir.mkdirs()
-        File(dir, "payload.bin").writeBytes(bytes)
+        source.open().use { ins ->
+            File(dir, "payload.bin").outputStream().use { os -> ins.copyTo(os) }
+        }
         val now = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).format(Date())
         File(dir, "meta.json").writeText(
             JSONObject().apply {
@@ -101,8 +107,9 @@ object PendingReports {
             }.toString(),
             Charsets.UTF_8,
         )
-        PendingReport(id, checkupId, checkupType, category, subItem, fileName, mime, now, 0, null, bytes.size.toLong())
-    }.getOrNull()
+        PendingReport(id, checkupId, checkupType, category, subItem, fileName, mime, now, 0, null, source.length)
+    }.onFailure { Log.w("PjPending", "入队待传报告写盘失败：${it.javaClass.simpleName}") }
+        .getOrNull()
 
     fun discard(ctx: Context, id: String) {
         runCatching { File(root(ctx), id).deleteRecursively() }
@@ -127,8 +134,9 @@ object PendingReports {
         }
     }
 
-    private fun isNetworkError(e: Throwable): Boolean =
-        e is java.io.IOException || (e is ApiException && e.httpCode == 0)
+    // 判据统一收在 net/ApiClient.kt 的 isRetryableTransport()（第 84 轮）：断网、网关 5xx、
+    // NAS 暂时写不进去都算「等会儿还能成」，只有服务端明确拒收才逐张报原因
+    private fun isNetworkError(e: Throwable): Boolean = e.isRetryableTransport()
 
     /**
      * 把队列里的报告全传一遍。
@@ -143,12 +151,12 @@ object PendingReports {
         var done = 0
         for (p in list(ctx)) {
             val payload = File(root(ctx), p.id + "/payload.bin")
-            val bytes = runCatching { payload.readBytes() }.getOrNull()
-            if (bytes == null) {
+            if (!payload.isFile || payload.length() <= 0) {
                 discard(ctx, p.id)
                 continue
             }
             try {
+                // 第 157 轮：补传从磁盘现读现写，不再 readBytes()
                 api.checkupReportUpload(
                     checkupId = p.checkupId,
                     checkupType = p.checkupType,
@@ -156,7 +164,7 @@ object PendingReports {
                     subItem = p.subItem,
                     fileName = p.fileName,
                     mime = p.mime,
-                    bytes = bytes,
+                    source = com.xiaoke799.pregnancyjournal.net.UploadSource.ofFile(payload),
                 )
                 discard(ctx, p.id)
                 done += 1

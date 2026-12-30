@@ -67,6 +67,18 @@ object Pj {
      *  Int 直接转 Long 会带符号扩展，所以单独给一个 Int 重载（按 32 位无符号解释）。 */
     fun c(raw: Int): Color = c(raw.toLong() and 0xFFFFFFFFL)
 
+    /**
+     * 「离线提示条」的文字色（第 144 轮）。
+     *
+     * 这条横幅是 App 独有（网页端没有离线态），底是固定淡粉 `#FFF5F7`：
+     * 亮色下就是它自己，深色下被 [c] 折算成 `#2A1E2D`（L≈0.017）。
+     * 原先两档都用 `MaterialTheme.colorScheme.primary` 压上去，实拍 + 取样算出来只有
+     * **亮 4.32:1 / 深 4.03:1**（12sp 小字要 4.5:1 才够 AA），深色下尤其发闷。
+     * 这里各给一档更实/更亮的粉：亮 `#B23C72`（5.2:1）、深 `#F0A6C8`（8.2:1）。
+     */
+    val bannerInk: Color
+        get() = if (dark) Color(0xFFF0A6C8) else Color(0xFFB23C72)
+
     // ─────────────────────────── 换算算法 ───────────────────────────
 
     /**
@@ -171,6 +183,17 @@ object Pj {
         // 卡片 / 底 / 分隔（网页 --bg-card #1a1730 / --bg-color-2 #161324 / --border-color #2c2640）
         put(0xFFFFFF, 0x1A1730)
         put(0xFFFBF8, 0x151221)
+        // 第 118 轮补：网页 `--bg-color` 本身就是 #FDFAF7 → 深色 #0F0D1A（variables.css 的 html.dark）。
+        // adapt() 对「近白带暖调」会折成 ~#221C17 的暖褐（亮度 0.113 vs 令牌 0.076），月子页的分段按钮 /
+        // 输入框底（.pp-seg-btn / .pp-input 用 var(--bg-color)）、饮食页分类 chip 于是在深色下发土。
+        put(0xFDFAF7, 0x0F0D1A)
+        // 第 113 轮补：设置页「当前预产期」块与所有输入框底用的是网页 `--bg-color-2 / --bg-elev`
+        put(0xF6F1EE, 0x161324)
+        put(0xFFFAFD, 0x221D3B)
+        // 分隔线 / 输入框描边（网页 --border-color #efe7ef → #2c2640）
+        put(0xEFE7EF, 0x2C2640)
+        // 第 119 轮补：网页 --border-color-soft #f6f0f6 → 深色 #211c36（宫缩判读卡等「柔和描边」用它）
+        put(0xF6F0F6, 0x211C36)
         put(0xF8FAFC, 0x201B35)
         put(0xFCFCFD, 0x1D1930)
         put(0xFAFAFA, 0x1C1830)
@@ -212,6 +235,9 @@ object Pj {
         put(0x64748B, 0xA9A2BE)
         put(0x5C5275, 0xB6AFC7)
         put(0x6B6480, 0x8A83A0)
+        // 第 122 轮补：网页 `--info-ink`（冲突页「手机」那一列的值）浅色 #17709b → 深色 #9ad4ef。
+        // 不写死的话 adapt() 只抬亮度、保色相，深蓝在 #1A1730 底上看着发暗，颜色还会被拽向品红。
+        put(0x17709B, 0x9AD4EF)
         put(0x666666, 0xB4AEC4)
         put(0x888888, 0xA29CB4)
         put(0x909399, 0x9C96AE)

@@ -71,12 +71,17 @@ private val PkErrBorder: Color get() = Pj.c(0xFFFDE2E2)
 private val PkIdleBg: Color get() = Pj.c(0xFFF4F4F5)
 private val PkIdleInk: Color get() = Pj.c(0xFF909399)
 private val PkIdleBorder: Color get() = Pj.c(0xFFE9E9EB)
-private val PkRowLine: Color get() = Pj.c(0xFFE2E8F0)
-private val PkLabelInk: Color get() = Pj.c(0xFF64748B)
-private val PkItemBg: Color get() = Pj.c(0xFFF8FAFC)
-private val PkHintInk: Color get() = Pj.c(0xFF94A3B8)
-private val PkTypeInk: Color get() = Pj.c(0xFF333333)
-private val PkContentInk: Color get() = Pj.c(0xFF666666)
+private val PkRowLine: Color get() = Pj.c(0xFFEFE7EF)
+private val PkLabelInk: Color get() = Pj.c(0xFF5C5275)
+// 第 220 轮：`.push-log-item { background: var(--bg-color-2, #f8fafc) }`、`.push-log-type { color: var(--text-color, #333) }`、
+// `.push-log-content { color: var(--text-secondary, #666) }` —— 三个令牌真值分别是 #F6F1EE / #1F1730 / #5C5275，
+// 原来抄的是兜底（#F8FAFC / #333333 / #666666）。`.push-log-time` 的 #999 是网页字面量，不改。
+private val PkItemBg: Color get() = Pj.c(0xFFF6F1EE)
+// 第 213 轮：同 SettingsBackup 的 BkHintInk —— 网页 `.setting-hint` 的量测真值是 #6B6480，
+// `#94a3b8` 只是 `var(--text-hint, …)` 的兜底。
+private val PkHintInk: Color get() = Pj.c(0xFF6B6480)
+private val PkTypeInk: Color get() = Pj.c(0xFF1F1730)
+private val PkContentInk: Color get() = Pj.c(0xFF5C5275)
 private val PkTimeInk: Color get() = Pj.c(0xFF999999)
 private val PkErrorInk: Color get() = Pj.c(0xFFE53E3E)
 
@@ -154,10 +159,10 @@ fun PushSection(app: AppContainer) {
                 when {
                     loadError != null -> Text(
                         "读取推送配置失败：" + loadError,
-                        fontSize = 13.sp,
+                        lineHeight = 20.8.sp, fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.error,
                     )
-                    else -> Text("读取中…", fontSize = 13.sp, color = PkHintInk)
+                    else -> Text("读取中…", lineHeight = 20.8.sp, fontSize = 13.sp, color = PkHintInk)
                 }
             }
         } else {
@@ -234,7 +239,7 @@ private fun ChannelCard(
             Column(Modifier.padding(15.dp)) {
                 Text(
                     "$icon $name 推送",
-                    fontSize = 16.sp,
+                    lineHeight = 25.6.sp, fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Spacer(Modifier.height(10.dp))
@@ -284,7 +289,7 @@ private fun ChannelCard(
                         )
                         Spacer(Modifier.width(6.dp))
                     }
-                    Text("测试发送", fontSize = 13.sp)
+                    Text("测试发送", lineHeight = 20.8.sp, fontSize = 13.sp)
                 }
 
                 result?.let {
@@ -315,11 +320,11 @@ private fun ReadRow(label: String, value: String) {
     ) {
         Text(
             label,
-            fontSize = 14.sp,
+            lineHeight = 22.4.sp, fontSize = 14.sp,
             color = PkLabelInk,
             modifier = Modifier.widthIn(min = 96.dp).padding(end = 12.dp),
         )
-        Text(value, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+        Text(value, lineHeight = 22.4.sp, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
     }
     androidx.compose.material3.HorizontalDivider(
         thickness = 1.dp,
@@ -345,20 +350,20 @@ private fun PushTag(text: String, bg: Color, ink: Color, border: Color) {
     }
 }
 
-/** 测试发送 / 重试结果的单行提示（与备份卡的 `.backup-result` 同一套色）。 */
+/** 测试发送 / 重试结果的单行提示（与备份卡的 `.backup-result` 同一套色；真值见 SettingsBackup.kt 顶部注释）。 */
 @Composable
 private fun PushResult(ok: Boolean, message: String) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(8.dp),
-        color = if (ok) Pj.c(0xFFF0FDF4) else Pj.c(0xFFFEF2F2),
-        border = BorderStroke(1.dp, if (ok) Pj.c(0xFFBBF7D0) else Pj.c(0xFFFECACA)),
+        color = if (ok) Pj.c(0xFFF1FAF4) else Pj.c(0xFFFDF2F2),
+        border = BorderStroke(1.dp, if (ok) Pj.c(0xFFF1FAF4) else Pj.c(0xFFFECACA)),
     ) {
         Text(
             message,
             fontSize = 13.sp,
             lineHeight = 19.sp,
-            color = if (ok) Pj.c(0xFF166534) else Pj.c(0xFF991B1B),
+            color = if (ok) Pj.c(0xFF3F7F42) else Pj.c(0xFFB32D2D),
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
         )
     }
@@ -411,7 +416,7 @@ private fun PushLogCard(app: AppContainer) {
 
     SectionCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("推送记录", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text("推送记录", lineHeight = 25.6.sp, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.width(6.dp))
             val n = logs?.size ?: 0
             Text(
@@ -438,15 +443,16 @@ private fun PushLogCard(app: AppContainer) {
         Spacer(Modifier.height(10.dp))
 
         loadError?.let {
-            Text("读取推送记录失败：$it", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+            Text("读取推送记录失败：$it", lineHeight = 19.2.sp, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
             Spacer(Modifier.height(8.dp))
         }
 
+        val current = logs
         when {
-            logs == null -> Text("读取中…", fontSize = 13.sp, color = PkHintInk)
-            logs!!.isEmpty() -> Text(
+            current == null -> Text("读取中…", lineHeight = 20.8.sp, fontSize = 13.sp, color = PkHintInk)
+            current.isEmpty() -> Text(
                 "暂无推送记录",
-                fontSize = 13.sp,
+                lineHeight = 20.8.sp, fontSize = 13.sp,
                 color = PkTimeInk,
                 modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
             )
@@ -457,7 +463,7 @@ private fun PushLogCard(app: AppContainer) {
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                logs!!.forEach { log ->
+                current.forEach { log ->
                     val id = log.str("id").orEmpty()
                     PushLogItem(
                         log = log,
@@ -500,9 +506,11 @@ private fun PushLogItem(log: JSONObject, retrying: Boolean, onRetry: () -> Unit)
             ) {
                 PushTag(
                     channelName(log.str("channel")),
-                    bg = Pj.c(0xFFF1F5F9),
+                    // 第 220 轮：网页渠道标签是 `n-tag :bordered="false" style="background:var(--bg-elev);color:var(--text-secondary)"`，
+                    // --bg-elev 真值 #FFFAFD（深色 #221D3B）。原来用的 #F6F0F6 + #EFE7EF 描边是自拟的。
+                    bg = Pj.c(0xFFFFFAFD),
                     ink = PkLabelInk,
-                    border = Pj.c(0xFFE2E8F0),
+                    border = Pj.c(0xFFFFFAFD),   // bordered=false：描边同底色，等于不画
                 )
                 PushTag(
                     pushStatusLabel(status),
@@ -524,7 +532,7 @@ private fun PushLogItem(log: JSONObject, retrying: Boolean, onRetry: () -> Unit)
                 )
                 Text(
                     pushTypeLabel(log.str("push_type")),
-                    fontSize = 12.sp,
+                    lineHeight = 19.2.sp, fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     color = PkTypeInk,
                 )
@@ -535,7 +543,7 @@ private fun PushLogItem(log: JSONObject, retrying: Boolean, onRetry: () -> Unit)
                 Spacer(Modifier.height(4.dp))
                 Text(
                     content,
-                    fontSize = 12.sp,
+                    lineHeight = 19.2.sp, fontSize = 12.sp,
                     color = PkContentInk,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -547,7 +555,7 @@ private fun PushLogItem(log: JSONObject, retrying: Boolean, onRetry: () -> Unit)
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(pushLogTime(log), fontSize = 11.sp, color = PkTimeInk)
+                Text(pushLogTime(log), lineHeight = 17.6.sp, fontSize = 11.sp, color = PkTimeInk)
                 if (status == "failed") {
                     TextButton(onClick = onRetry, enabled = !retrying) {
                         if (retrying) {

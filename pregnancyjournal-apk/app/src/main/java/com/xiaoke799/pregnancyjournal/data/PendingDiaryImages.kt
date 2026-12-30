@@ -1,8 +1,10 @@
 package com.xiaoke799.pregnancyjournal.data
 
 import android.content.Context
+import android.util.Log
 import com.xiaoke799.pregnancyjournal.net.ApiClient
 import com.xiaoke799.pregnancyjournal.net.ApiException
+import com.xiaoke799.pregnancyjournal.net.isRetryableTransport
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
@@ -43,6 +45,14 @@ data class PendingDiaryImage(
     val attempts: Int,
     val lastError: String?,
     val bytes: Long,
+    /**
+     * 已经传到 NAS 的地址（第 157 轮）。
+     *
+     * 以前「传成功但正文里还没保存」时只记一句原因、把队列留着，下次 flush 又整份重传 ——
+     * 4MB 的图每次启动都重来一遍，服务端还会多出一张没人引用的孤儿图。记住地址之后，
+     * 下次只做「回填占位」，不再重传。
+     */
+    val remoteUrl: String? = null,
 )
 
 object PendingDiaryImages {
@@ -75,6 +85,7 @@ object PendingDiaryImages {
                 attempts = meta.optInt("attempts", 0),
                 lastError = meta.optString("last_error").takeIf { it.isNotBlank() },
                 bytes = payload.length(),
+                remoteUrl = meta.optString("remote_url").takeIf { it.isNotBlank() },
             )
         }
         return out.sortedWith(compareBy({ it.createdAt }, { it.id }))
@@ -82,19 +93,25 @@ object PendingDiaryImages {
 
     fun count(ctx: Context): Int = root(ctx).listFiles()?.count { it.isDirectory } ?: 0
 
-    /** 断网时把一张插图存进队列；写盘失败返回 null（调用方照旧按「没传上去」告知用户）。 */
-    fun enqueue(
+    /**
+     * 断网时把一张插图存进队列；写盘失败返回 null（调用方照旧按「没传上去」告知用户）。
+     *
+     * 第 157 轮：改吃 [UploadSource]，字节边读边写盘，不再把整张图读进堆再写第二遍。
+     */
+    fun enqueueSource(
         ctx: Context,
         pregnancyId: String,
         fileName: String,
         displayName: String,
         mime: String,
-        bytes: ByteArray,
+        source: com.xiaoke799.pregnancyjournal.net.UploadSource,
     ): PendingDiaryImage? = runCatching {
         val id = UUID.randomUUID().toString()
         val dir = File(root(ctx), id)
         dir.mkdirs()
-        File(dir, "payload.bin").writeBytes(bytes)
+        source.open().use { ins ->
+            File(dir, "payload.bin").outputStream().use { os -> ins.copyTo(os) }
+        }
         val p = PendingDiaryImage(
             id = id,
             pregnancyId = pregnancyId,
@@ -104,11 +121,12 @@ object PendingDiaryImages {
             createdAt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).format(Date()),
             attempts = 0,
             lastError = null,
-            bytes = bytes.size.toLong(),
+            bytes = source.length,
         )
         writeMeta(ctx, p, 0, null)
         p
-    }.getOrNull()
+    }.onFailure { Log.w("PjPending", "入队待传日记插图写盘失败：${it.javaClass.simpleName}") }
+        .getOrNull()
 
     fun discard(ctx: Context, id: String) {
         runCatching { File(root(ctx), id).deleteRecursively() }
@@ -133,7 +151,13 @@ object PendingDiaryImages {
         return out
     }
 
-    private fun writeMeta(ctx: Context, p: PendingDiaryImage, attempts: Int, lastError: String?) {
+    private fun writeMeta(
+        ctx: Context,
+        p: PendingDiaryImage,
+        attempts: Int,
+        lastError: String?,
+        remoteUrl: String? = p.remoteUrl,
+    ) {
         runCatching {
             File(root(ctx), p.id).mkdirs()
             File(root(ctx), p.id + "/meta.json").writeText(
@@ -145,14 +169,16 @@ object PendingDiaryImages {
                     put("created_at", p.createdAt)
                     put("attempts", attempts)
                     put("last_error", lastError ?: "")
+                    put("remote_url", remoteUrl ?: "")
                 }.toString(),
                 Charsets.UTF_8,
             )
         }
     }
 
-    private fun isNetworkError(e: Throwable): Boolean =
-        e is java.io.IOException || (e is ApiException && e.httpCode == 0)
+    // 判据统一收在 net/ApiClient.kt 的 isRetryableTransport()（第 84 轮）：断网、网关 5xx、
+    // NAS 暂时写不进去都算「等会儿还能成」，只有服务端明确拒收才逐张报原因
+    private fun isNetworkError(e: Throwable): Boolean = e.isRetryableTransport()
 
     /**
      * 把队列里的插图全补传一遍：传上去 → 回填正文里的占位 → 删队列目录。
@@ -166,18 +192,26 @@ object PendingDiaryImages {
         var done = 0
         for (p in list(ctx)) {
             val file = payloadFile(ctx, p.id)
-            val bytes = runCatching { file?.readBytes() }.getOrNull()
-            if (bytes == null) {
+            if (file == null) {
                 discard(ctx, p.id)
                 continue
             }
             try {
-                val res = api.uploadDiaryImage(p.fileName, p.mime, bytes, p.pregnancyId)
-                val url = res.optString("url")
-                if (url.isBlank()) throw IllegalStateException("服务端没有返回图片地址")
+                // 第 157 轮：补传也从磁盘现读现写，不再 `readBytes()` 把整张图顶进堆。
+                // 已经传成功过（正文当时还没保存）就直接拿记住的地址回填，不重传第二遍。
+                val url = p.remoteUrl ?: run {
+                    val res = api.uploadDiaryImage(
+                        p.fileName, p.mime, com.xiaoke799.pregnancyjournal.net.UploadSource.ofFile(file), p.pregnancyId,
+                    )
+                    val u = res.optString("url")
+                    if (u.isBlank()) throw IllegalStateException("服务端没有返回图片地址")
+                    writeMeta(ctx, p, p.attempts + 1, null, u)
+                    u
+                }
                 val changed = repo.replaceDiaryImagePlaceholder(p.id, url)
                 if (changed == 0) {
-                    writeMeta(ctx, p, p.attempts + 1, "正文里还没保存这张图")
+                    // 把已传成功的地址留在 meta 里，下次只回填、不重传
+                    writeMeta(ctx, p, p.attempts + 1, "正文里还没保存这张图", url)
                     continue
                 }
                 discard(ctx, p.id)
