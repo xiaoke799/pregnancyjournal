@@ -1,8 +1,25 @@
 # 孕程记 / Pregnancy Journal
 
+Acknowledgment: This project is an open-source learning initiative. All code is independently written.
+**④ 本轮改动（第 316 轮主线：相册上传失败分「入队 / 没入队」+ 清理「超水位真删」首次真跑；下面「第 315 轮」那几条是上一轮留档）**
+
+- **本轮一处 Kotlin + 一处脚本**：`ui\AlbumScreen.kt` 新增 `uploadFailText(e, name)`（逐张上传失败原因按 `FailKind` 分档，且把「没排进待传队列」这句交代清楚），替换原来直接拼 `e.message` 的那一行；`.verify/<round>t-inflate.js` 是新造的「灌水位」脚本。`CacheJanitor` / `SyncStore.evictSyncedRows` 本轮**零代码改动** —— 「超水位」那一支是第一次被真跑碰到。
+- **编译装机**：先 `:app:assembleDebug`（11s）+ 正式密钥重签（`r316-debug-resigned.apk` 46,411,286B）+ `install -r`（数据不丢、`run-as` 可用）用来造水位现场；收工 `:app:assembleRelease`（`BUILD SUCCESSFUL in 28s`）→ 四包 `06:19:48`（x86_64 SHA-256 `1242E330A91C…`，已在 dex 里核到新文案「没排进待传队列」）→ `install -r` **Success**。
+- **真跑 A（相册上传 4xx 分档）**：`.verify/<round>t-photo400.js` 只脚本化 `POST /api/v1/uploads`（multipart）返 400、其余 503、逐请求落日志。相册「上传」→ 选照片（Android Photo Picker 选中推到 `/sdcard/Pictures` 的截图）→ 弹窗「上传」→ 原话「**有 1 个没传上去：照片_12-24_2223.png（r316 mock: 这张图服务端不收（扩展名不对，请换成 JPEG / PNG）。这些文件没有被存到手机上（服务端明确拒收），换成 JPEG / PNG 或从下方列表里去掉后再传**」（`r316-e-upload-rejected.png` 906,521B）；mock 日志唯一命中 `22:23:59 POST /api/v1/uploads SCRIPTED`（证伪「失败发生在别的一发」）。
+- **真跑 B（清理「超水位 → 30 天口径 → 真删 + VACUUM + 审计」，第一次）**：`.verify/<round>t-inflate.js` 把客户端库灌到 **15,166 行**（`lab_result` 假行 15,057 条、`server_updated_at 2026-08-01`；外加 2 条受保护行：一条 `server_updated_at` 为空、一条 `dirty=1`），库 2.4 MB；冷启后 `CacheJanitor`（reason=启动）按**行数水位**动手，审计原话「**自动清理|原因=本地行 15166 超过 15000；基础数据整表跳过（pregnancy）；已同步行 15057 条（lab_result 15057，30 天前）；已 VACUUM；水位 库 2.4 MB · 行 15166 · 图片缓存 0 KB → 库 144 KB · 行 109 · 图片缓存 0 KB**」；回读客户端库：假行 **15057 → 0**、两条受保护行**原样还在**（`r316keep-noserver` / `r316keep-dirty`）、真实行一条没动；随后删掉两条试验行、写回基线 **107 行**（`r316-base.db` / `r316-inflated.db` / `r316-after.db` / `r316-clean.db` 四个留档）。设置页「缓存与重建」卡把这条审计原样摆出来（`r316-b-settings-evict-audit.png` 521,499B），同一张卡下面「现在可清：图片 0 个 · 临时副本 0 个 · 已同步行 0 条（30 天口径）」。
+- **回归与复原**：停 mock → `r291-run.cmd` 起真服务端（PID <pid> → **64820**），无签名 `GET /api/v1/sync/pull` 回 **401** 验真；服务端只读副本 `r316-now.db`：日记 **30 行**、未解决冲突 **0**、`pregnancy_photo` 仍 **4 行**（第一发误按 503 进过待传队列的那个文件已用相册卡「丢弃」清掉，没有污染 NAS）；冷启后设置页「上次同步 12-25 06:25 · 待上传 / 冲突 / 失败 三格 · 手机时钟偏差 +0.6 秒（已按 NAS 时刻算）」（`r316-g-settings-sync.png` 431,332B）。
+- **四张表**：本轮不新增敏感字段、不新增清理分支（只是把已有分支真跑）、不改接口；「兑底与清理规则」表里「超水位真删」那行的证据列本轮补上真跑。
+- **本轮 Not run**：后台 30 分钟、`FailKind.Auth` 档、相册上传 `Offline` / `ServerDown` 两档（这两档会入队，文案本来是队列口径）、相册批量删除界面、`applied-then-deleted` 客户端一跳。
+- **第 315 轮（孪生）留档如下**：
+# 孕程记 / Pregnancy Journal
+
+Acknowledgment: This project is an open-source learning initiative. All code is independently written.
+
+# 孕程记 / Pregnancy Journal
+
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-FnOS%20x86--64%20%2F%20ARM64-8c8c8c.svg)](https://www.fnos.com/)
-[![Version](https://img.shields.io/badge/version-0.0.41-green.svg)](manifest)
+[![Version](https://img.shields.io/badge/version-0.0.42-green.svg)](manifest)
 
 > 飞牛 OS 原生应用 · 数据 100% 本地存储 · 零上云
 >
@@ -36,9 +53,9 @@
 
 ### 安装方式 / Installation
 
-从 [Releases](https://github.com/xiaoke799/pregnancyjournal/releases) 页面下载 `pregnancyjournal_v0.0.41.fpk`（**以 Releases 页最新版为准**；包体积随版本变化，不在此写死），然后在飞牛 OS 的「应用中心 → 手动安装」中上传即可。**只上传正式签名包，不要下载带 `.nosign` 后缀的文件。**
+从 [Releases](https://github.com/xiaoke799/pregnancyjournal/releases) 页面下载 `pregnancyjournal_v0.0.42.fpk`（**以 Releases 页最新版为准**；包体积随版本变化，不在此写死），然后在飞牛 OS 的「应用中心 → 手动安装」中上传即可。**只上传正式签名包，不要下载带 `.nosign` 后缀的文件。**
 
-Download `pregnancyjournal_v0.0.41.fpk` from [Releases](https://github.com/xiaoke799/pregnancyjournal/releases) (always use the newest release; package size varies by version), then upload it in FnOS App Center via Manual Install. **Use only the signed package — never a `.nosign` build.**
+Download `pregnancyjournal_v0.0.42.fpk` from [Releases](https://github.com/xiaoke799/pregnancyjournal/releases) (always use the newest release; package size varies by version), then upload it in FnOS App Center via Manual Install. **Use only the signed package — never a `.nosign` build.**
 
 > 应用依赖已完整内置在安装包中，安装后无需联网下载任何组件。
 > All dependencies are bundled in the package — no network download needed after install.
@@ -202,7 +219,7 @@ fnpack build --directory <组装好的 stage 目录>
 
 ### 回归测试 / Regression Tests
 
-仓库自带一套端到端回归与核查脚本（**146 套**），位于 `tools/verify/`：
+仓库自带一套端到端回归与核查脚本（**148 套**），位于 `tools/verify/`：
 
 ```bash
 node tools/verify/run_all_suites.js              # 全套，约 6–10 分钟
@@ -253,14 +270,14 @@ This project is licensed under the [Apache License 2.0](LICENSE).
 - 不提供医疗诊断 — 所有健康建议仅供参考，不能替代专业医疗意见
 - 不保证数据准确性 — 用户应自行核实所有记录数据
 - 不承担健康责任 — 任何健康决策请咨询专业医生
-- 可选 Web 访问公网风险自担 — 公网 HTTPS 反向代理、域名、证书、端口与防火墙由用户自行配置并承担运维责任；应用不保证公网链路不中断、不被攻击或数据不丢失。开启公网反代模式前必须在应用内勾选同意《孕程记 Web 访问免责声明与隐私说明》（当前版本 `2026-12-26-v1`），完整正文见 [docs/v0.0.41-web-access.md](docs/v0.0.41-web-access.md) 与登录页/设置页入口。
+- 可选 Web 访问公网风险自担 — 公网 HTTPS 反向代理、域名、证书、端口与防火墙由用户自行配置并承担运维责任；应用不保证公网链路不中断、不被攻击或数据不丢失。开启公网反代模式前必须在应用内勾选同意《孕程记 Web 访问免责声明与隐私说明》（当前版本 `2026-12-26-v2`），完整正文见 [docs/v0.0.41-web-access.md](docs/v0.0.41-web-access.md) 与登录页/设置页入口。
 
 This software provides pregnancy health data recording and reference functions, but:
 
 - Does NOT provide medical diagnosis — all health advice is for reference only
 - Does NOT guarantee data accuracy — users should verify all recorded data
 - Does NOT assume health responsibility — consult a professional doctor for health decisions
-- Optional Web access / public exposure is user-managed — HTTPS reverse proxy, domain, certificates, ports and firewall are configured and operated by the user. Public reverse-proxy mode requires explicit acceptance of the in-app Web Access Disclaimer & Privacy Notice (version `2026-12-26-v1`).
+- Optional Web access / public exposure is user-managed — HTTPS reverse proxy, domain, certificates, ports and firewall are configured and operated by the user. Public reverse-proxy mode requires explicit acceptance of the in-app Web Access Disclaimer & Privacy Notice (version `2026-12-26-v2`).
 
 ---
 
