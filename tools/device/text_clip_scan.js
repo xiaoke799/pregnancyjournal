@@ -67,8 +67,9 @@ const PROBE = `
     if (!hasOwnText) continue;
     const cs = getComputedStyle(el);
     const ox = cs.overflowX;
-    // 无障碍隐藏文本（.sr-only：1px + clip）是给读屏器的，视觉上本就不展示，不算被裁
-    if (el.classList && el.classList.contains('sr-only')) continue;
+    // 无障碍隐藏文本（.sr-only / 组件私有的 *-sr-only，如今日孕程表的 .today-sr-only：
+    // 1px + clip）是给读屏器的，视觉上本就不展示，不算被裁（2026-12-30 真机误报）
+    if (el.classList && Array.from(el.classList).some((c) => c === 'sr-only' || c.endsWith('-sr-only'))) continue;
     const isClip = ox === 'hidden' || ox === 'clip';
     if (!isClip) continue;
     const over = el.scrollWidth - el.clientWidth;

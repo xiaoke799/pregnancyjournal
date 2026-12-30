@@ -26,7 +26,10 @@ const env = require('./_env');
 const REPO = env.REPO;
 const NODE_DIR = env.SERVER_DIR;
 const PORT = Number(process.env.PJ_TCP_PORT || 38611);
-const T = path.join(env.TMP, 'contraction-manual-time');
+// 每次运行用独立数据目录：共享固定目录时，之前异常退出残留的 .instance.lock 里的 PID
+// 可能被系统复用给无关进程，新实例会误判「已有实例在运行」而 EXIT2（全量回归偶发红灯根因）。
+const T = path.join(env.TMP, `contraction-manual-time-${process.pid}`);
+fs.rmSync(T, { recursive: true, force: true });
 fs.mkdirSync(T, { recursive: true });
 
 const serverEnv = {
@@ -84,7 +87,7 @@ function readSrc(rel) { return fs.readFileSync(path.join(REPO, rel), 'utf8'); }
     console.log('  ✘ 缺少 services/hms-time.js（归一模块尚未落地）');
     process.exit(1);
   }
-  const { toHmsLocal, hmsDiffSeconds } = require(hmsPath);
+  const { toHmsLocal, hmsDiffSeconds, hmsOrderKey } = require(hmsPath);
 
   check("toHmsLocal('14:30:00') 原样返回", toHmsLocal('14:30:00') === '14:30:00');
   check("toHmsLocal('9:05') 补零到 '09:05:00'", toHmsLocal('9:05') === '09:05:00', `实际 ${JSON.stringify(toHmsLocal('9:05'))}`);
@@ -108,6 +111,18 @@ function readSrc(rel) { return fs.readFileSync(path.join(REPO, rel), 'utf8'); }
   check('hmsDiffSeconds 跨午夜 +24h', hmsDiffSeconds('23:50:00', '00:10:00') === 1200, `实际 ${hmsDiffSeconds('23:50:00', '00:10:00')}`);
   check('hmsDiffSeconds 无法识别 = null', hmsDiffSeconds('bad', '14:00:00') === null);
 
+// 会话时间轴排序键（hmsOrderKey）：早于会话开始不足 12h 的手动补记必须留在前面，
+// 不能一律折算成「次日」——否则 14:36 开始计时、补记 14:30 / 记到 14:40 会把两条颠倒。
+check('hmsOrderKey 补记到开始前 6 分钟 = -360（不折算次日）', hmsOrderKey('14:30:00', '14:36:00') === -360, `实际 ${hmsOrderKey('14:30:00', '14:36:00')}`);
+check('hmsOrderKey 开始后的时刻 = +240', hmsOrderKey('14:40:00', '14:36:00') === 240, `实际 ${hmsOrderKey('14:40:00', '14:36:00')}`);
+check('hmsOrderKey 跨零点 00:04 相对 23:56 = +480', hmsOrderKey('00:04:00', '23:56:00') === 480, `实际 ${hmsOrderKey('00:04:00', '23:56:00')}`);
+check('hmsOrderKey 23:50 相对 23:56 会话开始 = -360（开始前补记留在前）', hmsOrderKey('23:50:00', '23:56:00') === -360, `实际 ${hmsOrderKey('23:50:00', '23:56:00')}`);
+check('hmsOrderKey 早于锚点超过 12 小时才折算次日（23:00 会话里的 10:00 = +39600）',
+  hmsOrderKey('10:00:00', '23:00:00') === 39600, `实际 ${hmsOrderKey('10:00:00', '23:00:00')}`);
+check('hmsOrderKey 恰好早于锚点 12 小时不折算（22:00 会话里的 10:00 = -43200）',
+  hmsOrderKey('10:00:00', '22:00:00') === -43200, `实际 ${hmsOrderKey('10:00:00', '22:00:00')}`);
+check('hmsOrderKey 无法识别的值 = null', hmsOrderKey('bad', '14:36:00') === null);
+
   // ======================================================================
   console.log('\n########## C. 反例自检：修复前的旧算法必须得出错误结果 ##########');
   // ======================================================================
@@ -128,7 +143,10 @@ function readSrc(rel) { return fs.readFileSync(path.join(REPO, rel), 'utf8'); }
   let srvLog = '';
   child.stdout.on('data', (d) => (srvLog += d));
   child.stderr.on('data', (d) => (srvLog += d));
-  const cleanup = () => killTree(child.pid);
+  const cleanup = () => {
+    killTree(child.pid);
+    try { fs.rmSync(T, { recursive: true, force: true }); } catch (e) { /* 清理失败不影响结果 */ }
+  };
   process.on('exit', cleanup);
   process.on('SIGINT', () => { cleanup(); process.exit(130); });
 
@@ -148,7 +166,11 @@ function readSrc(rel) { return fs.readFileSync(path.join(REPO, rel), 'utf8'); }
   check('建孕期', !!pid, JSON.stringify(p.json && p.json.message));
   if (!pid) { cleanup(); process.exit(2); }
 
-  const s = await req('POST', API + '/contractions/sessions', { pregnancy_id: pid });
+  // start_time 显式固定为 14:36:00（落在两条补记 14:30 / 14:40 之间）：
+  // ① 让用例不再依赖「跑测试时的墙上时钟」（以前固定在 14:30~14:42 之间跑就会把
+  //    早于会话开始的 14:30 误判成次日，出现 14:40 排在 14:30 前面的偶发红灯）；
+  // ② 同时钉住「开始计时后补记一条更早的宫缩」这一真实场景：两条仍须按时间升序。
+  const s = await req('POST', API + '/contractions/sessions', { pregnancy_id: pid, start_time: '14:36:00' });
   const sid = s.json && s.json.data && s.json.data.id;
   check('建宫缩会话', !!sid);
   if (!sid) { cleanup(); process.exit(2); }
@@ -189,6 +211,14 @@ function readSrc(rel) { return fs.readFileSync(path.join(REPO, rel), 'utf8'); }
   check('明细按时间升序返回', hmsOf.length === 2 && String(hmsOf[0]) <= String(hmsOf[1]), JSON.stringify(hmsOf));
   check('明细第 1 条是 300 秒那条', rows.length === 2 && Number(rows[0].duration) === 300, `实际 ${rows[0] && rows[0].duration}`);
 
+  // 5-1-1 分析也走同一条会话时间轴：早于开始 6 分钟的补记不能被 +24h 甩到「次日」，
+  // 否则锚点会被抬到明天，另一条反而不在最近一小时窗口里（旧 tsOf 会数成 1 条）。
+  const an = await req('GET', `${API}/contractions/sessions/${sid}/analysis`);
+  const ad = an.json && an.json.data;
+  check('analysis total_count = 2', ad && Number(ad.total_count) === 2, `实际 ${ad && ad.total_count}`);
+  check('analysis avg_interval = 300 秒（补记到开始前不被当成次日）', ad && Number(ad.avg_interval) === 300, `实际 ${ad && JSON.stringify(ad.avg_interval)}`);
+  check('analysis last_hour_count = 2（两条都在同一小时窗口）', ad && Number(ad.last_hour_count) === 2, `实际 ${ad && ad.last_hour_count}`);
+
   // 汇总写回当天记录：contraction_duration 应等于加权平均（会话只有一条 ⇒ 210）
   // ⚠️ 日期必须用**本地**今天：会话的 session_date 由后端按本地日期生成，
   //    而 `toISOString()` 是 UTC，东八区凌晨会取到昨天、查不到任何记录。
@@ -224,7 +254,10 @@ function readSrc(rel) { return fs.readFileSync(path.join(REPO, rel), 'utf8'); }
   check('manual 分支用 hmsDiffSeconds 算时长', /hmsDiffSeconds\(/.test(ctSrc));
   check('manual 分支不再把原始入参直接拼到 2000-01-01 上',
     !/2000-01-01 \$\{/.test(ctSrc));
-  check('analysis 的 tsOf 用归一入口', /toHmsLocal\(\s*c\.start_time\s*\)/.test(ctSrc));
+  check('hmsOrderKey 只对早于锚点超过 12 小时的值 +86400（不是见负就加）',
+    /if \(d < -43200\) d \+= 86400;/.test(htSrc) && !/if \(d < 0\) d \+= 86400;/.test(htSrc));
+  check('analysis 的 tsOf 走 hmsOrderKey（会话时间轴同一口径）',
+    /const tsOf = \(c\) => \{[\s\S]{0,400}hmsOrderKey\(\s*c\.start_time\s*,\s*Number\.isFinite\(sessionStartTs\)\s*\?\s*session\.start_time\s*:\s*null\s*\)/.test(ctSrc));
   check('明细 GET 排序用 sortBySessionClock（跨零点排后面，兼容历史 ISO 行）',
     /sortBySessionClock\(\s*rows\s*,\s*session && session\.start_time\s*\)/.test(ctSrc));
   check('[反例] 会话模块退回 2000-01-01 拼接 / localeCompare 直排时静态检查变红',

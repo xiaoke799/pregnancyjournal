@@ -22,11 +22,13 @@ const { spawn } = require('child_process');
 const env = require('./_env');
 const NODE_DIR = env.SERVER_DIR;
 const PORT = Number(process.env.PJ_TCP_PORT || 38551);
-const T = path.join(env.TMP, 'backup-all-fields');
+// 每次运行用独立目录（pid），避免上次异常退出残留的 .instance.lock / 旧库导致 EXIT2
+const T = path.join(env.TMP, `backup-all-fields-${process.pid}`);
 const AUTH_DIR = path.join(T, 'authorized');
 const STAMP = Date.now();
 const DATE = '2026-09-25';
 
+fs.rmSync(T, { recursive: true, force: true });
 fs.mkdirSync(T, { recursive: true });
 fs.mkdirSync(AUTH_DIR, { recursive: true });
 

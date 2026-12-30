@@ -30,7 +30,9 @@ const NODE_DIR = env.SERVER_DIR;
 const UI_DIR = env.UI_DIR;
 const PORT = Number(process.env.PJ_TCP_PORT || 38641);
 const GW = '/app/pregnancyjournal';
-const T = path.join(env.TMP, 'diet-categories');
+// 每次运行用独立目录（pid），避免上次异常退出残留的 .instance.lock / 旧库导致 EXIT2
+const T = path.join(env.TMP, `diet-categories-${process.pid}`);
+fs.rmSync(T, { recursive: true, force: true });
 const UI_SERVE = require('./_ui_mirror').makeUiServe(T, UI_DIR);
 fs.mkdirSync(T, { recursive: true });
 

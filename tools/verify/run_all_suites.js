@@ -71,6 +71,12 @@ const SUITES = [
   [path.join(UP, 'verify_record_entrypoints.js'), '记录类入口', ''],
   [path.join(UP, 'verify_record_page_functions.js'), '记录页全功能', ''],
   [path.join(UP, 'shot_record_quickmodals.js'), '快捷小弹窗风格一致', '约 60 秒·需无头浏览器'],
+  // 记录备注按项隔离 + 单项删除（2026-12-29 用户反馈）：真后端 + 真浏览器，
+  // 分泌物/皮肤/孕囊备注互不串台、单选按钮横向、列表与编辑弹窗单项删除、删空清行、统计备注不串旧共享。
+  [path.join(UP, 'shot_record_notes_delete.js'), '记录备注隔离与单项删除', '约 25 秒·需无头浏览器·真后端'],
+  // 记录项备注「弹窗内改日期」跨日期不串台（2026-12-30）：真后端 + 真浏览器，
+  // 分泌物/睡眠/爱爱旧列/自定义项改日期时备注与取值跟随目标日期、手动改过不覆盖、保存不串日期。
+  [path.join(UP, 'shot_record_note_date_sync.js'), '记录备注跨日期同步', '约 25 秒·需无头浏览器·真后端'],
   [path.join(UP, 'shot_fetal_movement_click.js'), '胎动/宫缩计时点击', '约 90 秒·需无头浏览器'],
   [path.join(UP, 'shot_contraction_view_error.js'), '宫缩六场景不崩溃', '约 150 秒·需无头浏览器'],
   [path.join(UP, 'shot_all_pages_fuzz.js'), '全页面点击不崩溃', '约 200 秒·需无头浏览器'],

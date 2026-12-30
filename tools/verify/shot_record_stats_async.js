@@ -103,6 +103,64 @@ const PROBE = `
     const secActive = document.querySelector('.record-section-tab.active');
     const barRecordLink = [...document.querySelectorAll('.tabbar-item')]
       .find(a => /记录/.test((a.textContent || '').trim()));
+
+    // 2026-12-28：切换条必须常驻页面顶部，正文只在 .stats-body 内滚动；滚到底时切换条位置不变，
+    // 且正文容器从切换条下沿开始（卡片不能跑到切换条上方 / 被切换条压住）。
+    const tabsNavStats = document.querySelector('.record-section-tabs');
+    const statsBody = document.querySelector('.stats-body');
+    const mcStats = document.querySelector('.main-content');
+    const tabsRectBeforeScroll = tabsNavStats ? tabsNavStats.getBoundingClientRect() : null;
+    let statsScrolled = 0;
+    if (statsBody) {
+      statsBody.scrollTop = statsBody.scrollHeight;
+      await wait(350);
+      statsScrolled = statsBody.scrollTop;
+    }
+    const tabsRectAfterScroll = tabsNavStats ? tabsNavStats.getBoundingClientRect() : null;
+    const statsBodyRect = statsBody ? statsBody.getBoundingClientRect() : null;
+    const statsHeader = document.querySelector('.stats-body .stats-header');
+    const statsHeaderRect = statsHeader ? statsHeader.getBoundingClientRect() : null;
+    let hitBelowTabsInBody = false;
+    if (tabsRectAfterScroll) {
+      const hitEl = document.elementFromPoint(
+        Math.round(window.innerWidth / 2),
+        Math.round(tabsRectAfterScroll.bottom + 4),
+      );
+      hitBelowTabsInBody = !!(hitEl && statsBody && statsBody.contains(hitEl));
+    }
+    const statsTabsTopBefore = tabsRectBeforeScroll ? Math.round(tabsRectBeforeScroll.top) : null;
+    const statsTabsTopAfter = tabsRectAfterScroll ? Math.round(tabsRectAfterScroll.top) : null;
+    const statsTabsBottom = tabsRectAfterScroll ? Math.round(tabsRectAfterScroll.bottom) : null;
+    const statsBodyTop = statsBodyRect ? Math.round(statsBodyRect.top) : null;
+
+    // 模拟真实 PWA / 刘海屏的顶部安全区（84px）：安全区只能把整页顶栏整体下移，
+    // 不能让切换条再叠加一次偏移，也不能让正文滚到切换条上方。
+    document.documentElement.style.setProperty('--safe-top', '84px');
+    await wait(200);
+    const safeTabs0 = document.querySelector('.record-section-tabs');
+    const safeBody = document.querySelector('.stats-body');
+    const safeMc = document.querySelector('.main-content');
+    const safeTabsRect0 = safeTabs0 ? safeTabs0.getBoundingClientRect() : null;
+    if (safeBody) {
+      safeBody.scrollTop = 0;
+      await wait(60);
+      safeBody.scrollTop = safeBody.scrollHeight;
+      await wait(220);
+    }
+    const safeTabsRect1 = safeTabs0 ? safeTabs0.getBoundingClientRect() : null;
+    const safeBodyRect = safeBody ? safeBody.getBoundingClientRect() : null;
+    const safeTopSim = {
+      tabsTop: safeTabsRect0 ? Math.round(safeTabsRect0.top) : null,
+      tabsTopAfterScroll: safeTabsRect1 ? Math.round(safeTabsRect1.top) : null,
+      tabsBottom: safeTabsRect1 ? Math.round(safeTabsRect1.bottom) : null,
+      bodyTop: safeBodyRect ? Math.round(safeBodyRect.top) : null,
+      bodyScrolled: safeBody ? Math.round(safeBody.scrollTop) : 0,
+      mainScrollTop: safeMc ? Math.round(safeMc.scrollTop) : null,
+      mainScrollable: safeMc ? safeMc.scrollHeight > safeMc.clientHeight + 1 : null,
+    };
+    document.documentElement.style.removeProperty('--safe-top');
+    await wait(150);
+
     out.steps.push({
       step:'点统计后',
       hash: location.hash,
@@ -116,13 +174,27 @@ const PROBE = `
       activeBar: barActive ? barActive.textContent.trim() : null,
       sectionActive: secActive ? secActive.textContent.trim() : null,
       barRecordHref: barRecordLink ? barRecordLink.getAttribute('href') : null,
+      statsScrolled,
+      statsBodyScrollable: statsBody ? statsBody.scrollHeight > statsBody.clientHeight : null,
+      statsTabsTopBefore,
+      statsTabsTopAfter,
+      statsTabsBottom,
+      statsBodyTop,
+      statsTabsFixed: !!(tabsRectBeforeScroll && tabsRectAfterScroll && Math.abs(tabsRectAfterScroll.top - tabsRectBeforeScroll.top) <= 1),
+      statsTabsAtTop: !!(tabsRectAfterScroll && tabsRectAfterScroll.top >= -1 && tabsRectAfterScroll.top <= 1),
+      statsBodyBelowTabs: !!(statsBodyRect && tabsRectAfterScroll && statsBodyRect.top >= tabsRectAfterScroll.bottom - 1),
+      hitBelowTabsInBody,
+      statsHeaderClippedBelow: !!(statsHeaderRect && statsBodyRect && statsHeaderRect.top < statsBodyRect.top),
+      mainScrollTopOnStats: mcStats ? mcStats.scrollTop : null,
+      mainScrollableOnStats: mcStats ? mcStats.scrollHeight > mcStats.clientHeight + 1 : null,
+      safeTopSim,
     });
 
-    // 把统计页滚到底，再点顶部「记录」切回：验证主滚动区复位、顶部切换条不被卷走、
+    // 滚到底后点顶部「记录」切回：验证滚动区复位、顶部切换条不被卷走、
     // 记录页高度停在底栏上沿（不钻到底栏后面，也不产生外层滚动溢出）。
     const mc = document.querySelector('.main-content');
-    let scrolledBefore = 0;
-    if (mc) {
+    let scrolledBefore = statsScrolled;
+    if (scrolledBefore <= 0 && mc) {
       mc.scrollTop = mc.scrollHeight;
       await wait(250);
       scrolledBefore = mc.scrollTop;
@@ -139,6 +211,14 @@ const PROBE = `
     const barActive2 = document.querySelector('.tabbar-item.tabbar-active .tabbar-label');
     const secActive2 = document.querySelector('.record-section-tab.active');
     const dateTitle2 = document.querySelector('.date-title');
+    const tabsBeforeListScroll = tabs2 ? tabs2.getBoundingClientRect() : null;
+    const listSec = document.querySelector('.list-section');
+    let listScrolled = 0;
+    if (listSec) {
+      listSec.scrollTop = listSec.scrollHeight;
+      await wait(250);
+      listScrolled = listSec.scrollTop;
+    }
     const tabsRect = tabs2 ? tabs2.getBoundingClientRect() : null;
     out.steps.push({
       step:'返回记录页',
@@ -150,11 +230,37 @@ const PROBE = `
       mainScrollable: mc2 ? mc2.scrollHeight > mc2.clientHeight : null,
       tabsVisible: !!(tabsRect && tabsRect.height > 0 && tabsRect.top >= -1 && tabsRect.top < 80),
       tabsTop: tabsRect ? Math.round(tabsRect.top) : null,
+      tabsTopStable: !!(tabsBeforeListScroll && tabsRect && Math.abs(tabsRect.top - tabsBeforeListScroll.top) <= 1),
+      listScrolled,
+      listScrollable: listSec ? listSec.scrollHeight > listSec.clientHeight : null,
       recordBottomGap: rv2 && tb2 ? Math.round(rv2.getBoundingClientRect().bottom - tb2.getBoundingClientRect().top) : null,
       activeBar: barActive2 ? barActive2.textContent.trim() : null,
       sectionActive: secActive2 ? secActive2.textContent.trim() : null,
     });
 
+    // 再走一次：在统计页换到上月的样例日期，验证返回地址、日历和数据确实一致。
+    const toStats = document.querySelector('a.record-section-tab[href*="/stats"]');
+    if (toStats) toStats.click();
+    for (let j = 0; j < 30 && !document.querySelector('.today-date-input'); j++) await wait(100);
+    const all = [...document.querySelectorAll('.period-tab')].find(btn => btn.textContent.trim() === '孕期全部');
+    if (all) all.click();
+    await wait(100);
+    const date = document.querySelector('.today-date-input');
+    if (date) {
+      date.value = '2026-11-15';
+      date.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    for (let j = 0; j < 20 && !location.hash.includes('recordDate=2026-11-15'); j++) await wait(100);
+    const back = document.querySelector('a.record-section-tab[href*="/record?"]');
+    const bottom = document.querySelector('.tabbar-item[href*="/record?"]');
+    out.crossMonth = { top: back && back.getAttribute('href'), bottom: bottom && bottom.getAttribute('href') };
+    if (back) back.click();
+    for (let j = 0; j < 30 && !document.querySelector('.record-view .row-preview'); j++) await wait(100);
+    const selected = document.querySelector('.month-calendar .day-cell[aria-pressed="true"]');
+    out.crossMonth.month = document.querySelector('.month-title')?.textContent.trim();
+    out.crossMonth.cell = selected?.getAttribute('aria-label');
+    out.crossMonth.date = document.querySelector('.date-title')?.textContent.trim();
+    out.crossMonth.weight = [...document.querySelectorAll('.category-row')].find(row => row.querySelector('.row-label')?.textContent.trim() === '体重')?.querySelector('.row-preview')?.textContent;
     const d = document.createElement('div');
     d.id = 'DIAG';
     d.textContent = JSON.stringify(out);
@@ -339,15 +445,32 @@ function findBrowser() {
   ok(/\/record\?date=2026-12-25/.test(s2.barRecordHref || ''), `统计页底栏「记录」链接也保留该日期（href=${s2.barRecordHref}）`, s2.barRecordHref);
   ok((s2.echartsLoaded || 0) > 0, `进入统计页后才加载 echarts（实际 ${s2.echartsLoaded} 个）`, s2.urls);
   ok(s2.hasCanvas === true, `图表真的画出来了（canvas ${s2.canvasSize}）`, s2);
+  ok(s2.statsBodyScrollable === true && (s2.statsScrolled || 0) > 0, `统计正文在 .stats-body 内独立滚动（scrollTop=${s2.statsScrolled}）`, s2);
+  ok(s2.statsTabsFixed === true, `滚到底后顶部切换条位置不变（${s2.statsTabsTopBefore} → ${s2.statsTabsTopAfter}）`, s2);
+  ok(s2.statsTabsAtTop === true, `切换条贴住页面顶部（top=${s2.statsTabsTopAfter}）`, s2);
+  ok(s2.statsBodyBelowTabs === true, `统计正文从切换条下沿开始（tabs.bottom=${s2.statsTabsBottom}，body.top=${s2.statsBodyTop}）`, s2);
+  ok(s2.hitBelowTabsInBody === true, '切换条下方命中统计正文区域（没有内容压住切换条）', s2);
+  ok(s2.statsHeaderClippedBelow === true, '滚到底后统计头卡被裁剪在正文滚动区内（不会穿到切换条上方）', s2);
+  ok(s2.mainScrollTopOnStats === 0 && s2.mainScrollableOnStats === false, '统计页外层 .main-content 不再滚动（切换条不会被卷走）', s2);
+  const st = s2.safeTopSim || {};
+  ok(st.tabsTop >= 83 && st.tabsTop <= 85, `模拟 84px 顶部安全区：整页顶栏整体下移、不重复叠加偏移（tabs.top=${st.tabsTop}）`, st);
+  ok(st.tabsTopAfterScroll === st.tabsTop && (st.bodyScrolled || 0) > 0, `模拟安全区下正文滚动后切换条仍不动（${st.tabsTop} → ${st.tabsTopAfterScroll}，scrollTop=${st.bodyScrolled}）`, st);
+  ok(st.bodyTop >= (st.tabsBottom ?? 999) - 1, `模拟安全区下正文仍从切换条下沿开始（tabs.bottom=${st.tabsBottom}，body.top=${st.bodyTop}）`, st);
+  ok(st.mainScrollTop === 0 && st.mainScrollable === false, '模拟安全区下外层仍不产生滚动（不会出现内容从切换条上方穿过）', st);
   ok(s3.clickedRecord === true, '统计页顶部「记录」入口可点', s3);
   ok(/\/record/.test(s3.hash || ''), `点「记录」回到记录页（hash=${s3.hash}）`, s3.hash);
   ok(/date=2026-12-25/.test(s3.hash || '') && s3.dateTitle === '2026-12-25', `回到原选中日期 2026-12-25（hash=${s3.hash}，标题=${s3.dateTitle}）`, s3);
   ok((s3.scrolledBefore || 0) > 0, `切回前已把统计页滚到底（实际 scrollTop=${s3.scrolledBefore}）`, s3);
   ok(s3.mainScrollTop === 0, `切回记录页后主滚动区复位到顶部（实际 ${s3.mainScrollTop}）`, s3);
   ok(s3.tabsVisible === true, `顶部切换条回到可视区（top=${s3.tabsTop}）`, s3);
+  ok(s3.listScrollable === true && (s3.listScrolled || 0) > 0 && s3.tabsTopStable === true, `记录页列表独立滚动且切换条位置不变（list scrollTop=${s3.listScrolled}，tabs top=${s3.tabsTop}）`, s3);
   ok(s3.recordBottomGap !== null && Math.abs(s3.recordBottomGap) <= 2, `记录页高度正好停在底栏上沿（差值 ${s3.recordBottomGap}px）`, s3);
   ok(s3.mainScrollable === false, '记录页外层不再产生可滚动溢出（顶栏不会被卷走）', s3);
   ok(s3.activeBar === '记录' && s3.sectionActive === '记录', '返回记录页后上下两处高亮都正确', s3);
+  const cross = r.crossMonth || {};
+  ok([cross.top, cross.bottom].every(href => href && href.includes('/record?date=2026-11-15')), '统计切换日期后，顶部和底部返回链接同步到目标日', cross);
+  ok(cross.date === '2026-11-15' && cross.month === '2026年11月' && /11月15日/.test(cross.cell || ''), '返回记录页后月份、选中格和日期标题一致', cross);
+  ok(/\b62(?:\.0+)?\s*kg/i.test(cross.weight || ''), '返回后体重来自目标日，不是今天或原日期', cross);
   ok(!!mm && (r.errors || []).length === 0, '全程无 JS 报错', r.errors || grabErr);
 
   console.log(`\n==== 结果：${pass} 通过 / ${fail} 失败 ====`);

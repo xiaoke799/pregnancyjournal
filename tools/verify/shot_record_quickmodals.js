@@ -151,7 +151,7 @@ function findBrowser() {
  * 「统一风格」的判定契约（不是逐字相等 —— 不同指标的字段数本来就不同）：
  *   ① 弹窗必须是**小卡片**，不是 26 类型选择器的通用大弹窗
  *   ② 宽度：四类之间一致，且落在既有小弹窗的档位区间内（项目里现用 400/420/440 三档）
- *   ③ 结构一致：首字段「日期」，末字段与**对照类型**的末字段同名（现为「当天备注（可选）」），且有日期选择器
+ *   ③ 结构一致：首字段「日期」，末字段与**对照类型**的末字段同名（现为「备注（可选）」），且有日期选择器
  *   ④ 配色/字号走同一套令牌（label 颜色、提示条背景与字号）
  *   ⑤ 有就医提示文案
  *
@@ -334,6 +334,26 @@ const PROBE = `
 
   function loop() {
     if (i >= TYPES.length) { dump(); return; }
+    // 点击一项就会关掉菜单。每次从真实入口重新展开，不能点正在退场的旧节点。
+    var add = trigger();
+    if (!add || add.disabled) {
+      out.push({ type: TYPES[i++], found: false, why: '添加按钮不可用' });
+      setTimeout(loop, 300); return;
+    }
+    add.click();
+    var attempts = 0;
+    (function waitForMenu() {
+      var menu = document.querySelector('.type-menu');
+      if (menu && menu.offsetWidth > 0 && getComputedStyle(menu).visibility !== 'hidden') {
+        chooseType(); return;
+      }
+      if (++attempts < 25) { setTimeout(waitForMenu, 100); return; }
+      out.push({ type: TYPES[i++], found: false, why: '快捷菜单未展开' });
+      setTimeout(loop, 300);
+    })();
+  }
+
+  function chooseType() {
     var label = TYPES[i];
     if (!clickType(label)) {
       out.push({ type: label, found: false, why: '菜单里没找到该项' });
@@ -349,11 +369,9 @@ const PROBE = `
   }
 
   function start() {
-    // n-popover 的内容要展开过一次才进 DOM，所以只开一次，之后直接点菜单项
-    trigger().click();
     if (SHOT) {
+      trigger().click();
       setTimeout(function () { clickType(SHOT); }, 700);
-      setTimeout(function () { try { trigger().click(); } catch (e) {} }, 1800);
       return;
     }
     setTimeout(loop, 700);

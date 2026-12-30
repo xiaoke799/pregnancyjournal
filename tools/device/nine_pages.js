@@ -247,6 +247,13 @@ if (process.argv.includes('--selftest')) {
       anyOf: dueDate ? dateVariants(dueDate) : [],
       dataLabel: `预产期 ${dueDate || '—'}`,
     },
+    {
+      name: '组网与 Web 访问', hash: '#/settings/network',
+      keys: ['组网与 Web 访问'],
+      // 二级页由设置主页入口进入：管理员看到 Web 访问卡，普通成员至少看到手机客户端/数据对账
+      anyOf: [/Web 访问/, /手机客户端/],
+      dataLabel: '设置二级页',
+    },
   ];
 
   // ---- 二级/全屏页（2026-12-08 补）：路由表里还有 5 页，此前从没被目验过 ----

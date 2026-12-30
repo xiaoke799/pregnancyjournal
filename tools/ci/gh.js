@@ -52,18 +52,35 @@ function makeClient({ token, repo, api = process.env.GITHUB_API_URL || DEFAULT_A
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const res = await fetch(`${api}${p}`, {
-        method,
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: accept,
-          'X-GitHub-Api-Version': '2022-11-28',
-          'Content-Type': 'application/json',
-          'User-Agent': 'pregnancyjournal-automation',
-        },
-        body: body === undefined ? undefined : JSON.stringify(body),
-        signal: controller.signal,
-      });
+      let res;
+      try {
+        res = await fetch(`${api}${p}`, {
+          method,
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: accept,
+            'X-GitHub-Api-Version': '2022-11-28',
+            'Content-Type': 'application/json',
+            'User-Agent': 'pregnancyjournal-automation',
+          },
+          body: body === undefined ? undefined : JSON.stringify(body),
+          signal: controller.signal,
+        });
+      } catch (e) {
+        // 🔴 2026-12-27：undici 的 `TypeError: fetch failed` 把真正原因藏在 cause 里。
+        // 不把它带出来，CI 红灯/线上日志里只剩一句 fetch failed，分不清端口被占、超时还是连接重置。
+        // 只补原因，不改错类型与 name（AbortError 的上层判据不受影响）。
+        const c = e && e.cause;
+        const bits = [
+          c && c.code,
+          c && c.message,
+          c && c.address ? `${c.address}:${c.port || ''}` : '',
+        ].filter(Boolean);
+        if (bits.length && e instanceof Error && !String(e.message).includes(String(bits[0]))) {
+          e.message = `${e.message}（${Array.from(new Set(bits)).join(' ')}）`;
+        }
+        throw e;
+      }
       const text = await res.text();
       if (raw) {
         if (!res.ok) throw new Error(`GitHub ${method} ${p} → ${res.status} ${text.slice(0, 200)}`);

@@ -218,7 +218,10 @@ function hardKill(child) {
       // 两条写法都认，但「跳过分支里必须真的排一次」这一点不能放宽。
       (/if \(_savingDb \|\| _savingDbAsync\) \{[\s\S]{0,240}setTimeout\(_flushOnce, 5\)/.test(src) ||
        /if \(_savingDb \|\| _savingDbAsync\)[^\n]*_scheduleFlush\(5\)/.test(src)) &&
-      /if \(wrote\) \{ _dirty = false; return; \}/.test(src) &&
+      // 2026-12-27：成功路径清 _dirty 前必须确认「取快照之后没有新写入」（_writeCount 没变）。
+      // 只写 `if (wrote)` 会在「检查通过 → rename 完成」的 await 窗口里误清新写入的脏标记
+      // （verify_write_persist.js 的 G 段用真子进程复现了这个竞态）。
+      /if \(wrote && _writeCount === writeAtStart\) \{ _dirty = false; return; \}/.test(src) &&
       // 2026-12-05：正常路径仍是 5ms，但「落盘失败」改成指数退避（delay 变量）。
       // 断言拆成两半：① 正常路径确实给了 5；② 失败路径确实退了 —— 少一半都能被抓到。
       // ⚠️ 不绑定 `if (...) {` 到 `setTimeout` 的字符距离：中间加一段注释就会撑破距离上限，

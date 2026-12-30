@@ -92,63 +92,87 @@ function startMock(opts = {}) {
   const calls = [];
   const errors = [];
   const gqlBody = gqlPayload(opts.graphql || {});
+  let server = null;
 
-  const server = http.createServer((req, res) => {
-    // 🔴 2026-12-09 加：连 socket 层错误也要留痕。
-    //    没有这两个监听时，请求级出错会让「这一条到底发没发出去」永远无从判断 ——
-    //    而 fail-closed 的断言（"没调用合并接口"）在"请求压根没到"时也是绿的，等于假绿。
-    req.on('error', e => errors.push(`req ${req.method} ${req.url}: ${e.message}`));
-    res.on('error', e => errors.push(`res ${req.method} ${req.url}: ${e.message}`));
-    let buf = '';
-    req.on('data', d => { buf += d; });
-    req.on('end', () => {
-      let body = null;
-      try { body = buf ? JSON.parse(buf) : null; } catch (e) { body = { __unparsable: buf.slice(0, 200) }; }
-      calls.push({ method: req.method, path: req.url, body });
+  const makeServer = () => {
+    const server = http.createServer((req, res) => {
+      // 🔴 2026-12-09 加：连 socket 层错误也要留痕。
+      //    没有这两个监听时，请求级出错会让「这一条到底发没发出去」永远无从判断 ——
+      //    而 fail-closed 的断言（"没调用合并接口"）在"请求压根没到"时也是绿的，等于假绿。
+      req.on('error', e => errors.push(`req ${req.method} ${req.url}: ${e.message}`));
+      res.on('error', e => errors.push(`res ${req.method} ${req.url}: ${e.message}`));
+      let buf = '';
+      req.on('data', d => { buf += d; });
+      req.on('end', () => {
+        let body = null;
+        try { body = buf ? JSON.parse(buf) : null; } catch (e) { body = { __unparsable: buf.slice(0, 200) }; }
+        calls.push({ method: req.method, path: req.url, body });
 
-      const send = (status, payload) => {
-        if (status === 204 || payload === undefined) { res.writeHead(status || 204); res.end(); return; }
-        res.writeHead(status || 200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(payload));
-      };
+        const send = (status, payload) => {
+          if (status === 204 || payload === undefined) { res.writeHead(status || 204); res.end(); return; }
+          res.writeHead(status || 200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(payload));
+        };
 
-      const p = req.url.split('?')[0];
-      if (req.method === 'POST' && p === '/graphql') return send(200, gqlBody);
-      if (req.method === 'PUT' && /\/pulls\/\d+\/merge$/.test(p)) {
-        // 允许场景模拟"服务端拒绝"（比如权限不足的 403）——
-        // 只看"请求发出去了"是不够的：403 也是发出去了。
-        if (opts.mergeStatus && opts.mergeStatus >= 400) {
-          return send(opts.mergeStatus, { message: opts.mergeMessage || 'Resource not accessible by integration' });
+        const p = req.url.split('?')[0];
+        if (req.method === 'POST' && p === '/graphql') return send(200, gqlBody);
+        if (req.method === 'PUT' && /\/pulls\/\d+\/merge$/.test(p)) {
+          // 允许场景模拟"服务端拒绝"（比如权限不足的 403）——
+          // 只看"请求发出去了"是不够的：403 也是发出去了。
+          if (opts.mergeStatus && opts.mergeStatus >= 400) {
+            return send(opts.mergeStatus, { message: opts.mergeMessage || 'Resource not accessible by integration' });
+          }
+          return send(200, { merged: true, sha: 'abcdef1234567890', message: 'Pull Request successfully merged' });
         }
-        return send(200, { merged: true, sha: 'abcdef1234567890', message: 'Pull Request successfully merged' });
-      }
-      if (req.method === 'DELETE') return send(204);
-      if (req.method === 'POST' && /\/issues\/\d+\/comments$/.test(p)) return send(201, { id: 900 });
-      if (req.method === 'POST' && /\/issues\/comments\/\d+\/reactions$/.test(p)) return send(201, { id: 901 });
-      if (req.method === 'POST' && /\/issues\/\d+\/labels$/.test(p)) return send(200, []);
-      if (req.method === 'GET') return send(200, []);
-      return send(200, null);
-    });
-  });
-
-  // 畸形/半截连接（子进程被杀时会出现）只记一笔，不许把整个套件带崩：
-  // 套件崩掉时连"哪一条红了"都没有，比红一条更糟。
-  server.on('clientError', (e, socket) => {
-    errors.push(`clientError: ${e.message}`);
-    try { socket.destroy(); } catch (_) { }
-  });
-
-  return new Promise(resolve => {
-    server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address();
-      resolve({
-        url: `http://127.0.0.1:${port}`,
-        calls,
-        errors,
-        close: () => new Promise(r => server.close(() => r())),
+        if (req.method === 'DELETE') return send(204);
+        if (req.method === 'POST' && /\/issues\/\d+\/comments$/.test(p)) return send(201, { id: 900 });
+        if (req.method === 'POST' && /\/issues\/comments\/\d+\/reactions$/.test(p)) return send(201, { id: 901 });
+        if (req.method === 'POST' && /\/issues\/\d+\/labels$/.test(p)) return send(200, []);
+        if (req.method === 'GET') return send(200, []);
+        return send(200, null);
       });
     });
-  });
+
+    // 畸形/半截连接（子进程被杀时会出现）只记一笔，不许把整个套件带崩：
+    // 套件崩掉时连"哪一条红了"都没有，比红一条更糟。
+    // 局部变量故意叫 server（遮蔽外层 server）：纪律套件用字面量 `server.on('clientError'` 做护栏识别。
+    server.on('clientError', (e, socket) => {
+      errors.push(`clientError: ${e.message}`);
+      try { socket.destroy(); } catch (_) { }
+    });
+    return server;
+  };
+
+  const mock = {
+    url: '',
+    calls,
+    errors,
+    close: () => new Promise(r => {
+      const s = server;
+      server = null;
+      if (!s) return r();
+      s.close(() => r());
+    }),
+    /**
+     * 🔴 2026-12-27：Windows 本机 loopback 偶发「父进程 TCP 预检可达、子进程 fetch failed」
+     *   （2026-12-10/11 与 12-27 数次红灯都是它；selftest B5 同样踩过）。
+     *   只在**零请求 + 传输层错误**时换一个新端口重试：旧端口可能正好撞上系统瞬时占用/坏链路，
+     *   单纯等 300ms 在原端口重连不够。calls/errors 保留，断言口径一条不放松。
+     */
+    relisten: async () => {
+      await mock.close();
+      await new Promise((resolve, reject) => {
+        const s = makeServer();
+        s.once('error', reject);
+        s.listen(0, '127.0.0.1', () => {
+          server = s;
+          mock.url = `http://127.0.0.1:${s.address().port}`;
+          resolve();
+        });
+      });
+    },
+  };
+  return mock.relisten().then(() => mock);
 }
 
 // ---------------------------------------------------------------------------
@@ -398,14 +422,23 @@ scenario('/merge（服务端 403）', { body: '/merge', mergeStatus: 403 }, asyn
       // 预检过、但子进程一个请求都没发 + stderr 是连接错误 ⇒ 那一个子进程的链路瞬断。
       // 只在"零请求"时重试：没请求 = 没有任何副作用，重试安全；
       // 而确定性产品 bug（比如 base url 写错）重试后照样红，不会被放过。
-      if (reachable && mock.calls.length === 0 && /fetch failed|ECONNREFUSED|ECONNRESET/i.test(r.err || '')) {
+      // 2026-12-27：最多换新端口重试 2 次（间隔递增），并在 error message 里带 undici cause；
+      // 原实现只等 300ms 在原端口重试 1 次，全量回归 17:35 那次两次都 fetch failed。
+      const transportFailed = (res) => mock.calls.length === 0 &&
+        /fetch failed|ECONNREFUSED|ECONNRESET/i.test(res.err || '');
+      for (let attempt = 1; reachable && attempt <= 2 && transportFailed(r); attempt++) {
         envTransient++;
-        console.log(`  ⚠ [ENV] 子进程没连上假 API（${mock.url} 预检可达）→ ENV_TRANSIENT=${envTransient}，零请求安全重试 1 次`);
-        await new Promise(res => setTimeout(res, 300));
-        r = await runCommand(mock.url, payload(), c.opts.env || {});
-        if (mock.calls.length === 0) {
-          console.log('  ⚠ [ENV] 重试后仍然零请求 —— 这次按真红处理（不再是环境噪音）');
+        console.log(`  ⚠ [ENV] 子进程没连上假 API（${mock.url} 预检可达）→ ENV_TRANSIENT=${envTransient}，零请求安全重试 ${attempt}/2（换新端口）`);
+        await new Promise(res => setTimeout(res, 300 * attempt));
+        await mock.relisten();
+        if (!(await probeTcp(mock.url))) {
+          console.log(`  ⚠ [ENV] 换端口后 ${mock.url} 预检仍不可达 —— 按真红处理`);
+          break;
         }
+        r = await runCommand(mock.url, payload(), c.opts.env || {});
+      }
+      if (reachable && transportFailed(r)) {
+        console.log('  ⚠ [ENV] 重试后仍然零请求 —— 这次按真红处理（不再是环境噪音）');
       }
       last = r;
       return r;

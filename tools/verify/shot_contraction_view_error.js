@@ -23,10 +23,13 @@ const GW = '/app/pregnancyjournal';
 const LABEL = 'contraction-error';
 const OUT = path.join(env.TMP, LABEL);
 const T = path.join(env.TMP, LABEL + '-run');
-const UI_SERVE = require('./_ui_mirror').makeUiServe(T, UI_DIR);
 
 fs.mkdirSync(OUT, { recursive: true });
+// 每次运行清空 run 目录：上次异常退出残留的 .instance.lock 里的 pid 可能被系统复用给无关进程，
+// 新实例会误判「已有实例在运行」而 EXIT2（与 shot_all_pages_fuzz 同一坑）。
+fs.rmSync(T, { recursive: true, force: true });
 fs.mkdirSync(T, { recursive: true });
+const UI_SERVE = require('./_ui_mirror').makeUiServe(T, UI_DIR);
 
 const serverEnv = {
   ...process.env,

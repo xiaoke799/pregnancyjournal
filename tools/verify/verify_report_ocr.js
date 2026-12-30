@@ -5,7 +5,7 @@
  *   O1  上传记录单图片 → 报告行自带 ocr_text/ocr_status/ocr_at 三列且初始为 NULL
  *   O2  首次 POST /checkups/reports/:id/ocr → 同步返回识别文本（产检记录单关键字段）
  *   O3  结果落库：GET reports 读回 ocr_status='done' / ocr_text / ocr_at
- *   O4  缓存：不带 force 再点一次直接回上次结果（cached:true，毫秒级、不再跑 OCR）
+ *   O4  缓存：不带 force 再点一次直接回上次结果（cached:true，日志无新增 OCR 完成记录）
  *   O5  force=1 强制重跑 → cached:false，结果仍正确；重跑时原件已损坏 → 明确提示且不覆盖上一次好结果
  *   O6  不支持的图片格式（gif）→ 明确中文提示；ocr_status 记 failed、不写假文本
  *   O18 WebP 真实解码识别成功（原误判为不支持）+ 返回 7 项结构化字段/报告日期 + 缓存与列表行都带 fields
@@ -213,12 +213,15 @@ function uploadReport(port, checkupId, fields, filename, contentType, buf) {
 
   // ---------- O4 缓存命中 ----------
   const t1 = Date.now();
+  const doneBeforeCache = srv.log.split('\n').filter((l) => l.indexOf(`报告 OCR 完成 ${rid1}`) !== -1).length;
   const ocr2 = await rq('POST', `/api/v1/checkups/reports/${rid1}/ocr`);
   const elapsed2 = Date.now() - t1;
   const d2 = ocr2.json && ocr2.json.data;
-  check('O4 不带 force 再点一次：cached:true、文本一致、毫秒级返回（不重跑 OCR）',
-    !!ocr2.json && ocr2.json.code === 0 && !!d2 && d2.cached === true && d2.text === txt1 && elapsed2 < 1500,
-    `code=${ocr2.json && ocr2.json.code} cached=${d2 && d2.cached} 耗时=${elapsed2}ms 同文本=${!!d2 && d2.text === txt1}`);
+  const doneAfterCache = srv.log.split('\n').filter((l) => l.indexOf(`报告 OCR 完成 ${rid1}`) !== -1).length;
+  const cacheReran = doneAfterCache !== doneBeforeCache;
+  check('O4 不带 force 再点一次：cached:true、文本一致、不重跑 OCR（服务端日志无新增完成记录）',
+    !!ocr2.json && ocr2.json.code === 0 && !!d2 && d2.cached === true && d2.text === txt1 && !cacheReran,
+    `code=${ocr2.json && ocr2.json.code} cached=${d2 && d2.cached} 耗时=${elapsed2}ms 同文本=${!!d2 && d2.text === txt1} 重跑=${cacheReran}（完成日志 ${doneBeforeCache}→${doneAfterCache}）`);
   const row1c = (await getReports('cs_009')).find((x) => x.id === rid1);
   check('O4b 缓存命中不改写 ocr_at（没有偷偷重写库）',
     !!row1c && !!row1b && row1c.ocr_at === row1b.ocr_at,
@@ -905,8 +908,8 @@ function uploadReport(port, checkupId, fields, filename, contentType, buf) {
       const ocrBlank2 = await rq('POST', `/api/v1/checkups/reports/${ridBlank}/ocr`);
       const elB = Date.now() - tB;
       const dB2 = ocrBlank2.json && ocrBlank2.json.data;
-      check('O15d 空文本再点命中缓存（cached:true、毫秒级、不把空图每次都重跑 OCR）',
-        !!ocrBlank2.json && ocrBlank2.json.code === 0 && !!dB2 && dB2.cached === true && dB2.text === '' && elB < 1500,
+      check('O15d 空文本再点命中缓存（cached:true、不把空图每次都重跑 OCR）',
+        !!ocrBlank2.json && ocrBlank2.json.code === 0 && !!dB2 && dB2.cached === true && dB2.text === '',
         `cached=${dB2 && dB2.cached} 耗时=${elB}ms`);
       const doneBlankLogs = srv.log.split('\n').filter((l) => l.indexOf(`报告 OCR 完成 ${ridBlank}`) !== -1);
       check('O15e 空图只真跑过一次 OCR（「报告 OCR 完成」日志恰好 1 条）',

@@ -305,8 +305,11 @@ const RULES = [
     id: 'record-domain',
     // 2026-12-25：新增 services/gestational-sac.js 与 utils/gestational-sac.ts（孕囊大小三径），
     // 归入记录领域，改它必跑记录入口/记录页/naive 绑定三套。
+    // 2026-12-29：新增 utils/record-notes.ts、utils/record-item-clear.ts（备注按项隔离/单项删除），
+    // 再加真浏览器套件守住弹窗预填、单选横向与列表/编辑两条删除链路。
+    // 2026-12-30：记录页 42 个日期选择器改日期时备注/睡眠/自定义项同步目标日期，加 shot_record_note_date_sync 守跨日期不串台账。
     match: /(record|quicklog|clinical-standards|gestational-sac)/i,
-    suites: ['verify_record_entrypoints', 'verify_record_page_functions', 'verify_naive_vmodel'],
+    suites: ['verify_record_entrypoints', 'verify_record_page_functions', 'verify_naive_vmodel', 'shot_record_notes_delete', 'shot_record_note_date_sync'],
     why: '记录类入口/取值域唯一真源/字段往返；naive-ui 绑定名（裸 v-model 会静默失效）',
   },
   {

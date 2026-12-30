@@ -561,7 +561,7 @@ function judge(r) {
     // ⚠️ 断言**关键字段在不在**，不要逐字比对整串 label：
     //    首页锁日期（日期行换成静态文字）、且新增「本次怎么记」单选后，
     //    整串比对会随任何一次文案微调而假红。
-    ['本次胎动次数', '本次用时', '本次怎么记', '当天备注'].forEach(function (need) {
+    ['本次胎动次数', '本次用时', '本次怎么记', '备注'].forEach(function (need) {
       if (d.labels.indexOf(need) < 0) bad.push('弹窗缺字段「' + need + '」（实际 ' + d.labels + '）');
     });
     if (d.labels.indexOf('日期') >= 0) bad.push('首页「记一笔」不该再露出日期选择器（首页只显示今天，改日期看不到反馈）：' + d.labels);

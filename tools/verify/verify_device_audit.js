@@ -30,9 +30,9 @@ const README = path.join(__dirname, 'README.md');
 const ROUTER = path.join(REPO, 'frontend', 'src', 'router', 'index.ts');
 
 const ROUTES = ['#/', '#/record', '#/stats', '#/diary', '#/album', '#/checkup-schedule', '#/diet', '#/checklist', '#/settings'];
-const EXTRA_ROUTES = ['#/exercise-guide', '#/weekly-detail', '#/dose-plan', '#/contraction-timer', '#/fetal-movement-counter', '#/postpartum'];
+const EXTRA_ROUTES = ['#/exercise-guide', '#/weekly-detail', '#/dose-plan', '#/contraction-timer', '#/fetal-movement-counter', '#/postpartum', '#/settings/network'];
 const NAMES = ['首页', '记录', '统计', '日记', '相册', '产检', '饮食', '清单', '设置',
-  '运动指南', '本周变化', '用药补充', '宫缩计时', '胎动计数', '月子'];
+  '运动指南', '本周变化', '用药补充', '宫缩计时', '胎动计数', '月子', '组网与 Web 访问'];
 
 let pass = 0, fail = 0;
 function check(name, cond, detail) {
@@ -77,7 +77,7 @@ if (hashes) {
   const listed = (src.match(/hash: '(#[^']*)'/g) || []).map((s) => s.slice(7, -1));
   const bogus = listed.filter((h) => !hashes.includes(h));
   check('工具里没有不存在的 hash', bogus.length === 0, bogus.join(', '));
-  check('路由表页数 = 15（加页必须同步加检查）', hashes.length === 15, `实际 ${hashes.length}`);
+  check('路由表页数 = 16（加页必须同步加检查）', hashes.length === 16, `实际 ${hashes.length}`);
 }
 
 // ---- B. 判据自测真能跑（工具自己的 --selftest） ----
