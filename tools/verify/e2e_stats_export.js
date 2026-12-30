@@ -4,7 +4,7 @@
  * 真起 server.js + 真 SQLite + 真 HTTP：
  *   1. check=1 只回可导出天数，不生成文件；
  *   2. 真实下载带 BOM / text-csv / attachment + RFC5987 中文文件名；
- *   3. CSV 内容含统计汇总、每日清单、当天产检/日记、自定义记录，隐藏项不出现；
+ *   3. CSV 内容含统计汇总（含最近记录日期）、每日清单、当天产检/日记、自定义记录、参考区间提醒，隐藏项不出现；
  *   4. date_from / date_to 过滤生效，空日期范围 check=0。
  *
  * 跑法：node tools/verify/e2e_stats_export.js
@@ -121,7 +121,14 @@ function req(method, urlPath, body = null) {
       plan_date: '2026-12-24',
       is_plan_done: 1,
     });
+    const r3 = await req('POST', '/api/v1/daily-records', {
+      pregnancy_id: pid,
+      record_date: '2026-12-25',
+      blood_glucose_fasting: 5.6,
+      fetal_heart_rate: 165,
+    });
     check('创建两天每日记录', r1.json?.code === 0 && r2.json?.code === 0, `${JSON.stringify(r1.json).slice(0, 120)} / ${JSON.stringify(r2.json).slice(0, 120)}`);
+    check('创建含越界指标的第三天记录', r3.json?.code === 0, JSON.stringify(r3.json).slice(0, 160));
 
     const diary = await req('POST', '/api/v1/diaries', {
       pregnancy_id: pid, entry_date: '2026-12-22', title: '第一次产检', content: '<p>今天很有精神</p>', mood: '5',
@@ -136,14 +143,16 @@ function req(method, urlPath, body = null) {
 
     // 1) check=1 预检
     const pre = await req('GET', `/api/v1/export/stats-csv?pregnancy_id=${encodeURIComponent(pid)}&check=1`);
-    check('check=1 返回 JSON 且可导出天数为 2', pre.status === 200 && pre.json?.code === 0 && Number(pre.json?.data?.count) === 2, JSON.stringify(pre.json).slice(0, 160));
+    check('check=1 返回 JSON 且可导出天数为 3', pre.status === 200 && pre.json?.code === 0 && Number(pre.json?.data?.count) === 3, JSON.stringify(pre.json).slice(0, 160));
 
     // 2) 真实下载（隐藏体重 + lh）
     const dl = await req('GET', `/api/v1/export/stats-csv?pregnancy_id=${encodeURIComponent(pid)}&hidden_types=weight,lh`);
     const csv = dl.buf.toString('utf8');
     check('下载响应为 200 text/csv + UTF-8 BOM', dl.status === 200 && /text\/csv/i.test(String(dl.headers['content-type'])) && csv.charCodeAt(0) === 0xFEFF, `status=${dl.status} ct=${dl.headers['content-type']}`);
     check('响应头带 attachment 与 RFC5987 中文文件名', /attachment/i.test(String(dl.headers['content-disposition'])) && String(dl.headers['content-disposition']).includes("filename*=UTF-8''") && decodeURIComponent(String(dl.headers['content-disposition'])).includes('孕程记_统计与每日清单'), String(dl.headers['content-disposition']).slice(0, 200));
-    check('CSV 含统计汇总、每日记录清单与产检记录三段', csv.includes('【一、统计汇总】') && csv.includes('【二、每日记录清单】') && csv.includes('【三、产检记录】') && csv.includes('孕期,e2e统计,末次月经,2026-11-10'));
+    check('CSV 含统计汇总、每日记录清单、产检记录与参考区间提醒四段', csv.includes('【一、统计汇总】') && csv.includes('【二、每日记录清单】') && csv.includes('【三、产检记录】') && csv.includes('【四、参考区间提醒】') && csv.includes('孕期,e2e统计,末次月经,2026-11-10'));
+    check('统计汇总带最近记录日期列', csv.includes('统计项,统计结果,记录天数,最近记录') && /症状,记录 2 天；孕吐 2 次、腰酸 1 次,2,2026-12-22/.test(csv.replace(/\r/g, '')), csv.split('\n').find((l) => l.startsWith('症状,')));
+    check('参考区间提醒段列出越界指标与提示', csv.includes('2026-12-25,孕6周+3天,空腹血糖,5.6 mmol/L，偏高（≥5.3）') && csv.includes('2026-12-25,孕6周+3天,胎心率,165 bpm，偏快（>160）'), csv.split('【四、参考区间提醒】')[1]?.slice(0, 300));
     check('隐藏项体重（含产检里的体重字段）与 lh 不在导出中', !csv.includes('体重') && !csv.includes('61.5') && !csv.includes('首次 60.5'), csv.split('\n').filter((l) => l.includes('体重') || l.includes('61.5')).slice(0, 3).join(' | '));
     check('血压/症状/自定义条目进入汇总', csv.includes('血压,最近 126/82 mmHg；平均 123/81 mmHg') && csv.includes('症状,记录 2 天；孕吐 2 次、腰酸 1 次') && csv.includes('喝水,最新 9 杯；平均 8.5 杯；范围 8~9 杯'));
     check('每日清单含孕周、按项备注、睡眠、计划、产检、日记', csv.includes('2026-12-20,孕5周+5天,') && csv.includes('症状 孕吐、腰酸') && csv.includes('喝水 8 杯') && csv.includes('睡眠 22:30~06:40，7.5 小时（好）') && csv.includes('计划 补铁（计划日期 2026-12-24，已完成）') && csv.includes('产检（常规产检 · 市妇幼）') && csv.includes('日记《第一次产检》'));
@@ -157,6 +166,13 @@ function req(method, urlPath, body = null) {
     check('过滤后的下载只含 12-22', csv2.includes('2026-12-22') && !csv2.includes('2026-12-20') && csv2.includes('统计范围,2026-12-21 ~ 2026-12-22'));
     check('按范围导出时体重仍带全孕期首条基准', csv2.includes('体重,首次 61.2 kg；最新 61.2 kg；变化 +0 kg；平均 61.2 kg；范围 61.2 kg；较孕期首条 +0.7 kg'), csv2.split('\n').find((l) => l.startsWith('体重,')));
     check('过滤后的产检记录段含完整检查数值', csv2.includes('2026-12-22,孕6周+0天,常规产检 · 市妇幼,体重 61.5 kg；血压 118/76；胎心 150 bpm；宫高 18 cm；腹围 85 cm；备注 胎心正常，注意补铁'));
+    check('过滤后的参考区间提醒不含范围外日期', !(csv2.split('【四、参考区间提醒】')[1] || '').includes('2026-12-25'));
+
+    // 3a) 隐藏记录项同时收起对应参考区间提醒
+    const dlHidden = await req('GET', `/api/v1/export/stats-csv?pregnancy_id=${encodeURIComponent(pid)}&hidden_types=fetal_heart_rate`);
+    const csvHidden = dlHidden.buf.toString('utf8');
+    const hiddenAlert = csvHidden.split('【四、参考区间提醒】')[1] || '';
+    check('隐藏胎心后提醒段不再出现胎心率，仍保留血糖提醒', hiddenAlert.includes('空腹血糖,5.6 mmol/L') && !hiddenAlert.includes('胎心率') && !hiddenAlert.includes('165 bpm'), hiddenAlert.slice(0, 260));
 
     // 3b) 非法日期参数 fail-closed
     const badDate = await req('GET', `/api/v1/export/stats-csv?pregnancy_id=${encodeURIComponent(pid)}&date_from=2026-13-99&check=1`);

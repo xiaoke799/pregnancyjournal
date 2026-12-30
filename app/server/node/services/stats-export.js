@@ -38,6 +38,36 @@ const MOOD_LABELS = { 1: '很差', 2: '不好', 3: '一般', 4: '不错', 5: '�
 const CHECKUP_TYPE_LABELS = { standard: '常规产检' };
 
 /**
+ * 参考区间提醒（与前端 utils/metric-ranges.ts 同一口径：
+ * 血压 ≥140/90、血糖按妊娠期日常管理目标 空腹 ≥5.3 / 餐后1h ≥7.8 / 餐后2h ≥6.7（压线即报）、
+ * 胎心 110~160 为闭区间）。只登记有公认界值的指标；体重/三围等不设普适参考值。
+ * type 用于跟随记录项隐藏设置（隐藏的记录项不参与提醒）。
+ */
+const REF_ALERT_DEFS = [
+  { type: 'blood_pressure', field: 'blood_pressure_systolic', label: '收缩压', unit: 'mmHg', min: 90, max: 140, minInclusive: true, maxInclusive: false, highText: '偏高（≥140）', lowText: '偏低（<90）' },
+  { type: 'blood_pressure', field: 'blood_pressure_diastolic', label: '舒张压', unit: 'mmHg', min: 60, max: 90, minInclusive: true, maxInclusive: false, highText: '偏高（≥90）', lowText: '偏低（<60）' },
+  { type: 'blood_glucose', field: 'blood_glucose_fasting', label: '空腹血糖', unit: 'mmol/L', min: 3.3, max: 5.3, minInclusive: true, maxInclusive: false, highText: '偏高（≥5.3）', lowText: '偏低（<3.3）' },
+  { type: 'blood_glucose', field: 'blood_glucose_1h', label: '餐后1h', unit: 'mmol/L', max: 7.8, maxInclusive: false, highText: '偏高（≥7.8）' },
+  { type: 'blood_glucose', field: 'blood_glucose_2h', label: '餐后2h', unit: 'mmol/L', max: 6.7, maxInclusive: false, highText: '偏高（≥6.7）' },
+  { type: 'fetal_heart_rate', field: 'fetal_heart_rate', label: '胎心率', unit: 'bpm', min: 110, max: 160, minInclusive: true, maxInclusive: true, highText: '偏快（>160）', lowText: '偏慢（<110）' },
+];
+
+/** 与前端 judgeValue 同口径：空值/非数字不算异常；压线按 maxInclusive/minInclusive 判 */
+function judgeRefValue(def, raw) {
+  const n = numOf(raw);
+  if (n === null) return 'ok';
+  if (def.max != null) {
+    const over = def.maxInclusive === false ? n >= def.max : n > def.max;
+    if (over) return 'high';
+  }
+  if (def.min != null) {
+    const under = def.minInclusive === false ? n <= def.min : n < def.min;
+    if (under) return 'low';
+  }
+  return 'ok';
+}
+
+/**
  * 每日记录项目的展示配置（顺序与记录页 / 统计页一致；新增记录类型时在这里补一行）。
  * fields 用于判「当天这项有没有记录」与取值；kind 决定汇总与单日文本的格式。
  */
@@ -449,6 +479,7 @@ function buildSummaryForItem(item, rows, customType, ctx = {}) {
   if (item.kind === 'note') return null;
   const relevant = rows.filter((r) => itemHasData(item, r, recordNotesOf(r)));
   if (!relevant.length) return null;
+  const latestDate = String(relevant[relevant.length - 1].record_date || '').slice(0, 10);
   const unit = item.unit || '';
   let result = '';
   let days = relevant.length;
@@ -746,7 +777,7 @@ function buildSummaryForItem(item, rows, customType, ctx = {}) {
   }
 
   if (!result) return null;
-  return { label: item.label, result, days };
+  return { label: item.label, result, days, latestDate };
 }
 
 function formatCustomDaily(customType, value) {
@@ -914,6 +945,30 @@ function buildStatsExport(input = {}) {
     checkupCount++;
   }
 
+  // 参考区间提醒：只覆盖有公认参考区间的血压 / 血糖 / 胎心，按天逐条列；隐藏的记录项不参与
+  const refAlerts = [];
+  const measuredTypes = new Set();
+  for (const row of rows) {
+    const d = String(row.record_date || '').slice(0, 10);
+    for (const def of REF_ALERT_DEFS) {
+      if (hidden.has(def.type)) continue;
+      const n = numOf(row[def.field]);
+      if (n === null) continue;
+      measuredTypes.add(def.type);
+      const verdict = judgeRefValue(def, n);
+      if (verdict === 'ok') continue;
+      refAlerts.push({
+        date: d,
+        label: def.label,
+        value: n,
+        unit: def.unit,
+        text: verdict === 'high' ? def.highText : def.lowText,
+      });
+    }
+  }
+  // 同一天多项越界按 REF_ALERT_DEFS 顺序排（血压→血糖→胎心），日期按升序
+  refAlerts.sort((a, b) => a.date.localeCompare(b.date));
+
   const diaries = (Array.isArray(input.diaries) ? input.diaries : [])
     .filter((e) => e && inRange(String(e.entry_date || '').slice(0, 10)));
   let diaryCount = 0;
@@ -953,9 +1008,9 @@ function buildStatsExport(input = {}) {
   lines.push(rowLine(['', '', '', '']));
 
   lines.push(rowLine(['【一、统计汇总】', '', '', '']));
-  lines.push(rowLine(['统计项', '统计结果', '记录天数', '']));
+  lines.push(rowLine(['统计项', '统计结果', '记录天数', '最近记录']));
   if (summaryRows.length) {
-    for (const s of summaryRows) lines.push(rowLine([s.label, s.result, String(s.days), '']));
+    for (const s of summaryRows) lines.push(rowLine([s.label, s.result, String(s.days), s.latestDate || '']));
   } else {
     lines.push(rowLine(['（暂无统计项）', '', '', '']));
   }
@@ -993,10 +1048,31 @@ function buildStatsExport(input = {}) {
   }
   lines.push(rowLine(['', '', '', '']));
 
+  lines.push(rowLine(['【四、参考区间提醒】', '', '', '']));
+  lines.push(rowLine(['日期', '孕周', '指标', '数值与提示']));
+  if (refAlerts.length) {
+    for (const a of refAlerts) {
+      lines.push(rowLine([
+        a.date,
+        gestationalText(pregnancy, a.date),
+        a.label,
+        `${withUnit(a.value, a.unit)}，${a.text}`,
+      ]));
+    }
+  } else {
+    lines.push(rowLine([
+      measuredTypes.size > 0
+        ? '（已记录的可判读指标均在参考区间内）'
+        : '（本次没有可列出的参考区间提醒；未测项目不代表正常）',
+      '', '', '',
+    ]));
+  }
+  lines.push(rowLine(['', '', '', '']));
+
   const hiddenCount = hidden.size;
   const note = hiddenCount > 0
-    ? '按当前设备的记录项显示设置导出：已隐藏的记录项不包含在统计汇总与每日记录清单中；如需导出请先在记录页重新显示。统计口径与 App「统计」页一致；每日清单含当天有记录的全部项目（每日记录、自定义条目、产检、日记）；产检记录单独一段列出当次产检的检查数值与备注；数值汇总里的「较孕期首条」以全孕期第一条记录为基准，不受所选时段影响。本文件仅作记录整理，不替代医生判断。'
-    : '统计口径与 App「统计」页一致；每日清单含当天有记录的全部项目（每日记录、自定义条目、产检、日记）；产检记录单独一段列出当次产检的检查数值与备注；数值汇总里的「较孕期首条」以全孕期第一条记录为基准，不受所选时段影响。本文件仅作记录整理，不替代医生判断。';
+    ? '按当前设备的记录项显示设置导出：已隐藏的记录项不包含在统计汇总、每日记录清单与参考区间提醒中；如需导出请先在记录页重新显示。统计口径与 App「统计」页一致；每日清单含当天有记录的全部项目（每日记录、自定义条目、产检、日记）；产检记录单独一段列出当次产检的检查数值与备注；数值汇总里的「较孕期首条」以全孕期第一条记录为基准，不受所选时段影响；参考区间提醒为日常参考提示（压线即报），仅作记录整理，不替代医生判断。'
+    : '统计口径与 App「统计」页一致；每日清单含当天有记录的全部项目（每日记录、自定义条目、产检、日记）；产检记录单独一段列出当次产检的检查数值与备注；数值汇总里的「较孕期首条」以全孕期第一条记录为基准，不受所选时段影响；参考区间提醒为日常参考提示（压线即报），仅作记录整理，不替代医生判断。';
   lines.push(rowLine(['说明', note, '', '']));
 
   return {
@@ -1006,6 +1082,7 @@ function buildStatsExport(input = {}) {
     dailyOnlyDays,
     checkupCount,
     diaryCount,
+    alertCount: refAlerts.length,
   };
 }
 
@@ -1022,5 +1099,7 @@ module.exports = {
     sleepRangeOf,
     checkupGestationalText,
     formatCheckupDetails,
+    judgeRefValue,
+    REF_ALERT_DEFS,
   },
 };

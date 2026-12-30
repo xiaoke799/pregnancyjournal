@@ -5,7 +5,7 @@
       <div class="stats-export-info">
         <div class="stats-export-title">导出统计与每日清单</div>
         <div class="stats-export-desc">
-          一份 CSV（{{ rangeDesc }}）：前半是统计汇总，后半按日期列出当天记录了哪些项{{ hiddenHint }}
+          一份 CSV（{{ rangeDesc }}）：含统计汇总、每日清单、产检记录与参考区间提醒{{ hiddenHint }}
         </div>
       </div>
       <n-button
@@ -28,8 +28,31 @@
         class="stats-export-range"
         :class="{ active: range === opt.value }"
         :aria-pressed="range === opt.value"
-        @click="range = opt.value"
+        @click="selectRange(opt.value)"
       >{{ opt.label }}</button>
+    </div>
+    <div v-if="range === 'custom'" class="stats-export-custom">
+      <label class="stats-export-date-label">
+        <span>从</span>
+        <input
+          v-model="customFrom"
+          class="stats-export-date"
+          type="date"
+          aria-label="导出开始日期"
+          :max="todayKey"
+        />
+      </label>
+      <span class="stats-export-date-sep">至</span>
+      <label class="stats-export-date-label">
+        <span>到</span>
+        <input
+          v-model="customTo"
+          class="stats-export-date"
+          type="date"
+          aria-label="导出结束日期"
+          :max="todayKey"
+        />
+      </label>
     </div>
   </div>
   <n-button
@@ -50,12 +73,14 @@
  * 与「健康记录 CSV」的原始宽表互补：这里导出一份人能直接读的 CSV ——
  *   ① 统计汇总：数值项最新/平均/范围（体重含首次与变化），选项/多选项记录天数 + 频次；
  *   ② 每日记录清单：每天一行，写清孕周、记录项数和当天记录了哪些（含自定义条目、产检、日记）；
- *   ③ 产检记录：每次产检的类型/医院、体重/血压/胎心/宫高/腹围与备注。
+ *   ③ 产检记录：每次产检的类型/医院、体重/血压/胎心/宫高/腹围与备注；
+ *   ④ 参考区间提醒：血压/血糖/胎心的越界明细（与统计页提醒同口径，隐藏项不参与）。
  *
  * 复用在两处：统计页顶部（variant="panel"，带范围切换与说明）与设置页「数据导出」区
  * （variant="inline"，只出按钮，固定导出孕期全部）。
- * 统计页的面板可选导出范围（孕期全部 / 近7天 / 近30天 / 近90天），口径与统计页一致：
- * 含今天在内往前数 N 天、上界为今天；设置页没有时段上下文，保持孕期全部。
+ * 统计页的面板可选导出范围（孕期全部 / 近7天 / 近30天 / 近90天 / 自定义起止日期），
+ * 预设口径与统计页一致：含今天在内往前数 N 天、上界为今天；自定义用原生日期选择器（手机端友好），
+ * 起止必填且开始不能晚于结束。设置页没有时段上下文，保持孕期全部。
  * 隐藏的记录项通过 hidden_types 传给后端，保证导出内容与当前设备统计页看到的范围一致。
  * 下载走隐藏 <a> 直链（与 SettingsView.exportViaDownload 同一套手机 WebView 友好做法），不用 blob。
  */
@@ -69,18 +94,24 @@ import AppIcon from '@/components/common/AppIcon.vue'
 
 const props = withDefaults(defineProps<{ variant?: 'panel' | 'inline' }>(), { variant: 'panel' })
 
-type ExportRange = 'all' | '7d' | '30d' | '90d'
+type ExportRange = 'all' | '7d' | '30d' | '90d' | 'custom'
 const RANGE_OPTIONS: Array<{ value: ExportRange; label: string; days: number | null }> = [
   { value: 'all', label: '孕期全部', days: null },
   { value: '7d', label: '近7天', days: 7 },
   { value: '30d', label: '近30天', days: 30 },
   { value: '90d', label: '近90天', days: 90 },
+  { value: 'custom', label: '自定义', days: null },
 ]
 
 const message = useMessage()
 const pregnancyStore = usePregnancyStore()
 const exporting = ref(false)
 const range = ref<ExportRange>('all')
+/** 自定义起止日期（YYYY-MM-DD）：只在选择「自定义」时参与导出 */
+const customFrom = ref('')
+const customTo = ref('')
+/** 页面打开时的本地今天，用于日期上限（避免选到未来日期） */
+const todayKey = ref(formatLocalDate(new Date()))
 
 /** 本地时区的 YYYY-MM-DD（不用 toISOString，避免东八区凌晨被换算成前一天） */
 function formatLocalDate(d: Date): string {
@@ -90,8 +121,11 @@ function formatLocalDate(d: Date): string {
   return `${y}-${m}-${day}`
 }
 
-/** 与统计页「近 N 天」同口径：含今天在内往前数 N 天，上界是今天 */
+/** 与统计页「近 N 天」同口径：含今天在内往前数 N 天，上界是今天；自定义走选中的起止日期 */
 function rangeQuery(r: ExportRange): { date_from?: string; date_to?: string } {
+  if (r === 'custom') {
+    return { date_from: customFrom.value || undefined, date_to: customTo.value || undefined }
+  }
   const opt = RANGE_OPTIONS.find((x) => x.value === r)
   if (!opt || opt.days == null) return {}
   const to = new Date()
@@ -100,7 +134,18 @@ function rangeQuery(r: ExportRange): { date_from?: string; date_to?: string } {
   return { date_from: formatLocalDate(from), date_to: formatLocalDate(to) }
 }
 
+/** 切到「自定义」时若还没填过，预填近30天作为可改的起点，避免空着不知道填什么 */
+function selectRange(value: ExportRange): void {
+  range.value = value
+  if (value === 'custom' && !customFrom.value && !customTo.value) {
+    const q = rangeQuery('30d')
+    customFrom.value = q.date_from || ''
+    customTo.value = q.date_to || ''
+  }
+}
+
 const activeRangeInfo = computed(() => {
+  if (range.value === 'custom') return { label: '自定义', from: customFrom.value, to: customTo.value }
   const opt = RANGE_OPTIONS.find((x) => x.value === range.value) || RANGE_OPTIONS[0]
   if (opt.days == null) return { label: '孕期全部记录', from: '', to: '' }
   const q = rangeQuery(opt.value)
@@ -109,6 +154,9 @@ const activeRangeInfo = computed(() => {
 
 const rangeDesc = computed(() => {
   const info = activeRangeInfo.value
+  if (info.label === '自定义') {
+    return info.from && info.to ? `自定义（${info.from} ~ ${info.to}）` : '自定义范围（请选择起止日期）'
+  }
   return info.from && info.to ? `${info.label}（${info.from} ~ ${info.to}）` : info.label
 })
 
@@ -122,6 +170,16 @@ async function handleExport(): Promise<void> {
   if (!pregnancyId) {
     message.warning('请先创建孕期档案')
     return
+  }
+  if (props.variant === 'panel' && range.value === 'custom') {
+    if (!customFrom.value || !customTo.value) {
+      message.warning('请选择自定义导出的开始和结束日期')
+      return
+    }
+    if (customFrom.value > customTo.value) {
+      message.warning('开始日期不能晚于结束日期')
+      return
+    }
   }
   const params: Record<string, string> = {
     pregnancy_id: pregnancyId,
@@ -227,6 +285,39 @@ async function handleExport(): Promise<void> {
   font-weight: 600;
 }
 
+.stats-export-custom {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.stats-export-date-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-secondary, #666);
+}
+
+.stats-export-date {
+  min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid var(--border-color, #f0e4ec);
+  border-radius: 8px;
+  background: var(--bg-card, #fff);
+  color: var(--text-primary, #333);
+  font-size: 12px;
+  line-height: 1.4;
+  font-family: inherit;
+}
+
+.stats-export-date-sep {
+  font-size: 11px;
+  color: var(--text-hint, #999);
+}
+
 @media (max-width: 420px) {
   .stats-export-head {
     flex-direction: column;
@@ -235,6 +326,15 @@ async function handleExport(): Promise<void> {
   }
 
   .stats-export-btn {
+    width: 100%;
+  }
+
+  .stats-export-date-label {
+    flex: 1 1 130px;
+  }
+
+  .stats-export-date {
+    flex: 1;
     width: 100%;
   }
 }

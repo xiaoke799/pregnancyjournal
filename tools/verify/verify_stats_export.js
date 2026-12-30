@@ -94,7 +94,9 @@ const checkupText = text.split('【三、产检记录】')[1] || '';
 
 console.log('\n[1] 汇总口径与隐藏项');
 check('生成了完整 CSV（含标题/孕期信息/导出日期）', text.includes('孕程记 · 统计汇总与每日记录清单') && text.includes('孕期,小豆,末次月经,2026-11-10') && text.includes('预产期,2027-08-17,导出日期,2026-12-29'), text.slice(0, 200));
-check('体重汇总给首次/最新/变化/平均/范围/较孕期首条', summaryText.includes('体重,首次 60.5 kg；最新 61.2 kg；变化 +0.7 kg；平均 60.85 kg；范围 60.5~61.2 kg；较孕期首条 +0.7 kg,2'), summaryText.split('\n').find((l) => l.startsWith('体重,')));
+check('体重汇总给首次/最新/变化/平均/范围/较孕期首条', summaryText.includes('体重,首次 60.5 kg；最新 61.2 kg；变化 +0.7 kg；平均 60.85 kg；范围 60.5~61.2 kg；较孕期首条 +0.7 kg,2,2026-12-22'), summaryText.split('\n').find((l) => l.startsWith('体重,')));
+check('统计汇总带「最近记录」日期列', summaryText.includes('统计项,统计结果,记录天数,最近记录')
+  && /\n?计划,记录 1 天；最近：补铁；已完成 1 天,1,2026-12-22/.test(summaryText.replace(/\r/g, '')), summaryText.split('\n').find((l) => l.startsWith('计划,')));
 check('隐藏项不进入每日清单', (() => {
   const hiddenWeight = buildStatsExport({ rows, pregnancy, customTypes, hiddenTypes: ['weight', 'cr_hidden'], checkups: [], diaries: [], today: '2026-12-29' });
   const ht = hiddenWeight.lines.join('\n');
@@ -152,7 +154,7 @@ check('有隐藏项时写入说明', text.includes('按当前设备的记录项�
 const filtered = buildStatsExport({ rows, pregnancy, customTypes: [], hiddenTypes: [], checkups: [], diaries: [], today: '2026-12-29', dateFrom: '2026-12-21', dateTo: '2026-12-22' });
 const ftext = filtered.lines.join('\n');
 check('date_from/date_to 过滤生效', filtered.dayCount === 1 && ftext.includes('2026-12-22') && !ftext.includes('2026-12-20') && ftext.includes('统计范围,2026-12-21 ~ 2026-12-22'));
-check('按范围导出时体重仍以全孕期第一条为基准（较孕期首条）', /\n?体重,首次 61.2 kg；最新 61.2 kg；变化 \+0 kg；平均 61.2 kg；范围 61.2 kg；较孕期首条 \+0.7 kg,1/.test(ftext.replace(/\r/g, '')), ftext.split('\n').find((l) => l.startsWith('体重,')));
+check('按范围导出时体重仍以全孕期第一条为基准（较孕期首条）', /\n?体重,首次 61.2 kg；最新 61.2 kg；变化 \+0 kg；平均 61.2 kg；范围 61.2 kg；较孕期首条 \+0.7 kg,1,2026-12-22/.test(ftext.replace(/\r/g, '')), ftext.split('\n').find((l) => l.startsWith('体重,')));
 check('无隐藏项时说明不提隐藏', ftext.includes('统计口径与 App「统计」页一致') && !ftext.includes('按当前设备的记录项显示设置导出'));
 const empty = buildStatsExport({ rows: [], pregnancy, customTypes: [], hiddenTypes: [], checkups: [], diaries: [], today: '2026-12-29' });
 check('空数据 dayCount=0 且给出占位行', empty.dayCount === 0 && empty.lines.join('\n').includes('（暂无记录）'));
@@ -182,7 +184,64 @@ const planZero = buildStatsExport({
 });
 check('计划完成标记默认 0 不会被当成有记录', !planZero.lines.join('\n').includes('计划,'), planZero.lines.join('\n').split('\n').find((l) => l.startsWith('计划,')));
 
-console.log('\n[5] 接线静态核查');
+const alertRows = [
+  // 压线：血压/血糖等于界值即报，胎心 160 仍属正常
+  { record_date: '2026-12-23', blood_pressure_systolic: '140', blood_pressure_diastolic: '90', blood_glucose_fasting: '5.3', blood_glucose_1h: '7.8', blood_glucose_2h: '6.7', fetal_heart_rate: '160' },
+  // 全部在参考区间内（含下界 3.3 与胎心 110）
+  { record_date: '2026-12-24', blood_pressure_systolic: '139', blood_pressure_diastolic: '89', blood_glucose_fasting: '3.3', blood_glucose_1h: '7.7', blood_glucose_2h: '6.6', fetal_heart_rate: '110' },
+  // 低于下界 + 胎心偏快
+  { record_date: '2026-12-25', blood_pressure_systolic: '89', blood_pressure_diastolic: '59', blood_glucose_fasting: '3.29', fetal_heart_rate: '161' },
+  // 胎心偏慢
+  { record_date: '2026-12-26', fetal_heart_rate: '109' },
+];
+const alertExport = buildStatsExport({
+  rows: alertRows, pregnancy, customTypes: [], hiddenTypes: [], checkups: [], diaries: [], today: '2026-12-29',
+});
+const alertText = alertExport.lines.join('\n');
+const alertSection = alertText.split('【四、参考区间提醒】')[1] || '';
+const measuredNormal = buildStatsExport({
+  rows: [{ record_date: '2026-12-23', blood_pressure_systolic: '120', blood_pressure_diastolic: '80' }],
+  pregnancy, customTypes: [], hiddenTypes: [], checkups: [], diaries: [], today: '2026-12-29',
+});
+
+console.log('\n[5] 参考区间提醒（与统计页同口径）');
+check('越界明细单独成段（含表头）', alertSection.includes('日期,孕周,指标,数值与提示'), alertSection.slice(0, 200));
+check('压线即报：140/90、5.3、7.8、6.7 都计为越界', alertSection.includes('收缩压,140 mmHg，偏高（≥140）')
+  && alertSection.includes('舒张压,90 mmHg，偏高（≥90）')
+  && alertSection.includes('空腹血糖,5.3 mmol/L，偏高（≥5.3）')
+  && alertSection.includes('餐后1h,7.8 mmol/L，偏高（≥7.8）')
+  && alertSection.includes('餐后2h,6.7 mmol/L，偏高（≥6.7）'), alertSection);
+check('胎心 110~160 为闭区间（160/110 不报，161 报偏快，109 报偏慢）', !alertSection.includes('160 bpm')
+  && !alertSection.includes('110 bpm') && alertSection.includes('胎心率,161 bpm，偏快（>160）')
+  && alertSection.includes('胎心率,109 bpm，偏慢（<110）'), alertSection);
+check('低于下界给出偏低提示（<90 / <60 / <3.3）', alertSection.includes('收缩压,89 mmHg，偏低（<90）')
+  && alertSection.includes('舒张压,59 mmHg，偏低（<60）')
+  && alertSection.includes('空腹血糖,3.29 mmol/L，偏低（<3.3）'), alertSection);
+check('alertCount 与逐条提醒数量一致且按日期升序', alertExport.alertCount === 10
+  && alertSection.indexOf('2026-12-23') < alertSection.indexOf('2026-12-25')
+  && alertSection.indexOf('2026-12-25') < alertSection.indexOf('2026-12-26'), `alertCount=${alertExport.alertCount}`);
+check('越界行带孕周且正常日不出现', alertSection.includes('2026-12-23,孕6周+1天,收缩压') && !alertSection.includes('2026-12-24'), alertSection);
+check('隐藏血压/血糖后只保留可见项的提醒', (() => {
+  const h = buildStatsExport({ rows: alertRows, pregnancy, customTypes: [], hiddenTypes: ['blood_pressure', 'blood_glucose'], checkups: [], diaries: [], today: '2026-12-29' });
+  const hs = (h.lines.join('\n').split('【四、参考区间提醒】')[1] || '');
+  return h.alertCount === 2 && !hs.includes('收缩压') && !hs.includes('空腹血糖') && hs.includes('胎心率,161 bpm');
+})());
+check('没有越界但测过时写「均在参考区间内」', (() => {
+  const s = measuredNormal.lines.join('\n').split('【四、参考区间提醒】')[1] || '';
+  return measuredNormal.alertCount === 0 && s.includes('（已记录的可判读指标均在参考区间内）');
+})());
+check('完全没测过时不写「均在区间内」', (empty.lines.join('\n').split('【四、参考区间提醒】')[1] || '').includes('未测项目不代表正常'));
+const judge = _internal.judgeRefValue;
+const defs = _internal.REF_ALERT_DEFS || [];
+const sysDef = defs.find((d) => d.label === '收缩压');
+const fhrDef = defs.find((d) => d.label === '胎心率');
+check('judgeRefValue 边界与前端 judgeValue 一致', typeof judge === 'function' && !!sysDef && !!fhrDef
+  && judge(sysDef, '139') === 'ok' && judge(sysDef, '140') === 'high' && judge(sysDef, '90') === 'ok'
+  && judge(sysDef, '89') === 'low' && judge(sysDef, '') === 'ok' && judge(sysDef, 'abc') === 'ok'
+  && judge(fhrDef, '110') === 'ok' && judge(fhrDef, '160') === 'ok'
+  && judge(fhrDef, '161') === 'high' && judge(fhrDef, '109') === 'low');
+
+console.log('\n[6] 接线静态核查');
 const statsView = read('frontend/src/views/StatsView.vue');
 const settingsView = read('frontend/src/views/SettingsView.vue');
 const btn = read('frontend/src/views/StatsView/StatsExportButton.vue');
@@ -192,7 +251,11 @@ check('统计页引入并挂载 StatsExportButton', /import StatsExportButton fr
 check('设置页数据导出区挂载 inline 按钮', /import StatsExportButton from '@\/views\/StatsView\/StatsExportButton\.vue'/.test(settingsView) && /<StatsExportButton variant="inline" \/>/.test(settingsView));
 check('按钮组件走 /export/stats-csv + check=1 预检', btn.includes("'/export/stats-csv'") && btn.includes('check: 1') && btn.includes("check.data?.count"));
 check('按钮组件带上 pregnancy_id 与 hidden_types', btn.includes('pregnancy_id: pregnancyId') && btn.includes('hidden_types: hiddenRecordTypes.value.join'));
-check('统计页导出面板提供范围切换并传 date_from/date_to', btn.includes("'7d'") && btn.includes("'30d'") && btn.includes("'90d'") && btn.includes('date_from') && btn.includes('date_to') && btn.includes('stats-export-ranges') && btn.includes("props.variant === 'panel' ? rangeQuery(range.value) : {}"));
+check('统计页导出面板提供范围切换并传 date_from/date_to', btn.includes("'7d'") && btn.includes("'30d'") && btn.includes("'90d'") && btn.includes("'custom'") && btn.includes('date_from') && btn.includes('date_to') && btn.includes('stats-export-ranges') && btn.includes("props.variant === 'panel' ? rangeQuery(range.value) : {}"));
+check('面板支持自定义起止日期（原生 date 输入 + 必填/先后校验 + 默认近30天）', btn.includes('type="date"') && btn.includes('v-model="customFrom"') && btn.includes('v-model="customTo"') && btn.includes(':max="todayKey"')
+  && btn.includes("r === 'custom'") && btn.includes('请选择自定义导出的开始和结束日期') && btn.includes('开始日期不能晚于结束日期')
+  && btn.includes("rangeQuery('30d')") && btn.includes('请选择起止日期') && btn.includes('stats-export-custom'));
+check('提醒与汇总接线：前端文案/路由日志带上参考区间提醒', btn.includes('产检记录与参考区间提醒') && exportRoute.includes('alerts: out.alertCount') && read('app/server/node/services/stats-export.js').includes('alertCount: refAlerts.length'));
 check('范围按本地时区计算（不用 toISOString 避免跨日）', !btn.includes('toISOString(') && btn.includes('formatLocalDate'));
 check('按钮组件用隐藏 <a> 直链下载（非 blob）', btn.includes("document.createElement('a')") && !btn.includes('URL.createObjectURL'));
 check('后端注册 /export/stats-csv 路由并调用 buildStatsExport', exportRoute.includes("router.get('/export/stats-csv', verifyAuth") && exportRoute.includes('buildStatsExport({') && exportRoute.includes("require('../services/stats-export.js')"));
