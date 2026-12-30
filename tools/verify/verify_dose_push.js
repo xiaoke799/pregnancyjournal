@@ -189,6 +189,43 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const t2 = ((JSON.parse(received[0] || '{}').text || {}).content) || '';
     assert('推的是优甲乐2号', t2.includes('优甲乐2号'), t2.slice(0, 60));
 
+    // 新方案使用不同的状态键：确保拦住的是打卡而非上一轮已推去重。
+    const slotPlan = mkPlan('分次方案', 'medication', ['08:00', '20:00']);
+    const donePlan = mkPlan('两次已记', 'medication', ['08:00', '20:00']);
+    const dailyPlan = mkPlan('多次提醒只记一次', 'medication', ['08:00', '20:00']);
+    db.run("UPDATE dose_plan SET checkin_mode = 'per_time' WHERE id IN (?, ?)", [slotPlan, donePlan]);
+    const logSlot = (id, time) => db.run('INSERT INTO dose_checkin (id, pregnancy_id, plan_id, date, scheduled_time) VALUES (?, ?, ?, ?, ?)', [id + time, 'dose-push-1', id, today, time]);
+    logSlot(slotPlan, '08:00');
+    logSlot(donePlan, '08:00');
+    logSlot(donePlan, '20:00');
+    logSlot(dailyPlan, null);
+    // 较新的非当前档案不能抢走当前档案的提醒。
+    db.run(`INSERT INTO pregnancy (id, last_period_date, due_date, is_active, created_at)
+      VALUES ('other-profile', ?, ?, 0, datetime('now', '+1 day'))`, [lmp, due]);
+    const pending = mkPlan('待确认归属', 'medication', ['08:00', '20:00']);
+    db.run("UPDATE dose_plan SET checkin_mode = 'per_time' WHERE id = ?", [pending]);
+    const sync = require(path.join(SERVER_DIR, 'services/sync'));
+    const offline = sync.push({ deviceId: 'dose-fixture', ops: [1, 2].map(n => ({
+      op_id: 'offline-' + n, table: 'dose_checkin', id: 'offline-log-' + n,
+      data: { pregnancy_id: 'dose-push-1', plan_id: pending, date: today },
+    })) });
+    const pendingItem = require(path.join(SERVER_DIR, 'services/dose-plan-service')).buildTodayList('dose-push-1', today).find(p => p.id === pending);
+    assert('旧设备离线重复补传保留一次，未指定的时段待归属', offline.applied?.length === 1 && offline.duplicates.length === 1 && pendingItem.unassigned?.id === 'offline-log-1' && pendingItem.slots.every(s => !s.taken));
+    db.saveDb();
+    await db.reloadFromFile();
+    const indexes = db.queryAll('PRAGMA index_list(dose_checkin)');
+    assert('重载后保留唯一时段索引、没有旧版两列约束', indexes.some(i => i.name === 'idx_dose_checkin_slot' && i.unique === 1) && !indexes.some(i => i.name === 'idx_dose_checkin_plan_date'));
+    const restored = db.queryAll('SELECT scheduled_time FROM dose_checkin WHERE plan_id = ? ORDER BY scheduled_time', [donePlan]);
+    assert('重新打开磁盘库后仍为两条独立时段', restored.map(r => r.scheduled_time).join() === '08:00,20:00');
+    received.length = 0;
+    await pushEngine.doseReminderTick(now, today, nowMinutes);
+    assert('已记早间不补推', received.length === 0);
+    const evening = new Date(2026, 5, 15, 20, 0, 0);
+    await pushEngine.doseReminderTick(evening, today, 1200);
+    assert('只提醒尚未记录的晚上一次，标明时段', received.length === 1 && received[0].includes('分次方案') && received[0].includes('20:00') && !received[0].includes('今天就不再提醒'), JSON.stringify(received));
+    await pushEngine.doseReminderTick(evening, today, 1201);
+    assert('下一次心跳不重复推晚间提醒', received.length === 1);
+
     // ---- 9. 推送记录落库 ----
     console.log('\n【7】推送记录');
     const logs = db.queryAll("SELECT push_type, status, push_content FROM push_log WHERE push_type='dose'");

@@ -58,8 +58,12 @@ async function seed(dbPath) {
   const block = (src.match(/const SCHEMA = `([\s\S]*?)`;/) || [])[1] || '';
   let n = 0;
   for (const raw of block.split(';')) {
-    const stmt = raw.replace(/--[^\n]*/g, '').trim();
+    let stmt = raw.replace(/--[^\n]*/g, '').trim();
     if (!/^CREATE (TABLE|UNIQUE INDEX|INDEX)/i.test(stmt)) continue;
+    // 从真实 v1 形状升级：两张表都没有分次列，并有原来的两列唯一索引。
+    if (/^CREATE TABLE IF NOT EXISTS dose_(plan|checkin) /.test(stmt)) {
+      stmt = stmt.replace(/^ +(checkin_mode|scheduled_time|name_snapshot|dosage_snapshot) TEXT[^\n]*\n/gm, '');
+    }
     try { d.run(stmt); n++; } catch (e) { console.log('  建表失败:', String(e.message).slice(0, 80)); }
   }
   const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
@@ -70,6 +74,13 @@ async function seed(dbPath) {
      VALUES (?, ?, ?, 1, ?, ?, ?)`,
     [PG, lmp, due, '打卡探针', now, now]
   );
+  d.run('PRAGMA user_version = 1');
+  d.run('CREATE UNIQUE INDEX idx_dose_checkin_plan_date ON dose_checkin (plan_id, date)');
+  d.run(`INSERT INTO dose_plan (id, pregnancy_id, name, reminder_times, end_date)
+    VALUES ('old-plan', ?, '旧方案', '["08:00","20:00"]', '2024-01-04')`, [PG]);
+  d.run(`INSERT INTO dose_checkin (id, pregnancy_id, plan_id, date, taken_at)
+    VALUES ('old-log', ?, 'old-plan', '2024-01-04', '2024-01-04 00:11:12')`, [PG]);
+  assert('升级前夹具确实没有时段列', !d.exec('PRAGMA table_info(dose_checkin)')[0].values.some(r => r[1] === 'scheduled_time'));
   fs.writeFileSync(dbPath, Buffer.from(d.export()));
   console.log(`已建表 ${n} 张；LMP=${lmp}（今天约孕 20 周）`);
   return { tables: n, lmp };
@@ -122,6 +133,9 @@ const namesOf = (res) => ((res.data && res.data.items) || []).map((i) => i.name)
   console.log('后端就绪\n');
 
   try {
+    const oldDay = await api('GET', `/dose-today?pregnancy_id=${PG}&date=2024-01-04`);
+    const old = oldDay.data.items.find(i => i.id === 'old-plan');
+    assert('老库多提醒仍按日，仅一条原始打卡', old?.checkin_mode === 'daily' && old.taken && old.slots.length === 1 && old.slots[0].checkin_id === 'old-log' && old.slots[0].taken_at === '2024-01-04 00:11:12');
     // ---- 1. 建方案 ----
     console.log('【1】建四个方案（优甲乐/叶酸/钙片孕20周起/铁剂隔天）');
     const a = await api('POST', '/dose-plans', { pregnancy_id: PG, kind: 'medication', name: '优甲乐', dosage: '50μg', reminder_times: ['08:00'], note: '早餐前空腹，与钙片间隔2小时' });
@@ -205,6 +219,51 @@ const namesOf = (res) => ((res.data && res.data.items) || []).map((i) => i.name)
     await api('PUT', `/dose-plans/${planId}`, { is_enabled: 1 });
     assert('重新启用后又出现', namesOf(await todayList()).includes('优甲乐'));
 
+    console.log('\n【分次】同一方案，两个计划时段，两个独立记录');
+    const twice = { pregnancy_id: PG, name: '早晚方案', dosage: '测试剂量', checkin_mode: 'per_time', reminder_times: ['20:00', '08:00'] };
+    const pid = (await api('POST', '/dose-plans', twice)).data.id;
+    const readPlan = async () => (await todayList()).data.items.find(i => i.id === pid);
+    const mark = (scheduled_time, extra) => api('POST', '/dose-checkins', { pregnancy_id: PG, plan_id: pid, scheduled_time, ...extra });
+    const undo = (slot = '') => api('DELETE', `/dose-checkins?plan_id=${pid}${slot ? '&scheduled_time=' + slot : ''}`);
+    const history = async () => (await api('GET', `/dose-checkins?pregnancy_id=${PG}&date=${todayStr}`)).data.items.filter(i => i.plan_id === pid);
+    assert('分次方案按计划时间排序', (await readPlan()).slots?.map(s => s.scheduled_time).join() === '08:00,20:00');
+    assert('分次方案不接受重复时间', (await api('POST', '/dose-plans', { ...twice, reminder_times: ['08:00', '08:00'] })).code === 1001);
+    assert('不猜未指定的时段', (await mark()).code === 1001);
+    assert('未配置的时段不可打卡', (await mark('12:00')).code === 1001);
+    const morning = await Promise.all([mark('08:00'), mark('08:00')]);
+    assert('早上并发打卡仅一次，返回相同记录和时间', morning.every(r => r.code === 0 && r.data.taken_at) && morning[0].data.id === morning[1].data.id && morning.filter(r => r.data.duplicated).length === 1);
+    const partial = await readPlan();
+    assert('早上打卡后 1/2，整项尚未完成', !partial.taken && partial.slots?.[0].taken && !partial.slots[1].taken);
+    const evening = await mark('20:00');
+    const full = await readPlan();
+    assert('晚间独立打卡后 2/2', evening.code === 0 && full.taken && full.slots?.every(s => s.taken && s.taken_at));
+    assert('不带时段不能撤销整个方案', (await undo()).code === 1001 && (await readPlan()).taken);
+    const staleUndo = await api('DELETE', `/dose-checkins?plan_id=${pid}&scheduled_time=08:00&checkin_id=${evening.data.id}`);
+    assert('旧界面记录身份不符不误删', staleUndo.code === 1001 && (await readPlan()).taken);
+    const staleDay = await mark('08:00', { date: '2024-04-01', today_only: true });
+    assert('跨日旧页面不能写入昨天', staleDay.code === 1001 && !(await api('GET', `/dose-checkins?pregnancy_id=${PG}&date=2024-04-01`)).data.items.length);
+    assert('已打卡时间不能被编辑成新的待打卡时段', (await api('PUT', `/dose-plans/${pid}`, { reminder_times: ['08:00', '20:30'] })).code === 1001);
+    await api('PUT', `/dose-plans/${pid}`, { name: '新名字', dosage: '新剂量' });
+    const records = await history();
+    assert('历史保留两次打卡及当时的名称剂量', records.length === 2 && records.every(r => r.name === twice.name && r.dosage === twice.dosage && r.taken_at));
+    assert('历史只查当前档案', (await api('GET', '/dose-checkins?pregnancy_id=other')).data.items.length === 0);
+    assert('历史拒绝非法日期', (await api('GET', `/dose-checkins?pregnancy_id=${PG}&date=2026-02-30`)).code === 1001);
+    await undo('08:00');
+    const left = await history();
+    assert('撤销早上不影响晚间', left.length === 1 && left[0].id === evening.data.id && left[0].scheduled_time === '20:00' && !(await readPlan()).taken);
+    await undo('20:00');
+    await api('PUT', `/dose-plans/${pid}`, { checkin_mode: 'daily' });
+    const legacy = await mark();
+    assert('多个提醒仍可只打卡一次', legacy.code === 0 && (await readPlan()).slots.length === 1 && (await readPlan()).taken);
+    await api('PUT', `/dose-plans/${pid}`, { checkin_mode: 'per_time' });
+    assert('切到分次不擅自推测旧记录所属时段', (await readPlan()).unassigned?.id === legacy.data.id && (await mark('08:00')).code === 1001);
+    const mapped = await mark('08:00', { assign_id: legacy.data.id });
+    assert('归入早上保留打卡时间和记录身份', mapped.code === 0 && mapped.data.id === legacy.data.id && mapped.data.taken_at === legacy.data.taken_at && (await history()).length === 1);
+    assert('重放归属不能多记一条', (await mark('20:00', { assign_id: legacy.data.id })).code === 1001 && (await history()).length === 1);
+    assert('归属后可单独记晚上', (await mark('20:00')).code === 0 && (await history()).length === 2);
+    await api('PUT', `/dose-plans/${pid}`, { is_enabled: 0 });
+    assert('停用保留历史', (await history()).length === 2);
+
     // ---- 8. 删方案连带删打卡（不能指望外键级联）----
     console.log('\n【8】删方案应连带删打卡记录');
     await api('POST', '/dose-checkins', { pregnancy_id: PG, plan_id: planId });
@@ -212,6 +271,20 @@ const namesOf = (res) => ((res.data && res.data.items) || []).map((i) => i.name)
     assert('删除成功', del.code === 0, JSON.stringify(del));
     assert('删后不含优甲乐', !((await todayList()).data.items || []).some((i) => i.id === planId));
     assert('删不存在的方案被拒', (await api('DELETE', '/dose-plans/nope')).code === 1001);
+
+    const snapshot = await api('POST', '/export/full', {});
+    const savedRows = snapshot.data.tables.dose_checkin.filter(r => r.plan_id === pid);
+    assert('导出保留两条独立记录', savedRows.length === 2 && savedRows.every(r => r.scheduled_time && r.taken_at));
+    const restoreCode = require('crypto').randomBytes(10).toString('hex');
+    const setup = await api('POST', '/restore-code', { code: restoreCode });
+    assert('独立测试库设置恢复码', setup.code === 0, setup.message);
+    await api('DELETE', `/dose-plans/${pid}`);
+    assert('恢复前两条确已移除', (await history()).length === 0);
+    const restored = await api('POST', '/export/import-json', { ...snapshot, restore_code: restoreCode });
+    const restoredRows = await history();
+    assert('重导后两条时间、时段、剂量、身份一致', restored.code === 0 && restoredRows.length === 2 && savedRows.every(s => restoredRows.some(r => r.id === s.id && r.scheduled_time === s.scheduled_time && r.taken_at === s.taken_at && r.dosage === s.dosage_snapshot)), restored.message);
+    await api('PUT', `/dose-plans/${pid}`, { is_enabled: 1 });
+    assert('恢复方案仍按两次打卡', (await readPlan())?.slots.length === 2 && (await readPlan()).taken);
   } catch (e) {
     failed++;
     console.log('  🔴 用例执行异常: ' + (e.stack || e.message));

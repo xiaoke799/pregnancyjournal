@@ -35,6 +35,7 @@ const CARD = pick('PJ_DOSE_CARD', 'frontend', 'src', 'components', 'dose', 'Dose
 const UTIL = pick('PJ_DOSE_UTIL', 'frontend', 'src', 'utils', 'dose.ts');
 const ROUTE = pick('PJ_DOSE_ROUTE', 'app', 'server', 'node', 'routes', 'dose-plan.js');
 const SERVICE = pick('PJ_DOSE_SERVICE', 'app', 'server', 'node', 'services', 'dose-plan-service.js');
+const PLAN_VIEW = pick('PJ_DOSE_PLAN_VIEW', 'frontend', 'src', 'views', 'DosePlanView.vue');
 
 function read(file) {
   try {
@@ -48,6 +49,7 @@ const cardSrc = read(CARD);
 const utilSrc = read(UTIL);
 const routeSrc = read(ROUTE);
 const serviceSrc = read(SERVICE);
+const planViewSrc = read(PLAN_VIEW);
 const tpl = (/<template>([\s\S]*)<\/template>/.exec(cardSrc) || [])[1] || '';
 const style = (/<style[^>]*>([\s\S]*?)<\/style>/.exec(cardSrc) || [])[1] || '';
 
@@ -98,7 +100,7 @@ const isoWeekday = (s) => {
     CREATE TABLE pregnancy (id TEXT PRIMARY KEY, last_period_date TEXT, due_date TEXT);
     CREATE TABLE dose_plan (
       id TEXT PRIMARY KEY, pregnancy_id TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'medication',
-      name TEXT NOT NULL, dosage TEXT, reminder_times TEXT, frequency TEXT DEFAULT 'daily',
+      name TEXT NOT NULL, dosage TEXT, reminder_times TEXT, checkin_mode TEXT DEFAULT 'daily', frequency TEXT DEFAULT 'daily',
       weekdays TEXT, start_date TEXT, end_date TEXT, start_week INTEGER, end_week INTEGER,
       note TEXT, is_enabled INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -107,6 +109,7 @@ const isoWeekday = (s) => {
     );
     CREATE TABLE dose_checkin (
       id TEXT PRIMARY KEY, pregnancy_id TEXT NOT NULL, plan_id TEXT NOT NULL, date TEXT NOT NULL,
+      scheduled_time TEXT, name_snapshot TEXT, dosage_snapshot TEXT,
       taken_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')),
       FOREIGN KEY (pregnancy_id) REFERENCES pregnancy(id) ON DELETE CASCADE
     );
@@ -422,7 +425,15 @@ const isoWeekday = (s) => {
     legacyWd && Array.isArray(legacyWd.weekdays) && legacyWd.weekdays.join(',') === '1,3',
     JSON.stringify(legacyWd && legacyWd.weekdays));
 
-  await new Promise((r) => server.close(r));
+  try {
+    fakeDb.run('INSERT INTO pregnancy (id, last_period_date, due_date) VALUES (?,?,?)', ['pg-slots', lmp20, due20]);
+    await postPlan({ pregnancy_id: 'pg-slots', name: '分次交互探针', reminder_times: ['08:00'] });
+    await require('./_dose_view')({ base, view: PLAN_VIEW, check, today, yesterday });
+  } catch (e) {
+    check('挂载用药页并走通实际交互', false, e.stack || e.message);
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
 
   // ================= 5. 前端 utils/dose.ts 行为 =================
   console.log('\n== 5. utils/dose.ts 纯函数 ==');
@@ -441,6 +452,11 @@ const isoWeekday = (s) => {
   }
   check('utils/dose.ts 可打包为 CJS 执行', !!doseUtil, doseErr);
   if (doseUtil) {
+    const stamp = new Date(2026, 2, 15, 7, 5).toISOString().slice(0, 19).replace('T', ' ');
+    check('SQLite UTC 时间转换为本地时间', doseUtil.checkinClock(stamp, '2026-03-15') === '07:05');
+    check('跨日补记显示真实打卡日期', doseUtil.checkinClock(stamp, '2026-03-14') === '2026-03-15 07:05');
+    check('旧打卡时间缺失不猜测', doseUtil.checkinClock(null, '2026-03-15') === '');
+    check('分次读屏指明当前时段及动作', doseUtil.doseItemAriaLabel({ name: '示例', checkin_mode: 'per_time', reminder_times: ['08:00', '20:00'] }, { scheduled_time: '20:00', taken: false }).includes('计划 20:00，待服'));
     check('kindLabel 合法种类', doseUtil.kindLabel('medication') === '药品' && doseUtil.kindLabel('supplement') === '营养补充');
     check('kindLabel 未知种类兜底「其它」（不再冒充营养补充）', doseUtil.kindLabel('other') === '其它', doseUtil.kindLabel('other'));
     const nw = doseUtil.normalizeWeekdays ? doseUtil.normalizeWeekdays([3, 1, 3, 1.5, 0, 8, '2', true, '']) : null;
@@ -479,13 +495,19 @@ const isoWeekday = (s) => {
   lacks(tpl, 'v-if="loaded"', '根卡片不再用 loaded 隐藏整卡');
   has(tpl, 'aria-labelledby="dose-card-title"', 'section 用 h3 作标题');
   has(tpl, '<h3 id="dose-card-title">', '标题带 id');
-  has(tpl, 'aria-hidden="true">💊', '装饰 emoji 对读屏隐藏');
+  has(tpl, 'class="dose-head-icon" aria-hidden="true"', '装饰图标对读屏隐藏');
   has(tpl, 'role="progressbar"', '进度条有 progressbar 语义');
   has(tpl, ':aria-valuemin="0"', '进度条 aria-valuemin');
-  has(tpl, ':aria-valuemax="items.length"', '进度条 aria-valuemax');
+  has(tpl, ':aria-valuemax="total"', '进度条 aria-valuemax 按次数');
+  has(cardSrc, 'items.value.flatMap(it => it.slots)', '总进度由时段组成');
+  has(cardSrc, 'slots.value.filter(s => s.taken).length', '已完成统计逐次而非整项');
+  has(tpl, 'v-for="slot in it.slots"', '每个计划时段单独操作');
+  has(tpl, 'checkinClock(slot.taken_at, recordDay)', '打卡显示实际时间');
+  has(tpl, '<DoseHistory v-if="historyOpen"', '今日卡片接上记录查询');
+  has(planViewSrc, 'checkin_mode: form.checkin_mode', '保存用户选择的打卡方式');
   has(tpl, ':aria-valuenow="taken"', '进度条 aria-valuenow');
   has(tpl, 'aria-label="今日用药与补充完成进度"', '进度条有可读 label');
-  has(tpl, ':aria-label="`今日已完成 ${taken} / ${items.length} 项`"', '计数有读屏文案');
+  has(tpl, ':aria-label="`今日已完成 ${taken} / ${total} 次`"', '计数有读屏文案');
   has(tpl, 'role="status"', '加载中有 status 语义');
   has(tpl, '正在读取今日用药', '加载中有可见文案');
   has(tpl, 'v-else-if="loadError"', '错误态优先于空态');
@@ -494,10 +516,13 @@ const isoWeekday = (s) => {
   has(tpl, 'type="button" class="dose-retry"', '重试按钮 type=button');
   has(tpl, '@click="load"', '重试按钮真的重新 load');
   has(tpl, 'v-else-if="!items.length"', '空态在错误态之后');
-  has(tpl, ':disabled="!!busy[it.id]"', '打卡中按钮禁用防重入');
+  has(tpl, ':disabled="loading || !!busy[it.id]"', '读取和写入期间禁用打卡防重入');
   has(tpl, ':aria-busy="!!busy[it.id]"', '打卡中 aria-busy');
-  has(tpl, ':aria-pressed="it.taken"', '打卡按钮 aria-pressed');
-  has(tpl, ':aria-label="doseItemAriaLabel(it)"', '打卡按钮有完整读屏文案');
+  has(tpl, ':aria-pressed="slot.taken"', '打卡按钮按时段呈现 aria-pressed');
+  has(tpl, ':aria-label="doseItemAriaLabel(it, slot, !!it.unassigned)"', '打卡按钮包含时段与归属动作');
+  has(cardSrc, 'dosePlanApi.checkin(id, it.id, recordDay.value, slot.scheduled_time, it.unassigned?.id)', '打卡带上记录日期和计划时段');
+  has(cardSrc, 'dosePlanApi.uncheck(id, it.id, recordDay.value, slot.scheduled_time, slot.checkin_id', '撤销核对时段及原记录身份');
+  has(cardSrc, 'if (!writing.value) await load()', '写入后回读服务端进度');
   has(tpl, '{{ doseScheduleText(it) }}', '副标题走 doseScheduleText');
   has(tpl, '{{ it.kind_label || kindLabel(it.kind) }}', '种类标签有兜底');
 
@@ -521,7 +546,14 @@ const isoWeekday = (s) => {
   has(style, '.dose-empty-link:focus-visible', '空态链接有焦点环');
   has(style, '.dose-retry:focus-visible', '重试按钮有焦点环');
   has(style, 'min-height: 44px', '关键链接/按钮/条目触控 ≥44px');
-  check('样式至少 4 处 44px 触控', (style.match(/min-height:\s*44px/g) || []).length >= 4);
+  // 共享样式按选择器逐个查，不拿声明行数冒充命中的按钮数。
+  function touchTargets(css) {
+    const rules = Array.from(css.matchAll(/([^{}]+)\{([^{}]*)\}/g));
+    return ['.dose-item', '.dose-manage', '.dose-empty-link', '.dose-retry', '.pending button'].every(selector =>
+      rules.some(([, list, body]) => list.split(',').some(s => s.trim() === selector) && /min-height:\s*44px/.test(body)));
+  }
+  check('时段、管理、空态、重试、撤销旧记录都具备 44px 触控', touchTargets(style));
+  check('反例：从共享规则去掉重试按钮就会失败', !touchTargets(style.replaceAll('.dose-retry', '.missing-retry')));
   has(style, 'font-size: 12px', '徽章字号 ≥12px');
   has(style, '@media (prefers-reduced-motion: reduce)', '尊重减少动效');
   has(style, 'overflow-wrap: anywhere', '长备注会换行不撑破卡片');
@@ -544,6 +576,13 @@ const isoWeekday = (s) => {
     sfcErr = e.message;
   }
   check('DoseTodayCard.vue @vue/compiler-sfc parse/compile 通过', sfcOk, sfcErr);
+
+  // 2026-12-30 真机复现：0.0.41 起 App.vue 把档案预取推迟到 Web 访问状态探测之后且不 await，
+  // 冷加载 #/dose-plan 时 onMounted(loadPlans) 早于档案就绪直接 return → 永远「还没有方案」。
+  // 守：DosePlanView 必须监听 currentPregnancy.id 补拉，不能只靠 onMounted 一次。
+  check('DosePlanView 引入 watch', /import\s*\{[^}]*\bwatch\b[^}]*\}\s*from\s*'vue'/.test(planViewSrc));
+  check('DosePlanView 监听怀孕档案就绪后补拉方案',
+    /watch\(\s*\(\)\s*=>\s*pregnancyStore\.currentPregnancy\?\.id\s*,[\s\S]{0,160}loadPlans\(\)/.test(planViewSrc));
 
   console.log(`\n==== 结果：${pass} 通过 / ${fail} 失败 ====`);
   if (fail) {

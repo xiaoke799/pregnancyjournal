@@ -18,6 +18,25 @@ export interface DoseDisplayItem {
   frequency?: string
   weekdays?: number[]
   taken?: boolean
+  checkin_mode?: 'daily' | 'per_time'
+}
+
+export interface DoseSlot {
+  scheduled_time: string
+  taken: boolean
+  taken_at: string | null
+  checkin_id: string | null
+}
+
+/** SQLite 的无时区 CURRENT_TIMESTAMP 是 UTC；显示本地打卡时间，不用计划时间冒充。 */
+export function checkinClock(value: string | null, recordDay: string): string {
+  if (!value || typeof value !== 'string') return ''
+  const iso = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(value) ? value.replace(' ', 'T') + 'Z' : value
+  const d = new Date(iso)
+  if (!Number.isFinite(d.getTime())) return ''
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const day = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+  return `${day === recordDay ? '' : day + ' '}${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
 /** 只接受 1~7 的整数（周一=1…周日=7），去重并按周一到周日排序。 */
@@ -67,7 +86,9 @@ export function doseScheduleText(item: DoseDisplayItem): string {
       .filter((t): t is string => typeof t === 'string' && t.trim() !== '')
       .map((t) => t.trim())
     : []
-  parts.push(times.length ? times.join(' · ') : '未设置提醒时间')
+  if (item.checkin_mode === 'per_time') parts.push(`分 ${times.length} 次`)
+  else if (item.checkin_mode === 'daily' && times.length > 1) parts.push(`仅记一次 · ${times.join('、')} 提醒`)
+  else parts.push(times.length ? times.join(' · ') : '未设置提醒时间')
   const freq = typeof item.frequency === 'string' ? item.frequency.trim() : ''
   if (freq && freq !== 'daily') parts.push(frequencyLabel(freq, item.weekdays))
   const note = typeof item.note === 'string' ? item.note.trim() : ''
@@ -76,11 +97,11 @@ export function doseScheduleText(item: DoseDisplayItem): string {
 }
 
 /** 打卡按钮的读屏文案：不能只有「优甲乐」三个字，要带上种类、剂量、频次与当前动作。 */
-export function doseItemAriaLabel(item: DoseDisplayItem): string {
+export function doseItemAriaLabel(item: DoseDisplayItem, slot?: DoseSlot, assign = false): string {
   const kind = item.kind_label || kindLabel(item.kind || '')
   const name = (item.name || '').trim() || '未命名'
   const dosage = (item.dosage || '').trim()
-  const schedule = doseScheduleText(item)
-  const action = item.taken ? '已打卡，点击撤销' : '待服，点击打卡'
+  const schedule = doseScheduleText(item) + (slot?.scheduled_time ? `，计划 ${slot.scheduled_time}` : '')
+  const action = (slot?.taken ?? item.taken) ? '已打卡，点击撤销' : assign ? '将原打卡归入这个时段' : '待服，点击打卡'
   return `${kind} ${name}${dosage ? ' ' + dosage : ''}，${schedule}，${action}`
 }

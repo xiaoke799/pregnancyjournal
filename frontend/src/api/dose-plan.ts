@@ -7,7 +7,7 @@
  * 概念区分：
  *  · dose-plans   = 医嘱方案（一次配置，长期有效：名称/剂量/提醒时间/频率/起止范围）
  *  · dose-today   = 今天「按医嘱该服」的清单（后端按方案算，前端不做第二套规则）
- *  · dose-checkins= 打卡，一天一种一条（打完卡当天就不再提醒）
+ *  · dose-checkins= 按天或按计划时段记录，可回查每次打卡时间
  */
 import client from './client'
 import { encodeApiPathSegment } from '@/utils/api-base'
@@ -27,13 +27,18 @@ export const dosePlanApi = {
       params: date ? { pregnancy_id: pregnancyId, date } : { pregnancy_id: pregnancyId },
     }),
 
-  /** 打卡（幂等：重复打卡后端返回 duplicated） */
-  checkin: (pregnancyId: string, planId: string, date?: string) =>
-    client.post('/dose-checkins', { pregnancy_id: pregnancyId, plan_id: planId, date }),
+  history: (pregnancyId: string, date: string | undefined, offset: number) =>
+    client.get('/dose-checkins', { params: { pregnancy_id: pregnancyId, date, offset } }),
 
-  /** 撤销打卡 */
-  uncheck: (planId: string, date?: string) =>
+  checkin: (pregnancyId: string, planId: string, date: string, time: string, assignId?: string) =>
+    client.post('/dose-checkins', {
+      pregnancy_id: pregnancyId, plan_id: planId, date, today_only: true,
+      scheduled_time: time, assign_id: assignId,
+    }),
+
+  uncheck: (pregnancyId: string, planId: string, date: string, time: string, checkinId: string, unassigned = false) =>
     client.delete('/dose-checkins', {
-      params: date ? { plan_id: planId, date } : { plan_id: planId },
+      params: { pregnancy_id: pregnancyId, plan_id: planId, date, today_only: 1,
+        scheduled_time: time, checkin_id: checkinId, unassigned: unassigned ? 1 : undefined },
     }),
 }
