@@ -15,24 +15,27 @@
     preset="card"
     :title="title"
     style="max-width: 420px; width: 94vw;"
-    :mask-closable="true"
+    :mask-closable="!saving" :closable="!saving" :close-on-esc="!saving"
     @update:show="$emit('update:show', $event)"
   >
     <div class="quick-form">
       <!-- 首页传 lockDate：那一屏写的就是「今天」，把日期选择器露出来只会让人
            改完日期却看不到首页数字变化（首页只显示今天），以为没保存成功。 -->
       <div v-if="lockDate" class="qf-static-date">
-        <span>记到今天</span><strong>{{ form.date }}</strong>
+        <span>记录日期</span><strong>{{ form.date }}</strong>
       </div>
       <div v-else class="qf-group">
         <label>日期</label>
-        <n-date-picker v-model:formatted-value="form.date" type="date" value-format="yyyy-MM-dd" style="width:100%" />
+        <n-date-picker v-model:formatted-value="form.date" :disabled="saving" :clearable="false" type="date" value-format="yyyy-MM-dd" style="width:100%" />
         <!-- 第 194 轮：日期能改，就必须说清「这条写进哪一天、当前这天不动」。
              以前改完日期没有任何提示，用户以为在补今天，其实写进了另一天。 -->
-        <div v-if="!sameAsDefault" class="qf-date-hint">
+        <div v-if="dayExistLoading" class="qf-date-hint" role="status">正在读取 {{ form.date }} 已记的数字…</div>
+        <div v-else-if="dayReadError" class="qf-date-hint" role="alert">
+          {{ dayReadError }} <n-button size="small" type="primary" secondary @click="readQuickDay">重试</n-button>
+        </div>
+        <div v-else-if="!sameAsDefault && form.date" class="qf-date-hint">
           补记到 {{ form.date }}：汇总写在那一天，当前这天不动
         </div>
-        <div v-else-if="dayExistLoading" class="qf-date-hint">正在读取 {{ form.date }} 已记的数字…</div>
       </div>
 
       <!-- 这一天已经记了什么 —— 不先说清楚，用户填「5 次」时不知道会盖掉上午数的 20 次 -->
@@ -94,17 +97,17 @@
         </n-radio-group>
         <div class="form-hint-text">{{ modeHint }}</div>
       </div>
-      <div v-if="previewText" class="qf-preview">保存后：{{ previewText }}</div>
+      <div v-if="previewText && !dayExistLoading && !dayReadError && form.date" class="qf-preview">保存后：{{ previewText }}</div>
 
       <div class="qf-group">
-        <label>当天备注（可选）</label>
-        <n-input v-model:value="form.note" placeholder="可选" />
+        <label>备注（可选）</label>
+        <n-input v-model:value="form.note" placeholder="只记在这一项里，不会带到其它记录项" />
       </div>
     </div>
 
     <template #action>
-      <n-button @click="$emit('update:show', false)">取消</n-button>
-      <n-button type="primary" :loading="saving" @click="save">保存</n-button>
+      <n-button :disabled="saving" @click="$emit('update:show', false)">取消</n-button>
+      <n-button type="primary" :loading="saving" :disabled="dayExistLoading || !!dayReadError || !form.date" @click="save">保存</n-button>
     </template>
   </n-modal>
 </template>
@@ -114,6 +117,7 @@ import { ref, computed, watch } from 'vue'
 import { NModal, NButton, NInput, NInputNumber, NDatePicker, NRadioGroup, NRadioButton, useMessage } from 'naive-ui'
 import { dailyRecordApi } from '@/api/daily-record'
 import { isValidDateStr } from '@/utils/format'
+import { formatRecordNumber } from '@/utils/record-precision'
 import {
   buildQuickLogFields,
   describeExisting,
@@ -122,6 +126,7 @@ import {
   type QuickLogExisting,
 } from '@/utils/quick-log'
 import { FM_STANDARD } from '@/utils/clinical-standards'
+import { noteForType, makeRecordNotePatch } from '@/utils/record-notes'
 import dayjs from 'dayjs'
 
 /** 支持的两类：胎动计数、宫缩计时 */
@@ -133,7 +138,7 @@ const props = withDefaults(defineProps<{
   pregnancyId?: string
   /** 默认日期（记录页传当前选中日期；首页传今天） */
   date?: string
-  /** 当天已有的备注 —— daily_record.note 是**按天共享**的一列，打开时预填，避免盲写覆盖 */
+  /** 当天该记录项已有的备注（record_notes[type]，按记录项隔离）—— 打开时预填，不读取共享 note */
   note?: string
   /**
    * 这一天**已经记下**的胎动 / 宫缩汇总值。
@@ -183,9 +188,9 @@ const mode = ref<QuickLogMode>('append')
 /**
  * 上一次**自动**填进备注框的值。
  *
- * `daily_record.note` 是按天共享的一列：弹窗里把日期改到另一天，备注也必须换成那天原有的备注，
- * 否则会把 A 天的备注写进 B 天、**覆盖掉** B 天原本写的东西（静默丢数据）。
- * 但用户自己敲过的字不能替他抹掉 —— 只有「备注框还是我上次填的那句」时才跟着日期换。
+ * 备注按记录项隔离存在 record_notes[type]：弹窗里把日期改到另一天，备注也要换成那天
+ * 同一记录项自己的备注，避免把 A 天的备注写进 B 天、覆盖掉 B 天原本写的东西。
+ * 用户自己敲过的字不能替他抹掉 —— 只有「备注框还是我上次填的那句」时才跟着日期换。
  */
 const noteSeed = ref('')
 
@@ -244,31 +249,45 @@ const activeExisting = computed<QuickLogExisting | null>(() => {
   return existingOf(dayRecord.value)
 })
 
-// 日期一改：去取那一天已有的数字与备注（首页锁日期的场景不会触发，日期本来就改不了）
-watch(() => form.value.date, async (d) => {
-  if (!props.show || !d || !isValidDateStr(String(d))) return
+// 只有明确查到目标日为空才能按零追加。读取失败或尚未返回时不能覆盖旧的汇总值。
+let dayReadSeq = 0
+const dayReadError = ref('')
+async function readQuickDay() {
+  const seq = ++dayReadSeq
+  const d = form.value.date
+  const pid = props.pregnancyId
+  const current = () => seq === dayReadSeq && props.show && d === form.value.date && pid === props.pregnancyId
+  dayExistLoading.value = false
+  dayReadError.value = ''
+  dayRecord.value = null
+  if (!props.show || !pid || !d || !isValidDateStr(String(d))) return
   if (String(d) === defaultDate.value) {
-    dayRecord.value = null
     fillNote(props.note || '')
     return
   }
-  if (!props.pregnancyId) return
   dayExistLoading.value = true
+  fillNote('')
   try {
-    const res: any = await dailyRecordApi.getByDate(props.pregnancyId, String(d))
-    const row = res.code === 0 ? res.data : null
+    const res: any = await dailyRecordApi.getByDate(pid, String(d))
+    if (!current()) return
+    if (res.code !== 0 || res.data === undefined || (res.data?.record_date && res.data.record_date !== d)) throw new Error('日期记录不可用')
+    const row = res.data
     dayRecord.value = row
-    fillNote(row?.note || '')
+    fillNote(noteForType(row, props.type))
   } catch {
-    // 取不到就是「这一天还没记过」——不影响保存，只是不显示「已记」行
-    dayRecord.value = null
-    fillNote('')
+    if (current()) dayReadError.value = '未读到这天的记录，请重试后再保存。'
   } finally {
-    dayExistLoading.value = false
+    if (current()) dayExistLoading.value = false
   }
+}
+watch([() => props.show, () => form.value.date, () => props.pregnancyId], () => {
+  mode.value = 'append'
+  readQuickDay()
 })
 
-const existingText = computed(() => describeExisting(props.type, activeExisting.value))
+// 已记 / 预览里的数字也跟随本机「数值小数位」偏好（计算仍用原始值，不拿格式化后的数字累加）
+const recordNumText = (n: number) => formatRecordNumber(n) || String(n)
+const existingText = computed(() => describeExisting(props.type, activeExisting.value, recordNumText))
 /** 没有可累加的对象时，「追加 / 改为」是个没有意义的开关，不显示 */
 const canPickMode = computed(() => !!existingText.value)
 
@@ -280,7 +299,7 @@ const modeHint = computed(() => {
 })
 
 const previewText = computed(() =>
-  previewQuickLog(props.type, mode.value, form.value, activeExisting.value)
+  previewQuickLog(props.type, mode.value, form.value, activeExisting.value, recordNumText)
 )
 
 /** 胎动的参考说明（数字取自唯一真源，改口径只改一处） */
@@ -294,12 +313,13 @@ async function save() {
   if (!props.pregnancyId) { message.error('缺少孕期信息'); return }
   // 与记录页原实现同一条口径：日期必须真的是 YYYY-MM-DD。
   // ⚠️ 校验用共享的 isValidDateStr()，不要用 dayjs 严格模式（本项目未 extend customParseFormat，不生效）
+  if (saving.value || dayExistLoading.value || dayReadError.value) return
   const rawDate = form.value.date
-  if (rawDate != null && rawDate !== '' && !isValidDateStr(rawDate)) {
+  if (!isValidDateStr(rawDate)) {
     message.error('日期无效，请重新选择日期')
     return
   }
-  const recordDate = rawDate ? String(rawDate) : dayjs().format('YYYY-MM-DD')
+  const recordDate = String(rawDate)
 
   // 胎动次数必填 —— 但**已经记过次数的日子允许只补用时**（此时次数保持原值，见下方 fields）
   if (props.type === 'fetal_movement' && form.value.count == null && !activeExisting.value?.count) {
@@ -314,7 +334,7 @@ async function save() {
   const payload: any = {
     pregnancy_id: props.pregnancyId,
     record_date: recordDate,
-    note: form.value.note,
+    record_notes: makeRecordNotePatch(props.type, form.value.note),
     ...fields,
   }
 
@@ -324,7 +344,7 @@ async function save() {
     if (res.code === 0) {
       message.success('已保存')
       emit('saved')
-      // 记录页与记录列表都监听这个事件（各自的 fetchRecords），保存后各自刷新
+      // 父页面和日历监听此事件，分别刷新当天汇总和日期标记
       window.dispatchEvent(new CustomEvent('record-added'))
       emit('update:show', false)
     } else {

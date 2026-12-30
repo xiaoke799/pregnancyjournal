@@ -7,6 +7,8 @@
  *   · 填 2 或 3 个径线即算「大小」；只填 1 个不算，提示改填平均直径。
  */
 
+import { formatRecordNumber } from './record-precision'
+
 export const SAC_SIZE_MAX_MM = 120
 
 export type SacDim = number | null | undefined
@@ -68,15 +70,18 @@ export function parseSacSize(size?: string | null): [number | null, number | nul
   return [nums[0] ?? null, nums[1] ?? null, nums[2] ?? null]
 }
 
-/** 记录列表 / 首页预览用的短文案：优先显示原始大小，没有大小再显示平均直径 */
+/** 记录列表 / 首页预览用的短文案：优先显示原始大小，没有大小再显示平均直径（小数位跟随本机偏好） */
 export function sacDisplay(size?: string | null, mean?: number | string | null): string {
   if (size) return `${size} mm`
-  if (mean != null && mean !== '') return `${mean} mm`
+  if (mean != null && mean !== '') {
+    const m = formatRecordNumber(mean) || String(mean)
+    return `${m} mm`
+  }
   return ''
 }
 
 /** 详情提示用完整文案：大小 + 平均直径 */
 export function sacFullDisplay(size?: string | null, mean?: number | string | null): string {
-  if (size && mean != null && mean !== '') return `${size} mm（平均 ${mean} mm）`
+  if (size && mean != null && mean !== '') return `${size} mm（平均 ${formatRecordNumber(mean) || String(mean)} mm）`
   return sacDisplay(size, mean)
 }

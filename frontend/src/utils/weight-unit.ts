@@ -12,6 +12,7 @@ import {
   loadUnitPrefs,
   saveUnitPrefs,
   toDisplayWeight,
+  toInputWeight,
   fromDisplayWeight,
   formatWeightDisplay as formatWeightByUnit,
   UNIT_PREFS_STORAGE_KEY,
@@ -72,19 +73,31 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
   })
 }
 
-/** 严格非负十进制解析（兼容旧行为）：空串 / 布尔 / 数组 / 对象 / 十六进制 / 负数一律 null。 */
-export function weightDisplay(kg: number | string | null | undefined, unit: WeightUnit = weightUnit.value): number | null {
-  return toDisplayWeight(kg, normalizeUnit(unit))
+/**
+ * 严格非负十进制解析（兼容旧行为）：空串 / 布尔 / 数组 / 对象 / 十六进制 / 负数一律 null。
+ * 默认沿用旧合同 1 位小数（展示层按本机记录精度偏好显式传第三个参数 recordPrecision.value）；
+ * 录入 / 编辑回填改用 weightInputDisplay：只换算单位，不按展示小数位取舍后写回库。
+ */
+export function weightDisplay(kg: number | string | null | undefined, unit: WeightUnit = weightUnit.value, precision: number = 1): number | null {
+  return toDisplayWeight(kg, normalizeUnit(unit), precision)
 }
 
-/** 当前单位的输入值 → kg（保留 2 位小数：斤换算回 kg 可能是 0.05 的倍数；空白 / 非法输入返回 null 而不是 0） */
+/**
+ * 编辑 / 切换单位时的输入框回显：只换算单位、不按展示小数位偏好舍入。
+ * 例：61.25 kg ↔ 122.5 斤；61.26 kg ↔ 122.52 斤（旧实现按 1 位小数会把 122.52 舍成 122.5）。
+ */
+export function weightInputDisplay(kg: number | string | null | undefined, unit: WeightUnit = weightUnit.value): number | null {
+  return toInputWeight(kg, normalizeUnit(unit))
+}
+
+/** 当前单位的输入值 → kg（只消浮点噪声、不改写用户输入的精度；空白 / 非法输入返回 null 而不是 0） */
 export function weightToKg(value: number | string | null | undefined, unit: WeightUnit = weightUnit.value): number | null {
   return fromDisplayWeight(value, normalizeUnit(unit))
 }
 
-/** 展示文本：如 "60.2 kg" / "120.4 斤"；没有值返回空串 */
-export function formatWeightDisplay(kg: number | string | null | undefined, unit: WeightUnit = weightUnit.value): string {
-  return formatWeightByUnit(kg, normalizeUnit(unit))
+/** 展示文本：如 "60.2 kg" / "120.4 斤"；没有值返回空串。precision 默认 1 位，展示层显式传本机偏好 */
+export function formatWeightDisplay(kg: number | string | null | undefined, unit: WeightUnit = weightUnit.value, precision: number = 1): string {
+  return formatWeightByUnit(kg, normalizeUnit(unit), precision)
 }
 
 /** 输入框范围（按单位给合理区间，避免斤显示成 30~200 明显不对） */

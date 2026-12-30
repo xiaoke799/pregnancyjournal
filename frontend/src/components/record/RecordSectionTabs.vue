@@ -22,8 +22,14 @@
  * 为什么放在页面最上方而不是操作栏里：
  *  1. 手机底栏 8 个 tab 已经到宽度上限，不能再塞第 9 个；
  *  2. 「统计」和「记录」现在是两个独立页面（/record 与 /stats），
- *     切换条固定在标题下方，进入统计页后页面里不再顶着占半屏的日历；
+ *     切换条固定在页面顶部，进入统计页后页面里不再顶着占半屏的日历；
  *  3. 桌面端有侧边栏「记录 / 统计」两个入口，这里只作为手机端导航，不重复显示。
+ *
+ * ⚠️ 不要再用 `position: sticky` + `top: var(--safe-top)`：宿主 WebView（小程序/App 内嵌页）
+ *    的 `env(safe-area-inset-top)` 可能把原生标题栏高度也算进去，而滚动容器自己已经避让过
+ *    安全区 —— 切换条会被顶到屏幕中间，卡片内容从它上方穿过去。现在由父页面（RecordView /
+ *    统计页）做成「固定高度 flex 列 + 只有正文区域滚动」，切换条是流的第一个 flex 子项，
+ *    不参与滚动、也不叠加安全区偏移。
  *
  * 日期衔接：记录页通常是先选定某天再切到统计看趋势，切回来若直接落到今天会很突兀。
  * 从记录页点「统计」时把当前选中日期挂到 `?recordDate=YYYY-MM-DD`，点「记录」再还原成
@@ -68,10 +74,8 @@ const recordTo = computed(() => {
   .record-section-tabs {
     display: flex;
     flex-shrink: 0;
-    position: sticky;
-    /* 吸顶位置要让开状态栏安全区：滚动统计页时切换条不能钻到刘海/状态栏下面 */
-    top: var(--safe-top, 0px);
-    z-index: 20;
+    width: 100%;
+    box-sizing: border-box;
     background: var(--bg-card, #ffffff);
     border-bottom: 1px solid var(--border-color-soft, #eef0f3);
     padding: 0 12px;

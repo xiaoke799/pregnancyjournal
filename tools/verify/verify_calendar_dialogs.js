@@ -315,8 +315,13 @@ async function main() {
     !/#[0-9a-fA-F]{3,8}\b/.test(monthStyle)
     && /\.day-cell\.today[\s\S]{0,120}?background:\s*var\(--primary-color\)[\s\S]{0,80}?color:\s*var\(--text-inverse\)/.test(monthStyle)
     && /--error-color/.test(monthStyle) && /--success-color/.test(monthStyle)
-    && /:global\(html\.dark\)\s*\.day-cell\.stageEarly/.test(monthStyle)
-    && /:global\(html\.dark\)\s*\.day-cell\.stageEarly\.today/.test(monthStyle))
+    && /:global\(html\.dark \.month-calendar\)/.test(monthStyle)
+    && ['early', 'mid', 'late'].every((stage, i) => block(monthStyle, ':global(html.dark .month-calendar) {').includes(`--stage-${stage}-bg: var(--bg-tint-${['cream', 'blue', 'pink'][i]})`))
+    && /\.day-cell\.stageMid\.today[^{]*\{ background: var\(--primary-color\)/.test(monthStyle))
+  const { compileStyle } = require(path.resolve(__dirname, '../../frontend/node_modules/@vue/compiler-sfc'))
+  const darkCalendar = source => compileStyle({ source, filename: MONTH, scoped: true, id: 'data-v-calendar' }).code.includes('html.dark .month-calendar')
+  check('C17b 编译后暗色令牌确实限定在日历内，错误写法必须失败', darkCalendar(monthStyle)
+    && !darkCalendar(monthStyle.replace(':global(html.dark .month-calendar)', ':global(html.dark) .month-calendar')))
   check('C18 非本月格透明度从 0.3 提到 0.55（可读性）',
     /\.day-cell\.otherMonth\s*\{\s*opacity:\s*0\.55/.test(monthStyle))
   check('C19 字号无 10/11px：星期、图例、日期都 ≥12px',

@@ -147,26 +147,39 @@ export function buildQuickLogFields(
   return out2
 }
 
+/** 可选展示格式化器（由调用方传当前小数位偏好的 formatRecordNumber，保持本文件零 import） */
+export type QuickLogNumFormatter = (n: number) => string
+
+function showNum(formatNum: QuickLogNumFormatter | undefined, n: number): string {
+  if (!formatNum) return String(n)
+  const s = formatNum(n)
+  return typeof s === 'string' && s.trim() ? s : String(n)
+}
+
 /**
  * 弹窗顶部那行「今天已记 …」。
  *
  * ⚠️ 返回空串表示「这一天还没记过」—— 此时弹窗不显示这行、也不显示模式开关
  *    （没有可累加/可覆盖的对象，显示出来只会让人困惑）。
  */
-export function describeExisting(type: QuickLogType, existing?: QuickLogExisting | null): string {
+export function describeExisting(
+  type: QuickLogType,
+  existing?: QuickLogExisting | null,
+  formatNum?: QuickLogNumFormatter
+): string {
   const ex = existing || {}
   const parts: string[] = []
   const count = amount(ex.count)
   const duration = amount(ex.duration)
   if (type === 'fetal_movement') {
-    if (count != null) parts.push(`${count} 次`)
-    if (duration != null) parts.push(`用时 ${duration} 分钟`)
+    if (count != null) parts.push(`${showNum(formatNum, count)} 次`)
+    if (duration != null) parts.push(`用时 ${showNum(formatNum, duration)} 分钟`)
   } else {
     const interval = amount(ex.interval)
     const pain = text(ex.pain)
-    if (count != null) parts.push(`${count} 次`)
-    if (duration != null) parts.push(`持续 ${duration} 秒`)
-    if (interval != null) parts.push(`间隔 ${interval} 分钟`)
+    if (count != null) parts.push(`${showNum(formatNum, count)} 次`)
+    if (duration != null) parts.push(`持续 ${showNum(formatNum, duration)} 秒`)
+    if (interval != null) parts.push(`间隔 ${showNum(formatNum, interval)} 分钟`)
     if (pain != null) parts.push(`疼痛 ${pain}`)
   }
   return parts.length ? parts.join(' · ') : ''
@@ -177,7 +190,8 @@ export function previewQuickLog(
   type: QuickLogType,
   mode: QuickLogMode,
   form: QuickLogForm,
-  existing?: QuickLogExisting | null
+  existing?: QuickLogExisting | null,
+  formatNum?: QuickLogNumFormatter
 ): string {
   const ex = existing || {}
   const fields = buildQuickLogFields(type, mode, form, ex)
@@ -187,14 +201,25 @@ export function previewQuickLog(
   if (type === 'fetal_movement' && formCount == null) {
     // 只填了用时（或次数无效）：次数不动，说清楚次数保持原样，别让用户以为会变
     const oldCount = amount(ex.count)
-    return oldCount != null ? `胎动次数保持 ${oldCount} 次` : ''
+    return oldCount != null ? `胎动次数保持 ${showNum(formatNum, oldCount)} 次` : ''
   }
   const next = fields.fetal_movement_count ?? fields.contraction_count
   if (next == null) return ''
   const base = num(ex.count)
   const hasInput = formCount != null || formDuration != null
   if (mode === 'append' && base > 0 && hasInput) {
-    return `${base} + ${next - base} = ${next} ${unit}`
+    const baseText = showNum(formatNum, base)
+    const addText = showNum(formatNum, next - base)
+    const nextText = showNum(formatNum, next)
+    // 不传格式化器时逐字保留旧合同；传了格式化器时，四舍五入后的算式可能不成立
+    // （如 0 位下 20.4 + 0.2 会显示成「20 + 0 = 21」），此时退回箭头式「20 → 21」。
+    if (!formatNum) return `${baseText} + ${addText} = ${nextText} ${unit}`
+    const b = Number(baseText), a = Number(addText), n = Number(nextText)
+    const balanced = Number.isFinite(b) && Number.isFinite(a) && Number.isFinite(n)
+      && Math.abs(b + a - n) <= 1e-9 * Math.max(1, Math.abs(n))
+    return balanced
+      ? `${baseText} + ${addText} = ${nextText} ${unit}`
+      : `${baseText} → ${nextText} ${unit}`
   }
-  return `${next} ${unit}`
+  return `${showNum(formatNum, next)} ${unit}`
 }

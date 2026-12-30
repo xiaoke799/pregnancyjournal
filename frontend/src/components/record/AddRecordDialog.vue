@@ -706,19 +706,43 @@
           </div>
         </template>
 
+        <!-- 当前记录项自己的备注：按记录项隔离存 record_notes[type]，不再和别的记录项共用「当天备注」 -->
+        <div v-if="showGenericNote" class="form-group">
+          <label>备注（可选）</label>
+          <n-input
+            v-model:value="formData.recordNote"
+            placeholder="只记在这一项里，不会带到其它记录项"
+            clearable
+          />
+        </div>
+
         <!-- 日期 -->
         <div class="form-group">
           <label>记录日期</label>
-          <n-date-picker v-model:formatted-value="formData.recordDate" type="date" value-format="yyyy-MM-dd" style="width: 100%" />
+          <n-date-picker v-model:formatted-value="formData.recordDate" :disabled="!!editRecord?.id" :clearable="false" type="date" value-format="yyyy-MM-dd" style="width: 100%" />
+          <span v-if="editRecord?.id" class="form-hint-text">正在编辑这一天的记录。要补记其他日期，请返回日历选择日期。</span>
         </div>
       </div>
     </div>
 
     <template #action>
-      <n-button :disabled="imageUploading" @click="handleCancel">取消</n-button>
-      <n-button type="primary" :loading="saving" :disabled="imageUploading" @click="saveRecord">
-        {{ imageUploading ? '图片上传中…' : '保存' }}
-      </n-button>
+      <div class="dialog-actions">
+        <n-button
+          v-if="editRecord"
+          type="error"
+          secondary
+          :disabled="saving || imageUploading || deleting"
+          :loading="deleting"
+          @click="handleDelete"
+        >删除此项</n-button>
+        <span v-else />
+        <div class="dialog-actions-right">
+          <n-button :disabled="imageUploading" @click="handleCancel">取消</n-button>
+          <n-button type="primary" :loading="saving" :disabled="imageUploading || deleting" @click="saveRecord">
+            {{ imageUploading ? '图片上传中…' : '保存' }}
+          </n-button>
+        </div>
+      </div>
     </template>
   </n-modal>
 </template>
@@ -728,7 +752,7 @@ import { ref, computed, watch, onBeforeUnmount, nextTick } from 'vue'
 import { useStableKeys } from '@/composables/useStableKeys'
 import {
   NModal, NButton, NButtonGroup, NInput, NInputNumber, NDatePicker, NTimePicker,
-  NRadioGroup, NRadioButton, NSelect, useMessage,
+  NRadioGroup, NRadioButton, NSelect, useMessage, useDialog,
 } from 'naive-ui'
 import { useEditor, EditorContent } from '@tiptap/vue-3'
 import StarterKit from '@tiptap/starter-kit'
@@ -748,14 +772,16 @@ import SymptomPicker from '@/components/record/SymptomPicker.vue'
 import { usePregnancyStore } from '@/stores/pregnancy'
 import { gestationalAgeForPregnancyOn } from '@/utils/gestational'
 import {
-  weightUnit, weightUnitLabel, setWeightUnit, weightDisplay, weightToKg,
+  weightUnit, weightUnitLabel, setWeightUnit, weightInputDisplay, weightToKg,
   weightInputBounds, weightInputStep, WEIGHT_UNIT_OPTIONS, type WeightUnit,
 } from '@/utils/weight-unit'
 import {
-  loadUnitPrefs, toDisplayWater, fromDisplayWater, toDisplayTemp, fromDisplayTemp,
+  loadUnitPrefs, toInputWater, fromDisplayWater, toInputTemp, fromDisplayTemp,
   unitLabel as unitLabelOf, waterInputBounds, tempInputBounds, waterAdvice, tempAdvice,
 } from '@/utils/units'
 import { sacMeanFromDims, sacSizeFromDims, parseSacSize, sacDimsCount } from '@/utils/gestational-sac'
+import { noteForType, makeRecordNotePatch } from '@/utils/record-notes'
+import { deleteRecordItem } from '@/utils/record-item-clear'
 
 const props = defineProps<{
   show: boolean
@@ -771,8 +797,10 @@ const emit = defineEmits<{
 }>()
 
 const message = useMessage()
+const dialog = useDialog()
 const pregnancyStore = usePregnancyStore()
 const saving = ref(false)
+const deleting = ref(false)
 const selectedType = ref('weight')
 const imageInputRef = ref<HTMLInputElement | null>(null)
 /** 插图上传中（防连点并发解码多张大图把手机内存打爆；也防止图片还没插完就点保存） */
@@ -838,6 +866,12 @@ const recordTypes = [
 // 未登记的 'diary' 不在隐藏清单里 ⇒ 照常显示；编辑已有记录时走 editRecord，不经过这个清单。
 const visibleRecordTypes = computed(() => recordTypes.filter(t => isRecordTypeVisible(t.value)))
 
+// 大弹窗里显示通用「备注（可选）」的类型：与记录页快捷小弹窗里带备注的记录项保持一致。
+// 心情 / 爱爱有自己的专属备注框（mood_note / record_notes.intimacy）；日记正文本身是富文本，
+// 不再重复显示第二个备注框。计划的通用备注会写入 reminder.notes（新计划）或 record_notes.plan（历史计划）。
+const GENERIC_NOTE_EXCLUDED = new Set(['mood', 'intimacy', 'diary'])
+const showGenericNote = computed(() => !GENERIC_NOTE_EXCLUDED.has(selectedType.value))
+
 // 心情选项统一取自 utils/format 的共享常量（此前记录弹窗/记录页/日记页各抄了一份）
 
 const supplementOptions = [
@@ -895,6 +929,8 @@ const mealKeys = useStableKeys(0)
 const formData = ref({
   // 同为 n-date-picker 的 formatted-value，无值必须 null（打开时 watch 一定会赋上有效日期）
   recordDate: null as string | null,
+  // 当前记录项自己的备注（record_notes[type]）
+  recordNote: '',
   // 体重
   weight: null as number | null,
   // 三围
@@ -1010,12 +1046,13 @@ const tempBounds = computed(() => tempInputBounds(unitPrefs.value.temp))
 const waterAdviceText = computed(() => waterAdvice(unitPrefs.value.water))
 const tempAdviceText = computed(() => tempAdvice())
 // 饮水 / 体温：formData 里存规范单位（ml / ℃），界面按当前单位展示与录入
+// 输入框回显只做单位换算（toInput*），不按展示小数位偏好取舍，避免编辑时把 36.55℃ 显示成 36.6 后被顺手写回
 const waterDisplayValue = computed<number | null>({
-  get: () => toDisplayWater(formData.value.waterIntake, unitPrefs.value.water),
+  get: () => toInputWater(formData.value.waterIntake, unitPrefs.value.water),
   set: (v) => { formData.value.waterIntake = fromDisplayWater(v, unitPrefs.value.water) },
 })
 const tempDisplayValue = computed<number | null>({
-  get: () => toDisplayTemp(formData.value.bodyTemperature, unitPrefs.value.temp),
+  get: () => toInputTemp(formData.value.bodyTemperature, unitPrefs.value.temp),
   set: (v) => { formData.value.bodyTemperature = fromDisplayTemp(v, unitPrefs.value.temp) },
 })
 // 孕囊大小三径 → 平均直径自动计算（2026-12-25，v0.0.40）；只填 1 个径线不触发
@@ -1079,7 +1116,8 @@ function changeWeightUnit(next: WeightUnit) {
   const prev = weightUnit.value
   const kg = weightToKg(formData.value.weight, prev)
   setWeightUnit(next)
-  formData.value.weight = weightDisplay(kg, next)
+  // 切换单位只换算、不按展示小数位舍入（61.26 kg ↔ 122.52 斤，来回切不丢 0.01 kg）
+  formData.value.weight = weightInputDisplay(kg, next)
 }
 watch(() => formData.value.recordDate, () => {
   if (props.show && selectedType.value === 'hcg' && !hcgWeeksTouched.value) applyAutoHcgWeeks()
@@ -1105,7 +1143,8 @@ watch(() => props.show, (val) => {
       }
       switch (selectedType.value) {
         case 'weight':
-          formData.value.weight = weightDisplay(r.weight)
+          // 编辑回填保留原值精度（61.255 kg 不会被按 1 位小数显示成 61.3 后直接保存改写）
+          formData.value.weight = weightInputDisplay(r.weight, weightUnit.value)
           break
         case 'waist':
           formData.value.bust = r.bust ?? null
@@ -1201,18 +1240,20 @@ watch(() => props.show, (val) => {
           formData.value.exerciseDuration = r.exercise_duration ?? null
           formData.value.exerciseIntensity = (r.exercise_intensity || '') as '' | ExerciseIntensity
           break
-        case 'sleep':
+        case 'sleep': {
           // 历史中文值（好/一般/差）由 normalizeSleepQuality 统一归一，不用在这里再抄一份映射
           formData.value.sleepQuality = (normalizeSleepQuality(r.sleep_quality) || 'fair') as SleepQuality
-          // 尝试从备注中解析入/起床时间（格式如 "22:00~07:00"）
-          if (r.note) {
-            const m = r.note.match(/(\d{1,2}:\d{2})[~\-～](\d{1,2}:\d{2})/)
-            if (m) {
-              formData.value.sleepBedtime = m[1]
-              formData.value.sleepWaketime = m[2]
-            }
+          // 优先读独立列 sleep_start/sleep_end；旧数据兼容解析 note 里的 "22:00~07:00"
+          let start = String(r.sleep_start || '').trim()
+          let end = String(r.sleep_end || '').trim()
+          if ((!start || !end) && r.note) {
+            const m = String(r.note).match(/(\d{1,2}:\d{2})[~\-～](\d{1,2}:\d{2})/)
+            if (m) { start = m[1]; end = m[2] }
           }
+          formData.value.sleepBedtime = start
+          formData.value.sleepWaketime = end
           break
+        }
         case 'water':
           formData.value.waterIntake = r.water_intake ?? null
           break
@@ -1299,14 +1340,17 @@ watch(() => props.show, (val) => {
             formData.value.supplementItems = Array.isArray(supps) ? supps.map((s: any) => s.name || s) : []
           } catch { formData.value.supplementItems = [] }
           break
-        case 'intimacy':
-          // 🔴 备注只从 note 取（与小弹窗一致）。
-          //    以前是 `r.intimacy_note || r.intimacy_record || ''`，而记录页小弹窗把
-          //    intimate_record 写成结构化 JSON ⇒ 备注框里会原样出现一串
-          //    {"count":1,"has_protection":"yes",...}，保存后又把这串 JSON 写回库里。
-          formData.value.intimacyNote = r.note || r.intimacy_note || ''
-          formData.value.intimacyHappened = !!(r.intimacy_record || r.intimacy_note || r.note)
+        case 'intimacy': {
+          // 备注按记录项存 record_notes.intimacy；旧数据可能在 intimacy_note / note。
+          // 只有确认 intimacy_record 存在、且 note 不是睡眠时段或日记 HTML 时才回退旧 note，
+          // 避免把别的记录项内容误当成本项备注显示。
+          const legacy = String(r.note || '').trim()
+          const legacyLooksOther = /^\d{1,2}:\d{2}\s*~\s*\d{1,2}:\d{2}$/.test(legacy) || legacy.startsWith('<')
+          const legacyNote = r.intimacy_record && legacy && !legacyLooksOther ? legacy : ''
+          formData.value.intimacyNote = noteForType(r, 'intimacy') || r.intimacy_note || legacyNote
+          formData.value.intimacyHappened = !!(r.intimacy_record || r.intimacy_note || noteForType(r, 'intimacy'))
           break
+        }
         case 'habit':
           formData.value.habitText = r.habit_text || ''
           break
@@ -1323,7 +1367,9 @@ watch(() => props.show, (val) => {
           formData.value.planDate = r.plan_date || null
           break
         case 'diary': {
-          const html = r.note || ''
+          // 新数据存独立列 diary_html；旧数据在 note 里（仅当看起来是 HTML 时采用，避免串入睡眠时段）
+          const legacyDiary = String(r.note || '')
+          const html = r.diary_html || (/^\s*</.test(legacyDiary) ? legacyDiary : '')
           formData.value.diaryContent = html
           // 🔴 2026-12-11 P3-4：这里原来是一段**黑名单正则**（删 <script>、删带引号的 on*、
           //    删带引号的 javascript:），和日记页的 DOMPurify 白名单两套口径。黑名单必然被
@@ -1336,6 +1382,8 @@ watch(() => props.show, (val) => {
           break
         }
       }
+      // 当前记录项自己的备注（按类型隔离，旧共享 note 不再带入其它记录项）
+      formData.value.recordNote = showGenericNote.value ? noteForType(r, selectedType.value) : ''
     } else {
       if (props.defaultType) {
         const validTypes = recordTypes.map(t => t.value)
@@ -1343,6 +1391,7 @@ watch(() => props.show, (val) => {
           selectedType.value = props.defaultType
         }
       }
+      formData.value.recordNote = ''
       if (editor.value) {
         editor.value.commands.setContent('')
       }
@@ -1356,6 +1405,8 @@ watch(() => props.show, (val) => {
 
 // 当切换到日记类型时确保编辑器可用
 watch(selectedType, (newType) => {
+  // 新建时切换记录类型：备注框属于上一个记录项，必须清空，否则会把 A 项的备注存到 B 项
+  if (!props.editRecord) formData.value.recordNote = ''
   if (newType === 'diary' && editor.value) {
     nextTick(() => {
       editor.value?.commands.focus()
@@ -1421,7 +1472,8 @@ async function onImageSelected(event: Event) {
 }
 
 async function saveRecord() {
-  if (!props.pregnancyId) {
+  if (saving.value || deleting.value || imageUploading.value) return
+  if (!props.pregnancyId || (props.editRecord?.pregnancy_id && props.editRecord.pregnancy_id !== props.pregnancyId)) {
     message.error('缺少孕期信息')
     return
   }
@@ -1437,13 +1489,13 @@ async function saveRecord() {
     // 🔴 校验必须用共享的 `isValidDateStr()`：全项目没有 `dayjs.extend(customParseFormat)`，
     //    `dayjs(x,'YYYY-MM-DD',true)` 的严格模式**不生效**（会溢出进位成另一个日期）。见 utils/format。
     const rawDate = formData.value.recordDate
-    if (rawDate && !isValidDateStr(rawDate)) {
+    if (!isValidDateStr(rawDate) || (props.editRecord?.id && props.editRecord.record_date !== rawDate)) {
       message.error('日期无效，请重新选择日期')
       saving.value = false
       return
     }
     // 已通过校验 ⇒ 字符串本身就是标准的 YYYY-MM-DD，无需再交给 dayjs 格式化一遍
-    const recordDate = rawDate ? String(rawDate) : dayjs().format('YYYY-MM-DD')
+    const recordDate = String(rawDate)
     const data: any = {
       pregnancy_id: props.pregnancyId,
       record_date: recordDate,
@@ -1543,20 +1595,13 @@ async function saveRecord() {
         }
         data.sleep_hours = calcHours
         data.sleep_quality = formData.value.sleepQuality
-        // note 字段复用设计：
-        // - sleep 类型：存 "22:00~07:00" 格式的时间范围，编辑时正则解析回填 bedtime/waketime
-        // - diary 类型：存 Tiptap 富文本 HTML 内容（日记无独立 content 字段）
-        // - 其他类型不使用 note 字段
-        //
-        // 🔴 这里曾经**无条件覆盖**：小弹窗把 note 当用户备注（如「起夜两次」），
-        //    大弹窗又把它当时间范围 ⇒ 编辑睡眠时填一下起止时间，用户的备注就被静默吃掉
-        //    （记录列表也不显示 note，用户完全看不出来）。
-        //    现在只在「本来没有备注」或「备注本身就是时间范围」时才写，用户备注一律保留。
+        // 入睡/起床时间存独立列，和独立备注 record_notes.sleep 互不影响。
+        data.sleep_start = formData.value.sleepBedtime || null
+        data.sleep_end = formData.value.sleepWaketime || null
+        // 旧版睡眠时段存在共享 note 里：编辑保存时顺手迁走并清掉旧值（只清时段格式，绝不碰旧日记 HTML）
         const prevNote = String((props.editRecord && props.editRecord.note) || '').trim()
         const prevIsRange = /^\d{1,2}:\d{2}\s*[~\-～]\s*\d{1,2}:\d{2}$/.test(prevNote)
-        if (formData.value.sleepBedtime && formData.value.sleepWaketime && (prevNote === '' || prevIsRange)) {
-          data.note = `${formData.value.sleepBedtime}~${formData.value.sleepWaketime}`
-        }
+        if (prevIsRange) data.note = null
         break
       case 'temperature':
         if (!formData.value.bodyTemperature) { message.warning('请输入体温'); saving.value = false; return }
@@ -1650,6 +1695,7 @@ async function saveRecord() {
         if (formData.value.uricAcidPeriod) data.uric_acid_period = formData.value.uricAcidPeriod
         break
       case 'supplement':
+        if (formData.value.supplementItems.length === 0) { message.warning('请选择至少一项补充'); saving.value = false; return }
         data.supplement_record = JSON.stringify(formData.value.supplementItems.map(s => ({ name: s })))
         break
       case 'intimacy': {
@@ -1657,8 +1703,11 @@ async function saveRecord() {
         // 表达不了这些信息，以前编辑一次就被 "已记录" 或备注文本覆盖掉了。
         const prevIntimacy = props.editRecord && props.editRecord.intimacy_record
         data.intimacy_record = formData.value.intimacyHappened ? (prevIntimacy || '已记录') : ''
-        // 备注统一存 note（与小弹窗一致）；intimacy_note 不再写入，留给历史数据
-        data.note = formData.value.intimacyNote || ''
+        // 备注按记录项隔离存 record_notes.intimacy（不再盲写共享 note）；旧数据读侧仍兼容 intimacy_note/note
+        data.record_notes = makeRecordNotePatch('intimacy', formData.value.intimacyNote)
+        // 旧列 intimacy_note 统一迁移到 record_notes.intimacy：保存时清掉旧列，
+        // 否则用户清空/改写备注后旧列还在，列表按回退链又把旧备注显示出来。
+        data.intimacy_note = null
         break
       }
       case 'mood':
@@ -1694,6 +1743,7 @@ async function saveRecord() {
           trigger_time: formData.value.planTime || null,
           reminder_type: 'plan',
           priority: 'medium',
+          notes: formData.value.recordNote.trim() || null,
           is_enabled: 1,
         })
         if (pres.code !== 0) {
@@ -1729,12 +1779,21 @@ async function saveRecord() {
         const htmlContent = formData.value.diaryContent
         const textContent = editor.value?.getText()?.trim() || ''
         if (!textContent) { message.warning('请输入日记内容'); saving.value = false; return }
-        // diary 类型复用 note 字段存储 Tiptap 富文本 HTML（见上方 sleep 类型的 note 复用说明）
-        data.note = htmlContent
+        // 日记正文存独立列 diary_html（2026-12-29 从共享 note 拆出，不再和睡眠/其它备注互相覆盖）
+        data.diary_html = htmlContent
+        // 兼容迁移旧数据：旧日记 HTML 存在 note 时，保存后清掉旧值；只认 HTML，避免误删睡眠时段
+        if (!props.editRecord?.diary_html && String(props.editRecord?.note || '').trim().startsWith('<')) {
+          data.note = null
+        }
         break
       }
       default:
         message.warning('未知的记录类型'); saving.value = false; return
+    }
+
+    // 通用备注：只提交当前记录项的补丁（空串=清除该项备注），不影响同一天其它记录项
+    if (showGenericNote.value) {
+      data.record_notes = makeRecordNotePatch(selectedType.value, formData.value.recordNote)
     }
 
     const isEdit = !!props.editRecord?.id
@@ -1767,10 +1826,40 @@ const handleCancel = () => {
   resetForm()
 }
 
+/** 编辑已有记录时删除当前这一项：只清空该类型字段与备注，不影响同一天其它记录。 */
+function handleDelete() {
+  const r = props.editRecord
+  if (!r || !r.id) { message.warning('没有可删除的记录'); return }
+  const label = (recordTypes.find(t => t.value === selectedType.value) || {}).label || '这项记录'
+  dialog.warning({
+    title: '删除这项记录？',
+    content: `将删除「${label}」这一项，当天其他记录不受影响。`,
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      deleting.value = true
+      try {
+        const res = await deleteRecordItem(r, selectedType.value)
+        if (res.ok) {
+          message.success('已删除')
+          visible.value = false
+          resetForm()
+          emit('saved')
+        } else {
+          message.error(res.message || '删除失败')
+        }
+      } finally {
+        deleting.value = false
+      }
+    },
+  })
+}
+
 function resetForm() {
   hcgWeeksTouched.value = false
   formData.value = {
     recordDate: dayjs().format('YYYY-MM-DD'),
+    recordNote: '',
     weight: null,
     bust: null,
     waist: null,
@@ -1856,6 +1945,20 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+/* 底部操作栏：编辑时左侧「删除此项」、右侧取消/保存，窄屏也能一行排开 */
+.dialog-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+}
+.dialog-actions-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-left: auto;
+}
 .add-record-form {
   display: flex;
   flex-direction: column;
@@ -1928,7 +2031,11 @@ onBeforeUnmount(() => {
   margin-bottom: 14px;
 }
 
-.form-group label {
+/* 只命中字段标题（直接子 label / 体重单位行内 label）；不能写成后代 `.form-group label`，
+   因为 naive-ui 的 n-radio-button 根节点就是 <label class="n-radio-button">，
+   会被 display:block 命中导致单选按钮竖排、边框错乱（2026-12-29 用户反馈的编辑记录弹窗）。 */
+.form-group > label,
+.weight-unit-head > label {
   display: block;
   margin-bottom: 6px;
   font-size: 13px;
@@ -2090,7 +2197,7 @@ onBeforeUnmount(() => {
 }
 .form-hint { font-size: 12px; color: var(--text-hint, #94a3b8); margin-top: 6px; padding: 6px 10px; background: var(--bg-tint-blue, #f0f9ff); border-radius: 6px; }
 .weight-unit-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
-.weight-unit-head label { margin-bottom: 0; }
+.weight-unit-head > label { margin-bottom: 0; }
 .weight-unit-switch { display: inline-flex; border: 1px solid var(--border-color, #e2e8f0); border-radius: 8px; overflow: hidden; flex-shrink: 0; }
 .weight-unit-btn { border: none; background: transparent; padding: 3px 10px; font-size: 12px; line-height: 1.5; color: var(--text-secondary, #64748b); cursor: pointer; }
 .weight-unit-btn.active { background: var(--primary-color, #c44680); color: #fff; font-weight: 600; }

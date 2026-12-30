@@ -256,6 +256,23 @@ function getHealth(port, headers) {
   assert(!!h3, '崩溃残留的陈旧锁能被接管（新实例正常启动）');
   try { p3.kill('SIGKILL'); } catch (_) {}
 
+  // 跨重启残留锁（mtime 早于本次开机）且 pid 被无关活进程占用：必须按陈旧锁接管。
+  // 旧实现只读 Linux /proc/stat，Windows/macOS 下这条判据永远失效 ⇒ 重启后服务起不来且界面只报异常。
+  const tBoot = path.join(os.tmpdir(), `pj_lock_boot_${Date.now()}`);
+  fs.mkdirSync(tBoot, { recursive: true });
+  const oldLock = path.join(tBoot, '.instance.lock');
+  fs.writeFileSync(oldLock, String(process.pid)); // 父进程活着，正好占用这个 pid
+  const oldTime = new Date('2000-01-01T00:00:00Z');
+  fs.utimesSync(oldLock, oldTime, oldTime);
+  const pBoot = spawn(process.execPath, ['-r', SHIM, path.join(SERVER_DIR, 'server.js')], {
+    cwd: SERVER_DIR, env: bootEnv(tBoot, 19674), stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let hBoot = null;
+  for (let i = 0; i < 30; i++) { hBoot = await getHealth(19674); if (hBoot && hBoot.status === 'ok') break; await sleep(500); }
+  assert(!!hBoot, '跨重启残留锁（mtime 早于开机 + pid 被活进程占用）能被识别并接管（非 Linux 也能判）');
+  try { pBoot.kill('SIGKILL'); } catch (_) {}
+  try { fs.rmSync(tBoot, { recursive: true, force: true }); } catch (_) {}
+
   console.log('H. 磁盘预检 + 自动备份自校验');
   assert(/_checkDiskSpace\(\)/.test(syncBody) && /_checkDiskSpace\(\)/.test(asyncBody),
     '同步/异步落盘前都做剩余空间预检');

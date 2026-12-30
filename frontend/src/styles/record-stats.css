@@ -1,0 +1,165 @@
+/* 记录与统计共用的阅读层。限定在路由根节点，不影响弹窗、首页或打印。 */
+@media screen {
+  #app :is(.record-view, .stats-view) .record-section-tab.active {
+    background: linear-gradient(transparent, var(--tint-active));
+    color: var(--rose-ink);
+    font-weight: 700;
+  }
+
+  #app .record-view .date-title {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: .025em;
+  }
+  #app .record-view .date-title::before {
+    content: '';
+    width: 4px;
+    height: 1em;
+    border-radius: 4px;
+    background: var(--primary-color);
+  }
+  #app .record-view .category-item.has-data {
+    background: linear-gradient(100deg, var(--bg-tint-mint), var(--bg-card) 60%);
+    box-shadow: inset 3px 0 var(--accent-mint);
+  }
+  #app .record-view .has-data .row-preview {
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  #app .record-view .category-row:focus-visible {
+    outline: 2px solid var(--primary-color);
+    outline-offset: -3px;
+  }
+
+  #app .stats-view { max-width: 1160px; }
+  #app .stats-view .stats-header {
+    background: radial-gradient(ellipse at top right, var(--bg-tint-blue), transparent 60%),
+      linear-gradient(125deg, var(--bg-tint-pink), var(--bg-card) 58%);
+    border-color: var(--border-color);
+  }
+  #app .stats-view .period-tabs {
+    background: var(--bg-card);
+    box-shadow: inset 0 0 0 1px var(--border-color);
+  }
+  #app .stats-view .period-tab.active {
+    background: var(--nav-active-bg);
+    color: var(--rose-ink);
+    font-weight: 700;
+    box-shadow: none;
+  }
+  #app .stats-view .period-line { display: flex; align-items: center; flex-wrap: wrap; gap: 0 12px; }
+  #app .stats-view .period-info { font-variant-numeric: tabular-nums; }
+  #app .stats-view .stats-header { container-type: inline-size; }
+}
+@container (min-width: 580px) {
+  #app .stats-view .period-line .period-tabs { width: auto; margin: 0; }
+}
+@media screen {
+  #app .stats-view .metric-card {
+    min-width: 0;
+    border-color: var(--border-color);
+  }
+  #app .stats-view .card-title { font-size: 16px; }
+  #app .stats-view .summary-strip {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 108px), 1fr));
+    gap: 8px;
+    margin-block: 12px;
+  }
+  #app .stats-view .sum-item {
+    flex-direction: column;
+    align-items: flex-start;
+    padding: 9px 10px;
+    gap: 3px;
+    min-width: 0;
+  }
+  /* 正常值保持中性色；越界项保留组件本身的警示底色、描边与文字。 */
+  #app .stats-view .sum-item:not(.sum-item--warn) {
+    background: var(--bg-color);
+    border-color: var(--border-color-soft);
+  }
+  #app .stats-view .sum-value {
+    font-size: 17px;
+    line-height: 1.3;
+    font-weight: 700;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    max-width: 100%;
+  }
+  #app .stats-view .data-table tbody tr:nth-child(even) { background: var(--bg-color); }
+  #app .stats-view .data-table td { font-variant-numeric: tabular-nums; }
+  #app .stats-view .sm-bar { height: 8px; }
+  #app .stats-view .sm-pct { font-weight: 700; }
+  #app .stats-view .sm-days { font-variant-numeric: tabular-nums; }
+}
+
+/* 手机上压缩图前信息，给第一张曲线留出可见空间。 */
+@media screen and (max-width: 768px) {
+  #app .stats-view .today-form-wrap { margin-bottom: 10px; }
+  #app .stats-view .stats-header { padding: 6px 10px 8px; margin-bottom: 10px; }
+  #app .stats-view .stats-header-top { margin-bottom: 4px; gap: 2px 6px; }
+  #app .stats-view .stats-manage-link { padding: 0 6px; border: 0; background: transparent; }
+  #app .stats-view .stats-manage-row { gap: 2px; }
+  #app .stats-view .period-tabs { margin-bottom: 4px; padding: 3px; gap: 2px; }
+  #app .stats-view .period-tab { padding: 0 6px; }
+  #app .stats-view .alert-row { margin-top: 5px; padding: 4px 6px; }
+  #app .stats-view .alert-note-box { margin-top: 0; }
+  #app .stats-view .charts-section { gap: 8px; }
+  #app .stats-view .metric-card { padding-top: 10px; }
+  #app .stats-view .summary-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-block: 6px;
+  }
+  #app .stats-view .sum-item {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: baseline;
+    padding: 3px 7px;
+    gap: 4px;
+  }
+  #app .stats-view .sum-value { font-size: 14px; }
+}
+
+@media screen and (max-width: 430px) {
+  #app .stats-view .day-caption { gap: 5px; }
+  #app .stats-view .day-label { min-width: 0; line-height: 1.35; }
+  #app .stats-view .day-reading { font-variant-numeric: tabular-nums; }
+  #app .stats-view .day-reading small { display: inline-block; white-space: nowrap; }
+  #app .stats-view .period-line .period-tabs { display: grid; width: 100%; grid-template-columns: repeat(3,minmax(0,1fr)) minmax(0,1.25fr); }
+  #app .stats-view .period-tab { min-height: 44px; padding-inline: 2px; min-width: 0; }
+  #app .record-view .action-bar { gap: 5px; flex-wrap: wrap; padding-inline: 8px; }
+  #app .record-view .date-title { gap: 5px; font-size: 14px; letter-spacing: 0; }
+  #app .record-view .row-label { min-width: 0; overflow-wrap: anywhere; }
+  #app .record-view .row-preview { max-width: min(44vw, 176px); white-space: normal; line-height: 1.45; overflow-wrap: anywhere; }
+}
+
+@media screen and (min-width: 769px) {
+  #app .record-view .category-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 430px), 1fr));
+    gap: 12px;
+    align-items: start;
+    padding-bottom: 16px;
+  }
+  #app .record-view .category-item { min-width: 0; border-bottom: 1px solid var(--border-color); }
+  #app .stats-view .metric-filter { flex-wrap: wrap; overflow: visible; }
+  #app .stats-view .stats-title { font-size: 20px; }
+  #app .stats-view .stats-header { padding: 14px 18px; }
+  #app .stats-view .stats-header-top { margin-bottom: 8px; }
+  #app .stats-view .period-tabs { margin: 0 14px 0 0; vertical-align: middle; }
+  #app .stats-view .period-info { display: inline-flex; padding-block: 6px; vertical-align: middle; }
+  #app .stats-view .alert-row { margin-top: 8px; }
+  #app .stats-view .stats-section-title { font-size: 17px; }
+  /* 按内容区而非屏幕宽度分栏，侧栏展开时也给图表留足空间。 */
+  #app .stats-view .charts-section {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 450px), 1fr));
+    align-items: start;
+    gap: 16px;
+  }
+  #app .stats-view .charts-section > :not(.metric-card) { grid-column: 1 / -1; min-width: 0; }
+}

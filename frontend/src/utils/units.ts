@@ -12,6 +12,8 @@
  * 本文件是纯函数（不依赖 vue / DOM 全局），可在 node 里用 esbuild 转译后直接单测。
  */
 
+import { formatRecordNumberWithPrecision, normalizeRecordPrecision, roundRecordValueWithPrecision } from './record-precision-core'
+
 export type WeightUnit = 'kg' | 'jin'
 export type WaterUnit = 'ml' | 'l'
 export type TempUnit = 'c' | 'f'
@@ -102,49 +104,81 @@ function parseMeasure(v: unknown, max: number): number | null {
   return null
 }
 
-function roundTo(v: number, digits: number): number {
-  const p = 10 ** digits
-  return Math.round(v * p) / p
+/**
+ * 输入框换算只消掉二进制浮点噪声（最多 6 位），**不按展示小数位 / 固定录入位数取舍**：
+ * 否则编辑 61.255 kg 会被写成 61.26、切一次单位 61.26 kg ↔ 122.5 斤 还会悄悄丢 0.01 kg。
+ */
+function roundInputValue(v: number): number {
+  if (!Number.isFinite(v)) return v
+  const r = Number(v.toFixed(6))
+  return Object.is(r, -0) ? 0 : r
 }
 
 /* ---------------- 体重（规范 kg ↔ kg / 斤） ---------------- */
-export function toDisplayWeight(kg: number | string | null | undefined, unit: WeightUnit = 'kg'): number | null {
+/** precision 省略时保留旧合同的 1 位（单位换算纯函数）；展示调用方传当前小数位偏好 */
+export function toDisplayWeight(kg: number | string | null | undefined, unit: WeightUnit = 'kg', precision: number = 1): number | null {
   const n = parseMeasure(kg, 1000)
   if (n == null) return null
-  return roundTo(n * (unit === 'jin' ? 2 : 1), 1)
+  const p = normalizeRecordPrecision(precision)
+  return roundRecordValueWithPrecision(n * (unit === 'jin' ? 2 : 1), p)
+}
+/** 编辑 / 切换单位时回显输入框：只换算单位，不按展示小数位舍入（保留原值精度，最多消到 6 位浮点噪声） */
+export function toInputWeight(kg: number | string | null | undefined, unit: WeightUnit = 'kg'): number | null {
+  const n = parseMeasure(kg, 1000)
+  if (n == null) return null
+  return roundInputValue(n * (unit === 'jin' ? 2 : 1))
 }
 export function fromDisplayWeight(value: number | string | null | undefined, unit: WeightUnit = 'kg'): number | null {
   const n = parseMeasure(value, 10000)
   if (n == null) return null
-  const kg = roundTo(n / (unit === 'jin' ? 2 : 1), 2)
+  // 原值精度优先：只消浮点噪声（如 121.11 斤 → 60.555 kg），不再固定砍到 2 位
+  const kg = roundInputValue(n / (unit === 'jin' ? 2 : 1))
   if (!Number.isFinite(kg) || kg < 0 || kg > 1000) return null
   return kg
 }
 
 /* ---------------- 饮水（规范 ml ↔ ml / L） ---------------- */
-export function toDisplayWater(ml: number | string | null | undefined, unit: WaterUnit = 'ml'): number | null {
+/** precision 省略时沿用旧合同：ml 取整、L 两位小数；展示调用方传当前小数位偏好 */
+export function toDisplayWater(ml: number | string | null | undefined, unit: WaterUnit = 'ml', precision: number = unit === 'l' ? 2 : 0): number | null {
   const n = parseMeasure(ml, 100000)
   if (n == null) return null
-  return unit === 'l' ? roundTo(n / 1000, 2) : roundTo(n, 0)
+  const p = normalizeRecordPrecision(precision)
+  return roundRecordValueWithPrecision(unit === 'l' ? n / 1000 : n, p)
+}
+/** 编辑 / 输入框回显：只换算单位，不按展示小数位取整（1500.6 ml ↔ 1.5006 L） */
+export function toInputWater(ml: number | string | null | undefined, unit: WaterUnit = 'ml'): number | null {
+  const n = parseMeasure(ml, 100000)
+  if (n == null) return null
+  return roundInputValue(unit === 'l' ? n / 1000 : n)
 }
 export function fromDisplayWater(value: number | string | null | undefined, unit: WaterUnit = 'ml'): number | null {
   const n = parseMeasure(value, 100000)
   if (n == null) return null
-  const ml = unit === 'l' ? roundTo(n * 1000, 0) : roundTo(n, 0)
+  // 原值精度优先：只消浮点噪声（0.333 L → 333 ml），不把 1500.6 ml 悄悄取成 1501
+  const ml = roundInputValue(unit === 'l' ? n * 1000 : n)
   if (!Number.isFinite(ml) || ml < 0 || ml > 100000) return null
   return ml
 }
 
 /* ---------------- 体温（规范 ℃ ↔ ℃ / ℉） ---------------- */
-export function toDisplayTemp(c: number | string | null | undefined, unit: TempUnit = 'c'): number | null {
+/** precision 省略时保留旧合同的 1 位；展示调用方传当前小数位偏好 */
+export function toDisplayTemp(c: number | string | null | undefined, unit: TempUnit = 'c', precision: number = 1): number | null {
   const n = parseMeasure(c, 200)
   if (n == null) return null
-  return unit === 'f' ? roundTo(n * 9 / 5 + 32, 1) : roundTo(n, 1)
+  const p = normalizeRecordPrecision(precision)
+  return roundRecordValueWithPrecision(unit === 'f' ? n * 9 / 5 + 32 : n, p)
+}
+/** 编辑 / 输入框回显：只换算单位，不按展示小数位取值（36.55 ℃ ↔ 97.79 ℉） */
+export function toInputTemp(c: number | string | null | undefined, unit: TempUnit = 'c'): number | null {
+  const n = parseMeasure(c, 200)
+  if (n == null) return null
+  return roundInputValue(unit === 'f' ? n * 9 / 5 + 32 : n)
 }
 export function fromDisplayTemp(value: number | string | null | undefined, unit: TempUnit = 'c'): number | null {
   const n = parseMeasure(value, 500)
   if (n == null) return null
-  const c = unit === 'f' ? roundTo((n - 32) * 5 / 9, 1) : roundTo(n, 1)
+  // 原值精度优先：只消浮点噪声（97.79 ℉ → 36.55 ℃），不再固定砍到 1 位
+  const c = roundInputValue(unit === 'f' ? (n - 32) * 5 / 9 : n)
   if (!Number.isFinite(c) || c < 0 || c > 200) return null
   return c
 }
@@ -156,17 +190,27 @@ export function unitLabel(metric: 'weight' | 'water' | 'temp', prefs: UnitPrefs 
   return prefs.temp === 'f' ? '℉' : '℃'
 }
 
-export function formatWeightDisplay(kg: number | string | null | undefined, unit: WeightUnit = 'kg'): string {
-  const v = toDisplayWeight(kg, unit)
-  return v == null ? '' : `${v} ${unit === 'jin' ? '斤' : 'kg'}`
+/**
+ * 展示文本：precision 省略时沿用旧合同默认精度（体重 1 位、饮水 ml 0 位 / L 2 位、体温 1 位）；
+ * 页面展示层按本机小数位偏好显式传 recordPrecision.value，录入框不要传偏好（避免把原值取舍后写回库）。
+ */
+export function formatWeightDisplay(kg: number | string | null | undefined, unit: WeightUnit = 'kg', precision: number = 1): string {
+  const p = normalizeRecordPrecision(precision)
+  const v = toDisplayWeight(kg, unit, p)
+  if (v == null) return ''
+  return `${formatRecordNumberWithPrecision(v, p)} ${unit === 'jin' ? '斤' : 'kg'}`
 }
-export function formatWaterDisplay(ml: number | string | null | undefined, unit: WaterUnit = 'ml'): string {
-  const v = toDisplayWater(ml, unit)
-  return v == null ? '' : `${v} ${unit === 'l' ? 'L' : 'ml'}`
+export function formatWaterDisplay(ml: number | string | null | undefined, unit: WaterUnit = 'ml', precision: number = unit === 'l' ? 2 : 0): string {
+  const p = normalizeRecordPrecision(precision)
+  const v = toDisplayWater(ml, unit, p)
+  if (v == null) return ''
+  return `${formatRecordNumberWithPrecision(v, p)} ${unit === 'l' ? 'L' : 'ml'}`
 }
-export function formatTempDisplay(c: number | string | null | undefined, unit: TempUnit = 'c'): string {
-  const v = toDisplayTemp(c, unit)
-  return v == null ? '' : `${v} ${unit === 'f' ? '℉' : '℃'}`
+export function formatTempDisplay(c: number | string | null | undefined, unit: TempUnit = 'c', precision: number = 1): string {
+  const p = normalizeRecordPrecision(precision)
+  const v = toDisplayTemp(c, unit, p)
+  if (v == null) return ''
+  return `${formatRecordNumberWithPrecision(v, p)} ${unit === 'f' ? '℉' : '℃'}`
 }
 
 export function waterInputBounds(unit: WaterUnit = 'ml'): { min: number; max: number; step: number; placeholder: string } {

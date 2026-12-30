@@ -381,8 +381,9 @@ function killTree(pid) {
   //    否则下面「遍历解析出来的列去比对」的断言会静默少查几列 = 假绿。
   //    **加/删 daily_record 的列时必须同步改这里**（2026-09-30 加 exercise_intensity：50 → 51；
   //    2026-12-22 加 progesterone / estradiol / lh：51 → 54；
-  //    同日第二弹补 产检/B超 7 项 + 孕检化验 6 项：54 → 67）。
-  const EXPECTED_COLS = 70;
+  //    同日第二弹补 产检/B超 7 项 + 孕检化验 6 项：54 → 67；
+  //    2026-12-29 加 record_notes（按记录项隔离的备注）：70 → 71）。
+  const EXPECTED_COLS = 74;
   check(`解析出 ${cols.length} 个列（期望 ${EXPECTED_COLS}）`, cols.length === EXPECTED_COLS, `实得 ${cols.length}`);
   const numeric = quoted(mNumeric), insertCols = quoted(mInsert), updateCols = quoted(mFields);
 
@@ -873,12 +874,315 @@ function killTree(pid) {
         !!(sacPutBad.json && sacPutBad.json.code === 1001), `code=${sacPutBad.json && sacPutBad.json.code}`);
     }
 
+    // ---- 按记录项隔离的备注 record_notes（2026-12-29 用户反馈：分泌物备注串到皮肤状况） ----
+    console.log(`\n===== 按记录项隔离备注（record_notes）与单项删除 =====`);
+    {
+      const nDate = dstr(-1320);
+      const r1 = await req('POST', `${API}/daily-records`, {
+        pregnancy_id: pid, record_date: nDate,
+        vaginal_discharge: 'more', record_notes: { discharge: '淡粉色血迹' },
+      });
+      const g1 = (await getByDate(nDate)).data || {};
+      check('record_notes：分泌物备注写入并以对象返回，未串到其它类型',
+        !!(r1.json && r1.json.code === 0 && g1.record_notes
+          && g1.record_notes.discharge === '淡粉色血迹' && g1.record_notes.skin === undefined),
+        `code=${r1.json && r1.json.code} notes=${JSON.stringify(g1.record_notes)}`);
+
+      const r2 = await req('POST', `${API}/daily-records`, {
+        pregnancy_id: pid, record_date: nDate,
+        skin_condition: 'normal', record_notes: { skin: '123' },
+      });
+      const g2 = (await getByDate(nDate)).data || {};
+      check('record_notes：保存皮肤备注只合并自己的键，分泌物备注与字段保留',
+        !!(r2.json && r2.json.code === 0 && g2.record_notes
+          && g2.record_notes.discharge === '淡粉色血迹' && g2.record_notes.skin === '123'
+          && g2.vaginal_discharge === 'more' && g2.skin_condition === 'normal'),
+        `code=${r2.json && r2.json.code} notes=${JSON.stringify(g2.record_notes)}`);
+
+      const r3 = await req('POST', `${API}/daily-records`, {
+        pregnancy_id: pid, record_date: nDate,
+        vaginal_discharge: 'normal', record_notes: { discharge: '' },
+      });
+      const g3 = (await getByDate(nDate)).data || {};
+      check('record_notes：清空分泌物备注只删该键，皮肤备注/值不受影响',
+        !!(r3.json && r3.json.code === 0 && g3.record_notes
+          && g3.record_notes.skin === '123' && !('discharge' in g3.record_notes)
+          && g3.vaginal_discharge === 'normal' && g3.skin_condition === 'normal'),
+        `code=${r3.json && r3.json.code} notes=${JSON.stringify(g3.record_notes)}`);
+
+      // 与前端单项删除相同形状：目标字段置 null + record_notes[type]=''（PUT）
+      const r4 = await req('PUT', `${API}/daily-records/${g3.id}`, {
+        vaginal_discharge: null, record_notes: { discharge: '' },
+      });
+      const g4 = (await getByDate(nDate)).data || {};
+      check('单项删除：清空分泌物字段+备注，同日皮肤值与备注完好',
+        !!(r4.json && r4.json.code === 0 && r4.json.data
+          && r4.json.data.vaginal_discharge == null && r4.json.data.skin_condition === 'normal'
+          && r4.json.data.record_notes && r4.json.data.record_notes.skin === '123'),
+        `code=${r4.json && r4.json.code} data=${JSON.stringify(r4.json && r4.json.data && { v: r4.json.data.vaginal_discharge, s: r4.json.data.skin_condition, n: r4.json.data.record_notes })}`);
+
+      const longNote = '  ' + '备'.repeat(620) + '  ';
+      const r5 = await req('POST', `${API}/daily-records`, {
+        pregnancy_id: pid, record_date: nDate,
+        record_notes: JSON.stringify({
+          __proto__: { polluted: 1 }, constructor: 'x', 'bad key': 'x', ok_note: longNote,
+        }),
+      });
+      const g5 = (await getByDate(nDate)).data || {};
+      const n5 = (g5.record_notes && typeof g5.record_notes === 'object') ? g5.record_notes : {};
+      check('record_notes：拒绝原型污染/非法键，备注最多 500 字，合法键仍保存',
+        !!(r5.json && r5.json.code === 0 && n5.ok_note === '备'.repeat(500)
+          && !Object.prototype.hasOwnProperty.call(n5, '__proto__')
+          && !Object.prototype.hasOwnProperty.call(n5, 'constructor')
+          && !Object.prototype.hasOwnProperty.call(n5, 'bad key')
+          && ({}).polluted === undefined)
+        && g5.record_notes && g5.record_notes.skin === '123',
+        `code=${r5.json && r5.json.code} keys=${Object.keys(n5).join(',')} len=${n5.ok_note && n5.ok_note.length}`);
+
+      const r6 = await req('POST', `${API}/daily-records`, {
+        pregnancy_id: pid, record_date: nDate, record_notes: { skin: null },
+      });
+      const g6 = (await getByDate(nDate)).data || {};
+      check('record_notes：null 等价于清空该项备注，其它项仍在',
+        !!(r6.json && r6.json.code === 0 && g6.record_notes
+          && g6.record_notes.skin === undefined && g6.record_notes.ok_note === '备'.repeat(500)),
+        `code=${r6.json && r6.json.code} notes=${JSON.stringify(g6.record_notes)}`);
+
+      // 非法补丁（非对象）不破坏已有备注
+      const r7 = await req('POST', `${API}/daily-records`, {
+        pregnancy_id: pid, record_date: nDate, record_notes: 123,
+      });
+      const g7 = (await getByDate(nDate)).data || {};
+      check('record_notes：非法补丁被忽略且不清空已有备注',
+        !!(r7.json && r7.json.code === 0 && g7.record_notes && g7.record_notes.ok_note === '备'.repeat(500)),
+        `code=${r7.json && r7.json.code} notes=${g7.record_notes && Object.keys(g7.record_notes).join(',')}`);
+
+      // 所有记录项各自独立的备注（含之前没有备注入口的症状/补充/习惯/饮食与自定义项）
+      const nDate2 = dstr(-1319);
+      const customKey = 'cr_testnote001';
+      const r8 = await req('POST', `${API}/daily-records`, {
+        pregnancy_id: pid, record_date: nDate2,
+        symptoms: JSON.stringify(['腰酸']),
+        supplement_record: JSON.stringify([{ name: '叶酸' }]),
+        habit_text: '散步30分钟',
+        diet_note: JSON.stringify([{ type: '早餐', content: '小米粥' }]),
+        custom_records: JSON.stringify({ [customKey]: 6 }),
+        record_notes: {
+          symptoms: '症状备注', supplement: '补充备注', habit: '习惯备注', diet: '饮食备注',
+          [customKey]: '自定义项备注',
+        },
+      });
+      const g8 = (await getByDate(nDate2)).data || {};
+      const n8 = g8.record_notes || {};
+      check('record_notes：症状/补充/习惯/饮食/自定义项各写各的备注，互不串台',
+        !!(r8.json && r8.json.code === 0
+          && n8.symptoms === '症状备注' && n8.supplement === '补充备注'
+          && n8.habit === '习惯备注' && n8.diet === '饮食备注'
+          && n8[customKey] === '自定义项备注'),
+        `code=${r8.json && r8.json.code} notes=${JSON.stringify(n8)}`);
+
+      const r9 = await req('POST', `${API}/daily-records`, {
+        pregnancy_id: pid, record_date: nDate2, record_notes: { habit: '只改习惯备注' },
+      });
+      const g9 = (await getByDate(nDate2)).data || {};
+      const n9 = g9.record_notes || {};
+      check('record_notes：改一个记录项的备注，其它记录项备注原样保留',
+        !!(r9.json && r9.json.code === 0 && n9.habit === '只改习惯备注'
+          && n9.symptoms === '症状备注' && n9.supplement === '补充备注'
+          && n9.diet === '饮食备注' && n9[customKey] === '自定义项备注'),
+        `code=${r9.json && r9.json.code} notes=${JSON.stringify(n9)}`);
+
+      const r10 = await req('POST', `${API}/daily-records`, {
+        pregnancy_id: pid, record_date: nDate2, record_notes: { [customKey]: '' },
+      });
+      const g10 = (await getByDate(nDate2)).data || {};
+      const n10 = g10.record_notes || {};
+      check('record_notes：清空自定义项备注只删该键，自定义值和其它备注保留',
+        !!(r10.json && r10.json.code === 0 && !(customKey in n10)
+          && n10.symptoms === '症状备注' && n10.supplement === '补充备注'
+          && n10.habit === '只改习惯备注' && n10.diet === '饮食备注'
+          && g10.custom_records && JSON.parse(g10.custom_records)[customKey] === 6),
+        `code=${r10.json && r10.json.code} notes=${JSON.stringify(n10)}`);
+
+      // 睡眠时段 / 日记正文拆成独立列，不再写共享 note；独立备注仍各走 record_notes
+      const nDate3 = dstr(-1318);
+      const r11 = await req('POST', `${API}/daily-records`, {
+        pregnancy_id: pid, record_date: nDate3,
+        sleep_hours: 8, sleep_quality: 'good',
+        sleep_start: '22:30', sleep_end: '06:30',
+        diary_html: '<p>今日日记正文</p>',
+        record_notes: { sleep: '起夜一次' },
+      });
+      const g11 = (await getByDate(nDate3)).data || {};
+      check('睡眠/日记独立列：sleep_start / sleep_end / diary_html 各自存取，不写共享 note',
+        !!(r11.json && r11.json.code === 0
+          && g11.sleep_start === '22:30' && g11.sleep_end === '06:30'
+          && g11.diary_html === '<p>今日日记正文</p>'
+          && !g11.note
+          && g11.record_notes && g11.record_notes.sleep === '起夜一次'),
+        `code=${r11.json && r11.json.code} row=${JSON.stringify({ s: g11.sleep_start, e: g11.sleep_end, d: g11.diary_html, n: g11.note, rn: g11.record_notes })}`);
+      const r12 = await req('POST', `${API}/daily-records`, {
+        pregnancy_id: pid, record_date: nDate3,
+        diary_html: '<p>改过的日记</p>', sleep_end: '07:00',
+        record_notes: { sleep: '起夜两次' },
+      });
+      const g12 = (await getByDate(nDate3)).data || {};
+      check('睡眠/日记独立列：改日记或起床时间互不覆盖，备注只改自己的键',
+        !!(r12.json && r12.json.code === 0
+          && g12.sleep_start === '22:30' && g12.sleep_end === '07:00'
+          && g12.diary_html === '<p>改过的日记</p>'
+          && g12.record_notes && g12.record_notes.sleep === '起夜两次'),
+        `code=${r12.json && r12.json.code} row=${JSON.stringify({ s: g12.sleep_start, e: g12.sleep_end, d: g12.diary_html, rn: g12.record_notes })}`);
+
+      // 纯函数边界（与后端同一真源）
+      const rules = require(path.join(NODE_DIR, 'services/daily-record-rules.js'));
+      const merged = rules.mergeRecordNotes('{"discharge":"旧备注"}', { skin: '新备注' });
+      check('daily-record-rules.mergeRecordNotes：未出现的键保持原值、空补丁不改动',
+        !!(merged && JSON.parse(merged).discharge === '旧备注' && JSON.parse(merged).skin === '新备注'
+          && rules.mergeRecordNotes(merged, {}) === merged
+          && rules.mergeRecordNotes('{"discharge":"x"}', { discharge: '' }) === null),
+        `merged=${merged}`);
+    }
+
     // 清理：把本轮建的另两项也删掉，避免临时库跨次运行越攒越多
     await req('DELETE', `${API}/custom-record-types/${numType.id}`);
     await req('DELETE', `${API}/custom-record-types/${optType.id}`);
     const list3 = await req('GET', `${API}/custom-record-types`);
     const items3 = (list3.json && list3.json.data && list3.json.data.items) || [];
     check('自定义记录项：删完回到初始数量（临时库不残留）', items3.length === items0.length, `实得 ${items3.length}`);
+  }
+
+  // ---- 前端纯函数真跑一遍（esbuild 打成 CJS）：备注隔离与单项删除 ----
+  console.log(`\n===== 前端实用函数：record-notes.ts / record-item-clear.ts =====`);
+  {
+    const esbuild = require(path.join(ROOT, 'frontend', 'node_modules', 'esbuild'));
+    const evalCjs = (code) => {
+      const mod = { exports: {} };
+      new Function('module', 'exports', 'require', code)(mod, mod.exports, require);
+      return mod.exports;
+    };
+
+    const rnBuilt = esbuild.buildSync({
+      entryPoints: [path.join(ROOT, 'frontend/src/utils/record-notes.ts')],
+      bundle: true, format: 'cjs', platform: 'node', write: false,
+    });
+    const rn = evalCjs(rnBuilt.outputFiles[0].text);
+    const parsedObj = rn.parseRecordNotes({
+      discharge: ' 淡粉色血迹 ', skin: '123', __proto__: { x: 1 }, 'bad key': 'x', empty: '   ', num: 5,
+      big: 'x'.repeat(600),
+    });
+    check('record-notes：解析对象/JSON 字符串并过滤非法键与空值',
+      rn.parseRecordNotes('{"discharge":"淡粉色血迹","skin":"123"}').discharge === '淡粉色血迹'
+      && parsedObj.discharge === '淡粉色血迹' && parsedObj.skin === '123'
+      && parsedObj['bad key'] === undefined && parsedObj.empty === undefined && parsedObj.num === undefined
+      && Array.from(parsedObj.big).length === 500
+      && rn.parseRecordNotes('not-json').discharge === undefined,
+      `keys=${Object.keys(parsedObj).join(',')}`);
+    check('record-notes：noteForType 只读本项，不回退共享 note',
+      rn.noteForType({ note: '旧共享残留', record_notes: { skin: '123' } }, 'discharge') === ''
+      && rn.noteForType({ note: '旧共享残留', record_notes: { skin: '123' } }, 'skin') === '123'
+      && rn.noteForType({ note: '旧共享残留' }, 'discharge') === '',
+      '不得把旧共享 note 显示成任何记录项的备注');
+    check('record-notes：makeRecordNotePatch 空串清除、超长截 500 字',
+      JSON.stringify(rn.makeRecordNotePatch('discharge', '')) === '{"discharge":""}'
+      && JSON.stringify(rn.makeRecordNotePatch('discharge', '   ')) === '{"discharge":""}'
+      && Array.from(rn.makeRecordNotePatch('discharge', 'a'.repeat(700)).discharge).length === 500
+      && rn.makeRecordNotePatch('discharge', ' 淡粉色血迹 ').discharge === '淡粉色血迹');
+
+    // 用临时 mock 替代 API 模块，验证单项删除只清目标字段、空行才 DELETE
+    const mockApi = path.join(T, 'mock-daily-record-api.cjs');
+    fs.writeFileSync(mockApi, `
+      const api = {
+        async update(id, payload) {
+          globalThis.__pjCalls.push({ op: 'update', id, payload });
+          return globalThis.__pjUpdateResult;
+        },
+        async delete(id) {
+          globalThis.__pjCalls.push({ op: 'delete', id });
+          return { code: 0 };
+        },
+      };
+      exports.dailyRecordApi = api;
+    `, 'utf-8');
+    const clearBuilt = await esbuild.build({
+      entryPoints: [path.join(ROOT, 'frontend/src/utils/record-item-clear.ts')],
+      bundle: true, format: 'cjs', platform: 'node', write: false,
+      plugins: [{
+        name: 'mock-api',
+        setup(build) {
+          build.onResolve({ filter: /^@\/api\/daily-record$/ }, () => ({ path: mockApi }));
+        },
+      }],
+    });
+    const clear = evalCjs(clearBuilt.outputFiles[0].text);
+    const dispPayload = clear.buildClearItemPayload('discharge');
+    check('record-item-clear：单项删除载荷只清目标列 + 该项备注',
+      !!(dispPayload && dispPayload.vaginal_discharge === null && dispPayload.skin_condition === undefined
+        && JSON.stringify(dispPayload.record_notes) === '{"discharge":""}'
+        && clear.buildClearItemPayload('unknown_type') === null && clear.canDeleteRecordItem('skin') && !clear.canDeleteRecordItem('nope')),
+      `payload=${JSON.stringify(dispPayload)}`);
+    check('record-item-clear：rowHasAnyData 区分旧共享备注残留/新睡眠时段/新日记列/旧 note 兼容',
+      clear.rowHasAnyData({ id: '1', pregnancy_id: 'p', record_date: 'd', weight: null, skin_condition: null, record_notes: null }) === false
+      && clear.rowHasAnyData({ skin_condition: 'normal' }) === true
+      && clear.rowHasAnyData({ record_notes: { skin: '123' } }) === true
+      && clear.rowHasAnyData({ note: '旧残留备注' }) === false
+      && clear.rowHasAnyData({ note: '22:00~07:00' }) === true
+      && clear.rowHasAnyData({ note: '<p>日记</p>' }) === true
+      && clear.rowHasAnyData({ sleep_start: '22:00', sleep_end: '07:00' }) === true
+      && clear.rowHasAnyData({ diary_html: '<p>日记</p>' }) === true);
+
+    globalThis.__pjCalls = [];
+    globalThis.__pjUpdateResult = { code: 0, data: { id: '1', pregnancy_id: 'p', record_date: 'd', vaginal_discharge: null, skin_condition: 'normal', record_notes: { skin: '123' } } };
+    const del1 = await clear.deleteRecordItem({ id: '1' }, 'discharge');
+    check('record-item-clear：删除分泌物后同日还有皮肤数据 → 不删整行',
+      !!(del1.ok && !del1.rowDeleted && globalThis.__pjCalls.length === 1
+        && globalThis.__pjCalls[0].op === 'update' && globalThis.__pjCalls[0].payload.vaginal_discharge === null),
+      JSON.stringify(globalThis.__pjCalls));
+
+    globalThis.__pjCalls = [];
+    globalThis.__pjUpdateResult = { code: 0, data: { id: '1', pregnancy_id: 'p', record_date: 'd', vaginal_discharge: null, skin_condition: null, record_notes: null } };
+    const del2 = await clear.deleteRecordItem({ id: '1' }, 'skin');
+    check('record-item-clear：删的是最后一项 → 顺手 DELETE 空行',
+      !!(del2.ok && del2.rowDeleted && globalThis.__pjCalls.length === 2 && globalThis.__pjCalls[1].op === 'delete'),
+      JSON.stringify(globalThis.__pjCalls));
+
+    globalThis.__pjCalls = [];
+    globalThis.__pjUpdateResult = { code: 1001, message: '记录不存在' };
+    const del3 = await clear.deleteRecordItem({ id: '1' }, 'discharge');
+    check('record-item-clear：后端拒绝时返回失败原因且不误删空行',
+      !!(del3.ok === false && /记录不存在/.test(del3.message || '') && globalThis.__pjCalls.length === 1
+        && !globalThis.__pjCalls.some(c => c.op === 'delete')),
+      JSON.stringify(del3));
+
+    globalThis.__pjCalls = [];
+    globalThis.__pjUpdateResult = { code: 0, data: { id: '1', skin_condition: 'normal' } };
+    await clear.deleteRecordItem({ id: '1', sleep_start: '22:00', sleep_end: '07:00' }, 'sleep');
+    const sleepPayload = globalThis.__pjCalls[0] && globalThis.__pjCalls[0].payload;
+    await clear.deleteRecordItem({ id: '1', note: '22:00~07:00' }, 'sleep');
+    const sleepPayloadLegacy = globalThis.__pjCalls[1] && globalThis.__pjCalls[1].payload;
+    await clear.deleteRecordItem({ id: '1', note: '<p>日记</p>' }, 'sleep');
+    const sleepPayload2 = globalThis.__pjCalls[2] && globalThis.__pjCalls[2].payload;
+    check('record-item-clear：睡眠清 sleep_start/sleep_end；旧 note 仅时段格式才兼容清理，不误删日记 HTML',
+      !!(sleepPayload && sleepPayload.sleep_start === null && sleepPayload.sleep_end === null
+        && !('note' in sleepPayload)
+        && sleepPayloadLegacy && sleepPayloadLegacy.note === null
+        && sleepPayload2 && !('note' in sleepPayload2)),
+      JSON.stringify(globalThis.__pjCalls));
+
+    globalThis.__pjCalls = [];
+    globalThis.__pjUpdateResult = { code: 0, data: { id: '1', weight: 60 } };
+    await clear.deleteRecordItem({ id: '1', diary_html: '<p>日记</p>', note: '22:00~07:00' }, 'diary');
+    const diaryPayload = globalThis.__pjCalls[0] && globalThis.__pjCalls[0].payload;
+    await clear.deleteRecordItem({ id: '1', note: '<p>旧日记</p>' }, 'diary');
+    const diaryPayloadLegacy = globalThis.__pjCalls[1] && globalThis.__pjCalls[1].payload;
+    await clear.deleteRecordItem({ id: '1', diary_html: '<p>日记</p>' }, 'diary');
+    const diaryPayloadNew = globalThis.__pjCalls[2] && globalThis.__pjCalls[2].payload;
+    check('record-item-clear：日记清新列 diary_html；只在无新列且旧 note 是 HTML 时兼容清理',
+      !!(diaryPayload && diaryPayload.diary_html === null && !('note' in diaryPayload)
+        && diaryPayloadLegacy && diaryPayloadLegacy.note === null
+        && diaryPayloadNew && !('note' in diaryPayloadNew)),
+      JSON.stringify(globalThis.__pjCalls));
+    delete globalThis.__pjCalls; delete globalThis.__pjUpdateResult;
   }
 
   console.log(`\n合计: ${pass} 通过 / ${fail} 失败`);

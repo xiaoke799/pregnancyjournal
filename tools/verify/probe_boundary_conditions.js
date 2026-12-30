@@ -376,7 +376,9 @@ const assert = (c, n, e) => { c ? ok(n, e) : ng(n, e); };
     assert(/DIARY_PDF_MAX_TOTAL_BYTES = 120 \* 1024 \* 1024/.test(exSrc),
       '全篇插图总量 120MB 封顶（不给闸门，一本 200 张图的日记能打爆内存）');
     assert(/DIARY_PDF_MAX_IMAGES = 9/.test(exSrc), '单篇最多 9 张图');
-    assert(/for \(const src of _diaryImageSrcs\(row\.content\)\)/.test(exSrc), 'PDF 按正文顺序取插图');
+    assert(/for \(const src of _diaryRowImageSrcs\(row\)\)/.test(exSrc)
+      && /function _diaryRowImageSrcs\(row\) \{\s*const out = _diaryImageSrcs\(row && row\.content\)/.test(exSrc),
+      'PDF 按正文顺序取插图（正文内联图在前，兼容只写 image_urls 的历史图）');
     assert(/doc\.openImage\(hit\.file\)/.test(exSrc), '按真实尺寸等比缩放后嵌入（写死宽高会把人拉变形）');
 
     // —— 行为：src → 文件 的路径闸门（唯一能挡住「备份投毒 + PDF 把本地文件带出去」的一步）

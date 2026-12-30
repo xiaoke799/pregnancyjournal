@@ -19,7 +19,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import dayjs from 'dayjs'
 import MonthCalendar from '@/components/calendar/MonthCalendar.vue'
 import { usePregnancyStore } from '@/stores/pregnancy'
@@ -39,8 +39,9 @@ const emit = defineEmits<{
 }>()
 
 const pregnancyStore = usePregnancyStore()
+const props = defineProps<{ date: string }>()
+const selectedDate = computed(() => props.date)
 const currentMonth = ref(dayjs().startOf('month').format('YYYY-MM-DD'))
-const selectedDate = ref(dayjs().format('YYYY-MM-DD'))
 const scheduleItems = ref<any[]>([])
 const customDates = ref<string[]>([])
 const recordDates = ref<string[]>([])
@@ -48,6 +49,7 @@ const stageDates = ref<Array<{ date: string; stage: string }>>([])
 const loading = ref(false)
 const loadError = ref('')
 let requestSeq = 0
+let markerSeq = 0
 
 function normalizeDateList(raw: unknown): string[] {
   if (!Array.isArray(raw)) return []
@@ -126,6 +128,7 @@ async function fetchRecordDates(pid: string): Promise<string[]> {
 
 async function loadDates(): Promise<void> {
   const seq = ++requestSeq
+  const markerVersion = ++markerSeq
   const pid = pregnancyStore.currentPregnancy?.id
   loadError.value = ''
   if (!pid) {
@@ -155,7 +158,7 @@ async function loadDates(): Promise<void> {
     failed.push('自定义产检')
   }
   if (recordRes.status === 'fulfilled') {
-    recordDates.value = recordRes.value
+    if (markerVersion === markerSeq) recordDates.value = recordRes.value
   } else {
     failed.push('记录日期')
   }
@@ -203,10 +206,30 @@ function nextMonth() {
 }
 
 function onSelect(date: string) {
-  selectedDate.value = date
   emit('select', date)
 }
+watch(() => props.date, date => {
+  if (!isValidDateStr(date)) return
+  const month = dayjs(date).startOf('month').format('YYYY-MM-DD')
+  if (month === currentMonth.value) return
+  currentMonth.value = month
+  calculateStageDates()
+}, { immediate: true })
 
+// 保存时仅刷新记录标记，不重复加载排期和自定义产检，也不清空正在显示的月份。
+async function refreshRecordDates() {
+  const pid = pregnancyStore.currentPregnancy?.id
+  if (!pid) return
+  const version = ++markerSeq
+  try {
+    const dates = await fetchRecordDates(pid)
+    if (version === markerSeq && pid === pregnancyStore.currentPregnancy?.id) recordDates.value = dates
+  } catch {
+    if (version === markerSeq && pid === pregnancyStore.currentPregnancy?.id) loadError.value = '记录标记更新失败，请重试'
+  }
+}
+onMounted(() => window.addEventListener('record-added', refreshRecordDates))
+onUnmounted(() => window.removeEventListener('record-added', refreshRecordDates))
 onMounted(loadDates)
 watch(() => pregnancyStore.currentPregnancy?.id, loadDates)
 // 同一个档案里改了预产期 / 末次月经：阶段着色必须跟着重算（只 watch id 会一直是旧着色）

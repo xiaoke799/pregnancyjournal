@@ -24,11 +24,15 @@ const F = {
   /** 统计卡片已抽成共享组件：手机端独立的「统计」二级页面（/stats）使用它。
    *  ⚠️ 三围/胎心/宫缩这些统计卡现在断言这个文件，别再回 RecordView 里找（会假红）。 */
   panel: `${ROOT}/frontend/src/views/StatsView/StatsPanel.vue`,
+  dayForm: `${ROOT}/frontend/src/views/StatsView/TodayFormCard.vue`,
+  dayRows: `${ROOT}/frontend/src/utils/today-form.ts`,
   /** 单张曲线卡：参考带 / 阈值线 / 越界点 / 数据列表都在这一个文件里 */
   card: `${ROOT}/frontend/src/views/StatsView/MetricCard.vue`,
   statsPage: `${ROOT}/frontend/src/views/StatsView.vue`,
   /** 手机端记录区顶部切换条：「记录 / 统计」两个独立二级页面的共用入口（不占底栏） */
   tabs: `${ROOT}/frontend/src/components/record/RecordSectionTabs.vue`,
+  /** 安全区变量：顶部 safe-top 只在 PWA standalone/fullscreen 启用 */
+  safeCss: `${ROOT}/frontend/src/styles/variables.css`,
   /** 主布局：手机底栏 / 主滚动容器 / 路由切换复位 */
   layout: `${ROOT}/frontend/src/layouts/MainLayout.vue`,
   /** 记录类别元数据（icon/label/color/addable）的唯一真源。
@@ -46,6 +50,8 @@ const F = {
    *  以前只断言「记录页内部自洽」，首页悄悄漏掉一整类没人发现过（饮水/运动/…15 类
    *  在首页一个字都不提）。2026-09-30 起首页必须对这些类别"报到"。 */
   dash: `${ROOT}/frontend/src/views/DashboardView.vue`,
+  /** 记录项单项删除/清空工具（类型→独占列映射；睡眠/日记旧 note 兼容清理） */
+  clear: `${ROOT}/frontend/src/utils/record-item-clear.ts`,
 };
 const src = {};
 for (const [k, p] of Object.entries(F)) src[k] = fs.readFileSync(p, 'utf-8');
@@ -76,11 +82,16 @@ check('AddRecordDialog 保存校验「至少填一项」', has('dialog', '请至
 check('AddRecordDialog 重置含 bust/hip', has('dialog', 'hip: null,'));
 check('类别清单（真源 record-types.ts）里有「三围」', has('catMeta', "{ type: 'waist', icon: '📏', label: '三围'"));
 check('RecordList hasDataForType 认 bust/hip', has('list', 'r.bust != null') && has('list', 'r.hip != null'));
-check('RecordList getPreview 显示三围', has('list', "parts.push('胸 ' + r.bust)") && has('list', "parts.push('臀 ' + r.hip)"));
+check('RecordList getPreview 显示三围（按本机小数位偏好格式化）', has('list', "parts.push('胸 ' + formatRecordNumber(r.bust))") && has('list', "parts.push('臀 ' + formatRecordNumber(r.hip))"));
 check('RecordView quickTypes 有「三围」', has('view', "{ value: 'waist', icon: '📏', label: '三围' }"));
 check('RecordView 快捷弹窗是三围（含胸/臀输入）', has('view', 'waistForm.bust') && has('view', 'waistForm.hip'));
 check('RecordView saveWaist 提交 bust/hip', has('view', 'payload.bust = bust') && has('view', 'payload.hip = hip'));
-check('RecordView 预览卡显示三围', has('view', "parts.push('胸' + r.bust)"));
+check('统计页单日概览按偏好显示三围', ['bust', 'waist', 'hip'].every(k => has('dayRows', `num(r.${k})`)));
+check('记录页保留日历、操作栏和带数值的条目列表，不再重复渲染单日概览',
+  has('view', '<MiniCalendar') && has('view', 'class="action-bar"') && has('view', '<RecordList')
+  && has('list', 'class="row-preview"') && !/previewItems|preview-section|preview-grid|preview-card|<DayIconGrid|<TodayFormCard/.test(src.view));
+check('仅统计页单日概览消费每日分组数据', has('panel', '<TodayFormCard') && has('dayForm', '<DayIconGrid')
+  && has('dayForm', ':sections="sections"') && has('dayForm', 'buildTodayFormSections(props.record'));
 check('统计面板三围卡有胸/腰/臀三条曲线', has('panel', "hasData('girth')") && has('panel', "chartValues('bust')") && has('panel', "chartValues('waist')") && has('panel', "chartValues('hip')") && has('panel', ":legend=\"['胸围', '腰围', '臀围']\""));
 check('统计面板 hasData 认 bust/waist/hip', has('panel', "case 'girth': return any((r) => num(r, 'bust') || num(r, 'waist') || num(r, 'hip'))"));
 // 断言「统计使用共享实现」——2026-12-25 起手机端记录区拆成「记录 / 统计」两个
@@ -106,11 +117,21 @@ check('记录 ↔ 统计切换时保留当前选中日期（记录→统计带 r
 check('顶部切换条只在手机端显示（桌面端仍用侧边栏）',
   /@media \(max-width: 768px\)/.test(src.tabs)
   && /\.record-section-tabs\s*\{\s*display:\s*none;/.test(src.tabs));
-check('切换条吸顶位置让开状态栏安全区（滚动统计页时不钻到状态栏下面）',
-  /top:\s*var\(--safe-top, 0px\)/.test(src.tabs));
+const tabsRules = (src.tabs.match(/\.record-section-tabs\s*\{[^}]*\}/g) || []).join('\n');
+check('顶部切换条不参与页面滚动（不再用 sticky + safe-top 偏移叠在内容上）',
+  !/position:\s*sticky/.test(tabsRules)
+  && !/\btop:\s*var\(--safe-top/.test(tabsRules)
+  && /\.record-section-tabs\s*\{[^}]*display:\s*flex;[^}]*flex-shrink:\s*0;/s.test(src.tabs));
+check('统计页手机端与记录页同壳：固定高度 flex 列，切换条常驻顶部、只有 .stats-body 滚动',
+  /\.stats-view\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;/s.test(src.statsPage)
+  && /height:\s*calc\(100dvh - var\(--safe-top, 0px\) - var\(--tabbar-height, 60px\) - var\(--safe-bottom, 0px\)\)/.test(src.statsPage)
+  && /\.stats-body\s*\{[^}]*flex:\s*1;[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto;[^}]*overscroll-behavior:\s*contain;/s.test(src.statsPage));
 check('记录页手机端高度扣掉底栏与上下安全区（不会钻到底栏后面、外层不再产生滚动把顶栏卷走）',
   /height:\s*calc\(100dvh - var\(--safe-top, 0px\) - var\(--tabbar-height, 60px\) - var\(--safe-bottom, 0px\)\)/.test(src.view)
   && !/\.record-view\s*\{[^}]*height:\s*100dvh;/s.test(src.view));
+check('顶部安全区只在 PWA 独立窗口/全屏启用（普通浏览器与宿主 WebView 不重复避让、不把顶栏推离页面顶）',
+  /--safe-top:\s*0px;/.test(src.safeCss)
+  && /@media \(display-mode: standalone\), \(display-mode: fullscreen\)\s*\{\s*:root\s*\{\s*--safe-top:\s*env\(safe-area-inset-top, 0px\);\s*\}\s*\}/s.test(src.safeCss));
 check('MainLayout 路由切换后把主滚动容器复位到顶部（从滚到底的统计页切回记录页不落在半截）',
   has('layout', 'ref="mainContentRef"')
   && has('layout', 'watch(')
@@ -223,7 +244,7 @@ for (const t of NEW_TYPES) {
   if (!has('catMeta', `{ type: '${t.type}'`)) errs.push('类别清单');
   if (!has('list', `case '${t.type}':`)) errs.push('列表 hasData/preview');
   if (!has('view', `{ value: '${t.type}'`)) errs.push('快捷菜单');
-  if (!has('view', `r.${t.col}`)) errs.push('预览卡读取 ' + t.col);
+  if (!has('dayRows', `r.${t.col}`)) errs.push('统计日概览读取 ' + t.col);
   // —— 专属小弹窗（统一风格）七件套 ——
   if (!has('view', `case '${t.type}': reset`)) errs.push('快捷弹窗分支 openQuickAdd');
   if (!has('view', `const ${t.qf} = ref(`)) errs.push('快捷弹窗表单 ' + t.qf);
@@ -269,7 +290,7 @@ for (const t of LAB_TYPES) {
   if (!has('catMeta', `{ type: '${t.type}'`)) errs.push('类别清单');
   if (!has('list', `case '${t.type}':`)) errs.push('列表 hasData/preview');
   if (!has('view', `{ value: '${t.type}'`)) errs.push('快捷菜单');
-  if (!has('view', `r.${t.col}`)) errs.push('预览卡读取 ' + t.col);
+  if (!has('dayRows', `r.${t.col}`)) errs.push('统计日概览读取 ' + t.col);
   if (!has('view', `case '${t.type}': ${t.resetFn}();`)) errs.push('快捷弹窗分支 openQuickAdd');
   if (!has('view', `const ${t.qf} = ref(`)) errs.push('快捷弹窗表单 ' + t.qf);
   if (!has('view', t.submit)) errs.push('快捷弹窗提交 ' + t.col);
@@ -365,7 +386,7 @@ for (const t of EXTRA_TYPES) {
   if (!has('catMeta', `{ type: '${t.type}'`)) errs.push('类别清单');
   if (!has('list', `case '${t.type}':`)) errs.push('列表 hasData/preview');
   if (!has('view', `{ value: '${t.type}'`)) errs.push('快捷菜单');
-  if (!has('view', `r.${t.type}`)) errs.push('预览卡读取 ' + t.type);
+  if (!has('dayRows', `r.${t.type}`)) errs.push('统计日概览读取 ' + t.type);
   if (!has('view', `case '${t.type}': ${t.resetFn}();`)) errs.push('快捷弹窗分支 openQuickAdd');
   if (!has('view', `const ${t.qf} = ref(`)) errs.push('快捷弹窗表单 ' + t.qf);
   if (!has('view', t.submit)) errs.push('快捷弹窗提交 ' + t.type);
@@ -461,7 +482,7 @@ check('孕囊大小：记录页快捷弹窗有三径输入 + 保存大小',
   && has('view', 'gestational_sac_size: sacSize') && has('view', 'sacAutoMean'));
 check('孕囊大小：列表/当天预览/首页摘要都认 gestational_sac_size',
   has('list', 'r.gestational_sac || r.gestational_sac_size') && has('list', 'sacDisplay(r.gestational_sac_size, r.gestational_sac)')
-  && has('view', 'sacDisplay(r.gestational_sac_size, r.gestational_sac)')
+  && has('dayRows', 'textOf(r.gestational_sac_size)') && has('dayRows', "withUnit(r.gestational_sac, 'mm')")
   && has('dash', 'r.gestational_sac_size'));
 
 // 症状标签：补 3 项 + 收口唯一真源（2026-12-22）；2026-12-25 加入自定义症状后，
@@ -497,8 +518,8 @@ check('记录列表按可见性过滤（displayCategories）',
 check('「＋」快捷菜单按可见性过滤（visibleQuickTypes）',
   has('view', 'computed(() => quickTypes.filter(t => isRecordTypeVisible(t.value)))')
   && has('view', 'v-for="t in visibleQuickTypes"'));
-check('今日预览卡过滤掉被隐藏的记录项',
-  has('view', 'items.filter(i => isRecordTypeVisible(i.type))'));
+check('统计页单日概览过滤隐藏的内置项和自定义项',
+  has('dayForm', 'isVisible: (type) => isRecordTypeVisible(type)') && has('dayRows', '!opts.isVisible(type)') && has('dayRows', '!opts.isVisible(t.id)'));
 check('添加记录弹窗的类型选择器按可见性过滤',
   has('dialog', 'v-for="t in visibleRecordTypes"')
   && has('dialog', 'recordTypes.filter(t => isRecordTypeVisible(t.value))'));
@@ -930,7 +951,7 @@ out.push('【死字段检查：daily_record 的每个用户列都得有「写入
   // 豁免必须站得住脚：登记成 KNOWN_UNUSED 的列，读侧得真的有人在读它 ——
   // 否则「豁免」就成了掩盖"真死字段"的借口。
   check('intimacy_note 的豁免成立：读侧仍保留回退链（老数据仍可见）',
-    /r\.note \|\| r\.intimacy_note/.test(src.dialog) && /r\.intimacy_record \|\| r\.intimacy_note/.test(src.list),
+    /r\.intimacy_note/.test(src.dialog) && /r\.intimacy_record \|\| r\.intimacy_note/.test(src.list),
     '读侧回退链被删了 ⇒ 应改为真删列，而不是继续豁免');
   check('plan_text 的豁免成立：读侧仍能显示历史计划',
     /r\.plan_text/.test(src.list),
@@ -1047,48 +1068,135 @@ check('类别清单（真源 record-types.ts）里有「用药」', has('catMeta
 check('RecordList hasData/preview 都有 medication 分支',
   count('list', /case 'medication':/g) >= 2, '出现 ' + count('list', /case 'medication':/g) + ' 次');
 
-// —— 「当天备注」是按天共享的一列：必须预填、必须可清空 ——
+// —— 「备注」是按记录项隔离的一列（record_notes[type]）：必须各自预填、可清空 ——
 out.push('');
-out.push('【「当天备注」语义（按天共享一列）】');
-// 35 = RecordView 内联小弹窗 34 处（含 2026-12-22 两轮新增：孕酮/雌二醇/促黄体生成素 3 处 + 产检/B超&化验 13 处）+ 共享组件 QuickLogDialog 1 处。
-// ⚠️ 原来写死 20，是因为胎动/宫缩各占 1 处；抽成共享组件后两份模板合并成 1 处 ⇒ 总数必然少 1。
-//    这是**模板复用**带来的减少，不是「有弹窗缺了备注」——缺了会由下面 NOTE_FORMS/共享组件两条断言抓到。
-const NOTE_LABELS = count('view', /当天备注（可选）/g) + count('quick', /当天备注（可选）/g);
-check(`记录页小弹窗备注标签统一为「当天备注（可选）」共 36 处（内联 35 + 共享 1）`,
-  NOTE_LABELS === 36, '实得 ' + NOTE_LABELS + '（RecordView ' + count('view', /当天备注（可选）/g) + ' + 共享 ' + count('quick', /当天备注（可选）/g) + '）');
-check('RecordView 没有残留旧标签「备注（可选）」', !/<label>备注（可选）<\/label>/.test(src.view));
+out.push('【「备注」语义（按记录项隔离）】');
+// 42 = RecordView 内联小弹窗 39 处 + 自定义项 1 处 + 计划 1 处 + 共享组件 QuickLogDialog 1 处。
+const NOTE_LABELS = count('view', /<label>备注（可选）<\/label>/g) + count('quick', /<label>备注（可选）<\/label>/g);
+check(`记录页弹窗备注标签统一为「备注（可选）」共 42 处（内联 39 + 自定义项 1 + 计划 1 + 共享 1）`,
+  NOTE_LABELS === 42, '实得 ' + NOTE_LABELS + '（RecordView ' + count('view', /<label>备注（可选）<\/label>/g) + ' + 共享 ' + count('quick', /<label>备注（可选）<\/label>/g) + '）');
+check('不再残留旧的按天共享标签「当天备注」',
+  !/当天备注/.test(src.view) && !/当天备注/.test(src.quick), '仍出现「当天备注」');
 // 传 undefined 会被后端整列跳过 ⇒ 用户删掉备注保存后又"长回来"。必须显式传字符串（空串=清空）
 check('RecordView 的 note 写入一律显式传字符串（可清空）',
   !/\.value\.note \|\| undefined/.test(src.view), '仍有 ' + count('view', /\.value\.note \|\| undefined/g) + ' 处');
-check('打开弹窗时预填当天已有备注（防盲写覆盖）',
-  has('view', 'const NOTE_FORMS') && has('view', 'nf.value.note = (currentRecords.value[0] && currentRecords.value[0].note)'));
+check('打开弹窗时预填当天该记录项自己的备注（不再读共享 note）',
+  has('view', 'const NOTE_FORMS') && has('view', 'nf.value.note = noteForType(currentRecords.value[0], type)')
+    && has('view', "from '@/utils/record-notes'"));
+check('RecordView 快捷弹窗保存改用 record_notes 按类型补丁',
+  has('view', 'record_notes: makeRecordNotePatch(') && has('view', 'makeRecordNotePatch'),
+  '仍把备注写进共享 note 列会跨类型串台');
 check('心情备注单独预填（mood 用自己的 mood_note 列）',
   has('view', "moodForm.value.note = (currentRecords.value[0] && currentRecords.value[0].mood_note)"));
 // ★ 不变量：模板里**每个带备注输入框的表单**都必须登记进 NOTE_FORMS，
 //   否则那个弹窗打开时不预填 ⇒ 保存时把当天已有备注清掉（静默丢数据）。
 {
   const tplForms = [...new Set([...src.view.matchAll(/v-model:value="(\w+)\.note"/g)].map((m) => m[1]))]
-    .filter((f) => f !== 'moodForm'); // mood 由上面那条单独预填
+    .filter((f) => f !== 'moodForm' && f !== 'customForm' && f !== 'planForm'); // mood / custom / plan 单独预填或本来就留空（见下）
   const nmBlock = src.view.match(/const NOTE_FORMS: Record<string, any> = \{([\s\S]*?)\n\}/);
   const nmText = nmBlock ? nmBlock[1] : '';
   const unregistered = tplForms.filter((f) => !new RegExp(`\\b${f}\\b`).test(nmText));
-  // 下限 34 = 现有内联表单数（原 20 处里的胎动/宫缩已抽走；2026-12-22 两轮新增 孕酮/雌二醇/促黄体生成素 3 处 + 产检/B超&化验 13 处）。
+  // 下限 38 = 现有内联表单数（原 20 处里的胎动/宫缩已抽走；2026-12-22 两轮新增 孕酮/雌二醇/促黄体生成素 3 处 + 产检/B超&化验 13 处；
+  // 2026-12-29 补全 症状/补充/习惯/饮食 4 处）。
   // ⚠️ 只降到"刚好现在能过"会失去绊线意义，所以同时断言共享组件的两类也必须预填（下一条），
   //    两条合起来覆盖全部带备注输入框的表单。
   check(`内联快捷表单 ${tplForms.length} 个（带备注输入框）全部登记进 NOTE_FORMS`,
-    tplForms.length >= 34 && unregistered.length === 0,
+    tplForms.length >= 38 && unregistered.length === 0,
     '未登记: ' + unregistered.join('、') + (nmBlock ? '' : '（没解析到 NOTE_FORMS 块）'));
-  // 抽到共享组件的胎动/宫缩：备注改由 `:note` prop 预填。三处缺一不可——
-  //   ① RecordView 算出当天备注 ② 两个调用点都传进去 ③ 组件打开时真的写进表单。
-  const sharedNoteOk = has('view', 'const quickLogNote = computed(')
-    && has('view', "(currentRecords.value[0] && currentRecords.value[0].note) || ''")
-    && count('view', /:note="quickLogNote"/g) >= 2
-    && has('quick', "form.value.note = props.note || ''");
-  check('共享小弹窗的两类（胎动/宫缩）备注同样预填（走 :note prop）',
+  // 抽到共享组件的胎动/宫缩：备注改由 `:note` prop 预填、日期切换按当天该类型重取。
+  //   ① RecordView 按类型取备注并预填 ② 两个调用点都传 ③ 组件初始/切日都写进表单。
+  const sharedNoteOk = has('view', 'function recordNoteForType(')
+    && has('view', 'return noteForType(currentRecords.value[0], type)')
+    && count('view', /:note="recordNoteForType\('(?:fetal_movement|contraction)'\)"/g) >= 2
+    && has('quick', "form.value.note = props.note || ''")
+    && has('quick', 'fillNote(noteForType(row, props.type))');
+  check('共享小弹窗的两类（胎动/宫缩）备注同样预填（走 :note prop，且切日期按类型读取）',
     sharedNoteOk,
-    '缺：算当天备注=' + has('view', 'const quickLogNote = computed(')
-      + ' / 两个调用点都传=' + (count('view', /:note="quickLogNote"/g) >= 2)
-      + ' / 组件写进表单=' + has('quick', "form.value.note = props.note || ''"));
+    '缺：按类型取备注=' + has('view', 'function recordNoteForType(')
+      + ' / 两个调用点都传=' + (count('view', /:note="recordNoteForType\('(?:fetal_movement|contraction)'\)"/g) >= 2)
+      + ' / 组件初始写进表单=' + has('quick', "form.value.note = props.note || ''")
+      + ' / 切日期按类型读取=' + has('quick', 'fillNote(noteForType(row, props.type))'));
+  // 2026-12-29：所有记录项按情况加备注（症状/补充/习惯/饮食 补上之前缺的独立备注；自定义项也独立存）。
+  const newQuickSpecs = [
+    ['symptoms', 'symptomForm'],
+    ['supplement', 'supplementForm'],
+    ['habit', 'habitForm'],
+    ['diet', 'dietForm'],
+  ];
+  const newQuickMissing = newQuickSpecs.filter(([type, form]) => !(
+    has('view', `v-model:value="${form}.note"`)
+    && has('view', `makeRecordNotePatch('${type}', ${form}.value.note)`)
+    && new RegExp(`\\b${type}:\\s*${form}\\b`).test(nmText)
+  )).map(([type]) => type);
+  check('快捷弹窗：症状/补充/习惯/饮食 都有独立备注输入、登记预填并写各自 record_notes',
+    newQuickMissing.length === 0,
+    '缺：' + newQuickMissing.join('、'));
+  check('自定义记录项：备注按自定义项 id 独立预填/保存/清空',
+    has('view', 'noteForType(currentRecords.value[0], t.id)')
+      && has('view', 'makeRecordNotePatch(t.id, customForm.value.note)')
+      && has('view', "makeRecordNotePatch(t.id, '')"),
+    '自定义项备注须走 record_notes[<自定义项id>]，不能共用别的记录项');
+  check('计划：快捷弹窗有独立备注并写入 reminder.notes（不共用记录项备注）',
+    has('view', 'v-model:value="planForm.note"')
+      && has('view', 'notes: planForm.value.note.trim() || null')
+      && has('view', "function resetPlanForm() { planForm.value = { date: '', time: null, text: '', note: '' } }")
+      && has('dialog', 'notes: formData.value.recordNote.trim() || null'),
+    '计划备注应存 reminder.notes，并在大弹窗新增计划时同步传入');
+  const dlgEx = (src.dialog.match(/const GENERIC_NOTE_EXCLUDED = new Set\(\[([^\]]*)\]\)/) || [])[1] || '';
+  check('大弹窗：除心情/爱爱（专属备注）与日记（富文本正文）外都有通用备注，计划备注也纳入',
+    !!dlgEx && !/'(symptoms|supplement|habit|diet|plan)'/.test(dlgEx)
+      && /'mood'/.test(dlgEx) && /'intimacy'/.test(dlgEx) && /'diary'/.test(dlgEx)
+      && has('dialog', 'data.record_notes = makeRecordNotePatch(selectedType.value, formData.value.recordNote)'),
+    'GENERIC_NOTE_EXCLUDED=[' + dlgEx + ']');
+  check('睡眠/日记独立列：不再把时段或 HTML 写进共享 note，读侧兼容旧 note',
+    has('view', 'sleep_start: sleepForm.value.bedtime || undefined')
+      && has('view', 'sleep_end: sleepForm.value.waketime || undefined')
+      && has('dialog', 'data.sleep_start = formData.value.sleepBedtime || null')
+      && has('dialog', 'data.sleep_end = formData.value.sleepWaketime || null')
+      && has('dialog', 'data.diary_html = htmlContent')
+      && !has('dialog', 'data.note = htmlContent')
+      && !has('dialog', 'data.note = `${formData.value.sleepBedtime}~${formData.value.sleepWaketime}`')
+      && has('clear', "sleep: ['sleep_hours', 'sleep_quality', 'sleep_start', 'sleep_end']")
+      && has('clear', "diary: ['diary_html']"),
+    '睡眠时段→sleep_start/sleep_end，日记正文→diary_html；旧 note 只做读回退与兼容清理');
+  check('列表备注展示：心情/爱爱专属列与计划 reminder.notes 都按各自项显示',
+    has('list', "if (type === 'mood') return noteForType(r, 'mood') || String(r?.mood_note || '').trim()")
+      && has('list', "if (type === 'intimacy') return noteForType(r, 'intimacy') || String(r?.intimacy_note || '').trim()")
+      && has('list', "if (type === 'plan')"),
+    'RecordList.noteOf 需分别回退 mood_note / intimacy_note，并合并 dayPlans[].notes');
+  // 弹窗内改日期：备注跟着目标日期同一项走，不能把 A 天的备注写进 B 天（2026-12-30）
+  const datePickers = (src.view.match(/<n-date-picker\b/g) || []).length
+  const quickDateBindings = (src.view.match(/@update:formatted-value="onQuickDateChange\('[a-z0-9_]+', \$event\)"/g) || []).length
+  const customDateBindings = (src.view.match(/@update:formatted-value="onCustomDateChange\(\$event\)"/g) || []).length
+  check(`RecordView 全部 ${datePickers} 个日期选择器都绑定了改日期同步（内置快捷 ${quickDateBindings} + 自定义项 ${customDateBindings}）`,
+    datePickers >= 42 && quickDateBindings === datePickers - 1 && customDateBindings === 1,
+    `pickers=${datePickers} quick=${quickDateBindings} custom=${customDateBindings}`);
+  check('快捷小弹窗改日期：只有未手动改过的备注才换成目标日期该项自己的备注，并有请求序号防乱序',
+    has('view', 'function onQuickDateChange(type: string, rawDate: any)')
+      && has('view', 'const quickNoteSeed: Record<string, string> = {}')
+      && has('view', 'const quickNoteReqSeq: Record<string, number> = {}')
+      && has('view', 'if (quickNoteReqSeq[type] !== seq) return')
+      && has('view', "if (noteClean && 'note' in form.value && quickNoteValueOf(type) === seedAtRequest.note)")
+      && has('view', "if (type === 'intimacy') return noteForType(row, 'intimacy') || String((row && row.intimacy_note) || '').trim()"),
+    '改日期前先比对「打开时自动填入的 seed」，用户改过就不动；目标日期只取同一记录项的备注');
+  check('睡眠小弹窗改日期：未手动改动的入睡/起床/质量也跟随目标日期（目标日无记录时清空回默认）',
+    has('view', 'let quickSleepSeed')
+      && has('view', 'prefillSleepFormFromRecord(row)')
+      && has('view', "sleepForm.value.quality = 'fair'")
+      && has('view', "const sleepClean = type === 'sleep' && !!quickSleepSeed"),
+    '否则只换备注不换时段/质量，或把 A 天的时段带到 B 天');
+  check('自定义项弹窗改日期：取值/备注/「清除本项」按钮状态随目标日期刷新，手动改过不覆盖',
+    has('view', 'function onCustomDateChange(rawDate: any)')
+      && has('view', 'function fillCustomFormFromRecord(row: any, t: CustomRecordType)')
+      && has('view', 'if (!isCustomFormClean()) return')
+      && has('view', 'customHasSaved.value = saved !== undefined')
+      && has('view', 'customSeed = { num: customForm.value.num, text: customForm.value.text, note: customForm.value.note }'),
+    'customHasSaved 以前只算当前选中日期，改到别的日期后按钮状态与值/备注都会错');
+  check('爱爱旧备注列 intimacy_note 读侧带出、保存时清旧列（避免清空备注后被旧列回退显示出来）',
+    has('view', "if (type === 'intimacy' && nf && !nf.value.note)")
+      && has('view', 'intimacy_note: null,')
+      && has('dialog', 'data.intimacy_note = null'),
+    '旧数据仅在未编辑时靠列表回退显示；编辑保存后统一迁移到 record_notes.intimacy 并清旧列');
 }
 
 // —— 饮食备注格式统一为 JSON 数组（与「添加记录」大弹窗一致）——
@@ -1370,10 +1478,11 @@ out.push('【自定义记录条目】');
     has('view', 'async function customRecordsOfDate') && has('view', 'const map = await customRecordsOfDate(date)')
     && has('view', 'map[t.id] = value') && has('view', 'custom_records: JSON.stringify(map)')
     && has('view', 'delete map[t.id]'));
-  check('记录页：今日预览含自定义条目（有值才进、数值带单位）',
-    has('view', 'for (const t of customRecordTypes.value)') && has('view', 'items.push({ type: t.id, icon: t.icon, label: t.name'));
-  check('记录页今日预览补齐 HCG / 尿酸（不再只在记录列表 / 首页宫格有）',
-    has('view', "items.push({ type: 'hcg'") && has('view', "items.push({ type: 'uric_acid'"));
+  check('统计页单日概览含自定义条目（有值或备注才进、数值带单位）',
+    has('dayForm', 'customTypes: customRecordTypes.value.map') && has('dayRows', 'for (const t of opts.customTypes || [])')
+    && has('dayRows', 'if (!value && !note) return null') && has('dayRows', 'value = t.unit ? `${n} ${t.unit}` : n'));
+  check('统计页单日概览包含 HCG 和尿酸及对应单位',
+    has('dayRows', "withUnit(r.hcg_value, 'mIU/mL')") && has('dayRows', "withUnit(r.uric_acid, 'μmol/L')"));
   check('记录列表：自定义条目进 displayCategories（同样按可见性过滤）且点条目走 add-type（弹窗里回填当天值）',
     has('list', 'const custom = customRecordTypes.value') && has('list', '.filter(t => isRecordTypeVisible(t.id))')
     && has('list', 'isCustomRecordTypeId(cat.type)')
@@ -1444,12 +1553,10 @@ out.push('【自定义记录条目】');
 
   // ---- 第四轮完善（2026-12-22「继续完善」）：自定义条目置顶 + custom_records 落库归一 ----
   const dailyRecSrc = fs.readFileSync(`${ROOT}/app/server/node/routes/daily-record.js`, 'utf-8');
-  check('自定义条目置顶：记录列表 / 快捷菜单 / 今日预览都把自建项排在内置项前面（不再埋在 42 项末尾，预览 6 张也挤不掉）',
+  check('自定义条目置顶：记录列表和快捷菜单保留自建项优先顺序',
     has('list', 'return [...custom, ...builtIn]')
     && src.view.indexOf('v-for="t in customQuickTypes"') > -1
-    && src.view.indexOf('v-for="t in customQuickTypes"') < src.view.indexOf('v-for="t in visibleQuickTypes"')
-    && src.view.indexOf('for (const t of customRecordTypes.value)') > -1
-    && src.view.indexOf('for (const t of customRecordTypes.value)') < src.view.indexOf('if (r.weight != null) items.push'));
+    && src.view.indexOf('v-for="t in customQuickTypes"') < src.view.indexOf('v-for="t in visibleQuickTypes"'));
   check('记录页：合并保存自定义取值时读不到当天旧值就中止（整列覆盖写，不能拿空对象抹掉当天其它自定义项）',
     has('view', 'Promise<Record<string, string | number> | null>')
     && has('view', "if (res && res.code === 1001 && /不存在/.test(String(res.message || ''))) return {}")
@@ -1571,13 +1678,14 @@ out.push('【自定义记录条目】');
     && /1 kg = 2 斤/.test(weightUtilSrc) && /addEventListener\('storage'/.test(weightUtilSrc)
     && has('view', "from '@/utils/weight-unit'") && has('view', 'class="qf-unit-switch"')
     && has('view', 'changeWeightUnit(u.value)') && has('view', 'const kg = weightToKg(weightForm.value.value)')
-    && has('view', 'weight: kg,') && has('view', 'formatWeightDisplay(r.weight)')
+    && has('view', 'weight: kg,') && has('dayForm', 'weightUnit: weightUnit.value')
+    && has('dayForm', 'precision: recordPrecision.value') && has('dayRows', 'formatWeightDisplay(r.weight, unit, p)')
     && addDlgSrc.includes("from '@/utils/weight-unit'") && addDlgSrc.includes('class="weight-unit-switch"')
     && addDlgSrc.includes('changeWeightUnit(u.value)') && addDlgSrc.includes('const kg = weightToKg(formData.value.weight)')
     && addDlgSrc.includes('data.weight = kg')
-    && has('list', "from '@/utils/weight-unit'") && has('list', 'formatWeightDisplay(r.weight)')
+    && has('list', "from '@/utils/weight-unit'") && has('list', 'formatWeightDisplay(r.weight, weightUnit.value, recordPrecision.value)')
     && has('panel', ':unit="weightUnitLabel"') && has('panel', 'weightChartValues') && has('panel', 'weightTableData')
-    && dashboardSrc.includes("from '@/utils/weight-unit'") && dashboardSrc.includes('weightDisplay(r.weight)')
+    && dashboardSrc.includes("from '@/utils/weight-unit'") && dashboardSrc.includes('weightDisplay(r.weight, weightUnit.value, recordPrecision.value)')
     && dashboardSrc.includes('weightUnitLabel.value')
     && !dashboardSrc.includes("value: r.weight, unit: 'kg', label: '体重'")
     && !dashboardSrc.includes("name: '妈妈(kg)'"));

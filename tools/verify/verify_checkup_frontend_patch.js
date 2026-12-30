@@ -15,7 +15,7 @@ const VUE = path.join(ROOT, 'frontend/src/views/CheckupScheduleView.vue');
 const src = fs.readFileSync(VUE, 'utf-8');
 
 const results = [];
-const check = (name, pass, detail) => results.push({ name, pass, detail });
+const check = (name, pass, detail = '') => results.push({ name, pass, detail });
 
 let getItemReportsImpl = () => [];
 // 传"转发器"而不是当前值：getItemReportsImpl 会在各用例间被重新赋值
@@ -113,6 +113,26 @@ if (built.ok) {
   check('S4 已完成卡片有「取消完成」按钮，且标准/自定义两条路都接到了取消接口',
     hasBtn && fnIdx > 0 && callsUnmark && callsCustom,
     `按钮=${hasBtn} 函数@${fnIdx} 标准接口=${callsUnmark} 自定义接口=${callsCustom}`);
+}
+
+// 有结果不等于已完成，摘要不含完整指标，不能直接回填编辑表单。
+{
+  const resultArchive = s => s.includes('mergedList.value.filter(hasResultOf)')
+    && s.includes('v-for="item in visibleVisits"') && s.includes("visitFilter.value === 'results'")
+    && s.includes('class="visit-result-preview"') && s.includes('@click="openResultDialog(item)"');
+  const resultReader = s => s.includes('!resultEditing && savedResult')
+    && s.includes('v-for="(lab, i) in savedResult.labs"') && s.includes("lab.value ?? '—'")
+    && s.includes("lab.unit || '—'") && s.includes('savedResult.result_text')
+    && s.includes('if (!savedResult.value || editOnOpen) beginResultEdit()');
+  const safeEdit = s => s.includes('!Array.isArray(res.data.labs)') && s.includes('if (resultLoading.value || resultLoadError.value)')
+    && s.includes('if (!labs.length && !text && !confirmClear)') && s.includes('if (seq !== resultSeq || pregnancyStore.currentPregnancy?.id !== pid) return');
+  check('S5 有结果独立筛选，卡片打开详情', resultArchive(src));
+  check('S6 有结果时先只读，展示完整结论、指标和单位，零值不变成空值', resultReader(src));
+  check('S7 不完整结果禁存，整份清空二次确认，切档后丢弃过期保存响应', safeEdit(src));
+  check('反例：用完成标记代替结果、隐藏零值、去掉清空确认时能检出',
+    !resultArchive(src.replace('filter(hasResultOf)', 'filter(item => item.is_completed)'))
+    && !resultReader(src.replace('lab.value ??', 'lab.value ||'))
+    && !safeEdit(src.replace(' && !confirmClear', '')));
 }
 
 // ---------- S2 前端产物必须比源码新 ----------

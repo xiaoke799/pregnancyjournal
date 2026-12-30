@@ -8,6 +8,7 @@
         :class="{ 'has-data': cat.hasData }"
       >
         <div class="category-row" @click="onCategoryClick(cat)">
+          <button type="button" class="row-open" :aria-label="`${cat.label}：${cat.hasData ? getPreview(cat.type) : '添加记录'}`"></button>
           <div class="row-left">
             <span
               class="row-icon"
@@ -23,11 +24,23 @@
                    那时点条目的去向是编辑（与其它类型一致），提示符也得跟着是编辑图标 -->
               <span v-if="isSessionType(cat.type) && hasSessions(cat.type)" class="row-view-hint">查看</span>
               <span v-else class="row-edit-icon"><AppIcon name="edit" :size="14" /></span>
+              <button
+                v-if="canDeleteCat(cat.type)"
+                type="button"
+                class="row-delete-btn"
+                title="删除这项记录"
+                aria-label="删除这项记录"
+                @click.stop="onDeleteClick(cat)"
+              ><AppIcon name="trash" :size="14" /></button>
             </template>
             <template v-else>
               <span class="add-circle" :style="{ color: cat.color, borderColor: cat.color }">+</span>
             </template>
           </div>
+        </div>
+        <div v-if="cat.hasData && noteOf(cat.type)" class="row-note">
+          <span class="row-note-label">备注</span>
+          <span class="row-note-text">{{ noteOf(cat.type) }}</span>
         </div>
       </div>
     </div>
@@ -35,7 +48,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, h, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, h, watch } from 'vue'
 import { dailyRecordApi } from '@/api/daily-record'
 import { usePregnancyStore } from '@/stores/pregnancy'
 import {
@@ -52,7 +65,6 @@ import { isRecordTypeVisible } from '@/utils/record-visibility'
 // 自定义记录条目（用户自建）：定义在同包里响应式共享，取值在 daily_record.custom_records
 import {
   customRecordTypes,
-  loadCustomRecordTypes,
   isCustomRecordTypeId,
   customRecordTypeById,
   customRecordValue,
@@ -62,16 +74,19 @@ import {
 // 统计页的参考带与"越界几次"用的是同一份）。列表这里只负责把结果翻成三档颜色，
 // 不再自己写 140 / 5.1 / 110 这些数字 —— 否则同一笔记录在列表和统计里会给出两种判断。
 import { REF_RANGES, judgeValue } from '@/utils/metric-ranges'
-import { formatWeightDisplay } from '@/utils/weight-unit'
+import { formatWeightDisplay, weightUnit } from '@/utils/weight-unit'
 import { formatWaterDisplay, formatTempDisplay, loadUnitPrefs } from '@/utils/units'
 import { sacDisplay } from '@/utils/gestational-sac'
+import { formatRecordNumber, recordPrecision } from '@/utils/record-precision'
+import { noteForType } from '@/utils/record-notes'
+import { canDeleteRecordItem } from '@/utils/record-item-clear'
 
 // P3-74：记录列表按本机单位偏好展示（库内仍是规范单位）
 const unitPrefs = loadUnitPrefs()
 
 const props = defineProps<{
   date: string
-  records?: any[]
+  records: any[]
   /** 「计划」类型的待办（reminder_type='plan'）。计划存在待办表里而不是当天记录里：
    *  记录一天一条放不下多个时间点的安排，待办一条一记录且已在推送链路中。 */
   plans?: any[]
@@ -90,23 +105,13 @@ const emit = defineEmits<{
   'edit': [payload: { type: string; record: any }]
   /** 胎动/宫缩：点条目 → 打开「每次明细」弹窗（明细不再在记录页上铺开） */
   'detail': [type: string]
+  /** 删除当天记录里的某一项（只影响该类型，不影响同日其它记录） */
+  'delete': [payload: { type: string; label: string; record: any }]
 }>()
 
 const pregnancyStore = usePregnancyStore()
-const internalRecords = ref<any[]>([])
-
-async function fetchRecords() {
-  if (!pregnancyStore.currentPregnancy?.id) return
-  try {
-    const res: any = await dailyRecordApi.getByDate(
-      pregnancyStore.currentPregnancy.id,
-      props.date
-    )
-    if (res.code === 0) {
-      internalRecords.value = res.data ? [res.data] : []
-    }
-  } catch {}
-}
+// 父页是日记录的唯一读取入口；空数组就是选中日没有记录，不能回退到别的日期。
+const record = computed(() => props.records?.[0] || {})
 
 /**
  * 当天**真的有会话**的两类计数。
@@ -130,10 +135,14 @@ async function fetchRecords() {
 const sessionCounts = ref<Record<string, number>>({})
 function hasSessions(type: string) { return (sessionCounts.value[type] || 0) > 0 }
 
+let sessionRequest = 0
 async function fetchSessionCounts() {
-  if (!pregnancyStore.currentPregnancy?.id) { sessionCounts.value = {}; return }
+  const seq = ++sessionRequest
+  sessionCounts.value = {}
+  if (!pregnancyStore.currentPregnancy?.id) return
   try {
     const res: any = await dailyRecordApi.getSessionDetail(pregnancyStore.currentPregnancy.id, props.date)
+    if (seq !== sessionRequest) return
     const d = (res && res.code === 0 && res.data) || {}
     const positive = (list: any) =>
       Array.isArray(list) ? list.filter((s: any) => Number(s && s.count) > 0).length : 0
@@ -142,29 +151,13 @@ async function fetchSessionCounts() {
       contraction: positive(d.contraction),
     }
   } catch {
-    sessionCounts.value = {}
+    if (seq === sessionRequest) sessionCounts.value = {}
   }
 }
 
-watch([() => props.date, () => pregnancyStore.currentPregnancy?.id], ([date, pid]) => {
-  if (date && pid) { fetchRecords(); fetchSessionCounts(); loadCustomRecordTypes() }
+watch([() => props.date, () => pregnancyStore.currentPregnancy?.id, () => props.records], () => {
+  fetchSessionCounts()
 }, { immediate: true })
-
-onMounted(() => {
-  window.addEventListener('record-added', onRecordAdded)
-})
-onUnmounted(() => {
-  window.removeEventListener('record-added', onRecordAdded)
-})
-
-/** 记录/会话写回后：行上的汇总与「有没有会话」必须一起刷新，否则会出现
- *  「汇总已更新、却还按旧状态决定点条目去哪儿」的错位。 */
-function onRecordAdded() { fetchRecords(); fetchSessionCounts() }
-
-const record = computed(() => {
-  if (props.records && props.records.length > 0) return props.records[0]
-  return internalRecords.value.length > 0 ? internalRecords.value[0] : {}
-})
 
 type DisplayCategory = CategoryDef & { hasData: boolean }
 
@@ -198,6 +191,34 @@ function onCategoryClick(cat: DisplayCategory) {
   }
 }
 
+/** 列表条目上展示该记录项自己的备注（独立列或 record_notes[type]，不用共享 note）。
+ *  · 心情沿用专属 mood_note；爱爱兼容旧 intimacy_note；
+ *  · 计划来自待办表 reminder.notes（当天所有计划备注合并），历史数据回退 record_notes.plan。 */
+function noteOf(type: string): string {
+  const r: any = record.value
+  if (type === 'mood') return noteForType(r, 'mood') || String(r?.mood_note || '').trim()
+  if (type === 'intimacy') return noteForType(r, 'intimacy') || String(r?.intimacy_note || '').trim()
+  if (type === 'plan') {
+    const planNotes = dayPlans.value.map((p: any) => String(p.notes || '').trim()).filter(Boolean)
+    const legacy = noteForType(r, 'plan')
+    return Array.from(new Set([...planNotes, legacy])).filter(Boolean).join('；')
+  }
+  return noteForType(r, type)
+}
+
+/** 哪些有数据的条目可以点垃圾桶单项删除：计划在待办表里（多条）、自定义项在自身弹窗里清除，
+ *  胎动/宫缩若存在会话明细则需走明细弹窗处理，不在这里误清汇总。 */
+function canDeleteCat(type: string): boolean {
+  if (!canDeleteRecordItem(type)) return false
+  if (type === 'plan') return false
+  if (isSessionType(type) && hasSessions(type)) return false
+  return true
+}
+
+function onDeleteClick(cat: { type: string; label: string }) {
+  emit('delete', { type: cat.type, label: cat.label, record: record.value })
+}
+
 /** 有会话明细的两类：明细走弹窗（点条目「查看」） */
 const SESSION_TYPES = ['fetal_movement', 'contraction']
 function isSessionType(t: string) { return SESSION_TYPES.indexOf(t) >= 0 }
@@ -222,7 +243,7 @@ function hasDataForType(type: string): boolean {
         return Array.isArray(s) && s.length > 0
       } catch { return false }
     }
-    case 'sleep': return !!(r.sleep_hours || r.sleep_quality)
+    case 'sleep': return !!(r.sleep_hours || r.sleep_quality || r.sleep_start || r.sleep_end)
     case 'exercise': return !!(r.exercise_type || r.exercise_duration || r.exercise_intensity)
     case 'diet': return !!r.diet_note
     case 'medication': {
@@ -263,7 +284,7 @@ function hasDataForType(type: string): boolean {
     case 'uric_acid': return !!r.uric_acid
     case 'habit': return !!r.habit_text
     case 'supplement': return !!r.supplement_record
-    case 'intimacy': return !!(r.intimacy_record || r.intimacy_note)
+    case 'intimacy': return !!(r.intimacy_record || r.intimacy_note || noteForType(r, 'intimacy'))
     // 计划现在存在「待办」表里（见 dayPlans）；历史数据仍可能在当天记录的 plan_text 里
   case 'plan': return !!r.plan_text || dayPlans.value.length > 0
     default: return isCustomRecordTypeId(type) && customRecordValue(record.value, type) !== undefined
@@ -298,13 +319,13 @@ function getPreview(type: string): string {
   const r = record.value
   switch (type) {
     case 'weight':
-      return r.weight ? formatWeightDisplay(r.weight) : ''
+      return r.weight ? formatWeightDisplay(r.weight, weightUnit.value, recordPrecision.value) : ''
     case 'waist': {
       // 三围：只显示已填的那些，顺序固定为 胸/腰/臀
       const parts: string[] = []
-      if (r.bust) parts.push('胸 ' + r.bust)
-      if (r.waist) parts.push('腰 ' + r.waist)
-      if (r.hip) parts.push('臀 ' + r.hip)
+      if (r.bust) parts.push('胸 ' + formatRecordNumber(r.bust))
+      if (r.waist) parts.push('腰 ' + formatRecordNumber(r.waist))
+      if (r.hip) parts.push('臀 ' + formatRecordNumber(r.hip))
       return parts.length ? parts.join(' ') + ' cm' : ''
     }
     case 'edema': {
@@ -324,25 +345,36 @@ function getPreview(type: string): string {
       return map[r.urination_frequency as string] || ''
     }
     case 'blood_pressure':
-      return (r.blood_pressure_systolic || '--') + '/' + (r.blood_pressure_diastolic || '--') + ' mmHg'
+      return (r.blood_pressure_systolic ? formatRecordNumber(r.blood_pressure_systolic) : '--') + '/' + (r.blood_pressure_diastolic ? formatRecordNumber(r.blood_pressure_diastolic) : '--') + ' mmHg'
     case 'blood_glucose': {
       const parts: string[] = []
-      if (r.blood_glucose_fasting) parts.push('空腹 ' + r.blood_glucose_fasting)
-      if (r.blood_glucose_1h) parts.push('1h ' + r.blood_glucose_1h)
-      if (r.blood_glucose_2h) parts.push('2h ' + r.blood_glucose_2h)
+      if (r.blood_glucose_fasting) parts.push('空腹 ' + formatRecordNumber(r.blood_glucose_fasting))
+      if (r.blood_glucose_1h) parts.push('1h ' + formatRecordNumber(r.blood_glucose_1h))
+      if (r.blood_glucose_2h) parts.push('2h ' + formatRecordNumber(r.blood_glucose_2h))
       return parts.join('  ') + ' mmol/L'
     }
     case 'fetal_heart_rate':
-      return r.fetal_heart_rate ? r.fetal_heart_rate + ' bpm' : ''
+      return r.fetal_heart_rate ? formatRecordNumber(r.fetal_heart_rate) + ' bpm' : ''
     case 'symptoms': {
       const s = getSymptoms()
       return s.length > 0 ? s.length + ' 项' : ''
     }
-    case 'sleep':
-      return r.sleep_hours ? r.sleep_hours + 'h' + (r.sleep_quality ? ' · ' + getSleepQualityLabel() : '') : ''
+    case 'sleep': {
+      // 入睡~起床时段优先读独立列 sleep_start/sleep_end；旧数据兼容从 note 的 "22:00~07:00" 解析
+      let range = r.sleep_start && r.sleep_end ? `${r.sleep_start}~${r.sleep_end}` : ''
+      if (!range && r.note) {
+        const m = String(r.note).match(/(\d{1,2}:\d{2})\s*[~\-～]\s*(\d{1,2}:\d{2})/)
+        if (m) range = `${m[1]}~${m[2]}`
+      }
+      const parts: string[] = []
+      if (range) parts.push(range)
+      if (r.sleep_hours) parts.push(formatRecordNumber(r.sleep_hours) + 'h')
+      if (r.sleep_quality) parts.push(sleepQualityLabel(r.sleep_quality))
+      return parts.join(' · ')
+    }
     case 'exercise': {
       // 强度感受是可选项，只有用户真的选了才拼进去（不显示「未填」占位）
-      const ex = (r.exercise_type || '运动') + (r.exercise_duration ? ' ' + r.exercise_duration + 'min' : '')
+      const ex = (r.exercise_type || '运动') + (r.exercise_duration ? ' ' + formatRecordNumber(r.exercise_duration) + 'min' : '')
       return r.exercise_intensity ? ex + ' · ' + r.exercise_intensity : ex
     }
     case 'diet':
@@ -359,65 +391,65 @@ function getPreview(type: string): string {
     case 'mood':
       return getMoodEmoji() + (r.mood_note ? ' ' + r.mood_note.slice(0, 10) : '')
     case 'water':
-      return r.water_intake ? formatWaterDisplay(r.water_intake, unitPrefs.water) : ''
+      return r.water_intake ? formatWaterDisplay(r.water_intake, unitPrefs.water, recordPrecision.value) : ''
     case 'stool':
       return getStoolPreview()
     case 'contraction': {
       // 🔴 三段各自独立拼接，不再嵌在「有没有 duration」的三元里：
       //    旧写法只填了间隔、没填持续时（hasData 判「有数据」），预览却是空串。
       //    疼痛程度走 utils/format 的唯一真源（历史『中度』→『明显』读时归一）。
-      let t = r.contraction_duration != null && r.contraction_duration !== '' ? r.contraction_duration + 's' : ''
-      if (r.contraction_interval != null && r.contraction_interval !== '') t += (t ? ' · ' : '') + r.contraction_interval + 'min间隔'
+      let t = r.contraction_duration != null && r.contraction_duration !== '' ? formatRecordNumber(r.contraction_duration) + 's' : ''
+      if (r.contraction_interval != null && r.contraction_interval !== '') t += (t ? ' · ' : '') + formatRecordNumber(r.contraction_interval) + 'min间隔'
       const pain = normalizeContractionPain(r.contraction_pain)
       if (pain) t += (t ? ' · ' : '') + pain
       return t
     }
     case 'fetal_movement': {
       // 同宫缩：次数与用时各自独立拼接（只填用时不填次数的日子，预览不再是空串）
-      let t = r.fetal_movement_count != null && r.fetal_movement_count !== '' ? r.fetal_movement_count + '次' : ''
-      if (r.fetal_movement_duration != null && r.fetal_movement_duration !== '') t += (t ? ' · ' : '') + r.fetal_movement_duration + 'min'
+      let t = r.fetal_movement_count != null && r.fetal_movement_count !== '' ? formatRecordNumber(r.fetal_movement_count) + '次' : ''
+      if (r.fetal_movement_duration != null && r.fetal_movement_duration !== '') t += (t ? ' · ' : '') + formatRecordNumber(r.fetal_movement_duration) + 'min'
       return t
     }
     case 'temperature':
-      return r.body_temperature ? formatTempDisplay(r.body_temperature, unitPrefs.temp) : ''
+      return r.body_temperature ? formatTempDisplay(r.body_temperature, unitPrefs.temp, recordPrecision.value) : ''
     case 'hcg':
-      return r.hcg_value ? `${r.hcg_value} mIU/mL${r.hcg_weeks ? ' · 孕'+r.hcg_weeks+'周' : ''}` : ''
+      return r.hcg_value ? `${formatRecordNumber(r.hcg_value)} mIU/mL${r.hcg_weeks ? ' · 孕'+(formatRecordNumber(r.hcg_weeks) || r.hcg_weeks)+'周' : ''}` : ''
     case 'progesterone':
-      return r.progesterone ? `${r.progesterone} ng/mL` : ''
+      return r.progesterone ? `${formatRecordNumber(r.progesterone)} ng/mL` : ''
     case 'estradiol':
-      return r.estradiol ? `${r.estradiol} pg/mL` : ''
+      return r.estradiol ? `${formatRecordNumber(r.estradiol)} pg/mL` : ''
     case 'lh':
-      return r.lh ? `${r.lh} mIU/mL` : ''
+      return r.lh ? `${formatRecordNumber(r.lh)} mIU/mL` : ''
     case 'gestational_sac':
       return sacDisplay(r.gestational_sac_size, r.gestational_sac)
     case 'fundal_height':
-      return r.fundal_height ? `${r.fundal_height} cm` : ''
+      return r.fundal_height ? `${formatRecordNumber(r.fundal_height)} cm` : ''
     case 'abdominal_girth':
-      return r.abdominal_girth ? `${r.abdominal_girth} cm` : ''
+      return r.abdominal_girth ? `${formatRecordNumber(r.abdominal_girth)} cm` : ''
     case 'fetal_position':
       return r.fetal_position || ''
     case 'cervical_length':
-      return r.cervical_length ? `${r.cervical_length} mm` : ''
+      return r.cervical_length ? `${formatRecordNumber(r.cervical_length)} mm` : ''
     case 'amniotic_fluid_index':
-      return r.amniotic_fluid_index ? `${r.amniotic_fluid_index} cm` : ''
+      return r.amniotic_fluid_index ? `${formatRecordNumber(r.amniotic_fluid_index)} cm` : ''
     case 'umbilical_sd':
-      return r.umbilical_sd ? `S/D ${r.umbilical_sd}` : ''
+      return r.umbilical_sd ? `S/D ${formatRecordNumber(r.umbilical_sd)}` : ''
     case 'fetal_weight_est':
-      return r.fetal_weight_est ? `${r.fetal_weight_est} g` : ''
+      return r.fetal_weight_est ? `${formatRecordNumber(r.fetal_weight_est)} g` : ''
     case 'hemoglobin':
-      return r.hemoglobin ? `${r.hemoglobin} g/L` : ''
+      return r.hemoglobin ? `${formatRecordNumber(r.hemoglobin)} g/L` : ''
     case 'tsh':
-      return r.tsh ? `${r.tsh} mIU/L` : ''
+      return r.tsh ? `${formatRecordNumber(r.tsh)} mIU/L` : ''
     case 'ferritin':
-      return r.ferritin ? `${r.ferritin} ng/mL` : ''
+      return r.ferritin ? `${formatRecordNumber(r.ferritin)} ng/mL` : ''
     case 'vitamin_d':
-      return r.vitamin_d ? `${r.vitamin_d} ng/mL` : ''
+      return r.vitamin_d ? `${formatRecordNumber(r.vitamin_d)} ng/mL` : ''
     case 'hba1c':
-      return r.hba1c ? `${r.hba1c} %` : ''
+      return r.hba1c ? `${formatRecordNumber(r.hba1c)} %` : ''
     case 'bile_acid':
-      return r.bile_acid ? `${r.bile_acid} μmol/L` : ''
+      return r.bile_acid ? `${formatRecordNumber(r.bile_acid)} μmol/L` : ''
     case 'uric_acid':
-      return r.uric_acid ? `${r.uric_acid} μmol/L${r.uric_acid_period ? '('+r.uric_acid_period+')' : ''}` : ''
+      return r.uric_acid ? `${formatRecordNumber(r.uric_acid)} μmol/L${r.uric_acid_period ? '('+r.uric_acid_period+')' : ''}` : ''
     case 'habit':
       return r.habit_text ? String(r.habit_text).slice(0, 30) : ''
     case 'supplement':
@@ -715,8 +747,13 @@ function getSleepQualityWidth(): string {
   border-bottom: none;
 }
 
+.row-open { position: absolute; inset: 0; width: 100%; border: 0; background: transparent; border-radius: inherit; cursor: pointer; }
+.row-open:focus-visible, .row-delete-btn:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -3px; }
 .category-row {
+  position: relative;
   display: flex;
+  flex-wrap: wrap;
+  gap: 5px 8px;
   align-items: center;
   justify-content: space-between;
   padding: 14px 16px;
@@ -737,9 +774,11 @@ function getSleepQualityWidth(): string {
 
 .row-left {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  flex: 1;
+  gap: 6px 12px;
+  flex: 1 1 115px;
+  overflow-wrap: anywhere;
   min-width: 0;
 }
 
@@ -774,7 +813,9 @@ function getSleepQualityWidth(): string {
 .row-right {
   display: flex;
   align-items: center;
-  flex-shrink: 0;
+  max-width: 100%;
+  margin-left: auto;
+  min-width: 0;
 }
 
 .add-circle {
@@ -829,6 +870,57 @@ function getSleepQualityWidth(): string {
 
 .category-row:hover .row-view-hint {
   opacity: 1;
+}
+
+/* 记录项自己的备注（换行显示在条目下方，长文本最多两行，不挤占右侧预览） */
+.row-note {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 0 16px 10px 64px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.row-note-label {
+  flex-shrink: 0;
+  color: var(--text-hint, #94a3b8);
+}
+.row-note-text {
+  color: var(--text-secondary, #64748b);
+  white-space: pre-wrap;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* 单项删除按钮：和编辑铅笔留出间距，触控区域够大但不抢主操作 */
+.row-delete-btn {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  margin-left: 4px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-hint, #94a3b8);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+.row-delete-btn:hover {
+  color: var(--error-color);
+  background: var(--bg-tint-danger);
+}
+.row-delete-btn:active {
+  background: var(--bg-tint-danger);
+  color: var(--error-ink);
 }
 
 .toggle-group {

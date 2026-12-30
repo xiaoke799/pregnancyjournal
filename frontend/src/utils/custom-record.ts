@@ -17,6 +17,7 @@
 import { ref } from 'vue'
 import { customRecordApi } from '@/api/custom-record'
 import { registerCustomRecordTypeIds } from './record-visibility'
+import { formatRecordNumber } from './record-precision'
 
 export type CustomRecordKind = 'number' | 'text' | 'option'
 
@@ -216,8 +217,10 @@ export function formatCustomRecordValue(
   maxLen = 30
 ): string {
   if (value === undefined || value === null || value === '') return ''
+  // 数值型跟随本机「数值小数位」偏好展示；旧脏数据不是合法数字时原样回落，不吞用户信息
+  const numText = t && t.kind === 'number' ? formatRecordNumber(value) : ''
   const s = t && t.kind === 'number'
-    ? String(value) + (t.unit ? ' ' + t.unit : '')
+    ? (numText || String(value)) + (t.unit ? ' ' + t.unit : '')
     : String(value)
   if (maxLen > 0 && s.length > maxLen) return s.slice(0, maxLen) + '…'
   return s
