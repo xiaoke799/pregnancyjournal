@@ -1,10 +1,27 @@
 <template>
-  <section class="today-form-card" :aria-labelledby="titleId">
+  <section
+    class="today-form-card"
+    :class="{ 'today-form-card--history': !isToday }"
+    :aria-labelledby="titleId"
+  >
     <header class="today-head">
       <div class="today-head-main">
-        <h3 :id="titleId" class="today-title">{{ isToday ? '今日孕程表' : '当日孕程表' }}</h3>
+        <div class="today-title-row">
+          <span class="today-title-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor"
+              stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="4" y="5" width="16" height="15" rx="3.5" />
+              <path d="M8 3v4M16 3v4M4 10h16" />
+              <path d="M12 13.2c1.2-1.5 3.4-.6 3.4 1.1 0 1.4-1.7 2.5-3.4 3.6-1.7-1.1-3.4-2.2-3.4-3.6 0-1.7 2.2-2.6 3.4-1.1Z" />
+            </svg>
+          </span>
+          <h3 :id="titleId" class="today-title">{{ isToday ? '今日孕程表' : '当日孕程表' }}</h3>
+          <span v-if="totalRows > 0" class="today-count-pill">已记录 {{ totalRows }} 项</span>
+          <span v-if="flagCount > 0" class="today-flag-pill">{{ flagCount }} 项参考提示</span>
+        </div>
         <p class="today-sub">
-          <span>{{ totalRows > 0 ? `已记录 ${totalRows} 项` : '尚无记录' }}</span>
+          <span v-if="!hasRecord">还没有记录</span>
+          <span v-else>{{ isToday ? '今天的记录都在这里' : '这一天的记录都在这里' }}</span>
           <template v-if="hasLinkableRow">
             <span class="today-sub-sep" aria-hidden="true">·</span>
             <span>点「查看」可跳到下方对应图表</span>
@@ -16,6 +33,10 @@
       </button>
     </header>
 
+    <p class="today-sr-only" aria-live="polite">
+      {{ dateLabel }}，{{ totalRows > 0 ? `已记录 ${totalRows} 项` : '没有记录' }}
+    </p>
+
     <!-- 日期切换：默认今天；可前后翻天 / 原生日期选择 / 一键回到今天，查看任意一天的表单 -->
     <div class="today-date-row">
       <div class="today-date-nav" role="group" aria-label="切换查看日期">
@@ -24,7 +45,15 @@
           @click="shiftDate(-1)"
         >‹</button>
         <label class="today-date-field" title="点击选择日期">
+          <span class="today-cal-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor"
+              stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="4" y="5" width="16" height="15" rx="3" />
+              <path d="M8 3v4M16 3v4M4 10h16" />
+            </svg>
+          </span>
           <span class="today-date-text">{{ dateLabel }}</span>
+          <span v-if="isToday" class="today-today-badge">今天</span>
           <span class="today-date-caret" aria-hidden="true">▾</span>
           <input
             class="today-date-input" type="date" :value="date" :max="today"
@@ -40,14 +69,32 @@
       </div>
     </div>
 
+    <!-- 手机端长表单快捷定位：点了滚到对应分组，不隐藏任何一行 -->
+    <nav v-if="sections.length > 1" class="today-quick-nav" aria-label="快速定位分组">
+      <button
+        v-for="sec in sections" :key="`nav-${sec.key}`"
+        type="button" class="today-quick-chip"
+        :class="{ 'today-quick-chip--flag': sectionHasFlag(sec) }"
+        :aria-label="`跳到${sec.label}，${sec.rows.length} 项`"
+        @click="scrollToSection(sec.key)"
+      >
+        <span class="today-quick-name">{{ sec.label }}</span>
+        <span class="today-quick-count">{{ sec.rows.length }}</span>
+      </button>
+    </nav>
+
     <!-- 表单式只读汇总：只列当天有内容的行，按记录项分组，值 + 该项自己的备注 + 越界提示 -->
     <div v-if="sections.length" class="today-sections">
       <section
         v-for="sec in sections" :key="sec.key" class="today-section"
+        :class="{ 'today-section--flag': sectionHasFlag(sec) }"
         :aria-labelledby="`today-sec-${uid}-${sec.key}`"
       >
         <div class="today-section-head">
-          <h4 :id="`today-sec-${uid}-${sec.key}`" class="today-section-title">{{ sec.label }}</h4>
+          <h4
+            :id="`today-sec-${uid}-${sec.key}`" class="today-section-title"
+            tabindex="-1"
+          >{{ sec.label }}</h4>
           <span class="today-section-count">{{ sec.rows.length }} 项</span>
         </div>
         <dl class="today-list">
@@ -61,10 +108,12 @@
               <span class="today-label-text">{{ r.label }}</span>
             </dt>
             <dd class="today-val">
-              <span class="today-value">{{ r.value }}</span>
-              <span
-                v-if="r.flag" class="today-flag" :class="`today-flag--${r.flag}`"
-              >{{ r.flagText || (r.flag === 'high' ? '偏高' : '偏低') }}</span>
+              <span class="today-val-main">
+                <span class="today-value">{{ r.value }}</span>
+                <span
+                  v-if="r.flag" class="today-flag" :class="`today-flag--${r.flag}`"
+                >{{ r.flagText || (r.flag === 'high' ? '偏高' : '偏低') }}</span>
+              </span>
               <button
                 v-if="isLinkable(r.type)" type="button" class="today-jump"
                 :aria-label="`查看${r.label}下方图表`" title="查看下方图表"
@@ -79,7 +128,13 @@
 
     <!-- 当天没记录 / 记录项全被隐藏：给明确下一步，不把空态伪装成"一切正常" -->
     <div v-else class="today-empty">
-      <span class="today-empty-icon" aria-hidden="true">{{ hasRecord ? '🗂️' : '📝' }}</span>
+      <span class="today-empty-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor"
+          stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="4" y="5" width="16" height="15" rx="3.5" />
+          <path d="M8 3v4M16 3v4M4 10h16M12 13v4M10 15h4" />
+        </svg>
+      </span>
       <div class="today-empty-copy">
         <p class="today-empty-title">{{ emptyTitle }}</p>
         <p class="today-empty-sub">{{ emptySub }}</p>
@@ -161,12 +216,18 @@ const sections = computed(() => {
 })
 
 const totalRows = computed(() => countTodayFormRows(sections.value))
-const hasFlag = computed(() => sections.value.some((s) => s.rows.some((r) => !!r.flag)))
+const flagCount = computed(() => sections.value.reduce(
+  (n, sec) => n + sec.rows.reduce((m, r) => m + (r.flag ? 1 : 0), 0), 0,
+))
+const hasFlag = computed(() => flagCount.value > 0)
 
 const linkableSet = computed(() => new Set(props.linkableTypes || []))
 const hasLinkableRow = computed(() => sections.value.some((s) => s.rows.some((r) => linkableSet.value.has(r.type))))
 function isLinkable(type: string): boolean {
   return linkableSet.value.has(type)
+}
+function sectionHasFlag(sec: { rows: Array<{ flag?: string }> }): boolean {
+  return sec.rows.some((r) => !!r.flag)
 }
 
 const emptyTitle = computed(() => {
@@ -218,99 +279,177 @@ function focusRow(r: { type: string }): void {
   if (!isLinkable(r.type)) return
   emit('focus-type', r.type)
 }
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+/** 分组快捷条：滚动到卡片内对应分组标题（不改变任何筛选/隐藏状态） */
+function scrollToSection(key: string): void {
+  if (typeof document === 'undefined') return
+  const el = document.getElementById(`today-sec-${uid}-${key}`)
+  if (!el) return
+  el.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' })
+  try {
+    el.focus({ preventScroll: true })
+  } catch { /* 旧 WebView 不支持 focus options 时忽略，滚动已生效 */ }
+}
 </script>
 
 <style scoped>
 .today-form-card {
-  background: var(--bg-card, #ffffff);
+  position: relative;
+  background: linear-gradient(180deg, var(--bg-tint-pink, #fff5fa) 0%, var(--bg-card, #ffffff) 128px);
   border: 1px solid var(--border-color, #efe7ef);
-  border-radius: 14px;
-  padding: 16px 18px;
+  border-radius: 16px;
+  padding: 0;
   box-shadow: var(--shadow-sm);
+  overflow: hidden;
 }
 .today-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px 12px;
   flex-wrap: wrap;
-  margin-bottom: 8px;
+  padding: 16px 18px 10px;
+  margin-bottom: 0;
 }
-.today-head-main { min-width: 0; }
+.today-head-main { min-width: 0; flex: 1 1 210px; }
+.today-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.today-title-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  color: var(--primary-color, #c44680);
+  background: var(--tint-active, rgba(196, 70, 128, 0.1));
+}
 .today-title {
   margin: 0;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: 0.01em;
   color: var(--text-color, #1e293b);
+}
+.today-count-pill,
+.today-flag-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.today-count-pill {
+  color: var(--text-secondary, #5c5275);
+  background: var(--tint-hover, rgba(196, 70, 128, 0.06));
+}
+.today-flag-pill {
+  color: var(--warning-ink, #7d4f0d);
+  background: var(--bg-tint-cream, #fff9ec);
 }
 .today-sub {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 2px 6px;
-  margin: 4px 0 0;
+  margin: 5px 0 0;
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.55;
   color: var(--text-secondary, #64748b);
 }
 .today-sub-sep { color: var(--text-hint, #94a3b8); }
 .today-edit-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 2px;
+  flex: none;
   min-height: 44px;
-  padding: 0 8px;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
+  padding: 0 11px 0 13px;
+  border: 1px solid var(--border-color, #efe7ef);
+  border-radius: 999px;
+  background: var(--bg-card, #ffffff);
+  box-shadow: var(--shadow-xs);
   font-family: inherit;
   font-size: 12px;
   font-weight: 600;
   color: var(--primary-color, #c44680);
   cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
-.today-edit-btn:hover { background: var(--tint-hover, rgba(196, 70, 128, 0.06)); }
+.today-edit-btn:hover {
+  background: var(--tint-hover, rgba(196, 70, 128, 0.06));
+  border-color: var(--primary-soft, #e8a0bf);
+}
 .today-edit-btn:focus-visible {
   outline: 2px solid var(--primary-color, #c44680);
   outline-offset: 2px;
 }
-.today-edit-arrow { font-size: 16px; line-height: 1; }
+.today-edit-arrow { font-size: 16px; line-height: 1; margin-top: -1px; }
+.today-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
 
-/* 日期切换行 */
+/* 日期切换行：三段式 ‹ [日期选择] ›，历史日期右侧再出现「回到今天」 */
 .today-date-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
-  margin: 0 0 10px;
-  padding: 2px 0 8px;
-  border-bottom: 1px solid var(--border-color, #efe7ef);
+  margin: 0;
+  padding: 0 14px 12px;
 }
 .today-date-nav {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 5px;
   flex-wrap: wrap;
+  width: 100%;
   min-width: 0;
 }
 .today-step-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex: none;
   width: 44px;
   height: 44px;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
+  border: 1px solid var(--border-color-soft, #f6f0f6);
+  border-radius: 12px;
+  background: var(--bg-card, #ffffff);
+  box-shadow: var(--shadow-xs);
   font-family: inherit;
   font-size: 20px;
   line-height: 1;
   color: var(--text-secondary, #5c5275);
   cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 .today-step-btn:hover:not(:disabled) {
   background: var(--tint-hover, rgba(196, 70, 128, 0.06));
+  border-color: var(--border-color, #efe7ef);
   color: var(--primary-color, #c44680);
 }
 .today-step-btn:disabled { opacity: 0.35; cursor: default; }
@@ -322,16 +461,33 @@ function focusRow(r: { type: string }): void {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  justify-content: center;
+  gap: 5px;
+  flex: 1 1 132px;
+  min-width: 0;
+  max-width: 280px;
   min-height: 44px;
-  padding: 0 8px;
-  border-radius: 8px;
+  padding: 0 10px;
+  border: 1px solid var(--border-color, #efe7ef);
+  border-radius: 12px;
+  background: var(--bg-card, #ffffff);
+  box-shadow: var(--shadow-xs);
   cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
-.today-date-field:hover { background: var(--tint-hover, rgba(196, 70, 128, 0.06)); }
+.today-date-field:hover {
+  background: var(--tint-hover, rgba(196, 70, 128, 0.06));
+  border-color: var(--border-color-strong, #e1d5e3);
+}
 .today-date-field:focus-within {
   outline: 2px solid var(--primary-color, #c44680);
   outline-offset: 2px;
+}
+.today-cal-icon {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  color: var(--primary-color, #c44680);
 }
 .today-date-text {
   font-size: 13px;
@@ -339,8 +495,24 @@ function focusRow(r: { type: string }): void {
   color: var(--text-color, #1e293b);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.today-today-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--tint-active, rgba(196, 70, 128, 0.1));
+  color: var(--primary-color, #c44680);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.45;
+  white-space: nowrap;
 }
 .today-date-caret {
+  flex: none;
   font-size: 10px;
   color: var(--text-hint, #6b6480);
   line-height: 1;
@@ -358,37 +530,104 @@ function focusRow(r: { type: string }): void {
   cursor: pointer;
 }
 .today-today-chip {
-  min-height: 36px;
-  padding: 0 10px;
+  flex: none;
+  min-height: 44px;
+  padding: 0 12px;
   border: 1px solid var(--border-color, #efe7ef);
   border-radius: 999px;
-  background: transparent;
+  background: var(--bg-card, #ffffff);
+  box-shadow: var(--shadow-xs);
   font-family: inherit;
   font-size: 12px;
   font-weight: 600;
   color: var(--primary-color, #c44680);
   cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
-.today-today-chip:hover { background: var(--bg-tint-brand, rgba(196, 70, 128, 0.08)); }
+.today-today-chip:hover {
+  background: var(--tint-hover, rgba(196, 70, 128, 0.06));
+  border-color: var(--primary-soft, #e8a0bf);
+}
 .today-today-chip:focus-visible {
   outline: 2px solid var(--primary-color, #c44680);
   outline-offset: 2px;
 }
 
+/* 分组快捷条（手机端长表单尤其有用）：横向滑动，不换行不挤爆卡片 */
+.today-quick-nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 14px 12px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.today-quick-nav::-webkit-scrollbar { display: none; }
+.today-quick-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 44px;
+  padding: 0 10px 0 12px;
+  border: 1px solid var(--border-color-soft, #f6f0f6);
+  border-radius: 999px;
+  background: var(--bg-card, #ffffff);
+  box-shadow: var(--shadow-xs);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--text-secondary, #5c5275);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.today-quick-chip:hover,
+.today-quick-chip:active {
+  background: var(--tint-hover, rgba(196, 70, 128, 0.06));
+  border-color: var(--primary-soft, #e8a0bf);
+  color: var(--primary-color, #c44680);
+}
+.today-quick-chip:focus-visible {
+  outline: 2px solid var(--primary-color, #c44680);
+  outline-offset: 2px;
+}
+.today-quick-chip--flag { border-color: var(--border-color-strong, #e1d5e3); }
+.today-quick-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 19px;
+  min-height: 19px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bg-color-2, #f6f1ee);
+  color: var(--text-hint, #6b6480);
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
 .today-sections {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
+  padding: 0 14px 14px;
 }
-.today-section + .today-section {
-  padding-top: 12px;
-  border-top: 1px dashed var(--border-color, #efe7ef);
+.today-section {
+  padding: 10px 12px 4px;
+  border: 1px solid var(--border-color-soft, #f6f0f6);
+  border-radius: 12px;
+  background: var(--bg-color-2, #f6f1ee);
 }
 .today-section-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 6px;
+  margin-bottom: 4px;
 }
 .today-section-title {
   display: inline-flex;
@@ -399,37 +638,55 @@ function focusRow(r: { type: string }): void {
   font-weight: 700;
   letter-spacing: 0.02em;
   color: var(--text-secondary, #5c5275);
+  scroll-margin-top: 12px;
 }
+.today-section-title:focus { outline: none; }
 .today-section-title::before {
   content: '';
   width: 3px;
   height: 12px;
   border-radius: 2px;
   background: var(--primary-color, #c44680);
-  opacity: 0.75;
+  opacity: 0.8;
+}
+.today-section--flag .today-section-title::before {
+  background: var(--warning-color, #f0a020);
 }
 .today-section-count {
-  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  margin-left: auto;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bg-card, #ffffff);
+  font-size: 11px;
+  font-weight: 600;
   color: var(--text-hint, #6b6480);
 }
 
 .today-list {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  column-gap: 24px;
+  column-gap: 18px;
   margin: 0;
 }
 .today-row {
   display: grid;
-  grid-template-columns: 92px minmax(0, 1fr);
+  grid-template-columns: 88px minmax(0, 1fr);
   align-items: start;
   gap: 8px;
-  padding: 7px 0;
+  min-width: 0;
+  padding: 8px 4px;
+  margin: 0 -4px;
   border-bottom: 1px solid var(--border-color, #f1eef4);
+  border-radius: 8px;
   transition: background-color 0.15s ease;
+  -webkit-tap-highlight-color: transparent;
 }
+.today-row:last-child { border-bottom-color: transparent; }
 .today-row--link { cursor: pointer; }
 .today-row--link:hover { background: var(--tint-hover, rgba(196, 70, 128, 0.05)); }
+.today-row--link:active { background: var(--tint-active, rgba(196, 70, 128, 0.1)); }
 .today-label {
   display: flex;
   align-items: center;
@@ -442,21 +699,29 @@ function focusRow(r: { type: string }): void {
 }
 .today-dot {
   flex: none;
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--bg-color-2, #f6f1ee);
 }
 .today-label-text { min-width: 0; overflow-wrap: anywhere; }
 .today-val {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
   gap: 2px 8px;
   margin: 0;
   min-width: 0;
 }
+.today-val-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 6px;
+  min-width: 0;
+}
 .today-value {
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 600;
   line-height: 1.55;
   color: var(--text-color, #1f1730);
@@ -466,12 +731,14 @@ function focusRow(r: { type: string }): void {
 .today-flag {
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
   padding: 1px 7px;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   line-height: 1.5;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .today-flag--high {
   color: var(--error-ink, #b32d2d);
@@ -487,34 +754,50 @@ function focusRow(r: { type: string }): void {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  min-height: 24px;
-  margin-left: auto;
-  padding: 0 4px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
+  justify-content: center;
+  gap: 3px;
+  flex: none;
+  min-height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--border-color, #efe7ef);
+  border-radius: 999px;
+  background: var(--bg-card, #ffffff);
   font-family: inherit;
   font-size: 12px;
   font-weight: 600;
   line-height: 1;
   color: var(--primary-color, #c44680);
+  white-space: nowrap;
   cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+  -webkit-tap-highlight-color: transparent;
 }
-/* 视觉上轻量，但把可点区域补到约 40px 高，避免行内小按钮不好点（整行本身也可点） */
+/* 视觉上轻量，但把可点区域补到约 44px 高，避免行内小按钮不好点（整行本身也可点） */
 .today-jump::after {
   content: '';
   position: absolute;
-  inset: -8px -8px;
+  inset: -7px -5px;
 }
-.today-jump:hover { background: var(--bg-tint-brand, rgba(196, 70, 128, 0.08)); }
+.today-jump:hover,
+.today-jump:active {
+  background: var(--tint-hover, rgba(196, 70, 128, 0.06));
+  border-color: var(--primary-soft, #e8a0bf);
+}
 .today-jump:focus-visible {
   outline: 2px solid var(--primary-color, #c44680);
   outline-offset: 2px;
 }
-.today-jump-arrow { font-size: 12px; line-height: 1; }
+.today-jump-arrow {
+  font-size: 12px;
+  line-height: 1;
+  transition: transform 0.15s ease;
+}
+.today-row--link:hover .today-jump-arrow { transform: translateY(1px); }
 .today-note {
-  flex-basis: 100%;
+  grid-column: 1 / -1;
+  margin-top: 1px;
+  padding-left: 8px;
+  border-left: 2px solid var(--border-color-strong, #e1d5e3);
   font-size: 12px;
   line-height: 1.55;
   color: var(--text-hint, #6b6480);
@@ -527,13 +810,18 @@ function focusRow(r: { type: string }): void {
   flex-direction: column;
   align-items: center;
   gap: 10px;
-  padding: 18px 12px 10px;
+  padding: 8px 18px 22px;
   text-align: center;
 }
 .today-empty-icon {
-  font-size: 28px;
-  line-height: 1;
-  opacity: 0.65;
+  display: inline-grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 16px;
+  color: var(--primary-color, #c44680);
+  background: var(--tint-hover, rgba(196, 70, 128, 0.06));
+  border: 1px solid var(--border-color-soft, #f6f0f6);
 }
 .today-empty-copy { max-width: 34em; }
 .today-empty-title {
@@ -552,13 +840,15 @@ function focusRow(r: { type: string }): void {
   min-height: 44px;
   padding: 0 20px;
   border: none;
-  border-radius: 10px;
+  border-radius: 999px;
   background: var(--primary-color, #c44680);
   color: var(--text-inverse, #ffffff);
+  box-shadow: var(--shadow-sm);
   font-family: inherit;
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
+  transition: background-color 0.15s ease;
 }
 .today-primary-btn:hover { background: var(--primary-color-hover, #a83b6e); }
 .today-primary-btn:focus-visible {
@@ -566,10 +856,10 @@ function focusRow(r: { type: string }): void {
   outline-offset: 2px;
 }
 .today-footnote {
-  margin: 10px 0 0;
-  padding-top: 8px;
+  margin: 0 14px;
+  padding: 9px 0 13px;
   border-top: 1px dashed var(--border-color, #efe7ef);
-  font-size: 12px;
+  font-size: 11.5px;
   line-height: 1.6;
   color: var(--text-hint, #6b6480);
 }
@@ -578,16 +868,56 @@ function focusRow(r: { type: string }): void {
   .today-list { grid-template-columns: 1fr; }
 }
 @media (max-width: 768px) {
-  .today-form-card { padding: 12px 14px; border-radius: 12px; }
-  .today-title { font-size: 14px; }
-  .today-row { grid-template-columns: 84px minmax(0, 1fr); gap: 6px; }
-  .today-section-title { font-size: 12px; }
+  .today-form-card { border-radius: 15px; }
+  .today-head { padding: 14px 14px 10px; gap: 6px 8px; }
+  .today-head-main { flex-basis: 180px; }
+  .today-title { font-size: 16px; }
+  .today-title-icon { width: 26px; height: 26px; border-radius: 8px; }
+  .today-sub { font-size: 11.5px; }
+  .today-edit-btn { padding: 0 9px 0 11px; }
+  .today-date-row { padding: 0 12px 10px; }
+  .today-date-nav { gap: 4px; }
+  .today-date-field { max-width: none; padding: 0 8px; }
+  .today-date-text { font-size: 13px; }
+  .today-today-chip { padding: 0 10px; }
+  .today-quick-nav { padding: 0 12px 10px; }
+  .today-sections { padding: 0 12px 12px; gap: 9px; }
+  .today-section { padding: 9px 10px 3px; border-radius: 11px; }
+  .today-list { column-gap: 0; }
+  .today-row {
+    grid-template-columns: 84px minmax(0, 1fr);
+    gap: 8px;
+    min-height: 44px;
+    padding: 9px 4px;
+    margin: 0 -4px;
+  }
+  .today-label { font-size: 13px; }
+  .today-value { font-size: 14px; }
+  .today-jump { min-height: 32px; padding: 0 10px; }
+  .today-empty { padding: 8px 14px 20px; }
+  .today-footnote { margin: 0 12px; padding: 9px 0 12px; }
+}
+@media (max-width: 360px) {
+  .today-head { padding-left: 12px; padding-right: 12px; }
+  .today-date-row,
+  .today-quick-nav { padding-left: 10px; padding-right: 10px; }
+  .today-sections { padding-left: 10px; padding-right: 10px; }
+  .today-row { grid-template-columns: 78px minmax(0, 1fr); gap: 6px; }
+  .today-date-field { padding: 0 7px; gap: 4px; }
+  .today-today-badge { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .today-row,
   .today-edit-btn,
-  .today-primary-btn {
+  .today-primary-btn,
+  .today-step-btn,
+  .today-date-field,
+  .today-today-chip,
+  .today-quick-chip,
+  .today-jump,
+  .today-jump-arrow {
     transition: none;
   }
+  .today-row--link:hover .today-jump-arrow { transform: none; }
 }
 </style>
