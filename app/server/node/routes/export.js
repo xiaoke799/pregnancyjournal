@@ -2895,6 +2895,22 @@ function _diaryImageFile(src) {
   }
 }
 
+/**
+ * 图片在 PDF 里的**显示**尺寸（2026-12-30 用户反馈：竖拍照片导出被拉扁）。
+ *
+ * pdfkit 会解析 JPEG 的 EXIF orientation，并在排版时对 orientation 5–8 内部交换宽高
+ * 再旋转（见 pdfkit ImagesMixin.image：`if (image.orientation > 4) [width, height] = [height, width]`）。
+ * 调用方若仍用原始的 img.width / img.height 算缩放和版面框，就会给出横卧的框，
+ * 手机竖拍（orientation=6/7/8）的照片会被压成宽扁一张。
+ * 这里返回与 pdfkit 实际绘制一致的显示宽高；PNG / 无 EXIF 的照片 orientation 缺省，按原尺寸。
+ */
+function _displayBoxOf(img) {
+  const w = Number(img && img.width) || 0;
+  const h = Number(img && img.height) || 0;
+  if (img && img.orientation > 4) return { w: h, h: w };
+  return { w, h };
+}
+
 router.get('/export/diary-pdf', verifyAuth, async (req, res) => {
   try {
     const pregnancyId = req.query.pregnancy_id;
@@ -3045,12 +3061,13 @@ router.get('/export/diary-pdf', verifyAuth, async (req, res) => {
         if (diaryImgBytes + hit.size > DIARY_PDF_MAX_TOTAL_BYTES) { skipped += 1; continue; }
         try {
           const img = doc.openImage(hit.file);
+          const box = _displayBoxOf(img);
           const maxW = CW - 18;
           // 单张最高 260pt：再高一张图就占满整页，后面的日记全被挤到下一页
           const maxH = Math.min(260, PH - MT - MB - 40);
-          const scale = Math.min(1, maxW / img.width, maxH / img.height);
-          const w = Math.max(1, img.width * scale);
-          const h = Math.max(1, img.height * scale);
+          const scale = Math.min(1, maxW / box.w, maxH / box.h);
+          const w = Math.max(1, box.w * scale);
+          const h = Math.max(1, box.h * scale);
           if (doc.y + h > PH - MB - 20) doc.addPage();
           doc.image(hit.file, ML + 14, doc.y, { width: w, height: h });
           doc.y += h + 8;
@@ -5387,6 +5404,7 @@ router._pdfClipChars = _pdfClipChars;
 router._extractTextFromTiptap = extractTextFromTiptap;
 router._htmlToPlainText = _htmlToPlainText;
 router._diaryRowImageSrcs = _diaryRowImageSrcs;
+router._displayBoxOf = _displayBoxOf;
 router._buildAlbumPdf = _buildAlbumPdf;
 router._buildCheckupBasePdf = _buildCheckupBasePdf;
 

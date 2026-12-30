@@ -486,6 +486,15 @@ const RULES = [
     why: '统计汇总与每日清单：隐藏记录项过滤、日期过滤、自定义条目/产检/日记入清单、孕周与公式安全；预检 count 与下载头错一处就会导出空文件或露出隐藏项',
   },
   {
+    id: 'pdf-image-color',
+    // 2026-12-30 用户反馈「相册导出图片扭曲了」：pdfkit 0.19.0 解析 JPEG SOF 读错字节 ⇒
+    // 3 通道彩色照片被声明成 DeviceGray（灰条纹）；日记 PDF 插图又拿原始宽高算版面框 ⇒
+    // EXIF orientation 5–8 的竖拍照片被拉扁。改 export.js / 升级或降级 pdfkit / 动本套件都必须跑。
+    match: /^(app\/server\/node\/(routes\/export\.js|package(-lock)?\.json)|tools\/verify\/verify_pdf_image_color\.js)$/i,
+    suites: ['verify_pdf_image_color'],
+    why: 'PDF 成品「能打开但照片是灰的/被压扁」：pdfkit 的 JPEG 通道数、EXIF 方向与调用方版面框任何一头退化都会重演',
+  },
+  {
     id: 'server-lib-path',
     match: /^app\/server\/node\/services\/path-guard\.js$/i,
     suites: ['verify_path_guard', 'verify_path_traversal', 'probe_boundary_conditions'],

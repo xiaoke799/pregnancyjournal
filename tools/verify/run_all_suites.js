@@ -165,6 +165,9 @@ const SUITES = [
   [path.join(UP, 'verify_checkup_report_view.js'), '检查单存储与查看', ''],
   [path.join(UP, 'verify_checkup_keepsake.js'), '孕期纪念册与原始文件包', ''],
   [path.join(UP, 'verify_pdf_export_quality.js'), 'PDF 导出富文本/字体/防溢出', ''],
+  // 2026-12-30 用户反馈「相册/日记导出图片扭曲」：彩色 JPEG 变 DeviceGray（pdfkit 0.19.0 读错 SOF 字节）
+  // + EXIF 竖拍图版面框用原始宽高被拉扁（真后端导出，读 PDF 的 ColorSpace 与绘制框）。
+  [path.join(UP, 'verify_pdf_image_color.js'), 'PDF 插图颜色与 EXIF 方向', ''],
   // ---- 契约 / 探针 ----
   [path.join(UP, 'verify_navbar_highlight.js'), '导航高亮', ''],
   [path.join(UP, 'verify_push_log_limit.js'), '推送记录限量', ''],
