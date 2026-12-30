@@ -498,11 +498,21 @@ has(todayForm, 'scrollbar-width: none;', '快捷定位条隐藏滚动条保持�
 has(todayForm, 'class="today-section-title"\n            tabindex="-1"', '分组标题可程序化聚焦，点快捷条后读屏有落点')
 has(todayForm, 'scroll-margin-top: 12px;', '分组标题滚动定位留出呼吸间距')
 has(todayForm, 'sectionHasFlag(sec)', '分组头按是否含提示行给视觉强调')
-has(todayForm, 'class="today-val-main"', '值+提示徽标单独成组，和「查看」按钮分列')
-has(todayForm, '.today-val {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;', '行值区采用「值 1fr + 操作 auto」网格，避免长文案挤掉按钮')
+has(todayForm, 'class="today-val-main"', '值/提示/查看同处流式行，按钮不再独占一列挤压长内容')
+has(todayForm, '.today-val {\n  display: flex;\n  flex-direction: column;', '行值区改为纵向流式容器，值/查看随内容换行')
+has(todayForm, 'margin-left: auto;', '「查看」短值时靠右、长值时随内容换到下一行靠右')
 has(todayForm, '.today-jump {\n  position: relative;', '查看按钮保留独立定位以扩大热区')
 has(todayForm, 'inset: -7px -5px;', '查看胶囊视觉紧凑但触控热区约 44px')
-has(todayForm, '.today-note {\n  grid-column: 1 / -1;', '备注跨列显示在值下方并带左边线')
+has(todayForm, '<dd v-if="r.note" class="today-note">{{ r.note }}</dd>', '备注独立成 dd 作为值下方的描述项')
+has(todayForm, '.today-note {\n  display: block;\n  grid-column: 2;\n  grid-row: 2;', '备注排在值下方（桌面对齐值列，不挤占值区）')
+has(todayForm, '.today-value {\n  min-width: 0;', '值本体允许在弹性行内收缩到容器宽度')
+has(todayForm, 'overflow-wrap: anywhere;\n  white-space: pre-wrap;\n}', '长值保留换行并允许任意位置断行，不折叠截断')
+has(todayForm, 'align-content: start;', '行内网格顶对齐，双列行被邻行拉高时值和备注不分离')
+has(todayForm, 'grid-template-columns: 84px minmax(0, 1fr);\n    column-gap: 8px;', '手机端列间距独立设置，不给备注额外竖直空隙')
+has(todayForm, '.today-note { grid-column: 1 / -1; padding-left: 9px; }', '手机端备注跨满整行且不压到多行标签')
+has(todayForm, '.today-row { grid-template-columns: 78px minmax(0, 1fr); column-gap: 6px; }', '超窄屏标签列与列间距同步收窄')
+lacks(todayForm, 'line-clamp', '表单值/备注不使用行数折叠')
+lacks(todayForm, 'margin-left: calc(', '手机端备注不再用负外边距伸入标签列，避免多行标签重叠')
 has(todayForm, '.today-row--link:active', '可跳转行有按压反馈（移动端触摸可见）')
 has(todayForm, 'min-height: 44px;', '手机端行与控件满足 44px 触控基线')
 has(todayForm, '.today-quick-nav::-webkit-scrollbar { display: none; }', 'WebKit 下隐藏快捷条滚动条')
@@ -590,6 +600,27 @@ if (utilMod && typeof utilMod.buildTodayFormSections === 'function') {
     && row('contraction').value.includes('共 0 次') && row('contraction').value.includes('疼痛 明显'),
     row('contraction') && row('contraction').value)
   check('J11 饮食 JSON 展开为餐次：内容', row('diet') && row('diet').value === '早餐：牛奶')
+  check('J11b 多餐饮食每条单独换行，手机端按行扫读不挤成一段', (() => {
+    const s = build({
+      diet_note: JSON.stringify([
+        { type: '早餐', content: '牛奶' },
+        { type: '午餐', content: '杂粮饭' },
+        { type: '晚餐', content: '清蒸鱼' },
+      ]),
+    }, { precision: 2 })
+    const d = s[0] && s[0].rows.find((r) => r.type === 'diet')
+    return d && d.value === '早餐：牛奶\n午餐：杂粮饭\n晚餐：清蒸鱼'
+  })())
+  check('J11c 多种用药每条单独换行（名称/剂量/频次保留）', (() => {
+    const s = build({
+      medication: JSON.stringify([
+        { name: '钙片', dosage: '600mg', frequency: '每日一次' },
+        { name: '铁剂', dosage: '10ml', frequency: '饭后服用' },
+      ]),
+    }, { precision: 2 })
+    const m = s[0] && s[0].rows.find((r) => r.type === 'medication')
+    return m && m.value === '钙片 600mg 每日一次\n铁剂 10ml 饭后服用'
+  })())
   check('J12 便便 JSON 展开次数/性状/颜色', row('stool') && row('stool').value === '1 次 · 软 · 黄色')
   check('J13 自定义数值 0 保留并带单位、文本原样', row('cr_1') && row('cr_1').value === '0 分'
     && row('cr_2') && row('cr_2').value === '胎教故事')
@@ -615,6 +646,24 @@ if (utilMod && typeof utilMod.buildTodayFormSections === 'function') {
       const s = build({ record_notes: { weight: '晨起空腹' } }, { precision: 2 })
       return s.length === 1 && s[0].rows[0].value === '已记录' && s[0].rows[0].note === '晨起空腹'
     })())
+  check('J16b 长内容（多行文本 + 长 URL）与 500 字长备注完整保留、不截断', (() => {
+    const longNote = ('很长备注'.repeat(30) + '\n第二段：' + 'a'.repeat(80)).slice(0, 500)
+    const longValue = '第一行：' + '内容'.repeat(20) + '\n第二行：https://example.com/' + 'x'.repeat(60)
+    const s = build({
+      plan_text: longValue,
+      record_notes: { plan: longNote, skin: '短备注' },
+      custom_records: JSON.stringify({ cr_long: longValue }),
+    }, {
+      precision: 2,
+      customTypes: [{ id: 'cr_long', name: '长文本项', kind: 'text' }],
+    })
+    const all = s.reduce((arr, sec) => arr.concat(sec.rows), [])
+    const plan = all.find((r) => r.type === 'plan')
+    const skin = all.find((r) => r.type === 'skin')
+    const cr = all.find((r) => r.type === 'cr_long')
+    return !!(plan && plan.value === longValue && plan.note === longNote
+      && skin && skin.note === '短备注' && cr && cr.value === longValue)
+  })())
   check('J17 countTodayFormRows 统计所有分组行数',
     utilMod.countTodayFormRows(secs) === allRows.length && utilMod.countTodayFormRows([]) === 0)
 } else {

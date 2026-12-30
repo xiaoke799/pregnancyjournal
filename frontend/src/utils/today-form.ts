@@ -300,7 +300,8 @@ function makeDraft(r: any, type: string, opts: TodayFormOptions, p: number): Dra
             return textOf(m)
           })
           .filter(Boolean)
-        return draft(meals.join('；'))
+        // 多餐各自换行，长内容在手机表单里按行扫读，不挤成一整段
+        return draft(meals.join('\n'))
       }
       return draft(textOf(r.diet_note))
     }
@@ -331,7 +332,8 @@ function makeDraft(r: any, type: string, opts: TodayFormOptions, p: number): Dra
             return textOf(m)
           })
           .filter(Boolean)
-        return draft(meds.join('；'))
+        // 多种药各自换行，长内容在手机表单里按行扫读，不挤成一整段
+        return draft(meds.join('\n'))
       }
       return draft(textOf(r.medication))
     }

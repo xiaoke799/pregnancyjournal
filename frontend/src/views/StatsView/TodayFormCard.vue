@@ -108,19 +108,21 @@
               <span class="today-label-text">{{ r.label }}</span>
             </dt>
             <dd class="today-val">
+              <!-- 值/提示/查看同一行流式换行：短值按钮靠右，长值让内容先占满整行，不再被按钮列挤窄 -->
               <span class="today-val-main">
                 <span class="today-value">{{ r.value }}</span>
                 <span
                   v-if="r.flag" class="today-flag" :class="`today-flag--${r.flag}`"
                 >{{ r.flagText || (r.flag === 'high' ? '偏高' : '偏低') }}</span>
+                <button
+                  v-if="isLinkable(r.type)" type="button" class="today-jump"
+                  :aria-label="`查看${r.label}下方图表`" title="查看下方图表"
+                  @click.stop="focusRow(r)"
+                >查看<span class="today-jump-arrow" aria-hidden="true">↓</span></button>
               </span>
-              <button
-                v-if="isLinkable(r.type)" type="button" class="today-jump"
-                :aria-label="`查看${r.label}下方图表`" title="查看下方图表"
-                @click.stop="focusRow(r)"
-              >查看<span class="today-jump-arrow" aria-hidden="true">↓</span></button>
-              <span v-if="r.note" class="today-note">{{ r.note }}</span>
             </dd>
+            <!-- 备注独立成 dd 并跨列排在值下方：手机端可占满整行，标签多行时也不会和备注重叠 -->
+            <dd v-if="r.note" class="today-note">{{ r.note }}</dd>
           </div>
         </dl>
       </section>
@@ -674,7 +676,8 @@ function scrollToSection(key: string): void {
   display: grid;
   grid-template-columns: 88px minmax(0, 1fr);
   align-items: start;
-  gap: 8px;
+  align-content: start;
+  column-gap: 8px;
   min-width: 0;
   padding: 8px 4px;
   margin: 0 -4px;
@@ -691,6 +694,8 @@ function scrollToSection(key: string): void {
   display: flex;
   align-items: center;
   gap: 6px;
+  grid-column: 1;
+  grid-row: 1;
   margin: 0;
   min-width: 0;
   font-size: 13px;
@@ -706,10 +711,12 @@ function scrollToSection(key: string): void {
 }
 .today-label-text { min-width: 0; overflow-wrap: anywhere; }
 .today-val {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 2px 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  grid-column: 2;
+  grid-row: 1;
   margin: 0;
   min-width: 0;
 }
@@ -721,12 +728,14 @@ function scrollToSection(key: string): void {
   min-width: 0;
 }
 .today-value {
+  min-width: 0;
   font-size: 13.5px;
   font-weight: 600;
   line-height: 1.55;
   color: var(--text-color, #1f1730);
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 .today-flag {
   display: inline-flex;
@@ -757,6 +766,7 @@ function scrollToSection(key: string): void {
   justify-content: center;
   gap: 3px;
   flex: none;
+  margin-left: auto;
   min-height: 30px;
   padding: 0 9px;
   border: 1px solid var(--border-color, #efe7ef);
@@ -794,12 +804,14 @@ function scrollToSection(key: string): void {
 }
 .today-row--link:hover .today-jump-arrow { transform: translateY(1px); }
 .today-note {
-  grid-column: 1 / -1;
-  margin-top: 1px;
+  display: block;
+  grid-column: 2;
+  grid-row: 2;
+  margin: 2px 0 0;
   padding-left: 8px;
   border-left: 2px solid var(--border-color-strong, #e1d5e3);
   font-size: 12px;
-  line-height: 1.55;
+  line-height: 1.6;
   color: var(--text-hint, #6b6480);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -886,7 +898,7 @@ function scrollToSection(key: string): void {
   .today-list { column-gap: 0; }
   .today-row {
     grid-template-columns: 84px minmax(0, 1fr);
-    gap: 8px;
+    column-gap: 8px;
     min-height: 44px;
     padding: 9px 4px;
     margin: 0 -4px;
@@ -894,6 +906,8 @@ function scrollToSection(key: string): void {
   .today-label { font-size: 13px; }
   .today-value { font-size: 14px; }
   .today-jump { min-height: 32px; padding: 0 10px; }
+  /* 手机端备注跨满整行（标签列 + 值列）：一行多约 1/3 字数，长备注少折 10 多行且不会压到标签 */
+  .today-note { grid-column: 1 / -1; padding-left: 9px; }
   .today-empty { padding: 8px 14px 20px; }
   .today-footnote { margin: 0 12px; padding: 9px 0 12px; }
 }
@@ -902,7 +916,7 @@ function scrollToSection(key: string): void {
   .today-date-row,
   .today-quick-nav { padding-left: 10px; padding-right: 10px; }
   .today-sections { padding-left: 10px; padding-right: 10px; }
-  .today-row { grid-template-columns: 78px minmax(0, 1fr); gap: 6px; }
+  .today-row { grid-template-columns: 78px minmax(0, 1fr); column-gap: 6px; }
   .today-date-field { padding: 0 7px; gap: 4px; }
   .today-today-badge { display: none; }
 }

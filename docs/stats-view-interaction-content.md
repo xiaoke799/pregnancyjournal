@@ -192,3 +192,30 @@
 - `vue-tsc --noEmit`：exit 0。
 - 独立组件预览（临时 Vite + Edge CDP，窗口实测 504px 与 `#app` 限宽 360px 两种手机宽度；亮色/深色/历史日期/空态/桌面 1024px）：截图中无横向溢出；360px 下头部、日期行、分组快滑条、行内值/查看/备注不重叠，历史日期四控件单行，桌面日期选择器限宽 280px 不再拉满整行。临时预览目录已删除，不随提交入库。
 - **Not run**：`npm run build`、全量回归、fpk/APK 打包；真机与 App 内 WebView 实测；`verify_render`（消费共享 `app/ui`，并行在途未构建）。补验条件：共享构建收敛后在手机 `#/stats` 确认：① 分组快捷条滑动与滚动定位手感；② 极窄屏 320–360px 日期行与长值（宫缩/血糖）换行；③ 深色模式下分组浅底与胶囊对比度；④ 触摸「查看 ↓」滚到下方卡片并聚焦/轻脉冲。
+
+## 七、2026-12-30 增补四：全量预填排查长内容折叠与备注排版修复
+
+> 用户反馈「把每一个内容预填一下，然后再看看，会不会有内容折叠，特别是有的条目可以填很多内容，还有就是备注显示」。本轮用 43 个内置记录项 + 4 个自定义项的**全量预填数据**（每行都有值且都有非空备注，含 500 字长备注、多行文本、10 项症状、6 餐饮食、4 种用药、无空格超长 URL、多行自定义名称）在 360px 卡片宽度 / 深色 / 桌面 1024px 下实测，发现并修复三处长内容/备注排版问题，不引入任何折叠或截断。
+
+### A. 实测发现与修复
+
+| 问题（全量预填实测） | 方案 | 结果 / 边界 |
+|---|---|---|
+| 行值区 `minmax(0,1fr) auto` 网格让「查看 ↓」长期占用右侧一列：手机 360px 卡片下值列只剩约 140px，6 餐饮食/多种用药被挤成 10 字/行的细长柱，右边大片留白 | 「查看 ↓」移入 `today-val-main` 流式行尾并 `margin-left:auto`：短值（体重/血压数值）按钮仍贴右同一行；长值先按自身宽度占满整行，按钮再随 flex 换到下一行靠右。`.today-val` 改为纵向 flex，不再固定分出按钮列 | 360px 卡片值区可用宽度从约 140px 提升到 206px（约 +47%）；页面总高从 9406px 降到 8702px（同时备注还加长到约 500 字）。代价只是长值行多占一行「查看 ↓」高度（约 32px），远小于正文少折十几行省下的高度 |
+| 多行文本在值区被浏览器按 default 空白折叠成一行：习惯（`habit_text`）、计划（`plan_text`）、自定义多行文本的换行全部丢失；饮食/用药 JSON 用「；」连成一大段 | `.today-value` 增加 `white-space: pre-wrap`（配合既有 `overflow-wrap:anywhere`，保留用户换行且超长 URL/连续字符仍可断行）；`today-form.ts` 饮食多餐与用药多种由 `join('；')` 改为 `join('\n')` | 6 餐饮食 / 4 种用药 / 分条习惯计划 / 多行自定义文本按原行显示，手机可逐行扫读；纯文本 1 条时输出不变（J11 仍断言「早餐：牛奶」） |
+| 长备注排在值列下方只有 206px 宽，500 字备注折 42 行；尝试用负外边距把备注拉到整行宽时，多行标签（如自定义项「耻骨联合疼痛评分（0-10）」占 3 行）会和备注文字重叠（实测发现并截图确认） | 备注从值 `<dd>` 内部移出，改为同一 `<dt>` 后的第二个 `<dd class="today-note">`，显式 `grid-row:2`：桌面 `grid-column:2` 对齐值列，≤768px `grid-column:1/-1` 跨满整行；`.today-row` 改 `column-gap` + `align-content:start`（避免双列行被邻行拉高时值与备注间出现空白） | 360px 卡片下备注宽度 206px → 292px（约 +42%），500 字备注折行从 42 行降到 21 行；备注仍独立成 dd、保留左边线与 `pre-wrap` 换行，多行标签不再重叠（DOM 检测重叠 0 处） |
+
+### B. 实现与边界
+
+- 修改 `frontend/src/views/StatsView/TodayFormCard.vue`：`today-val` 内按钮位置与 flex 流式换行；备注改为独立 `<dd class="today-note">`（HTML5 `<dl>` 下一个 `<dt>` 可跟多个 `<dd>`，语义完整）；`.today-value` 增加 `pre-wrap`；行网格改为 `column-gap` + `align-content:start` + 显式 `grid-column/grid-row`；≤768px 备注跨列满宽；删除上一轮的负外边距方案。
+- 修改 `frontend/src/utils/today-form.ts`：仅调整饮食多餐与用药多条的展示分隔符 `；` → `\n`，不改字段、精度、单位、备注取值与参考区间逻辑。
+- **不折叠内容**：值/备注均不用 `line-clamp` / `max-height` / `text-overflow`；长内容在手机端通过更宽的列和按行分隔变得可读，而不是藏起来。
+- 保留全部既有测试锚点：`<dd class="today-val">`、`class="today-val-main"`、`v-if="isLinkable(r.type)"`、`@click.stop="focusRow(r)"`、`aria-label`、`class="today-jump"`、日期与空态逻辑未动。
+- 未碰并行会话的 `StatsPanel.vue` / `StatsView.vue` / 导出逻辑，不改变 `app/ui` 共享产物。
+
+### C. 本轮验证
+
+- 全量预填独立组件预览（临时 Vite + Edge CDP；47 行 = 43 内置 + 4 自定义，47 条非空备注；360px 卡片宽亮/深色 + 桌面 1024px）：DOM 检测 `rows=47 / notes=47 / values=47`、`clipped=[]`、`hOverflow=[]`、`outsideCard=[]`、`overlaps=[]`（标签/值/备注两两不重叠）、页面 `scrollWidth == innerWidth`；备注宽度均为 292px；最长值 17 行、最长备注 21 行且无裁切；亮/深色截图逐段核对 6 餐饮食、10 项症状、多行习惯/计划、500 字长备注、长 URL、3 行自定义标签均完整显示；桌面端短值行按钮仍与值同行靠右、双列行被邻行拉高时值与备注不分离。临时预览与截图已删除，不入库。
+- `node tools/verify/verify_stats_view.js`：**355 通过 / 0 失败**（较上轮 342 新增 13 项：流式值区/按钮靠右、备注独立 dd 与手机跨满整行、`white-space:pre-wrap` + `overflow-wrap:anywhere`、`align-content:start`、禁用行数折叠/负外边距、多餐多药换行、长文本/500 字备注与长 URL 完整保留）。
+- `vue-tsc --noEmit`：exit 0；`@vue/compiler-sfc` 编译 `TodayFormCard.vue` OK；`verify_template_vars.js` 43 组件 / 4248 表达式通过；`verify_dark_mode.js` 13/0；`verify_state_block.js` 49/0。
+- **Not run**：`npm run build`、全量回归、fpk/APK 打包；真机与 App 内 WebView 实测；`verify_render`（共享 `app/ui` 并行在途未构建）。补验条件：共享构建后在手机 `#/stats` 用一条包含长饮食/长用药/500 字备注的记录确认滚动到「查看 ↓」与备注完整展示；≤360px 真机视口确认标签列 78px 时多行标签与跨行备注仍无重叠。
