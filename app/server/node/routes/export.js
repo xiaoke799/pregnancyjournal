@@ -2567,7 +2567,7 @@ router.get('/export/stats-csv', verifyAuth, async (req, res) => {
     res.setHeader('Content-Disposition', `attachment; filename="pregnancyjournal-stats-${today}.csv"; filename*=UTF-8''${encodeURIComponent(filename)}`);
     res.send(csvContent);
 
-    log.api('统计导出', '成功', { days: out.dayCount, summary: out.summaryCount });
+    log.api('统计导出', '成功', { days: out.dayCount, summary: out.summaryCount, alerts: out.alertCount });
   } catch (error) {
     log.error('统计导出', '失败', { error: error.message });
     res.json({ code: 1001, data: null, message: error.message });
