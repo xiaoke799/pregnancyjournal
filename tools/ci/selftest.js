@@ -919,11 +919,27 @@ const AI_BLOCK = JSON.stringify({
       ['示例形态（省略号）', '不要写 C:////Users////… 这种路径', false],
       ['示例形态（xxx 占位）', '例如 ~/.xxx/token', false],
       ['真实用法不豁免', 'GITHUB_TOKEN=$(cat ~/.private-tool/github-token)', true],  // pj-secret-ok 反例夹具
+      // 运行痕迹：工具名 / 本机项目路径 / 真实 IP / 真机 PID / 逐轮临时文件
+      ['工具工作目录', '夹具取自 .workbuddy/heic-test/rot.jpg', true],  // pj-secret-ok 反例夹具
+      ['工具名', '固定端口被 WorkBuddy 守护进程占用', true],  // pj-secret-ok 反例夹具
+      ['本机项目绝对路径', "const SRC = 'D:/pregnancy-journal/frontend/a.ts';", true],  // pj-secret-ok 反例夹具
+      ['真实内网 IP', 'http://192.168.1.9:7801', true],  // pj-secret-ok 反例夹具
+      ['真机 PID', '观测 PID 51988（gate.js）', true],  // pj-secret-ok 反例夹具
+      ['本机轮次文件', '`.verify/r157-proxy.err` 只有启动行', true],  // pj-secret-ok 反例夹具
+      // 不能误伤的：示例 IP / 只是含 pid 的普通词
+      ['示例 IP 放行', '示例 http://192.168.1.190:7801', false],
+      ['普通含 pid 单词', 'valid 里的 pid 不是进程号', false],
     ]) {
       const hits = S.scanText(text, { file: 'x.js' });
       ok(`本机路径 ${name} → ${expect ? '拦' : '放行'}`, (hits.length > 0) === expect,
         hits.map(h => h.rule).join(',') || '（未命中）');
     }
+
+    ok('运行痕迹规则 >= 3 条且全部是 block',
+      S.TRACE_RULES.length >= 3 && S.TRACE_RULES.every(r => r.level === 'block'),
+      `${S.TRACE_RULES.length} 条`);
+    ok('每条痕迹规则都有 id / why / 已编译正则',
+      S.TRACE_RULES.every(r => r.id && r.why && r.re instanceof RegExp));
 
     // 历史审计刻意不查路径（历史里的路径改不掉，报出来只会变成每周噪音）
     ok('历史模式不查本机路径（includePaths:false）',
@@ -975,6 +991,8 @@ const AI_BLOCK = JSON.stringify({
       ['示例形态（省略号）', 'docs: 不要写 D:/… 这种', false],
       ['普通中文', 'fix: 修复时间显示差 8 小时', false],
       ['行内豁免', 'test: D:/some-project  // pj-secret-ok 夹具', false],
+      ['自述绕过钩子', 'fix: 用 --no-verify 绕过红灯', true],
+      ['正常提门禁', 'chore(verify): 门禁拦截绕过行为', false],
     ]) {
       const hits = S.scanMessage(text);
       ok(`提交信息 ${name} → ${expect ? '拦' : '放行'}`, (hits.length > 0) === expect,

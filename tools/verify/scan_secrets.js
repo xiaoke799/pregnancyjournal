@@ -210,8 +210,32 @@ const PATH_RULES = [
   },
 ];
 
-const ALL_RULES = [...RULES, ...PATH_RULES];
+// ---------------------------------------------------------------------------
+// 第二类之二：运行痕迹（工具名 / 真机进程号 / 逐轮临时文件）。
+// 与路径同性质：不是密钥，但属于只有本机才成立的运行指纹。
+// 只查文件内容，不继承进提交信息（"修了 PID 泄漏"这类正常叙述不该被误伤）。
+// ---------------------------------------------------------------------------
+const TRACE_RULES = [
+  {
+    id: 'assistant-name', level: 'block',
+    re: /workbuddy/i,
+    why: '助手工具名 —— 暴露作者用什么工具做的，属于过程痕迹',
+  },
+  {
+    id: 'device-pid', level: 'block',
+    re: /\bPID\s+\d{4,6}\b/,
+    why: '真机/本机进程号 —— 运行指纹，不属于源码或文档',
+  },
+  {
+    id: 'verify-round', level: 'block',
+    re: /\.verify[\\/]r\d+/,
+    why: '本机验证沙箱的逐轮临时文件名 —— 只有作者机器上存在',
+  },
+];
+
+const ALL_RULES = [...RULES, ...PATH_RULES, ...TRACE_RULES];
 const isPathRule = id => PATH_RULES.some(r => r.id === id);
+const isTraceRule = id => TRACE_RULES.some(r => r.id === id);
 
 /**
  * 「作为例子被引用」的路径不算违规。
@@ -254,6 +278,11 @@ const MSG_RULES = [
     id: 'private-email', level: 'block',
     re: PRIVATE_EMAIL_RE,
     why: '私人邮箱 —— 会随提交永久公开（`.patch` 与 API 里都能读到）',
+  },
+  {
+    id: 'bypass-hook-msg', level: 'block',
+    re: /(?:^|[\s`'"])--no-verify\b/,
+    why: '提交信息自述绕过钩子 —— 绕过钩子本身就是红灯，不该写进提交历史',
   },
 ];
 
@@ -383,7 +412,7 @@ function scanText(text, { file = '', startLine = 1, includePaths = true, rules }
     for (const rule of active) {
       const m = rule.re.exec(line);
       if (!m) continue;
-      const pathRule = isPathRule(rule.id);
+      const pathRule = isPathRule(rule.id) || isTraceRule(rule.id);
       // 路径规则：这一行在"讲格式"（带省略号 / xxx / <占位> / ${VAR}）就放过
       if (pathRule && PATH_EXAMPLE_RE.test(line)) continue;
       // 带捕获组的赋值类规则：值像占位符就放过。判据按「有没有捕获组」而不是按 id ——
@@ -756,7 +785,7 @@ async function main() {
 module.exports = {
   scanText, scanDiff, scanFileName, scanMessage, identityHits, pushEventHits,
   auditCommitList, pushRangeHits,
-  RULES, PATH_RULES, MSG_RULES, BAD_FILES, looksLikePlaceholder, obviouslyFake,
+  RULES, PATH_RULES, TRACE_RULES, MSG_RULES, BAD_FILES, looksLikePlaceholder, obviouslyFake,
 };
 
 if (require.main === module) {
